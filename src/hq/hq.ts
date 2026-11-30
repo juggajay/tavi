@@ -1,3 +1,4 @@
+import { connectionsService } from "../connections/service.js";
 import { installWays } from "../ways/service.js";
 import { wireWatches } from "../watches/wiring.js";
 // The team joins the existing server here. With the switch off this file is never loaded.
@@ -160,6 +161,7 @@ export class Hq extends EventEmitter {
     super();
     this.offLooks = installLooks({ changed: bot => { this.botsChanged(); void this.ensure(bot); } });
     this.guard = options.guard ?? new GuardClient();
+    connectionsService().safety(() => !this.closed && !this.stopped && this.guard.level() === "open");
     this.offWays = installWays(this.guard);
     this.offLogins = installLogins(this.guard);
     this.offHome = installHomeOrders((bot, origin) => {
@@ -925,6 +927,7 @@ export class Hq extends EventEmitter {
     this.offWays();
     this.offLogins();
     this.closed = true; this.offGuard(); this.offTeam?.(); this.offProactive?.();
+    await connectionsService().close();
     await this.emergencyStop();
     this.offWeb?.();
     this.guard.close();

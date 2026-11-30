@@ -14,6 +14,8 @@ import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { brainInfo, mindRecord, readThisTurn, RECENT, refreshConnectors, resetConversation, think, warmUp, type BrainResult } from "../brain/brain.js";
+import { handleConnections } from "../connections/routes.js";
+import { connectionsService } from "../connections/service.js";
 import { connectorStates, setPermission } from "../connectors/claudeai.js";
 import { describeControls } from "../proactive/followups.js";
 import { assistantName, decideHeld, describeHeld, heldWrites, ownerNames, readSoul, readUser, recentProfileChanges, saveSoul, saveUserFile, setAssistantName, SOUL_CAP, USER_CAP } from "../profile/profile.js";
@@ -641,6 +643,8 @@ function recentActivity(limit: number) {
 }
 
 /* ---------- HTTP ---------- */
+connectionsService();
+
 function sameOrigin(req: IncomingMessage) {
   const origin = req.headers.origin;
   if (!origin) return true;
@@ -1047,6 +1051,8 @@ const server = createServer(async (req, res) => {
       endLive(undefined, "hung up");
       return send(res, 200, { ok: true });
     }
+
+    if (url.pathname === "/api/connections" && await handleConnections(req, res, url, { isLocal, sameOrigin, readBody, send })) return;
 
     /* ---------- desktop app APIs (PC only) ---------- */
     // Photos and sketches (Stage 8.4, 8.5) come from the phone, so this one upload is not PC-only. The origin check

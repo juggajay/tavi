@@ -1,3 +1,4 @@
+import { connectionTools } from "../../connections/tools.js";
 import { waysTools } from "./ways.js";
 import { watchTools } from "./watches.js";
 import { z } from "zod";
@@ -41,6 +42,7 @@ const factories = {
   team: (ctx: TurnCtx) => [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx), ...watchTools(ctx)],
   web: (ctx: TurnCtx) => [...webTools(ctx), ...travelTools(ctx)],
   home: homeTools,
+  connections: connectionTools,
 };
 
 export const ALL_SERVERS = Object.freeze(Object.keys(factories));

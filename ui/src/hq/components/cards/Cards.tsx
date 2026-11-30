@@ -48,8 +48,8 @@ export function ApprovalCard({ card }: { card: Card }) {
     <b>{card.title}</b>
     {email && <p className="approval-summary">Send “{subjectValue}” to {(approval?.to ?? payload?.to ?? []).join(", ")}.</p>}
     {waiting ? <div className="button-row"><button className="btn btn--primary" disabled={busy} onClick={() => void decide("approve")}>Approve</button><button className="btn btn--secondary" disabled={busy} onClick={() => void decide("reject")}>Don't</button></div> : <p role="status">{card.state === "approved" ? "Approved" : card.state === "declined" ? "Not approved" : "This one is no longer waiting for your OK."}</p>}
-    <button className="link-btn approval-details-toggle" aria-expanded={detailsOpen} onClick={() => showDetails(!detailsOpen)}>{detailsOpen ? "Hide details" : "Show details"}</button>
-    {detailsOpen && <div className="approval-details">{email && <><label>Subject<input className="text-input" value={subjectValue} disabled={!waiting || busy} onChange={e => setSubject(e.target.value)} /></label><label>Email text<textarea value={bodyValue} disabled={!waiting || busy} onChange={e => setBody(e.target.value)} /></label></>}{approval?.rows?.map(row => <p key={row.label}><b>{row.label}: </b>{row.value}</p>)}<p className="quiet">Nothing goes out until you approve.</p></div>}
+      {approval?.operation !== "connection.change" && <button className="link-btn approval-details-toggle" aria-expanded={detailsOpen} onClick={() => showDetails(!detailsOpen)}>{detailsOpen ? "Hide details" : "Show details"}</button>}
+      {(detailsOpen || approval?.operation === "connection.change") && <div className="approval-details">{email && <><label>Subject<input className="text-input" value={subjectValue} disabled={!waiting || busy} onChange={e => setSubject(e.target.value)} /></label><label>Email text<textarea value={bodyValue} disabled={!waiting || busy} onChange={e => setBody(e.target.value)} /></label></>}{approval?.rows?.map(row => <p key={row.label}><b>{row.label}: </b>{row.value}</p>)}<p className="quiet">Nothing goes out until you approve.</p></div>}
     {error && <p className="error" role="alert">{error}</p>}
   </section>;
 }

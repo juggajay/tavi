@@ -293,3 +293,15 @@ Food in the house, meal planning, grocery reviews and single-use permission from
 | `may_order_groceries` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
 | `record_grocery_order` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
 | `grocery_settings` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
+
+## connections
+
+Outside services the owner switched on; every change waits for a tap.
+
+| Tool | Definition |
+|---|---|
+| `connections` | [src/connections/tools.ts](../src/connections/tools.ts) |
+| `connection_tools` | [src/connections/tools.ts](../src/connections/tools.ts) |
+| `connection_look` | [src/connections/tools.ts](../src/connections/tools.ts) |
+| `connection_change` | [src/connections/tools.ts](../src/connections/tools.ts) |
+| `show_connections` | [src/connections/tools.ts](../src/connections/tools.ts) |

@@ -1,4 +1,5 @@
 export const toolGroups = [
+  { id: "connections", name: "Connections", what: "Use services the owner has switched on. Every change waits for a tap." },
   { id: "home", name: "Home", what: "Keep track of food, plan meals and review grocery orders." },
   { id: "web", name: "Web", what: "Find and read public web pages, or get travel times from your chosen service." },
   { id: "site", name: "Examples", what: "Try small examples and check how tools behave." },

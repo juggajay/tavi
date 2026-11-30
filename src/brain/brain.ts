@@ -3,6 +3,7 @@
 // background work in their own sessions. Nothing leaves the PC on the brain's say-so: sends and other writes go through
 // the broker and the user's tap.
 import { forkSession, query, type EffortLevel, type Query, type SDKUserMessage, type ThinkingConfig } from "@anthropic-ai/claude-agent-sdk";
+import { makeConnectionsServer } from "../connections/tools.js";
 import { makeDemoServer, TOOL_LABELS } from "./demoTools.js";
 import { makeMailServer } from "./mailTools.js";
 import { makeMemoryServer } from "./memoryTools.js";
@@ -43,6 +44,7 @@ import { cleanSpoken, partialSpoken, stripOpening } from "./spoken.js";
 // Each Claude session gets its own tool-server instances (an in-process MCP server can only serve one session at a time)
 // and its own turn context, so a background run reading email never affects the conversation's trust, or vice versa.
 const MCP = (ctx: TurnCtx) => ({
+  ...(process.env.LH_V3 === "1" ? { connections: makeConnectionsServer(ctx) } : {}),
   site: makeDemoServer(ctx),
   mail: makeMailServer(ctx),
   memory: makeMemoryServer(ctx),
@@ -64,7 +66,7 @@ const MCP = (ctx: TurnCtx) => ({
 const BUILTIN = ["WebSearch", "WebFetch"];
 // Connector tools from the user's Claude account (Gmail, Calendar, Drive...) are deliberately NOT listed here:
 // CONNECTOR_GUARDS is their only way in, and it follows the Read/Write permissions the user set in Setup.
-const LOOK_ALLOWED = process.env.LH_V3 === "1" ? ["mcp__team__*", "mcp__home__*", "mcp__web__*"] : [];
+const LOOK_ALLOWED = process.env.LH_V3 === "1" ? ["mcp__connections__*", "mcp__team__*", "mcp__home__*", "mcp__web__*"] : [];
 const ALLOWED = [...LOOK_ALLOWED, "mcp__site__*", "mcp__mail__*", "mcp__memory__*", "mcp__drawings__*", "mcp__actions__*", "mcp__show__*", "mcp__files__*", "mcp__reference__*", "mcp__calc__*", "mcp__model__*", "mcp__shop__*", "mcp__computers__*", "mcp__brainlink__*", ...BUILTIN];
 // Before the conversation is ever compacted, the memory keeper reads it first (it works from the saved log, so this is a
 // belt-and-braces catch-up; nothing said is lost either way).

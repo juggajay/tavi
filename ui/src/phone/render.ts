@@ -81,6 +81,11 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
       void import("../shared/items/answer").then(m => { if (sc.isConnected) m.answerView(sc, item.payload); }, () => { sc.textContent = "Connect to open this answer."; });
       break;
     }
+    case "connections": {
+      const sc = scrollPage(page, "", ctx);
+      void import("../shared/items/connections").then(m => { if (sc.isConnected) m.connectionsView(sc, item.payload); }, () => { sc.textContent = "Connections could not be opened."; });
+      break;
+    }
     case "watches": {
       const sc = scrollPage(page, "", ctx);
       void import("../shared/items/watches").then(m => m.phoneView(sc, item.payload), () => sc.textContent = "Connect to open Watches.");

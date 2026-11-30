@@ -1,0 +1,27 @@
+.connections-page { width: 100%; max-width: 820px; margin: 0 auto; padding: 24px; color: var(--ink, #27252b); line-height: 1.5; }
+.connections-page h2 { font-size: 22px; margin: 0 0 20px; }
+.connections-page h3 { margin: 24px 0 10px; }
+.connections-page p { margin: 5px 0 10px; }
+.connections-page label { display: block; margin: 8px 0; }
+.connections-page input[type="search"] { display: block; width: 100%; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line, #c9bbb0); border-radius: 7px; color: inherit; background: var(--raised, #fffaf4); font: inherit; }
+.connections-page button { color: inherit; font: inherit; cursor: pointer; border: 1px solid var(--line, #c9bbb0); border-radius: 6px; padding: 7px 12px; background: var(--raised, #fffaf4); }
+.connections-page button:disabled { opacity: .45; cursor: default; }
+.connections-page button:focus-visible, .connections-page input:focus-visible { outline: 2px solid var(--ring, #a63b10); outline-offset: 3px; }
+.connections-page .cn-title { border: 0; padding: 0; background: none; text-align: left; font-weight: 600; }
+.cn-list { padding: 0; margin: 16px 0; list-style: none; }
+.cn-list > li { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 15px 0; border-bottom: 1px solid #8883; }
+.cn-list p { font-size: 13px; opacity: .8; }
+.cn-held { opacity: .55; }
+.connections-page .cn-switch { min-width: 53px; min-height: 34px; flex-shrink: 0; font-size: 12px; border-radius: 18px; }
+.connections-page .cn-switch[aria-checked="true"] { background: var(--accent, #b74717); color: var(--on-accent, #fff7ef); }
+.connections-page fieldset { border: 1px solid #8884; margin: 20px 0; padding: 12px 16px; border-radius: 7px; }
+.connections-page input[type="radio"], .connections-page input[type="checkbox"] { margin-right: 10px; }
+.connections-page dd { margin: 0 0 12px; overflow-wrap: anywhere; font-size: 13px; }
+.connections-page dt { font-size: 12px; opacity: .7; }
+.connections-page blockquote { border-left: 2px solid #8885; margin: 12px 0; padding-left: 14px; overflow-wrap: anywhere; }
+.connections-page pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.cn-actions { display: flex; gap: 10px; margin-top: 20px; }
+.cn-claude { margin-top: 36px; border-top: 1px solid #8884; }
+.cn-claude > div { margin: 20px 0; }
+.cn-claude label { display: inline-flex; align-items: center; gap: 8px; margin-right: 16px; }
+@media (max-width: 600px) { .connections-page { padding: 16px; } .connections-page .cn-switch { min-height: 44px; min-width: 60px; } }

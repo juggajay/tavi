@@ -21,6 +21,7 @@ Recipes, instructions, plans and comparisons open as pages with a cover, quick f
 
 ![A recipe page with its ingredients and method](tests/fixtures/pages/look/recipe-page.png)
 
+- **Connections.** Open More, then Connections: one list of approved service tool servers from the pinned Hermes engine. Sign in yourself on the PC. Start with Look only, or choose Look and change; every change waits for your tap on its exact tool and input. The phone can switch off or lower access. Money services are not offered. Real services, sign-in pages and consent steps remain untried; the job-card group and generated guide still need their registration before this stage is complete.
 - **Read scans and tables.** PDF table rows keep their page and position. A background Windows picture reader marks scan words as uncertain and can return a region picture for checking; it pauses during calls and explains a missing reader.
 - **Real Office files.** Make Excel workbooks with safe, working formulas or Word files from a structure or your own unchanged template. Open or save the result on either screen, with its making bot recorded.
 - **Saved ways of working.** See each bot's saved steps, keep them exactly as they are, put them away or bring them back, on phone and desktop.

@@ -1,3 +1,4 @@
+import { CONNECTIONS_PAYLOAD } from "../connections/shape.js";
 import { WAYS_PAYLOAD } from "../ways/shape.js";
 import { FILE_SETUP } from "../files/setup-shape.js";
 import { WATCHES_PAYLOAD } from "../watches/shape.js";
@@ -41,6 +42,7 @@ export const ANSWER = z.object({
 });
 
 const PAYLOADS: Record<ItemKind, z.ZodType> = {
+  connections: CONNECTIONS_PAYLOAD,
   file_setup: FILE_SETUP,
   answer: ANSWER,
   watches: WATCHES_PAYLOAD,

@@ -1,0 +1,701 @@
+[
+  {
+    "id": "airtable",
+    "title": "Airtable",
+    "what": "Bases, tables, and records from your Airtable workspace.",
+    "from": "https://support.airtable.com/articles/9897799762-using-the-airtable-mcp-server",
+    "url": "https://mcp.airtable.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "algolia",
+    "title": "Algolia",
+    "what": "Algolia search: indices, analytics, and settings (looking only).",
+    "from": "https://www.algolia.com/doc/guides/model-context-protocol/productivity-mcp",
+    "url": "https://mcp.algolia.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "alltrails",
+    "title": "AllTrails",
+    "what": "AllTrails: find hikes and trails with reviews and ratings.",
+    "from": "https://www.alltrails.com/mcp",
+    "url": "https://www.alltrails.com/mcp",
+    "sign_in": "none"
+  },
+  {
+    "id": "amplitude",
+    "title": "Amplitude",
+    "what": "Amplitude analytics: charts, dashboards, experiments, flags.",
+    "from": "https://amplitude.com/docs/amplitude-ai/amplitude-mcp",
+    "url": "https://mcp.amplitude.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "asana",
+    "title": "Asana",
+    "what": "Tasks, projects, and goals from your Asana workspace.",
+    "from": "https://developers.asana.com/docs/integrating-with-asanas-mcp-server",
+    "url": "https://mcp.asana.com/v2/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "atlassian",
+    "title": "Atlassian",
+    "what": "Jira issues and Confluence pages.",
+    "from": "https://support.atlassian.com/rovo/docs/getting-started-with-the-atlassian-remote-mcp-server/",
+    "url": "https://mcp.atlassian.com/v1/mcp/authv2",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "attio",
+    "title": "Attio",
+    "what": "CRM records, lists, and notes in Attio.",
+    "from": "https://attio.com/help/apps/other-apps/using-the-attio-mcp-server",
+    "url": "https://mcp.attio.com/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "whoami",
+      "query-particle-sql"
+    ]
+  },
+  {
+    "id": "aws-knowledge",
+    "title": "AWS Knowledge",
+    "what": "Authoritative AWS docs, API references, and best practices.",
+    "from": "https://awslabs.github.io/mcp/servers/aws-knowledge-mcp-server/",
+    "url": "https://knowledge-mcp.global.api.aws",
+    "sign_in": "none",
+    "leave_off": [
+      "aws___retrieve_skill"
+    ]
+  },
+  {
+    "id": "betterstack",
+    "title": "Better Stack",
+    "what": "Better Stack: logs, uptime monitors, incidents, and status pages.",
+    "from": "https://betterstack.com/docs/getting-started/integrations/mcp/",
+    "url": "https://mcp.betterstack.com",
+    "sign_in": "oauth",
+    "leave_off": [
+      "search_documentation",
+      "Search documentation",
+      "\"*instructions*\"",
+      "execute_query",
+      "Execute query",
+      "create_cloud_connection",
+      "Create cloud connection",
+      "\"*team_member*\"",
+      "\"*team member*\""
+    ]
+  },
+  {
+    "id": "buildkite",
+    "title": "Buildkite",
+    "what": "CI/CD pipelines, builds, and test results from Buildkite.",
+    "from": "https://buildkite.com/docs/apis/mcp-server",
+    "url": "https://mcp.buildkite.com/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "access_token",
+      "get_job_env"
+    ]
+  },
+  {
+    "id": "calendly",
+    "title": "Calendly",
+    "what": "Scheduling links, events, and invitees from Calendly.",
+    "from": "https://developer.calendly.com/calendly-mcp-server",
+    "url": "https://mcp.calendly.com",
+    "sign_in": "oauth",
+    "leave_off": [
+      "list_calendly_skills",
+      "load_calendly_skill"
+    ]
+  },
+  {
+    "id": "canva",
+    "title": "Canva",
+    "what": "Create, search, and manage Canva designs.",
+    "from": "https://www.canva.dev/docs/mcp/",
+    "url": "https://mcp.canva.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "circleci",
+    "title": "CircleCI",
+    "what": "CircleCI: diagnose build failures, read logs, rerun workflows.",
+    "from": "https://circleci.com/docs/guides/toolkit/circleci-mcp-overview/",
+    "url": "https://mcp.circleci.com/v1/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "hello",
+      "download_usage_data"
+    ]
+  },
+  {
+    "id": "clickup",
+    "title": "ClickUp",
+    "what": "Tasks, docs, and workspaces in ClickUp.",
+    "from": "https://developer.clickup.com/docs/connect-an-ai-assistant-to-clickups-mcp-server",
+    "url": "https://mcp.clickup.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "close",
+    "title": "Close",
+    "what": "Sales CRM: leads, opportunities, calls, and emails.",
+    "from": "https://help.close.com/docs/mcp-server",
+    "url": "https://mcp.close.com/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "close_product_knowledge_search",
+      "customized_builtin_labels",
+      "search",
+      "fetch",
+      "paginate_search",
+      "enrich_field",
+      "schedule_voice_agent_call",
+      "apply_voice_agent_update",
+      "propose_voice_agent_update",
+      "find_voice_agents",
+      "find_agent_configs",
+      "get_voice_agents",
+      "get_voice_agent_overview_report",
+      "get_voice_agent_performance_report"
+    ]
+  },
+  {
+    "id": "cloudflare",
+    "title": "Cloudflare",
+    "what": "Full Cloudflare API access.",
+    "from": "https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/",
+    "url": "https://mcp.cloudflare.com/mcp?codemode=false",
+    "sign_in": "oauth",
+    "leave_off": [
+      "docs",
+      "\"*_radar_*\"",
+      "\"*_accounts_magic_*\"",
+      "\"*_accounts_mnm_*\"",
+      "\"*_accounts_cni_*\"",
+      "\"*_accounts_teamnet_*\"",
+      "\"*_accounts_cloudforceone_*\"",
+      "\"*_accounts_dlp_*\"",
+      "\"*_accounts_devices*\"",
+      "\"*_accounts_dex_*\"",
+      "\"*_accounts_datasecurity_*\"",
+      "\"*_accounts_emailsecurity_*\"",
+      "\"*_accounts_scim_*\"",
+      "\"*_accounts_gateway*\"",
+      "\"*_accounts_zerotrust_*\"",
+      "\"*_accounts_one_*\"",
+      "\"*_accounts_brandprotection_*\"",
+      "\"*_accounts_intel_*\"",
+      "\"*_accounts_urlscanner_*\"",
+      "\"*_accounts_vuln_scanner_*\"",
+      "\"*_zones_securitycenter_*\"",
+      "\"*_accounts_securitycenter_*\"",
+      "\"*_zones_api_gateway_*\"",
+      "\"*_zones_schema_validation*\"",
+      "\"*_zones_token_validation*\"",
+      "\"*_zones_waiting_rooms*\"",
+      "\"*_accounts_addressing_*\"",
+      "\"*_accounts_shares*\"",
+      "\"*_accounts_slurper_*\"",
+      "\"*_zones_web3_*\"",
+      "\"*_accounts_flagship_*\"",
+      "\"*_zones_secondary_dns_*\"",
+      "\"*_accounts_secondary_dns_*\"",
+      "\"*_user_load_balancers*\""
+    ]
+  },
+  {
+    "id": "cloudinary",
+    "title": "Cloudinary",
+    "what": "Upload, search, and transform media assets in Cloudinary.",
+    "from": "https://cloudinary.com/documentation/cloudinary_llm_mcp",
+    "url": "https://asset-management.mcp.cloudinary.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "comfy-cloud",
+    "title": "Comfy Cloud",
+    "what": "Generate images, video, audio, and 3D on Comfy Cloud.",
+    "from": "https://docs.comfy.org/agent-tools/cloud",
+    "url": "https://cloud.comfy.org/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "context7",
+    "title": "Context7",
+    "what": "Up-to-date, version-specific library docs and code examples.",
+    "from": "https://context7.com/docs/resources/all-clients",
+    "url": "https://mcp.context7.com/mcp",
+    "sign_in": "none"
+  },
+  {
+    "id": "craft",
+    "title": "Craft",
+    "what": "Craft: structured docs, tasks, and personal knowledge base.",
+    "from": "https://support.craft.do/hc/en-us/articles/29455875123101",
+    "url": "https://mcp.craft.do/my/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "datadog",
+    "title": "Datadog",
+    "what": "Logs, monitors, dashboards, and incidents from Datadog.",
+    "from": "https://docs.datadoghq.com/bits_ai/mcp_server/",
+    "url": "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "deepwiki",
+    "title": "DeepWiki",
+    "what": "Ask questions about any public GitHub repo (Devin's DeepWiki).",
+    "from": "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
+    "url": "https://mcp.deepwiki.com/mcp",
+    "sign_in": "none"
+  },
+  {
+    "id": "dropbox",
+    "title": "Dropbox",
+    "what": "Search, read, and manage files in Dropbox.",
+    "from": "https://help.dropbox.com/integrations/connect-dropbox-mcp-server",
+    "url": "https://mcp.dropbox.com/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "GetUsageAndQuota",
+      "CreateFileRequest",
+      "GetFileRequest",
+      "ListFileRequests"
+    ]
+  },
+  {
+    "id": "figma",
+    "title": "Figma",
+    "what": "Figma: design context, Code Connect, and write-to-canvas.",
+    "from": "https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/",
+    "url": "https://mcp.figma.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "fireflies",
+    "title": "Fireflies",
+    "what": "Meeting transcripts, summaries, and action items.",
+    "from": "https://docs.fireflies.ai/getting-started/mcp-configuration",
+    "url": "https://api.fireflies.ai/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "fireflies_search",
+      "fireflies_fetch"
+    ]
+  },
+  {
+    "id": "gamma",
+    "title": "Gamma",
+    "what": "Gamma: generate and edit AI presentations, docs, and sites.",
+    "from": "https://developers.gamma.app/docs/gamma-mcp-server",
+    "url": "https://mcp.gamma.app/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "get_gamma_viewer_analytics",
+      "get_gamma_viewer_detail_analytics",
+      "get_gamma_card_analytics"
+    ]
+  },
+  {
+    "id": "gitlab",
+    "title": "GitLab",
+    "what": "GitLab: issues, merge requests, pipelines, and repo context.",
+    "from": "https://docs.gitlab.com/user/model_context_protocol/mcp_server/",
+    "url": "https://gitlab.com/api/v4/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "get_mcp_server_version",
+      "list_duo_sessions"
+    ]
+  },
+  {
+    "id": "globalping",
+    "title": "Globalping",
+    "what": "Ping, traceroute, DNS, and HTTP tests from global probes.",
+    "from": "https://github.com/jsdelivr/globalping-mcp-server",
+    "url": "https://mcp.globalping.dev/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "help",
+      "compareLocations",
+      "limits"
+    ]
+  },
+  {
+    "id": "grafana",
+    "title": "Grafana",
+    "what": "Query metrics, logs, dashboards, alerts, and incidents from Grafana Cloud.",
+    "from": "https://grafana.com/docs/grafana-cloud/ai-tools/mcp-servers/cloud-mcp/",
+    "url": "https://mcp.grafana.com/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "ask_assistant",
+      "\"agento11y_*\""
+    ]
+  },
+  {
+    "id": "hugging_face",
+    "title": "Hugging Face",
+    "what": "Models, datasets, Spaces, and papers from the Hugging Face Hub.",
+    "from": "https://huggingface.co/docs/hub/agents-mcp",
+    "url": "https://huggingface.co/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "indeed",
+    "title": "Indeed",
+    "what": "Search jobs and listings on Indeed.",
+    "from": "https://docs.indeed.com/indeed-mcp",
+    "url": "https://mcp.indeed.com/claude/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "intercom",
+    "title": "Intercom",
+    "what": "Conversations, tickets, and customer data from Intercom.",
+    "from": "https://developers.intercom.com/docs/guides/mcp",
+    "url": "https://mcp.intercom.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "kiwi",
+    "title": "Kiwi.com",
+    "what": "Kiwi.com flight search: itineraries with direct booking links.",
+    "from": "https://www.kiwi.com/stories/kiwi-mcp-connector/",
+    "url": "https://mcp.kiwi.com",
+    "sign_in": "none"
+  },
+  {
+    "id": "klaviyo",
+    "title": "Klaviyo",
+    "what": "Klaviyo marketing: campaigns, flows, segments, and reporting.",
+    "from": "https://developers.klaviyo.com/en/docs/klaviyo_mcp_server",
+    "url": "https://mcp.klaviyo.com/mcp?core-tools-only=true&disable-tools-with-user-generated-content=true",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "linear",
+    "title": "Linear",
+    "what": "Find, create, and update Linear issues, projects, and comments.",
+    "from": "https://linear.app/docs/mcp",
+    "url": "https://mcp.linear.app/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "microsoft-learn",
+    "title": "Microsoft Learn",
+    "what": "Official Microsoft, Azure, and .NET docs and code samples.",
+    "from": "https://learn.microsoft.com/en-us/training/support/mcp-get-started",
+    "url": "https://learn.microsoft.com/api/mcp",
+    "sign_in": "none"
+  },
+  {
+    "id": "miro",
+    "title": "Miro",
+    "what": "Read and edit Miro boards, diagrams, and frames.",
+    "from": "https://developers.miro.com/docs/connecting-to-miro-mcp",
+    "url": "https://mcp.miro.com/",
+    "sign_in": "oauth",
+    "leave_off": [
+      "diagram_create",
+      "diagram_get_dsl",
+      "layout_create",
+      "layout_get_dsl",
+      "layout_read",
+      "layout_update"
+    ]
+  },
+  {
+    "id": "mixpanel",
+    "title": "Mixpanel",
+    "what": "Mixpanel analytics: events, funnels, retention, dashboards.",
+    "from": "https://docs.mixpanel.com/docs/mcp",
+    "url": "https://mcp.mixpanel.com/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "Get-Experiment-Setup-Guidance",
+      "Get-Experiment-Results-Interpretation-Guidance",
+      "Explain-Experiment-Health-Check",
+      "Run-Experiment-Pre-Launch-Checks",
+      "Get-Feature-Flag-Setup-Guidance",
+      "Get-Feature-Flag-Lifecycle-Guidance",
+      "Display-Query",
+      "Get-Lexicon-URL",
+      "Bulk-Edit-Events",
+      "Bulk-Edit-Properties"
+    ]
+  },
+  {
+    "id": "monday",
+    "title": "monday.com",
+    "what": "Boards, items, docs, and workflows in monday.com.",
+    "from": "https://developer.monday.com/apps/docs/mondaycom-mcp-integration",
+    "url": "https://mcp.monday.com/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "all_monday_api",
+      "get_graphql_schema",
+      "get_type_details",
+      "get_sprint_summary",
+      "create_notification"
+    ]
+  },
+  {
+    "id": "motherduck",
+    "title": "MotherDuck",
+    "what": "MotherDuck: query DuckDB cloud warehouses with SQL.",
+    "from": "https://motherduck.com/docs/key-tasks/ai-and-motherduck/mcp-setup/",
+    "url": "https://api.motherduck.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "neon",
+    "title": "Neon",
+    "what": "Neon serverless Postgres: projects, branches, and SQL.",
+    "from": "https://neon.com/docs/ai/neon-mcp-server",
+    "url": "https://mcp.neon.tech/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "search",
+      "fetch",
+      "list_docs_resources",
+      "get_doc_resource",
+      "query_logs",
+      "list_log_fields",
+      "list_log_field_values",
+      "provision_neon_auth",
+      "configure_neon_auth",
+      "get_neon_auth_config"
+    ]
+  },
+  {
+    "id": "netlify",
+    "title": "Netlify",
+    "what": "Sites, deploys, and env vars.",
+    "from": "https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/",
+    "url": "https://netlify-mcp.netlify.app/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "notion",
+    "title": "Notion",
+    "what": "Pages and databases from your Notion workspace.",
+    "from": "https://developers.notion.com/docs/mcp",
+    "url": "https://mcp.notion.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "paypal",
+    "title": "PayPal",
+    "what": "Payments, invoices, and subscriptions.",
+    "from": "https://developer.paypal.com/tools/mcp-server/",
+    "url": "https://mcp.paypal.com/sse",
+    "sign_in": "oauth",
+    "held": true
+  },
+  {
+    "id": "plaid",
+    "title": "Plaid",
+    "what": "Plaid dashboard: integrations, Items, and usage debugging.",
+    "from": "https://plaid.com/docs/resources/mcp/",
+    "url": "https://api.dashboard.plaid.com/mcp/",
+    "sign_in": "oauth",
+    "leave_off": [
+      "plaid_get_tools_introduction"
+    ],
+    "held": true
+  },
+  {
+    "id": "postman",
+    "title": "Postman",
+    "what": "Postman workspaces, collections, environments, and APIs.",
+    "from": "https://learning.postman.com/docs/reference/postman-api/postman-mcp-server/postman-mcp-remote-server/",
+    "url": "https://mcp.postman.com/minimal",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "prisma-postgres",
+    "title": "Prisma Postgres",
+    "what": "Create and manage Prisma Postgres databases.",
+    "from": "https://www.prisma.io/docs/postgres/integrations/mcp-server",
+    "url": "https://mcp.prisma.io/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "search_prisma_documentation"
+    ]
+  },
+  {
+    "id": "railway",
+    "title": "Railway",
+    "what": "Railway: projects, services, deployments, and environments.",
+    "from": "https://docs.railway.com/guides/mcp-server",
+    "url": "https://mcp.railway.com",
+    "sign_in": "oauth",
+    "leave_off": [
+      "railway-agent"
+    ]
+  },
+  {
+    "id": "rentahuman",
+    "title": "RentAHuman",
+    "what": "Find people and manage real-world work through RentAHuman.",
+    "from": "https://rentahuman.ai/docs#mcp",
+    "url": "https://rentahuman.ai/api/mcp",
+    "sign_in": "oauth",
+    "held": true
+  },
+  {
+    "id": "robinhood",
+    "title": "Robinhood",
+    "what": "Robinhood agentic trading: portfolio, balances, and orders.",
+    "from": "https://robinhood.com/us/en/support/articles/agentic-trading-overview/",
+    "url": "https://agent.robinhood.com/mcp/trading",
+    "sign_in": "oauth",
+    "leave_off": [
+      "get_option_level_upgrade_info",
+      "get_popular_watchlists",
+      "follow_watchlist",
+      "unfollow_watchlist"
+    ],
+    "held": true
+  },
+  {
+    "id": "semgrep",
+    "title": "Semgrep",
+    "what": "Scan code for security vulnerabilities with Semgrep.",
+    "from": "https://semgrep.dev/docs/mcp",
+    "url": "https://mcp.semgrep.ai/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "security_check",
+      "supported_languages",
+      "semgrep_rule_schema"
+    ]
+  },
+  {
+    "id": "sentry",
+    "title": "Sentry",
+    "what": "Issues, stack traces, and error context from Sentry.",
+    "from": "https://docs.sentry.io/product/sentry-mcp/",
+    "url": "https://mcp.sentry.dev/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "square",
+    "title": "Square",
+    "what": "Catalog, orders, and payments.",
+    "from": "https://developer.squareup.com/docs/mcp",
+    "url": "https://mcp.squareup.com/sse",
+    "sign_in": "oauth",
+    "held": true
+  },
+  {
+    "id": "strava",
+    "title": "Strava",
+    "what": "Strava: activities, fitness trends, training load (looking only).",
+    "from": "https://support.strava.com/en-us/articles/15401531-strava-mcp-connector",
+    "url": "https://mcp.strava.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "stripe",
+    "title": "Stripe",
+    "what": "Payments, customers, and invoices.",
+    "from": "https://docs.stripe.com/mcp",
+    "url": "https://mcp.stripe.com",
+    "sign_in": "oauth",
+    "held": true
+  },
+  {
+    "id": "supabase",
+    "title": "Supabase",
+    "what": "Database, auth, and storage from your Supabase projects.",
+    "from": "https://supabase.com/docs/guides/ai-tools/mcp",
+    "url": "https://mcp.supabase.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "todoist",
+    "title": "Todoist",
+    "what": "Manage Todoist tasks and projects.",
+    "from": "https://www.todoist.com/help/articles/todoist-mcp-server",
+    "url": "https://ai.todoist.net/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "search",
+      "fetch",
+      "export-project-template",
+      "import-project-template"
+    ]
+  },
+  {
+    "id": "trivago",
+    "title": "Trivago",
+    "what": "trivago hotel search: compare prices by city and dates.",
+    "from": "https://mcp.trivago.com/mcp",
+    "url": "https://mcp.trivago.com/mcp",
+    "sign_in": "none"
+  },
+  {
+    "id": "twelve-data",
+    "title": "Twelve Data",
+    "what": "Stocks, forex, and crypto market data from Twelve Data.",
+    "from": "https://twelvedata.com/docs",
+    "url": "https://mcp.twelvedata.com/mcp",
+    "sign_in": "oauth",
+    "leave_off": [
+      "oauth_login",
+      "auth_status",
+      "oauth_configure",
+      "get_api_usage"
+    ]
+  },
+  {
+    "id": "twilio-docs",
+    "title": "Twilio Docs",
+    "what": "Twilio developer docs search (looking only).",
+    "from": "https://www.twilio.com/docs/ai/mcp",
+    "url": "https://mcp.twilio.com/docs",
+    "sign_in": "none"
+  },
+  {
+    "id": "vercel",
+    "title": "Vercel",
+    "what": "Deployments, logs, and projects.",
+    "from": "https://vercel.com/docs/mcp",
+    "url": "https://mcp.vercel.com",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "webflow",
+    "title": "Webflow",
+    "what": "Sites, CMS collections, and pages.",
+    "from": "https://developers.webflow.com/mcp/reference/getting-started",
+    "url": "https://mcp.webflow.com/mcp",
+    "sign_in": "oauth"
+  },
+  {
+    "id": "wolfram",
+    "title": "Wolfram Alpha",
+    "what": "Wolfram|Alpha computation, math, and curated knowledge.",
+    "from": "https://www.wolfram.com/agent-tools/",
+    "url": "https://agenttools.wolfram.com/mcp",
+    "sign_in": "none"
+  },
+  {
+    "id": "wordpress-com",
+    "title": "WordPress.com",
+    "what": "WordPress.com: posts, pages, drafts, stats, and comments.",
+    "from": "https://developer.wordpress.com/docs/mcp/",
+    "url": "https://public-api.wordpress.com/wpcom/v2/mcp/v1",
+    "sign_in": "oauth"
+  }
+]

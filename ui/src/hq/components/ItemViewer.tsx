@@ -1,3 +1,4 @@
+import { Connections } from "./Connections";
 import { waysView } from "../../shared/items/ways-load";
 import { watchesView } from "../../shared/items/watches-load";
 import { pageView, updatePageView } from "../../shared/items/page";
@@ -86,6 +87,7 @@ function PageContent({ item }: { item: Extract<Item, { kind: "page" }> }) {
 }
 function ItemContent({ item }: { item: Item }) {
   switch (item.kind) {
+    case "connections": return <Connections payload={item.payload} />;
     case "file_setup": return <FileSetupContent item={item} />;
     case "answer": return <AnswerContent item={item} />;
     case "watches": return <WatchesContent item={item} />;
