@@ -1,0 +1,14 @@
+.layout-card { color: var(--text, inherit); line-height: 1.5; overflow-wrap: anywhere; }
+.layout-card h2 { font-size: 1.2rem; line-height: 1.3; margin: 0 0 .7rem; }
+.layout-card h3 { font-size: 1rem; margin: 1.3rem 0 .4rem; }
+.layout-card p, .layout-card ul, .layout-card ol { margin: .5rem 0; }
+.layout-card ul, .layout-card ol { padding-left: 1.4rem; }
+.layout-card figure { margin: 1.2rem 0; }
+.layout-card figcaption { font-weight: 600; }
+.layout-card figure > p { font-size: .85rem; opacity: .8; }
+.layout-card .layout-drawing { position: relative; width: 100%; height: 340px; margin-top: .5rem; border: 1px solid #8885; border-radius: 8px; }
+.layout-card .layout-lengths { height: 170px; }
+.layout-card .layout-zoom { display: flex; flex-wrap: wrap; gap: .4rem; }
+.layout-card button { font: inherit; color: inherit; background: transparent; border: 1px solid #8887; border-radius: 6px; padding: .4rem .6rem; min-height: 36px; cursor: pointer; }
+.layout-card summary { cursor: pointer; padding: .7rem 0; font-weight: 600; }
+.layout-card .layout-stock-note { border-top: 1px solid #8885; margin-top: 1.2rem; padding-top: .8rem; }

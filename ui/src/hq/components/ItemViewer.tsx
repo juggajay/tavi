@@ -5,6 +5,7 @@ import { pageView, updatePageView } from "../../shared/items/page";
 import { homeView } from "../../shared/items/home-load";
 import { loginsView } from "../../shared/items/logins-load";
 import { useEffect, useRef, useState } from "react";
+import { createPicks, pickWords, type PickChange } from "../../phone/picks";
 import type { Item, SheetPayload } from "../../../../src/shared/protocol";
 import { SheetViewer, type Zoomable } from "../../shared/sheet-viewer/viewer";
 import { SketchView } from "../../shared/items/sketch";
@@ -17,6 +18,7 @@ import { safeLink } from "./Markdown";
 import { ApprovalCard } from "./cards/Cards";
 import { Icon } from "./Icon";
 import "../../shared/sheet-viewer/viewer.css";
+import "../picks.css";
 type Preview = Parameters<import("../../desktop/files").FilesNav["preview"]>[0];
 export function ItemViewer({ item, preview }: { item: Item | null; preview?: Preview | null }) {
   const host = useRef<HTMLDivElement>(null), pane = useRef<HTMLElement>(null), viewer = useRef<Zoomable | null>(null);
@@ -24,6 +26,22 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
   const place = saved?.item === item?.id ? saved : null;
   const [sheet, changeSheet] = useState(item?.kind === "shopdrawing" ? place?.sheet ?? item.payload.open_at ?? item.payload.sheet ?? 1 : 1);
   const [zoom, setZoom] = useState(100);
+  const connected = useStore(s => s.connected);
+  const report = useRef<() => void>(() => {});
+  const picks = useRef<ReturnType<typeof createPicks> | null>(null);
+  if (!picks.current) picks.current = createPicks(() => report.current());
+  report.current = () => {
+    if (!fixtureMode && useStore.getState().connected) sendSocket({ type: "screen", item_id: item?.id ?? null,
+      pick: picks.current?.value?.item_id === item?.id ? picks.current?.value : undefined,
+      view: viewer.current?.getView(), stack_depth: 0, page_index: sheet - 1,
+      page_count: item?.kind === "shopdrawing" ? item.payload.sheets.length : item ? 1 : 0 });
+  };
+  useEffect(() => { picks.current?.clear(); report.current(); }, [item?.id, sheet]);
+  useEffect(() => { if (connected) report.current(); }, [connected]);
+  useEffect(() => () => {
+    picks.current?.clear();
+    if (!fixtureMode && useStore.getState().connected) sendSocket({ type: "screen", item_id: null, stack_depth: 0, page_index: 0, page_count: 0 });
+  }, []);
   useEffect(() => {
     const parent = host.current;
     if (!parent || !item) return;
@@ -31,9 +49,7 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
     let view: Zoomable | null = null;
     const onView = () => {
       setZoom(view?.zoomPct ?? 100);
-      if (view && !fixtureMode && useStore.getState().connected) {
-        sendSocket({ type: "screen", item_id: item.id, view: view.getView(), stack_depth: 0, page_index: sheet - 1, page_count: item.kind === "shopdrawing" ? item.payload.sheets.length : 1 });
-      }
+      report.current();
     };
     let payload: SheetPayload | null = null, base: string | undefined;
     if (item.kind === "sheet") payload = item.payload;
@@ -44,7 +60,8 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
       base = `/api/shopdrawings/${encodeURIComponent(p.drawing_id)}/${encodeURIComponent(p.rev)}/${sheet}`;
     }
     if (payload) {
-      const mounted = new SheetViewer(el, payload, { minSpan: 900, ...(base ? { base, bands: item.kind === "reference" } : {}), ...(fixtureMode ? { base: `${drawingUrl}#` } : {}), onView });
+      const mounted = new SheetViewer(el, payload, { minSpan: 900, ...(base ? { base, bands: item.kind === "reference" } : {}), ...(fixtureMode ? { base: `${drawingUrl}#` } : {}), onView,
+        onPick: (pick, release) => picks.current?.choose(pick ? { ...pick, item_id: item.id } : null, undefined, release) });
       mounted.setMarks(payload.marks); mounted.show({ view: payload.view }, false); view = mounted;
     }
     if (item.kind === "sketch") view = new SketchView(el, item.payload, { onView });
@@ -59,12 +76,12 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     const fallback = document.querySelector<HTMLElement>(".more-trigger");
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector(".modal-root, .safety-popover, .team-menu")) { e.preventDefault(); close(); } };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector(".modal-root, .safety-popover, .team-menu")) { e.preventDefault(); if (picks.current?.value) picks.current.clear(); else close(); } };
     document.addEventListener("keydown", key);
     return () => { document.removeEventListener("keydown", key); (before?.isConnected ? before : fallback)?.focus(); };
   }, []);
   return <aside ref={pane} className="item-viewer" aria-label="Item viewer"><header><span><b title={item?.title ?? preview?.entry.name}>{item?.title ?? preview?.entry.name ?? "File"}</b><small title={item?.source ?? preview?.entry.kind}>{item?.source ?? preview?.entry.kind}</small></span><div className="button-row">{zoomable && <><button className="icon-btn" aria-label="Zoom out" onClick={() => viewer.current?.zoomBy(1 / 1.6)}><Icon name="zoom_out" /></button><button className="link-btn" aria-label="Whole sheet" onClick={() => viewer.current?.zoomOut()}>{zoom}%</button><button className="icon-btn" aria-label="Zoom in" onClick={() => viewer.current?.zoomBy(1.6)}><Icon name="zoom_in" /></button></>}<button className="icon-btn" aria-label="Full screen" onClick={() => void pane.current?.requestFullscreen().catch(() => reportError(new Error("Full screen isn't available here.")))}><Icon name="full" /></button><button className="icon-btn" aria-label="Close viewer" onClick={close}><Icon name="close" /></button></div></header>
-    {zoomable ? <div ref={host} className="item-viewer-host sv-host" /> : <div className="item-content">{item ? <ItemContent item={item} /> : preview?.plain && <><h2>{preview.plain.badge}</h2><p>{preview.plain.what}</p><ul>{preview.plain.lines.map(line => <li key={line}>{line}</li>)}</ul></>}</div>}
+    {zoomable ? <div ref={host} className="item-viewer-host sv-host" /> : <div className="item-content">{item ? <ItemContent item={item} onPick={picks.current.choose} /> : preview?.plain && <><h2>{preview.plain.badge}</h2><p>{preview.plain.what}</p><ul>{preview.plain.lines.map(line => <li key={line}>{line}</li>)}</ul></>}</div>}
     {item?.kind === "shopdrawing" && <footer className="button-row"><button className="btn btn--secondary btn--sm" disabled={sheet <= 1} aria-label="Previous sheet" onClick={() => changeSheet(sheet - 1)}>Previous</button><span>Sheet {sheet} of {item.payload.sheets.length}</span><button className="btn btn--secondary btn--sm" disabled={sheet >= item.payload.sheets.length} aria-label="Next sheet" onClick={() => changeSheet(sheet + 1)}>Next</button>{[ [item.payload.pdf, "PDF"], [item.payload.dxf, "DXF"] ].map(([href, label]) => <a key={label} href={safeLink(href)} download>{label}</a>)}</footer>}
     {preview?.pages && preview.turn && <footer className="button-row"><button className="btn btn--secondary btn--sm" disabled={preview.pages.n <= 1} onClick={() => preview.turn?.({ n: preview.pages!.n - 2 })}>Previous {preview.pages.unit}</button><span>{preview.pages.n} of {preview.pages.total}</span><button className="btn btn--secondary btn--sm" disabled={preview.pages.n >= preview.pages.total} onClick={() => preview.turn?.({ n: preview.pages!.n })}>Next {preview.pages.unit}</button></footer>}
     {preview?.actions && <MountedElement element={preview.actions} />}
@@ -85,8 +102,9 @@ function PageContent({ item }: { item: Extract<Item, { kind: "page" }> }) {
   useEffect(() => { if (host.current) updatePageView(host.current, item); }, [item]);
   return <div ref={host} />;
 }
-function ItemContent({ item }: { item: Item }) {
+function ItemContent({ item, onPick }: { item: Item; onPick: PickChange }) {
   switch (item.kind) {
+    case "layout": return <LayoutContent item={item} />;
     case "connections": return <Connections payload={item.payload} />;
     case "file_setup": return <FileSetupContent item={item} />;
     case "answer": return <AnswerContent item={item} />;
@@ -96,7 +114,7 @@ function ItemContent({ item }: { item: Item }) {
     case "logins": return <LoginsContent item={item} />;
     case "page": return <PageContent item={item} />;
     case "list": return <><p>{item.payload.sub}</p><ul className="item-list">{item.payload.rows.map(row => <li key={row.id}>{row.target ? <button onClick={() => { if (fixtureMode) { const found = fixtureItems.find(candidate => row.target?.type === "item" && candidate.id === row.target.item_id); if (found) set({ viewer: found }); } else void oldRequest<{ item: Item }>(`/api/items/${encodeURIComponent(item.id)}/rows/${encodeURIComponent(row.id)}/open`, { method: "POST" }).then(result => set({ viewer: result.item })).catch(reportError); }}>{row.cells.join(" · ")} <Icon name="chev_right" /></button> : row.url ? <a href={safeLink(row.url)} target="_blank" rel="noopener noreferrer">{row.cells.join(" · ")}</a> : row.cells.join(" · ")}</li>)}</ul></>;
-    case "table": return <><div className="md-table"><table><thead><tr>{item.payload.columns.map((column, i) => <th key={i}>{column}</th>)}</tr></thead><tbody>{item.payload.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td className={item.payload.highlight?.some(mark => mark.row === i && mark.col === j) ? "highlight" : ""} key={j}>{cell}</td>)}</tr>)}</tbody></table></div><p>{item.payload.note}</p></>;
+    case "table": return <TableContent key={item.id} item={item} onPick={onPick} />;
     case "note": return <><dl>{item.payload.rows.map((row, i) => <div key={i}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl><p className="preserve-lines">{item.payload.text}</p></>;
     case "legacy": return <>{item.payload.images.map((image, i) => <SafeImage key={i} src={image.src} alt={image.caption ?? item.title} />)}<dl>{item.payload.rows.map((row, i) => <div key={i}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl></>;
     case "image": return <SafeImage src={item.payload.src} alt={item.payload.alt} />;
@@ -104,6 +122,20 @@ function ItemContent({ item }: { item: Item }) {
     case "draft": return <ApprovalCard card={{ kind: "card", card: "approval", ref: item.payload.approval_id, title: item.title, state: item.payload.status === "pending" ? "waiting" : item.payload.status === "sent" || item.payload.status === "done" ? "approved" : "declined" }} />;
     default: return <p>This item needs a newer version of the app.</p>;
   }
+}
+function TableContent({ item, onPick }: { item: Extract<Item, { kind: "table" }>; onPick: PickChange }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (host.current) pickWords(host.current, item, onPick); }, []);
+  return <div ref={host}><div className="md-table"><table><thead><tr>{item.payload.columns.map((column, i) => <th key={i}>{column}</th>)}</tr></thead><tbody>{item.payload.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td className={item.payload.highlight?.some(mark => mark.row === i && mark.col === j) ? "highlight" : ""} key={j}>{cell}</td>)}</tr>)}</tbody></table></div><p>{item.payload.note}</p></div>;
+}
+function LayoutContent({ item }: { item: Extract<Item, { kind: "layout" }> }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let closed = false, remove: (() => void) | undefined;
+    void import("../../shared/items/layout").then(m => { if (!closed && host.current) remove = m.layoutView(host.current, item); });
+    return () => { closed = true; remove?.(); };
+  }, [item]);
+  return <div ref={host} />;
 }
 function FileSetupContent({ item }: { item: Extract<Item, { kind: "file_setup" }> }) {
   const host = useRef<HTMLDivElement>(null);

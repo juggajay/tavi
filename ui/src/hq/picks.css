@@ -1,0 +1,3 @@
+.item-viewer tr.owner-pick > td { background: #348bc51f; }
+.item-viewer tr.owner-pick > td:first-child { box-shadow: inset 3px 0 #348bc5; }
+.item-viewer tbody tr { cursor: pointer; }

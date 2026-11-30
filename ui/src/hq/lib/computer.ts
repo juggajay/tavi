@@ -51,3 +51,12 @@ export async function changeComputer(bot: string, on: boolean) {
     });
   }
 }
+export async function checkComputer(bot: string) {
+  try {
+    const computer = await request<Computer>(`/bots/${bot}/computer`, "POST", { action: "check" });
+    keepComputer(bot, { ...computer, changeError: undefined });
+    set(s => ({ computers: { ...s.computers, [bot]: { ...s.computers[bot], changeError: undefined } } }));
+  } catch {
+    set(s => ({ computers: { ...s.computers, [bot]: { ...s.computers[bot], changeError: "Could not check its screen. Check the safety switch and try again." } } }));
+  }
+}

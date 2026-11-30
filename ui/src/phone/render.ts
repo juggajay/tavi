@@ -76,6 +76,14 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
   };
 
   switch (item.kind) {
+    case "layout": {
+      const sc = scrollPage(page, "", ctx);
+      void import("../shared/items/layout").then(m => {
+        if (!sc.isConnected) return;
+        m.layoutView(sc, item);
+      }, () => { sc.textContent = "Connect to open this layout."; });
+      break;
+    }
     case "answer": {
       const sc = scrollPage(page, "", ctx);
       void import("../shared/items/answer").then(m => { if (sc.isConnected) m.answerView(sc, item.payload); }, () => { sc.textContent = "Connect to open this answer."; });

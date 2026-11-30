@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { TeamBot } from "../../types";
 import { useStore } from "../../store";
-import { changeComputer, type Computer } from "../../lib/computer";
+import { changeComputer, checkComputer, type Computer } from "../../lib/computer";
 import { ComputerScreen } from "../ComputerViewer";
 import { BotAvatarFor } from "../../avatar/BotAvatar";
 
@@ -56,6 +56,7 @@ export function ScreenCard({ bot, computer, paused, open }: { bot: TeamBot; comp
     catch { /* The computer keeps the reason visible even if this card opens again. */ }
     finally { setBusy(false); }
   };
+  const check = async () => { setBusy(true); try { await checkComputer(bot.id); } finally { setBusy(false); } };
   return <section className={`details__screen screen screen--panel${ready ? " is-live" : ""}`} aria-label={`${bot.name}'s screen`}>
     <div className="screen__body"><div ref={view} className="screen__view" style={{ aspectRatio: ratio }}>
       {ready ? <><ComputerScreen bot={bot} active={!paused} /><canvas ref={sharp} className="screen__sharp" aria-hidden="true" /><button className="screen__expand" aria-label={`Open ${bot.name}'s computer`} onClick={() => open("watch")} /><button className="screen__control" onClick={() => open("control")}>Take control</button><span className="screen__badge"><BotAvatarFor bot={bot} size={16} /><span>Live</span><i className="screen__live-dot" /></span></> :
@@ -64,7 +65,7 @@ export function ScreenCard({ bot, computer, paused, open }: { bot: TeamBot; comp
           <span className={`screen__mascot${starting && !stopped ? " is-bobbing" : bot.computer ? " is-asleep" : ""}`}><BotAvatarFor bot={bot} size={48} /></span>
           <span className="screen__text">{!bot.computer ? "No computer yet" : stopped ? "Computer stopped" : failed ? "Computer needs attention" : starting ? "Setting up its screen…" : "Computer asleep"}</span>
           {(error || (bot.computer && (computer?.why || stopped))) && computer?.why !== "Setting up its screen…" && <span className="screen__sub">{error || (stopped ? "The safety switch is on." : computer?.why)}</span>}
-          {(!bot.computer || failed || (!starting && !ready && !stopped)) && <button className="screen__action" disabled={busy} onClick={() => void give()}>{busy ? "Setting up…" : error || failed ? "Try again" : !bot.computer ? `Give ${bot.name} a computer` : "Wake computer"}</button>}
+          {failed && !stopped ? <button className="screen__action" disabled={busy} onClick={() => void check()}>{busy ? "Checking…" : "Check again"}</button> : (!bot.computer || (!starting && !ready && !stopped)) && <button className="screen__action" disabled={busy} onClick={() => void give()}>{busy ? "Setting up…" : error ? "Try again" : !bot.computer ? `Give ${bot.name} a computer` : "Wake computer"}</button>}
         </div>}
     </div></div>
     {ready && error && <p className="engine__error" role="alert">{error}</p>}

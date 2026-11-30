@@ -256,7 +256,7 @@ export type ShopDrawingPayload = {
   open_at?: number;
 };
 
-export type ItemKind = "connections" | "file_setup" | "answer" | "watches" | "ways" | "logins" | "home" | "page" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
+export type ItemKind = "layout" | "connections" | "file_setup" | "answer" | "watches" | "ways" | "logins" | "home" | "page" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
 type ItemOf<K extends ItemKind, P> = {
   id: string;
   kind: K;
@@ -271,6 +271,7 @@ type ItemOf<K extends ItemKind, P> = {
   pinned: boolean;
 };
 export type Item =
+  | ItemOf<"layout", import("../workshop/layout-card.js").LayoutPayload>
   | ItemOf<"connections", import("../connections/shape.js").ConnectionsPayload>
   | ItemOf<"file_setup", import("../files/setup-shape.js").FileSetupPayload>
   | ItemOf<"answer", AnswerPayload>

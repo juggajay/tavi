@@ -1,3 +1,4 @@
+import { LAYOUT_PAYLOAD } from "../workshop/layout-card.js";
 import { CONNECTIONS_PAYLOAD } from "../connections/shape.js";
 import { WAYS_PAYLOAD } from "../ways/shape.js";
 import { FILE_SETUP } from "../files/setup-shape.js";
@@ -42,6 +43,7 @@ export const ANSWER = z.object({
 });
 
 const PAYLOADS: Record<ItemKind, z.ZodType> = {
+  layout: LAYOUT_PAYLOAD,
   connections: CONNECTIONS_PAYLOAD,
   file_setup: FILE_SETUP,
   answer: ANSWER,

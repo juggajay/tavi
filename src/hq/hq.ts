@@ -512,6 +512,10 @@ export class Hq extends EventEmitter {
     this.publish({ type: "hq_computer", bot: id, computer });
     return computer;
   }
+  async checkComputer(id: string) {
+    const bot = getBot(id); if (!bot) throw new Error("That bot is no longer on the team.");
+    return this.computers.checkAgain(bot);
+  }
   private applyWaitingComputers() {
     if (this.closed || this.stopped || this.guard.level() !== "open") return;
     for (const [id, on] of this.pendingComputers) {
@@ -912,6 +916,7 @@ export class Hq extends EventEmitter {
   }
   async emergencyStop() {
     this.stopped = true;
+    this.computers.close();
     await this.offFinds?.();
     await this.offWatches?.();
     this.screens?.close();

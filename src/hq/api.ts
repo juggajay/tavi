@@ -287,7 +287,9 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
     if (action === "computer" && method === "POST") {
       if (!pc()) return true;
       if (hq.guard.level() !== "open") { send(res, 409, { error: "The safety switch is on." }); return true; }
-      const data = await body(req); only(data, ["on"]);
+      const data = await body(req);
+      if (data.action === "check") { only(data, ["action"]); send(res, 200, await hq.checkComputer(bot.id)); return true; }
+      only(data, ["on"]);
       if (typeof data.on !== "boolean") throw new Error("Choose whether its computer is on or off.");
       send(res, 202, await hq.setComputer(bot.id, data.on)); return true;
     }

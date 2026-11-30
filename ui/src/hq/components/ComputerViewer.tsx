@@ -3,13 +3,14 @@ import { useEffect, useRef, useState } from "react";
 import type { TeamBot } from "../types";
 import { fixtureMode, desktopUrl } from "../dev/fixtures";
 import { useStore } from "../store";
-import { useComputer } from "../lib/computer";
+import { checkComputer, useComputer } from "../lib/computer";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 export type ScreenMode = "watch" | "control";
 export function ComputerScreen({ bot, mode = "watch", active = true, fit = true, onMode }: { bot: TeamBot; mode?: ScreenMode; active?: boolean; fit?: boolean; onMode?: (mode: ScreenMode) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [connection, setConnection] = useState("Connecting to the computer…"), [attempt, retry] = useState(0);
+  const [checking, setChecking] = useState(false);
   const safety = useStore(s => s.safety.level), guard = useStore(s => s.guard);
   const computer = useComputer(bot);
   const ready = fixtureMode || computer?.state === "ready";
@@ -48,7 +49,7 @@ export function ComputerScreen({ bot, mode = "watch", active = true, fit = true,
   }, [bot.id, bot.computer, mode, active, fit, safety, guard, ready, attempt]);
   if (!bot.computer) return null;
   if (safety !== "open" || guard !== "up") return <div className="computer-empty" role="status"><Icon name="shield" size={32} /><b>Computer stopped</b><span>The safety switch is {safety === "open" ? "being checked" : "on"}.</span></div>;
-  if (!ready) return <div className="computer-empty" role="status"><b>{computer?.state === "stopped" ? "Computer stopped" : computer?.state === "error" ? "Computer needs attention" : "Setting up its screen…"}</b><span>{computer?.why}</span></div>;
+  if (!ready) return <div className="computer-empty" role="status"><b>{computer?.state === "stopped" ? "Computer stopped" : computer?.state === "error" ? "Computer needs attention" : "Setting up its screen…"}</b><span>{computer?.changeError || computer?.why}</span>{computer?.state === "error" && <button className="btn btn--secondary" disabled={checking} onClick={() => { setChecking(true); void checkComputer(bot.id).finally(() => setChecking(false)); }}>{checking ? "Checking…" : "Check again"}</button>}</div>;
   if (fixtureMode) return <div className="screen-picture"><img src={desktopUrl} alt="A made-up web page comparing three laptops" /><span>{mode === "control" ? "Taking over · preview picture" : "Watch · preview picture"}</span></div>;
   return <div className="screen-live" style={{ width: "100%", flexShrink: 0 }}><div ref={ref} className="vnc-host" aria-label={`${bot.name}'s computer`} />{connection && <div className="screen-status" role="status">{connection}<button className="btn btn--secondary" onClick={() => retry(attempt + 1)}>Try screen again</button></div>}</div>;
 }
