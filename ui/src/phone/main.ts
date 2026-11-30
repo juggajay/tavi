@@ -359,6 +359,7 @@ function originFromCharacter(from?: HTMLElement) {
   pull.style.setProperty("--oy", host.top + host.height / 2 - a.top + "px");
 }
 const ctx: RenderCtx = {
+  send: gw.send,
   delegate: (phase, axis, dx = 0, dy = 0, v = { x: 0, y: 0 }) => delegate(phase, axis, dx, dy, v),
   attachGestures: (page, sc) => attachPageGestures(page, sc),
   onRow: (list, rowId) => void openRow(list, rowId),
@@ -1199,7 +1200,7 @@ function renderQuick() {
   const alerts = pushSupported && Notification.permission !== "granted";
   void import("./quick").then(({ quickHtml, bindQuick }) => {
     $("quickBody").innerHTML = quickHtml(settings, voice.on, alerts);
-    bindQuick($("quickBody"), { settings: () => settings, voice, close: closeQuick, save: saveSettings, alerts: turnOnAlerts, refresh: renderQuick });
+    bindQuick($("quickBody"), { settings: () => settings, voice, close: closeQuick, save: saveSettings, alerts: turnOnAlerts, refresh: renderQuick, show: openSet });
   });
 }
 async function saveSettings(patch: Settings) {

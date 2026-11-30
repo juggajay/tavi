@@ -229,7 +229,7 @@ export type ShopDrawingPayload = {
   open_at?: number;
 };
 
-export type ItemKind = "page" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
+export type ItemKind = "home" | "page" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
 type ItemOf<K extends ItemKind, P> = {
   id: string;
   kind: K;
@@ -247,6 +247,7 @@ export type Item =
   | ItemOf<"page", Page>
   | ItemOf<"sheet", SheetPayload>
   | ItemOf<"list", ListPayload>
+  | ItemOf<"home", import("../home/shape.js").HomePayload>
   | ItemOf<"table", TablePayload>
   | ItemOf<"draft", DraftPayload>
   | ItemOf<"note", NotePayload>

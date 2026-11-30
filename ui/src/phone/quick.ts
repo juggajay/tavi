@@ -1,5 +1,5 @@
 import { DAYS } from "../shared/palette";
-import type { Settings } from "../../../src/shared/protocol";
+import type { Settings, Item } from "../../../src/shared/protocol";
 import type { Voice } from "../shared/voice";
 
 // The options sheet is only needed after a long press.
@@ -10,6 +10,7 @@ export function quickHtml(settings: Settings, onCall: boolean, alerts: boolean) 
   const active = override && new Date(override.until) > new Date() ? override.colour : mode;
   return `${onCall ? '<button class="quick-row end" type="button" data-q="end">End call</button>' : ""}
     <button class="quick-row" type="button" data-q="sound">Sound<span class="v">${sound ? "On" : "Off"}</span></button>
+    <button class="quick-row" type="button" data-q="groceries">Grocery settings</button>
     ${alerts ? '<button class="quick-row" type="button" data-q="alerts">Turn on alerts</button>' : ""}
     <div class="quick-label">Pebble's colour</div><div class="swatches">
     <button class="swatch-daily" type="button" data-colour="daily" aria-pressed="${active === "daily"}">Changes each day</button>
@@ -17,7 +18,7 @@ export function quickHtml(settings: Settings, onCall: boolean, alerts: boolean) 
 }
 
 const bound = new WeakSet<HTMLElement>();
-export function bindQuick(body: HTMLElement, h: { settings: () => Settings; voice: Voice; close: () => void; save: (patch: Settings) => Promise<void>; alerts: () => Promise<void>; refresh: () => void }) {
+export function bindQuick(body: HTMLElement, h: { settings: () => Settings; voice: Voice; close: () => void; save: (patch: Settings) => Promise<void>; alerts: () => Promise<void>; refresh: () => void; show: (items: Item[]) => void }) {
   if (bound.has(body)) return;
   bound.add(body);
   body.addEventListener("click", async e => {
@@ -25,6 +26,10 @@ export function bindQuick(body: HTMLElement, h: { settings: () => Settings; voic
     if (b.dataset.q === "end") { h.voice.end("Bye for now. Tap me when you need me."); h.close(); }
     else if (b.dataset.q === "sound") { await h.save({ "ui.sound": h.settings()["ui.sound"] === false }); h.refresh(); }
     else if (b.dataset.q === "alerts") { await h.alerts(); h.close(); }
+    else if (b.dataset.q === "groceries") {
+      h.close(); const now = new Date().toISOString();
+      h.show([{ id: "home-settings", kind: "home", title: "Grocery settings", source: "Your choice", payload: { view: "settings" }, origin: "answer", job_id: null, seq: 0, created_at: now, shown_at: now, pinned: false }]);
+    }
     else if (b.dataset.colour) {
       const colour = b.dataset.colour;
       await h.save(colour === "daily" ? { "ui.pebble_colour_mode": "daily", "ui.colour_override": null } : { "ui.pebble_colour_mode": "fixed", "ui.pebble_fixed_colour": colour, "ui.colour_override": null });

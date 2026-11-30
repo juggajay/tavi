@@ -6,6 +6,8 @@ import type { BrainResult, think } from "../../brain/brain.js";
 import type { Options, Query } from "@anthropic-ai/claude-agent-sdk";
 import { limitIn } from "../../brain/limit.js";
 import { DEFAULT_CHOICES } from "../bots.js";
+import { botTurn } from "../toolbox/turns.js";
+import { standingFor } from "./standing.js";
 
 type Ask = typeof think;
 type ChatQuery = (input: { prompt: string; options: Options }) => Pick<Query, typeof Symbol.asyncIterator>;
@@ -55,7 +57,10 @@ export class BuiltinEngine implements Engine {
         const endTool = (ok: boolean) => { if (tool) { emit({ type: "tool", phase: "end", ...tool, ok }); tool = undefined; } };
         let result: BrainResult;
         try {
-          result = await ask(`${soulFor(bot)}\n\n${input.instructions}\n\n${input.text}`, {
+          const instructions = bot.servers === "all" || bot.servers.includes("home") ? standingFor(bot) : soulFor(bot);
+          result = await ask(`${instructions}\n\n${input.instructions}\n\n${input.text}`, {
+            turn: botTurn(bot.id, input.lane ?? "chat")?.turn,
+            test: botTurn(bot.id, input.lane ?? "chat")?.test,
             signal: controller.signal,
             onSpoken: (next) => {
               if (next.startsWith(text)) { const delta = next.slice(text.length); text = next; if (delta) emit({ type: "text", delta }); }

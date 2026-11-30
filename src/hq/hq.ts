@@ -32,6 +32,7 @@ import { fenceApplied } from "./screens/computer.js";
 import { setProactiveRunner } from "../proactive/runner.js";
 import { teamProactive } from "./proactive.js";
 import { installLooks } from "./toolbox/looks.js";
+import { installHomeOrders } from "../home/orders.js";
 import { twinName, twinSecret, separateWork, workLane, conversationLane, laneKey, type TurnLane } from "./toolbox/lanes.js";
 import { wireFinds } from "./finds/wiring.js";
 import { installWebLevel } from "../web/index.js";
@@ -135,6 +136,7 @@ export class Hq extends EventEmitter {
   private hermesSetup: HermesOptions;
   private offTeam?: () => void;
   private offLooks: () => void;
+  private offHome: () => void;
   private offProactive?: () => void;
   private offFinds?: () => Promise<void>;
   private offWeb?: () => void;
@@ -148,6 +150,11 @@ export class Hq extends EventEmitter {
     super();
     this.offLooks = installLooks({ changed: bot => { this.botsChanged(); void this.ensure(bot); } });
     this.guard = options.guard ?? new GuardClient();
+    this.offHome = installHomeOrders((bot, origin) => {
+      if (this.closed || this.stopped || this.guard.level() !== "open") return false;
+      try { this.ask(bot, { text: "Place the grocery order I just approved.", via: "typed", origin }); return true; }
+      catch { return false; }
+    });
     const guard = this.guard;
     this.computers = new Computers(guard, (bot, computer) => {
       if (!computer.has || computer.state === "error" || computer.state === "stopped") this.screens?.invalidate(bot);
@@ -887,6 +894,7 @@ export class Hq extends EventEmitter {
   }
   async close() {
     this.offLooks();
+    this.offHome();
     this.closed = true; this.offGuard(); this.offTeam?.(); this.offProactive?.();
     await this.emergencyStop();
     this.offWeb?.();

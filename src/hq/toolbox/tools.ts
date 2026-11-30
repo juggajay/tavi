@@ -18,6 +18,7 @@ import { teamTools } from "../team/index.js";
 import { webTools } from "./web.js";
 import { findsTools } from "../finds/tools.js";
 import { lookTools } from "./looks.js";
+import { homeTools } from "./home.js";
 
 const factories = {
   site: siteTools,
@@ -35,6 +36,7 @@ const factories = {
   brainlink: brainLinkTools,
   team: (ctx: TurnCtx) => [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx)],
   web: webTools,
+  home: homeTools,
 };
 
 export const ALL_SERVERS = Object.freeze(Object.keys(factories));

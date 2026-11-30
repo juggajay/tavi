@@ -1,0 +1,31 @@
+.home-card { --home-ink:var(--ink,#292720); --home-line:var(--line,#dcd8cf); --home-warm:#96502d; color:var(--home-ink); background:var(--raised,#faf8f2); border:1px solid var(--home-line); border-radius:20px; padding:clamp(20px,4vw,44px); max-width:880px; margin:12px auto; font:15px/1.55 system-ui,sans-serif; }
+[data-theme="dark"] .home-card { --home-warm:#e5a87f; }
+.home-card * { box-sizing:border-box; }
+.home-card h1 { font-size:clamp(28px,4vw,40px); line-height:1.15; letter-spacing:-.04em; margin:10px 0 16px; }
+.home-eyebrow { font-size:11px; font-weight:700; letter-spacing:.15em; color:var(--home-warm); }
+.home-intro,.home-footnote { opacity:.7; }
+.home-group { margin-top:28px; }
+.home-card h2 { font-size:18px; margin:0 0 8px; }
+.home-food { display:grid; grid-template-columns:24px minmax(90px,1fr) minmax(65px,120px) auto; gap:12px; align-items:center; padding:16px 0; border-top:1px solid var(--home-line); }
+.home-food-name { min-width:0; overflow-wrap:anywhere; }
+.home-food-name small { display:block; font-size:12px; opacity:.65; }
+.home-low { display:block; color:var(--home-warm); font-size:12px; font-weight:600; }
+.home-card input:not([type=checkbox]) { width:100%; border:1px solid var(--home-line); border-radius:8px; padding:9px; color:inherit; background:transparent; font:inherit; min-width:0; }
+.home-card input[type=checkbox] { width:20px; height:20px; accent-color:#ad592d; }
+.home-card button { background:var(--home-ink); color:var(--raised,#faf8f2); border:0; border-radius:20px; padding:10px 15px; font:600 13px system-ui,sans-serif; cursor:pointer; }
+.home-card button:disabled { opacity:.4; cursor:default; }
+.home-card button:focus-visible,.home-card input:focus-visible { outline:3px solid #cc783d; outline-offset:3px; }
+.home-error { color:#b54836; }
+.home-error:empty { display:none; }
+.home-footnote { font-size:12px; margin-top:28px; }
+.home-order-lines > div { display:grid; grid-template-columns:1fr auto auto; gap:20px; border-bottom:1px solid var(--home-line); padding:16px 0; }
+.home-total { font-size:28px; font-weight:650; letter-spacing:-.03em; }
+.home-settings { display:grid; gap:22px; margin-top:28px; }
+.home-settings label { display:grid; gap:8px; }
+.home-settings label:has(input[type=checkbox]) { grid-template-columns:1fr auto; align-items:center; }
+.home-settings button { justify-self:start; }
+.home-approval { border-top:1px solid var(--home-line); padding-top:20px; margin-top:24px; }
+.home-approval dt { opacity:.65; font-size:12px; margin-top:12px; }
+.home-approval dd { margin:0; overflow-wrap:anywhere; }
+.home-success { padding:14px; background:#7d9b7020; border-radius:10px; }
+@media(max-width:480px) { .home-card { margin:0; border-radius:0; border:0; padding:24px 18px; } .home-food { gap:8px; grid-template-columns:22px minmax(0,1fr) 52px; } .home-food-name { grid-column:2 / 4; } .home-food input:not([type=checkbox]) { grid-column:2; } .home-food button { grid-column:3; padding:10px 7px; } }

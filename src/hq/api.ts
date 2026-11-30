@@ -105,6 +105,22 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       send(res, 200, { level: state.level, until: state.until, pinSet: state.pinSet, ownerUbuntuRunning: state.ownerUbuntuRunning }); return true;
     }
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
+    if (route === "/home/pantry" && method === "GET") {
+      send(res, 200, (await import("../home/store.js")).lookPantry([], url.searchParams.get("practice") !== "1")); return true;
+    }
+    if (route === "/home/pantry" && method === "POST") {
+      send(res, 200, (await import("../home/api.js")).editPantry(await body(req))); return true;
+    }
+    if (route === "/home/settings" && method === "POST") {
+      send(res, 200, (await import("../home/api.js")).changeHomeSettings(await body(req))); return true;
+    }
+    if (method === "POST" && /^\/home\/reviews\/[a-z0-9_]+\/approval$/.test(route)) {
+      only(await body(req), []);
+      send(res, 200, (await import("../home/orders.js")).requestOrderTap(route.split("/")[3])); return true;
+    }
+    if (method === "GET" && (route === "/home/settings" || /^\/home\/reviews\/[a-z0-9_]+$/.test(route))) {
+      send(res, 200, (await import("../home/api.js")).homeScreen(route === "/home/settings" ? "settings" : route.split("/").at(-1)!)); return true;
+    }
     const { cardHistory, currentCard } = await import("./cards/index.js");
     const { isActive } = await import("./team/state.js");
     const { db } = await import("../store/db.js");

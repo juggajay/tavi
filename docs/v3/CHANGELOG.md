@@ -2,6 +2,10 @@
 
 These dates describe capabilities in the source. They are not a claim that every feature has been tried on every PC or phone. Installation and release review still matter.
 
+## 1 December 2026
+
+- Keep a food record by fridge, freezer and cupboard; change amounts or tick things gone on either screen. Plan meals around what is there, review a grocery cart, and approve it with a tap or clear ordering words within the limits you choose. Grocery ordering on your word starts off. Confirmed orders show as coming food until their delivery day.
+
 ## 30 November 2026
 
 - Keep a sketch editable: move or erase a whole thing, change its size or words, undo and redo. Draw with a finger, pen or mouse; zoom and move the paper, or fit everything back on screen.

@@ -1,4 +1,6 @@
-import { useEffect, useState, type ReactNode, type FormEvent } from "react";
+import { useEffect, useState, useRef, type ReactNode, type FormEvent } from "react";
+import { homeView } from "../../shared/items/home-load";
+import { sendSocket } from "../store";
 import { oldRequest } from "../lib/api";
 import { useStore, set } from "../store";
 
@@ -44,6 +46,7 @@ export function TeamSettings() {
   return <div className="team-settings page-content"><header className="page-heading"><h1>Settings</h1><p>How Tavi looks, sounds and behaves.</p><button className="btn btn--secondary" onClick={() => set({ modal: "settings" })}>Appearance</button></header>
     {error && <p className="error" role="alert">{error}</p>}{notice && <p className="settings-notice" role="status">{notice}</p>}
     {!settings || !profile ? !error && <p className="quiet">Reading your settings…</p> : <fieldset className="settings-body" disabled={busy}>
+      <GrocerySettings />
       <Section title="Work limits"><Row title="Time for one job" hint="At the limit, the bot stops and tells you what is finished and what is left."><form className="inline-form" onSubmit={submit(() => void save({ "work.max_minutes": Number(val("work.max_minutes", "30")) }))}><label>One job may take up to <input type="number" min="5" max="240" required aria-label="Minutes" value={val("work.max_minutes", "30")} onChange={e => field("work.max_minutes", e.target.value)} /> minutes.</label><button className="btn btn--secondary">Save</button></form></Row></Section>
       <Section title="Voice"><dl className="bot-voices">{bots.map(bot => <div key={bot.id}><dt>{bot.name}</dt><dd>{bot.voice || "Not available"}</dd></div>)}</dl><details className="settings-detail"><summary>What the voice is told</summary><pre>{profile.voiceCard}</pre></details></Section>
       <Section title="Alerts"><Row title="Quiet hours" hint="No alerts unless something is urgent. Leave both empty for none."><form className="inline-form" onSubmit={submit(() => {
@@ -63,4 +66,9 @@ export function TeamSettings() {
         <details className="settings-detail"><summary>Recent changes</summary><pre>{profile.changes.map(c => `${c.target} · ${c.source}`).join("\n") || "None yet."}</pre></details></Section>
     </fieldset>}
   </div>;
+}
+function GrocerySettings() {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (host.current) return homeView(host.current, { view: "settings" }, (id, nonce) => sendSocket({ type: "decide", id, nonce, decision: "approve" })); }, []);
+  return <section aria-label="Grocery settings" ref={host} />;
 }

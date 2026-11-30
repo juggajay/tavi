@@ -6,11 +6,12 @@ import { modelView } from "../shared/items/model";
 import type { CamState } from "../shared/model3d-viewer/viewer";
 import { DRAFT_CHIP, ICONS, esc, iconFor, linkRow, refViewer, sendLabel } from "../shared/items/describe";
 import { NEWER_NEEDED } from "../shared/update";
-import type { Approval, DraftPayload, Item, SheetPayload } from "../../../src/shared/protocol";
+import type { Approval, DraftPayload, Item, SheetPayload, ClientMessage } from "../../../src/shared/protocol";
 
 export type PageRec = { item: Item; page: HTMLElement; viewer: Zoomable | null };
 
 export type RenderCtx = {
+  send: (message: ClientMessage) => void;
   delegate: Delegate;
   attachGestures: (page: HTMLElement, scroller: HTMLElement) => void;
   onRow: (list: Item, rowId: string) => void;
@@ -72,6 +73,11 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
   };
 
   switch (item.kind) {
+    case "home": {
+      const sc = scrollPage(page, "", ctx);
+      void import("../shared/items/home").then(m => m.phoneView(sc, item.payload, ctx), () => sc.textContent = "Connect once to open this page.");
+      break;
+    }
     case "sheet":
       viewerPage(item.payload);
       break;

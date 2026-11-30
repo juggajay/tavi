@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { devCheckDataDir } from "../dev.js";
+import { HOME_SCHEMA } from "../home/schema.js";
 
 // LH_DATA_DIR lets tests run on a private copy (data/isolate.ts), never the data the live gateway is using.
 export const DATA_DIR = process.env.LH_DATA_DIR ? path.resolve(process.env.LH_DATA_DIR) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../data");
@@ -627,6 +628,7 @@ export const MIGRATIONS: string[] = [
   CREATE TABLE about_card (id INTEGER PRIMARY KEY CHECK (id = 1), text TEXT NOT NULL, revision INTEGER NOT NULL);
   INSERT INTO about_card VALUES (1, '', 0);
   `,
+  HOME_SCHEMA,
 ];
 
 function migrate() {

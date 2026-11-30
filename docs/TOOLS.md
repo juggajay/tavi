@@ -253,3 +253,17 @@ Public search and page reads after privacy and address checks.
 |---|---|
 | `search` | [src/hq/toolbox/web.ts](../src/hq/toolbox/web.ts) |
 | `read` | [src/hq/toolbox/web.ts](../src/hq/toolbox/web.ts) |
+
+## home
+
+Food in the house, meal planning, grocery reviews and single-use permission from the owner.
+
+| Tool | Definition |
+|---|---|
+| `change_pantry` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
+| `look_in_pantry` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
+| `show_pantry` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
+| `review_groceries` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
+| `may_order_groceries` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
+| `record_grocery_order` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
+| `grocery_settings` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |

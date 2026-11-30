@@ -1,4 +1,6 @@
 export const toolGroups = [
+  { id: "home", name: "Home", what: "Keep track of food, plan meals and review grocery orders." },
+  { id: "web", name: "Web", what: "Find and read public web pages." },
   { id: "site", name: "Examples", what: "Try small examples and check how tools behave." },
   { id: "mail", name: "Mail", what: "Find and read mail, and prepare drafts for your approval." },
   { id: "memory", name: "Notebook", what: "Save and recall this bot's own notes." },

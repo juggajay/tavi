@@ -22,6 +22,9 @@ const validZone = (tz: string) => {
 
 /** Each setting: its schema, its default, and whether it's stored as a plain string or as JSON. */
 const DEFS = {
+  "home.shop": { schema: z.string().max(300).refine(s => { if (!s) return true; try { const u = new URL(s); return u.protocol === "https:" && u.origin === s && !u.username && !u.password && !u.port; } catch { return false; } }, "Use one secure shop site address with no path."), def: "", raw: true },
+  "home.limit": { schema: z.number().finite().min(0).max(1000000), def: 300, raw: false },
+  "home.word": { schema: z.boolean(), def: false, raw: false },
   "pages.pictures": { schema: z.enum(["on", "off"]), def: "on", raw: true },
   "pages.pictures_per_day": { schema: z.number().int().min(0).max(1000), def: 40, raw: false },
   "pages.picture_model": { schema: z.string().regex(/^(?:[\w.-]{1,80})?$/, "Use a model name or leave it empty."), def: "gpt-6.1-terra", raw: true },
@@ -132,7 +135,7 @@ export class SettingsError extends Error {}
  * Validate and save a partial change. Unknown keys and bad values are refused as a whole (nothing is saved).
  * `remote` callers (the phone through Tailscale) may only change ui.* settings.
  */
-export function updateSettings(patch: Record<string, unknown>, by: By): Settings {
+export function updateSettings(patch: Record<string, unknown>, by: By, homeApproved = false): Settings {
   const clean: Partial<Record<SettingKey, unknown>> = {};
   for (const [k, v] of Object.entries(patch)) {
     if (!(k in DEFS)) throw new SettingsError(`Unknown setting: ${k}`);
@@ -142,6 +145,7 @@ export function updateSettings(patch: Record<string, unknown>, by: By): Settings
     clean[k as SettingKey] = r.data;
   }
   const before = getSettings();
+  if (!homeApproved && ((clean["home.word"] === true && !before["home.word"]) || (typeof clean["home.limit"] === "number" && clean["home.limit"] > before["home.limit"]) || (typeof clean["home.shop"] === "string" && clean["home.shop"] !== "" && clean["home.shop"] !== before["home.shop"]))) throw new SettingsError("A wider grocery setting needs the owner's tap. Use Grocery settings.");
   const changed: string[] = [];
   for (const [k, v] of Object.entries(clean) as [SettingKey, unknown][]) {
     if (JSON.stringify(before[k]) === JSON.stringify(v)) continue;
