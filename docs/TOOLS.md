@@ -266,6 +266,7 @@ Food in the house, meal planning, grocery reviews and single-use permission from
 | `change_pantry` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
 | `look_in_pantry` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
 | `show_pantry` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
+| `show_trolley` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
 | `review_groceries` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
 | `may_order_groceries` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |
 | `record_grocery_order` | [src/hq/toolbox/home.ts](../src/hq/toolbox/home.ts) |

@@ -38,10 +38,16 @@ export function photoAddress(address: string) {
 }
 /** One line's product photo, fetched by the app (public addresses only, picture bytes only, 2 MB at most) and kept a while. */
 export function reviewPicture(id: string, n: number, fetchPicture: typeof webPicture = webPicture) {
-  const key = `${id}:${n}`;
+  return keptPicture(`${id}:${n}`, () => load(id) && (JSON.parse(load(id)!.cart) as Cart).lines[n]?.picture, fetchPicture);
+}
+/** The same for a line of a trolley card, which keeps its lines in the card itself. */
+export function trolleyPicture(item: string, n: number, fetchPicture: typeof webPicture = webPicture) {
+  return keptPicture(`${item}:${n}`, () => { const it = getItem(item); return it?.kind === "home" && it.payload.view === "trolley" ? it.payload.trolley?.lines[n]?.picture : undefined; }, fetchPicture);
+}
+function keptPicture(key: string, find: () => string | undefined, fetchPicture: typeof webPicture) {
   let kept = shown.get(key);
   if (!kept) {
-    const address = load(id) && (JSON.parse(load(id)!.cart) as Cart).lines[n]?.picture;
+    const address = find();
     kept = !address ? Promise.resolve(null) : fetchPicture(photoAddress(address), "").then(p => {
       const found = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/.exec(p.data ?? "");
       return found ? { type: found[1], bytes: Buffer.from(found[2], "base64") } : null;
@@ -193,7 +199,7 @@ export function recordOrder(ctx: TurnCtx, input: { review: string; number: strin
 export function staleReview(id?: string): string | null {
   const r = id ? load(id) : undefined;
   if (r?.placed || (r && valid(r) && (JSON.parse(r.cart) as Cart).lines.some(line => line.picture))) return null;
-  return "That grocery review is closed or has no product photos, so it is not shown again. Read the cart on the shop's site as it stands now and call review_groceries with every line and its product photo.";
+  return "That grocery review is closed or has no product photos, so it is not shown again. Read the cart on the shop's site as it stands now, then call show_trolley to show it, or review_groceries when he wants to order.";
 }
 export function reviewForScreen(id: string) {
   const r = load(id); if (!r) throw new Error("That review is no longer here.");

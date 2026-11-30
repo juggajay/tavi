@@ -104,6 +104,6 @@ function LoginsContent({ item }: { item: Extract<Item, { kind: "logins" }> }) {
 }
 function HomeContent({ item }: { item: Extract<Item, { kind: "home" }> }) {
   const host = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (host.current) return homeView(host.current, item.payload, (id, nonce) => sendSocket({ type: "decide", id, nonce, decision: "approve" })); }, [item.id]);
+  useEffect(() => { if (host.current) return homeView(host.current, item.payload, (id, nonce) => sendSocket({ type: "decide", id, nonce, decision: "approve" }), item.id); }, [item.id]);
   return <div ref={host} />;
 }

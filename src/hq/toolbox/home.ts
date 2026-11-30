@@ -1,7 +1,7 @@
 import { tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { testSafe, type TurnCtx } from "../../brain/turn.js";
-import { change, words, cartShape } from "../../home/shape.js";
+import { change, words, cartShape, trolleyShape } from "../../home/shape.js";
 import { orderYes, reviewOrder, recordOrder, proposeHomeSettings, homeSettingsShape } from "../../home/orders.js";
 import { getSettings } from "../../store/settings.js";
 import { ownerRequested } from "../turns/requester.js";
@@ -22,7 +22,12 @@ export function homeTools(ctx: TurnCtx) {
     tool("change_pantry", "Keep the food record current in one batch: add, use a numeric amount, set the amount left, mark low or gone, or mark a staple with keep. Read a shelf, fridge or receipt photo yourself and call this tool with source photo. For amounts in words set what remains. Gone keeps future deliveries. When the owner says an expected delivery is not coming, use clearComing and set the actual amount left.", { changes: z.array(change).min(1).max(200) }, async a => safe(() => changePantry(a.changes))),
     tool("look_in_pantry", "Check food before planning meals or a shop. Returns food, low things, short staples and covered, short or missing ingredients. checkAmounts lists amounts that need judgement instead of guessing coverage. Coming food stays separate until delivery day. Amounts compare only with the same numeric unit.", { ingredients: z.array(z.object({ name: words, amount: words.optional() }).strict()).max(200).optional() }, async a => safe(() => lookPantry(a.ingredients, !ctx.test))),
     tool("show_pantry", "Show the food record grouped by where it is kept on the owner's screen. They can tick gone or edit amounts themselves.", {}, async () => safe(() => showHome(ctx, { view: "pantry" }))),
-    tool("review_groceries", "Review the complete current cart from the chosen shop site: each line price is the whole line, fees separate, savings (discounts, vouchers and credits off the whole order) separate, total is what will be charged. Give each line its picture, the product photo's own web address from the shop's page, so the owner sees what each thing is. Include every swap and missing thing and the delivery or pick-up time and day. Shows a card. Give say word for word as your answer, with nothing after it, so the owner's next words answer this question. A changed cart always needs a new review.", { cart: cartShape, noPhotos: z.boolean().optional().describe("True only when the shop's page shows no product photos at all.") }, async a => safe(() => {
+    tool("show_trolley", "Show the owner what is in the shop's trolley now, as a clean list with each product's photo, size and price and the total. Use it whenever he asks to see, check or look at the trolley or cart, and when you have finished filling it. Read every line from the shop's own trolley first, each with its picture (the product photo's web address shown beside it). It asks him nothing and is not an order review. Never use a page, table or old card for this.", { trolley: trolleyShape, noPhotos: z.boolean().optional().describe("True only when the shop's page shows no product photos at all.") }, async a => safe(() => {
+      if (!a.noPhotos && !a.trolley.lines.some(line => line.picture)) throw new Error("Give each line its picture: the product photo's own web address, read from the shop's page (the address of the photo shown beside that thing in the trolley). Then call this again. If the shop's page truly shows no photos, call again with noPhotos true.");
+      showHome(ctx, { view: "trolley", trolley: a.trolley, checked: Date.now() });
+      return { shown: "Your trolley", things: a.trolley.lines.length, total: a.trolley.total, message: "The list is on the owner's screen. Say one or two sentences: how many things, the total, and anything he must decide." };
+    })),
+    tool("review_groceries", "Only when the owner wants to order: review the complete current cart from the chosen shop site and ask him the ordering question. To let him look at the trolley, use show_trolley instead. The review covers each line price is the whole line, fees separate, savings (discounts, vouchers and credits off the whole order) separate, total is what will be charged. Give each line its picture, the product photo's own web address from the shop's page, so the owner sees what each thing is. Include every swap and missing thing and the delivery or pick-up time and day. Shows a card. Give say word for word as your answer, with nothing after it, so the owner's next words answer this question. A changed cart always needs a new review.", { cart: cartShape, noPhotos: z.boolean().optional().describe("True only when the shop's page shows no product photos at all.") }, async a => safe(() => {
       // The owner asked for the cart as a list with each product's photo. A bot that leaves them all out is asked
       // once for them before any review exists, so he is never shown a list of empty boxes.
       if (!a.noPhotos && !a.cart.lines.some(line => line.picture)) throw new Error("Give each line its picture: the product photo's own web address, read from the shop's page (the address of the photo shown beside that thing in the cart or search results). Then call this again. If the shop's page truly shows no photos, call again with noPhotos true.");
@@ -39,6 +44,6 @@ export function homeTools(ctx: TurnCtx) {
       showHome(ctx, { view: "settings" }); const s = getSettings();
       return { settings: { shop: s["home.shop"], limit: s["home.limit"], onYourWord: s["home.word"] }, message: result?.message };
     })),
-  ], ["look_in_pantry", "show_pantry", "grocery_settings"]);
+  ], ["look_in_pantry", "show_pantry", "show_trolley", "grocery_settings"]);
 }
 export const makeHomeServer = (ctx: TurnCtx) => createSdkMcpServer({ name: "home", version: "0.1.0", tools: homeTools(ctx) });

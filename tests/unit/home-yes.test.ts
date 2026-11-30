@@ -9,7 +9,9 @@ import { createBot } from "../../src/hq/bots.js";
 import { fakeAccountProtection } from "../fake-hermes.js";
 import { decide } from "../../src/broker/broker.js";
 import { updateSettings } from "../../src/store/settings.js";
-import { reviewOrder, orderYes, proposeHomeSettings, requestOrderTap, clearYes, photoAddress, reviewPicture, staleReview } from "../../src/home/orders.js";
+import { reviewOrder, orderYes, proposeHomeSettings, requestOrderTap, clearYes, photoAddress, reviewPicture, staleReview, trolleyPicture } from "../../src/home/orders.js";
+import { trolleyShape } from "../../src/home/shape.js";
+import { showHome } from "../../src/home/cards.js";
 
 const cart = { shop: "https://example-basket.test", lines: [{ name: "Milk", amount: "2 L", price: 5 }], changes: [], time: "Tomorrow, morning", expected: "2026-12-02", fees: 2, total: 7 };
 fakeAccountProtection();
@@ -134,6 +136,23 @@ for (const words of ["ok", "sure", "yes please", "don't order it", "no, order it
   db.prepare("UPDATE home_reviews SET placed = 1 WHERE id = ?").run(open.id);
   assert.equal(staleReview(open.id), null, "A placed order's record stays viewable.");
   assert.match(staleReview("groceries_missing")!, /closed/); assert.match(staleReview(undefined)!, /closed/);
+}
+{
+  // Looking at the trolley is not an order review: a clean list with photos that asks nothing and needs no time.
+  const lines = [{ name: "Milk", amount: "2 L", price: 5, picture: "https://photos.example-basket.test/milk.jpg" }, { name: "Oats", amount: "1 bag", price: 4 }];
+  assert.equal(trolleyShape.safeParse({ shop: cart.shop, lines, total: 9 }).success, true, "Fees, savings and notes may be left out.");
+  assert.equal(trolleyShape.safeParse({ shop: cart.shop, lines, total: 10 }).success, false, "It still has to add up.");
+  assert.equal(trolleyShape.safeParse({ shop: cart.shop, lines, fees: 2, savings: 1, total: 10, notes: ["No delivery time chosen yet"] }).success, true);
+  const ctx = context(); const shown = showHome(ctx, { view: "trolley", trolley: trolleyShape.parse({ shop: cart.shop, lines, total: 9 }), checked: Date.now() });
+  assert.equal(shown.title, "Your trolley");
+  const jpeg = Buffer.concat([Buffer.from([255, 216, 255, 224]), Buffer.alloc(24), Buffer.from([255, 217])]);
+  const asked: string[] = [];
+  const fake = async (address: string, alt: string) => { asked.push(address); return { alt, source: address, data: `data:image/jpeg;base64,${jpeg.toString("base64")}` }; };
+  assert.equal((await trolleyPicture(shown.id, 0, fake))?.type, "image/jpeg");
+  assert.deepEqual(asked, ["https://photos.example-basket.test/milk.jpg"]);
+  assert.equal(await trolleyPicture(shown.id, 1, fake), null, "A line with no photo has none.");
+  assert.equal(await trolleyPicture("itm_missing", 0, fake), null);
+  assert.equal(asked.length, 1, "Nothing is fetched for a card or a line that is not there.");
 }
 {
   const { review } = setup(); assert.equal(yes(answer("yes order", "bot"), review.id).yes, false);
