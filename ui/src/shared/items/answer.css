@@ -1,0 +1,19 @@
+.answer-card{width:100%;max-width:860px;margin:0 auto;padding:12px 0 32px;color:var(--ink);font:400 16px/1.5 var(--f-ui,system-ui);text-align:left}
+.answer-result{display:flex;align-items:baseline;gap:.2em;width:100%;font-size:56px;font-weight:650;line-height:1.2;letter-spacing:-.025em;font-variant-numeric:tabular-nums;white-space:pre}
+.answer-value,.answer-units{flex:none;white-space:pre;overflow-wrap:normal;word-break:normal}
+.answer-result:is(.answer-wraps){flex-wrap:wrap;white-space:normal;line-height:1.25}
+.answer-wraps .answer-value{flex:0 1 auto;white-space:normal}
+.answer-units{font-size:.7em;font-weight:500;letter-spacing:0}
+.answer-why{font-size:18px;margin:16px 0 20px;overflow-wrap:anywhere}
+.answer-warning{margin:12px 0 20px;padding:14px 16px;border-left:4px solid var(--warn,#bd761c);border-radius:6px;background:var(--warn-soft,#ba7b201a);font-size:15px;overflow-wrap:anywhere}
+.answer-card details{margin:12px 0;border-top:1px solid var(--line);padding:0}
+.answer-card summary{min-height:48px;align-content:center;cursor:pointer;font-size:16px;font-weight:550;color:var(--ink-2)}
+.answer-card summary:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.answer-card section{margin:18px 0 24px}
+.answer-card h3{margin:0 0 8px;font-size:14px;text-transform:uppercase;letter-spacing:.08em;color:var(--ink-3)}
+.answer-card ul{padding-left:20px;margin:0}
+.answer-card li{padding:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.answer-drawing{height:250px;position:relative;overflow:hidden;background:var(--paper,#fff);border-radius:14px;margin:12px 0}
+.answer-table{max-width:100%;overflow:auto;margin:16px 0}
+.answer-card table{width:100%;border-collapse:collapse;font-size:14px}
+.answer-card th,.answer-card td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:pre-wrap;overflow-wrap:anywhere}

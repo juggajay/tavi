@@ -4,6 +4,32 @@ import WebSocket from "ws";
 import { namesLine, voiceCard } from "../profile/voiceCard.js";
 import { assistantName } from "../profile/profile.js";
 import { sitdownOn } from "../memory/sitdown.js";
+import { clients } from "./clients.js";
+import type { ClientCallControl } from "../shared/protocol.js";
+
+/** Keep call controls with the call. A phone can replace its app socket after waking. */
+export function listenForCallControls(session: string, onControl: (control: ClientCallControl) => void) {
+  const listeners = new Map<WebSocket, (raw: WebSocket.RawData) => void>();
+  const bind = () => {
+    for (const [socket, info] of clients) {
+      if (info.v !== 2 || listeners.has(socket)) continue;
+      const listener = (raw: WebSocket.RawData) => {
+        if (clients.get(socket)?.v !== 2 || raw.toString().length > 2048) return;
+        try {
+          const message = JSON.parse(raw.toString()) as ClientCallControl;
+          if (message.type === "call_control" && message.session === session && ["stop", "mode", "open", "finish"].includes(message.action)) onControl(message);
+        } catch {}
+      };
+      listeners.set(socket, listener);
+      socket.on("message", listener);
+    }
+    for (const [socket, listener] of listeners) if (!clients.has(socket)) { socket.off("message", listener); listeners.delete(socket); }
+  };
+  bind();
+  const timer = setInterval(bind, 100);
+  timer.unref();
+  return () => { clearInterval(timer); for (const [socket, listener] of listeners) socket.off("message", listener); listeners.clear(); };
+}
 
 /** Who the voice is: the name the user gave it, or not named yet (if asked, it says so; the brain invites a name). */
 const whoIAm = () => assistantName() ?? "the user's assistant, who hasn't been given a name yet (if asked your name, say they haven't named you yet and can pick one)";

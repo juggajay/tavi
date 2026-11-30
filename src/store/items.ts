@@ -26,7 +26,21 @@ const row = z.object({ label: z.string().max(200), value: z.string().max(2000) }
 // Pictures only from this gateway's own routes.
 const ownSrc = z.string().regex(/^\/api\/(drawings\/crop|browser\/shot|sheets|files)\/[\w./-]+$/);
 
+const answerLines = z.array(z.string().max(4000)).max(200).optional();
+export const ANSWER = z.object({
+  value: z.string().min(1).max(60),
+  units: z.string().max(40).default(""),
+  why: z.string().max(140),
+  working: answerLines,
+  checks: answerLines,
+  warnings: answerLines,
+  sources: answerLines,
+  sketch: SKETCH.optional(),
+  table: z.object({ columns: z.array(z.string().max(80)).max(12), rows: z.array(z.array(z.string().max(500)).max(12)).max(200), note: z.string().max(500).optional() }).optional(),
+});
+
 const PAYLOADS: Record<ItemKind, z.ZodType> = {
+  answer: ANSWER,
   watches: WATCHES_PAYLOAD,
   ways: WAYS_PAYLOAD,
   logins: LOGINS_PAYLOAD,

@@ -48,6 +48,7 @@ const DEFS = {
   "ui.colour_override": { schema: z.object({ colour: z.enum(COLOURS), until: z.string().datetime() }).nullable(), def: null, raw: false },
   "ui.theme": { schema: z.enum(["system", "light", "dark"]), def: "system", raw: true },
   "ui.sound": { schema: z.boolean(), def: true, raw: false },
+  "ui.tap_to_talk": { schema: z.boolean(), def: false, raw: false },
   "brain.mode": { schema: z.enum(["fast", "balanced", "best"]), def: "balanced", raw: true },
   /** The most one piece of work (a job it takes away to do, Stage 21.1) may take and use: guards against a runaway, not
    *  a cap on ordinary work. When it reaches either, it stops and tells him what it has and what's left. */
@@ -101,6 +102,12 @@ export type By = "phone" | "desktop" | "brain" | "local" | "remote";
 
 export const SETTING_KEYS = Object.keys(DEFS) as SettingKey[];
 export const isUiKey = (k: string) => k.startsWith("ui.");
+
+/** These exact owner requests can change the microphone switch during a call. */
+export function askedTapToTalk(text: string): boolean | null {
+  const match = /^(?:(?:hey|ok|okay)\s+\w+[,\s]+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:turn|switch|put)\s+(?:(on|off)\s+(?:the\s+)?tap[ -]to[ -]talk|(?:the\s+)?tap[ -]to[ -]talk\s+(on|off))(?:\s+(?:please|for me|now|thanks))*[.!?]?$/i.exec(text.trim());
+  return match ? (match[1] ?? match[2]).toLowerCase() === "on" : null;
+}
 
 function read<K extends SettingKey>(key: K): Settings[K] {
   const d = DEFS[key];

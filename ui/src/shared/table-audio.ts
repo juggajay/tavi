@@ -44,6 +44,13 @@ export function createTableAudio(h: Hooks) {
   let liveLoudAt = 0;
   let ownerAt = 0;
   let raf = 0;
+  let silenced = false;
+  const hush = () => {
+    for (const q of queue.splice(0)) h.send({ type: "table_cut", id: q.say.id });
+    stopCurrent();
+  };
+  document.addEventListener("call-stop", () => { silenced = true; hush(); });
+  document.addEventListener("call-input", () => { silenced = false; });
   /** For the checks: when each line was heard, and whether it was cut. */
   const played: { id: string; speaker: string; start: number; end: number; cut: boolean; paused: number }[] = [];
 
@@ -90,6 +97,7 @@ export function createTableAudio(h: Hooks) {
     const rec = played.find((x) => x.id === p.say.id);
     if (rec) (rec.end = performance.now()), (rec.cut = how === "cut");
     h.onSpeaking?.(null);
+    document.dispatchEvent(new CustomEvent("call-playback", { detail: false }));
     if (how === "played") h.send({ type: "table_played", id: p.say.id, ok: true, ...(first !== null ? { first_ms: Math.round(first) } : {}), waited_ms: Math.round(waited) });
     else h.send({ type: "table_cut", id: p.say.id });
     void pump();
@@ -140,6 +148,7 @@ export function createTableAudio(h: Hooks) {
           first = performance.now() - item.arrived;
           played.push({ id: item.say.id, speaker: item.say.speaker, start: performance.now() + (piece.at - o.ctx.currentTime) * 1000, end: 0, cut: false, paused: 0 });
           h.onSpeaking?.(item.say.speaker);
+          document.dispatchEvent(new CustomEvent("call-playback", { detail: true }));
           meter();
         }
       }
@@ -212,14 +221,12 @@ export function createTableAudio(h: Hooks) {
 
   return {
     say(s: TableSay) {
+      if (silenced) { h.send({ type: "table_cut", id: s.id }); return; }
       queue.push({ say: s, arrived: performance.now() });
       void pump();
     },
     /** Stop whatever is being said and drop what's waiting (each one reported as cut). */
-    hush() {
-      for (const q of queue.splice(0)) h.send({ type: "table_cut", id: q.say.id });
-      stopCurrent();
-    },
+    hush,
     /** What the owner is saying, as the call hears it: anything but a filler or the line's own echo stops the round table. */
     ownerHeard(text: string) {
       const t = text.trim();

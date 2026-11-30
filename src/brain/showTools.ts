@@ -5,13 +5,13 @@ import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { formatLocal } from "../time.js";
 import { z } from "zod";
 import { describeSheet, findSheet, locate, regionFor, type Sheet } from "../drawings/library.js";
-import { createItem, findItems, getItem, publishItem, shownToday, touchItem, updateItem } from "../store/items.js";
+import { ANSWER, createItem, findItems, getItem, publishItem, shownToday, touchItem, updateItem } from "../store/items.js";
 import { addPin, clearPins, listPins, pinScreen, unpin, unpinItem } from "../store/pins.js";
 import { clientById } from "../gateway/clients.js";
 import { bus } from "../events.js";
 import { testSafe, type TurnCtx, type TurnInfo } from "./turn.js";
 import { staleReview } from "../home/orders.js";
-import type { Box, Item, ListTarget, Mark } from "../shared/protocol.js";
+import type { AnswerPayload, Box, Item, ListTarget, Mark } from "../shared/protocol.js";
 import { SHAPE, sketchProblem } from "../store/sketch.js";
 import { getDoc } from "../files/library.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -119,6 +119,13 @@ export function showTable(turn: TurnInfo, a: { title: string; columns: string[];
 
 export function showNote(turn: TurnInfo, a: { title: string; rows?: { label: string; value: string }[]; text?: string; source?: string }) {
   const item = createItem(turn, { kind: "note", title: a.title, source: a.source ?? "", payload: { rows: a.rows ?? [], text: a.text } });
+  publishItem(item, turn);
+  return { item };
+}
+
+export function showAnswer(turn: TurnInfo, a: AnswerPayload & { title: string; source?: string }) {
+  const { title, source, ...payload } = a;
+  const item = createItem(turn, { kind: "answer", title, source, payload });
   publishItem(item, turn);
   return { item };
 }
@@ -307,6 +314,12 @@ const rowArg = z.object({
 export const showTools = (ctx: TurnCtx) =>
   testSafe(ctx, [
     ...pageTools(ctx),
+    tool(
+      "show_answer",
+      "Show one figure or decision, then say it in one sentence. Keep value and units separate and exact: the screen never rounds or changes them. Value: at most 60 characters; why: at most 140. Working, checks, warnings and sources open under Details. The first warning is always visible. A small sketch or table stays closed below. Use a page or table for something to read through.",
+      { title: z.string().min(1).max(120), source: z.string().max(200).optional(), ...ANSWER.shape },
+      async a => json({ shown: showAnswer(ctx.turn, a).item.title }),
+    ),
     tool(
       "show_list",
       "Put a list on the owner's screen. Rows can open a sheet at the spot (give sheet and around), so 'which doors are on the " +
@@ -549,7 +562,7 @@ export const showTools = (ctx: TurnCtx) =>
         return json({ ...w, on_screen: show ? "the list" : "nothing" });
       },
     ),
-  ], ["show_page", "save_page", "show_list", "show_table", "show_note", "show_sketch", "open_sketch_pad", "read_pad", "show_again", "show_card_again", "list_shown", "point_at", "list_pins", "siri_setup", "whats_new"]);
+  ], ["show_answer", "show_page", "save_page", "show_list", "show_table", "show_note", "show_sketch", "open_sketch_pad", "read_pad", "show_again", "show_card_again", "list_shown", "point_at", "list_pins", "siri_setup", "whats_new"]);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const PARTS: Record<string, RegExp> = { before: /^What you need first/, name: /^Pick a name/, tell: /^1\./, open: /^2\./, action: /^3\./, share: /^4\./, car: /^5\./, remove: /^6\./, trouble: /^If something/ };

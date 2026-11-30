@@ -67,20 +67,26 @@ export function createTeamPhone(h: Hooks) {
     if (mode === "room" && nextMode !== "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); }
     app.classList.add("team-sheet");
     mode = nextMode; panel.hidden = shade.hidden = false; panel.classList.toggle("team-full", mode === "screen");
+    panel.setAttribute("aria-modal", String(!h.voice.on));
     panel.dataset.layer = nextMode;
     find("h2").textContent = title; body.replaceChildren(); panel.focus({ preventScroll: true });
   }
   find(".team-close").onclick = close; shade.onclick = close;
   const keyboard = () => { const view = visualViewport; root.style.setProperty("--team-lift", `${view && panel.contains(document.activeElement) ? Math.max(0, innerHeight - view.height - view.offsetTop) : 0}px`); };
   visualViewport?.addEventListener("resize", keyboard); panel.addEventListener("focusin", keyboard); panel.addEventListener("focusout", () => setTimeout(keyboard, 0));
-  panel.addEventListener("keydown", e => {
+  const trap = (e: KeyboardEvent) => {
+    if (panel.hidden) return;
     if (e.key === "Escape") return close();
     if (e.key !== "Tab") return;
     const targets = [...panel.querySelectorAll<HTMLElement>("button:not(:disabled),input,textarea,summary,[tabindex='0']")].filter(el => el.getClientRects().length);
+    if (h.voice.on) targets.push(...document.querySelectorAll<HTMLElement>(".callbar button:not(:disabled):not([hidden])"));
     const first = targets[0], last = targets.at(-1);
     if (e.shiftKey && (document.activeElement === first || document.activeElement === panel)) { e.preventDefault(); last?.focus(); }
     else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first?.focus(); }
-  });
+  };
+  panel.addEventListener("keydown", trap);
+  document.querySelector(".callbar")?.addEventListener("keydown", event => trap(event as KeyboardEvent));
+  document.addEventListener("call-presence", () => panel.setAttribute("aria-modal", String(!h.voice.on)));
   function paintSafety() {
     const band = find<HTMLButtonElement>(".team-band");
     band.hidden = safety.level === "open" && guard === "up";
@@ -290,6 +296,8 @@ export function createTeamPhone(h: Hooks) {
   function updateLive(_words = true) {
     const live = lives.find(l => l.bot === selected);
     const all = jobs(), own = all.filter(w => w.bot === selected), stopped = safety.level !== "open" || guard === "down";
+    h.voice.working(own.length > 0, live?.doing ?? "");
+    document.dispatchEvent(new Event("call-bot"));
     const longer = own.filter(w => !w.id.startsWith("live-")), shown = longer.length ? longer : own;
     const attention = (id: string) => lives.find(l => l.bot === id)?.state === "waiting_for_owner" || (rows.get(id) ?? []).some(r => r.body.kind === "card" && r.body.card === "approval" && r.body.state === "waiting" && h.approvals.has(r.body.ref));
     const state = stopped || live?.reason === "engine_down" ? "stopped" : attention(selected) ? "needs-you" : h.animator.state === "speaking" ? "speaking" : own.length ? (live?.state === "thinking" && !live.work?.length ? "thinking" : "working") : h.voice.on ? h.animator.state : "idle";
@@ -468,7 +476,7 @@ export function createTeamPhone(h: Hooks) {
       if (m.phase === "end") { work.delete(m.job_id); firstSeen.delete(m.job_id); } else if (m.bot) work.set(m.job_id, { id: m.job_id, bot: m.bot, title: m.title || "Your request", doing: m.doing, since: work.get(m.job_id)?.since || new Date().toISOString(), observed: true }); updateLive(); if (mode === "work") renderWork();
     // Another bot's words on a call are a recording in that bot's voice. Play it whatever is on screen, not only in a room:
     // if the phone does not play and confirm it, the server waits out a long timer before the next thing is said.
-    } else if (m.type === "table_say" && h.voice.on && m.audio && m.text) { h.voice.muteVoice(true); void audio.then(a => a.say({ id: m.id!, speaker: m.speaker === "pebble" ? "pebble" : "guest", text: m.text!, audio: m.audio! })); }
+    } else if (m.type === "table_say" && h.voice.on && m.audio && m.text) { h.voice.muteVoice(true); void audio.then(a => { if (!h.voice.outputStopped) a.say({ id: m.id!, speaker: m.speaker === "pebble" ? "pebble" : "guest", text: m.text!, audio: m.audio! }); else send({ type: "table_cut", id: m.id! }); }); }
     else if (m.type === "table_hush") void audio.then(a => a.hush());
   });
   document.addEventListener("phone-feedback", event => { const text = (event as CustomEvent<string>).detail; if (/^(Morning\.|Afternoon\.|Evening\.|Tap me and say hello\.|Go ahead\.|Muted\. Tap to talk\.)/.test(text)) return; if (mode) error(text); else { show("A message", "feedback"); error(text); } });
@@ -483,7 +491,7 @@ export function createTeamPhone(h: Hooks) {
       merge(fixture.row(selected, seq + 1, { kind: "message", from: "bot", text }));
       h.line(text); if (mode === "conversation") renderRows(); return true;
     },
-    voice(kind: "heard" | "level" | "end", value: string | number) { if (mode !== "room") return; void audio.then(a => { if (kind === "heard") a.ownerHeard(String(value)); else if (kind === "level") a.liveLevel(Number(value)); else { a.hush(); h.voice.muteVoice(false); } }); },
+    voice(kind: "heard" | "level" | "end", value: string | number) { void audio.then(a => { if (kind === "heard") a.ownerHeard(String(value)); else if (kind === "level") a.liveLevel(Number(value)); else { a.hush(); h.voice.muteVoice(false); } }); },
     more: morePanel,
     safety: acceptSafety,
     previewApproval(button: HTMLButtonElement) { if (!fixture) return false; button.disabled = true; button.textContent = "Preview: approved";  h.approvals.delete(fixture.approval.id); for (const list of rows.values()) for (const row of list) if (row.body.kind === "card" && row.body.ref === fixture.approval.id) row.body.state = "approved"; return true; },

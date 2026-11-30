@@ -8,7 +8,8 @@ import { startTeam, teamSend, teamBusy, teamPreviewApproval, teamVoice, teamActi
 import { Animator } from "../shared/pebble/pebble";
 import * as Palette from "../shared/palette";
 import { createGateway } from "../shared/gateway";
-import { createVoice, speakLocal, stopLocal, type VoiceState } from "../shared/voice";
+import { createVoice, speakLocal, stopLocal, askedTapToTalk, type VoiceState } from "../shared/voice";
+import { createCallbar } from "../shared/callbar";
 import { esc } from "../shared/items/describe";
 import { PHONE_HTML } from "./markup";
 import { createShots } from "./photos";
@@ -78,6 +79,7 @@ anim.onState = (s) => {
 };
 Palette.setNow(Palette.colourFor({}));
 function applySettings(s: Settings, first = false) {
+  const changedTalk = "ui.tap_to_talk" in s && s["ui.tap_to_talk"] !== settings["ui.tap_to_talk"];
   settings = { ...settings, ...s };
   const theme = String(settings["ui.theme"] ?? "system");
   if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
@@ -86,6 +88,8 @@ function applySettings(s: Settings, first = false) {
   if (first) Palette.setNow(c);
   else Palette.blendTo(c, 1200);
   voice.setSound(settings["ui.sound"] !== false);
+  voice.setTapToTalk(settings["ui.tap_to_talk"] === true);
+  if (changedTalk) voice.brainDone();
 }
 // midnight: a new day's colour
 setInterval(() => Palette.blendTo(Palette.colourFor(settings), 1500), 60_000);
@@ -950,12 +954,14 @@ function syncMoments() {
 
 /* ---------- the voice ---------- */
 let voiceState: VoiceState = "off";
+let callbar: ReturnType<typeof createCallbar> | undefined;
 /** The round table (Stage 17.3), when one is on: it has a say in Pebble's state and in what the call hears. */
 let table: PhoneTable | null = null;
 const voiceAnim = () => table?.pebbleState() ?? (voiceState === "listening" ? "listening" : voiceState === "thinking" || voiceState === "connecting" ? "thinking" : voiceState === "speaking" ? "speaking" : "idle");
 const voice = createVoice(gw.id, {
   onState: (s) => {
     voiceState = s;
+    callbar?.render();
     anim.set(voiceAnim());
     if (s === "connecting" && !teamActive()) hint("Connecting…");
     else if (s === "listening" && !subS.textContent) line("Go ahead.", "hint");
@@ -969,7 +975,9 @@ const voice = createVoice(gw.id, {
     anim.set("idle");
     if (msg) line(msg);
   },
+  onControl: message => gw.send(message),
 });
+callbar = createCallbar(voice);
 /* "Open <name>" from a Shortcut (14.3): opened with ?talk=1, start listening, or one big "Tap to talk" */
 const testing = import.meta.env.DEV || new URLSearchParams(location.search).has("test");
 let talkFlag = takeTalkFlag();
@@ -979,8 +987,8 @@ async function talkFromLink() {
   if (voice.on) return;
   talkDecision = await decideTalk(voiceReady);
   if (talkDecision === "no-voice") line("Voice isn't set up yet. You can type to me in the meantime.");
-  else if (talkDecision === "start") tapToTalk();
-  else showTalkTarget(app, tapToTalk);
+  else if (talkDecision === "start") void voice.start({ firstTurn: true });
+  else showTalkTarget(app, () => { void voice.start({ firstTurn: true }); });
 }
 function tapToTalk() {
   anim.press();
@@ -1046,6 +1054,7 @@ const mine = (m: ServerBrain) => ("client" in m.origin ? m.origin.id === gw.id :
 function onBrain(m: ServerBrain & { fast?: boolean }) {
   if (!mine(m)) return;
   if (m.phase === "thinking") {
+    voice.working(true, m.own ? m.label : "");
     if (voiceState !== "speaking") anim.set("thinking");
     hint(m.label && m.label !== "Working on it" ? m.label : "Thinking");
   } else if (m.phase === "done") {
@@ -1123,6 +1132,11 @@ typer.addEventListener("submit", async (e) => {
   typeIn.value = "";
   closeTyper();
   ++token;
+  const tapChange = askedTapToTalk(v);
+  if (tapChange !== null && !shots.count) {
+    if (await saveSettings({ "ui.tap_to_talk": tapChange })) line(`Tap to talk is ${tapChange ? "on" : "off"}.`);
+    return;
+  }
   if (!teamActive()) setSub(esc(`“${v}”`), "you");
   anim.set("thinking");
   const files = shots.count ? await shots.forMessage() : []; // the words go with the photos, as one message
@@ -1196,9 +1210,10 @@ function renderQuick() {
   });
 }
 async function saveSettings(patch: Settings) {
-  applySettings(patch);
   const r = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) }).catch(() => null);
-  if (!r?.ok) line("I couldn't save that just now.");
+  if (!r?.ok) { line("I couldn't save that just now."); return; }
+  applySettings(patch);
+  return true;
 }
 
 /* ---------- alerts (web push), as the original page ---------- */

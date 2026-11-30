@@ -31,8 +31,10 @@
 import { audit, logConversation } from "../store/log.js";
 import { createJob } from "../store/jobs.js";
 import { remainderAfter } from "../brain/spoken.js";
-import type { LiveEvent } from "./live.js";
+import { listenForCallControls, type LiveEvent } from "./live.js";
+import type { ClientCallControl } from "../shared/protocol.js";
 import { continues, mustGo, noise, overreach } from "./promises.js";
+import { askedTapToTalk, updateSettings } from "../store/settings.js";
 
 /** at: when the words reached the gateway (wall clock), for telling him from the round table's own voices. */
 type Heard = { text: string; start: number; end: number; at: number };
@@ -182,6 +184,13 @@ export class VoiceCall {
   /** The device has the call's voice muted (a round table: its lines are played by the app): what it says is unheard. */
   muted = false;
   private callAbort = new AbortController();
+  private releaseControls?: () => void;
+  private manualInput = false;
+  private inputOpen = false;
+  private firstInput = false;
+  private finishInputTimer?: ReturnType<typeof setTimeout>;
+  private pendingDelegation: { id: string; offset: number } | null = null;
+  private speechCut = 0;
 
   constructor(private deps: VoiceDeps) {}
 
@@ -211,11 +220,17 @@ export class VoiceCall {
     this.end();
     this.callAbort = new AbortController();
     this.sb = sb;
+    this.manualInput = this.inputOpen = this.firstInput = false;
+    this.pendingDelegation = null;
+    if (sessionId) this.releaseControls = listenForCallControls(sessionId, message => this.control(message));
     audit("voice", "call.start", sessionId ?? null, { ...(this.deps.bot?.() ? { bot: this.deps.bot() } : {}), at_ms: 0 });
   }
 
   /** The call ended (hung up, closed or replaced): finish the line in progress and forget the call's state. */
   end(usage?: unknown, reason?: string) {
+    this.releaseControls?.();
+    this.releaseControls = undefined;
+    clearTimeout(this.finishInputTimer);
     if (!this.sb) return;
     this.flushLine();
     audit("voice", "call.end", null, { at_ms: this.atMs(), ...(reason ? { reason } : {}), ...(usage ? { usage } : {}) });
@@ -241,6 +256,45 @@ export class VoiceCall {
 
   send(e: Record<string, unknown>) {
     return this.sb?.send(e);
+  }
+
+  control(message: ClientCallControl) {
+    if (!this.sb) return;
+    if (message.action === "stop") {
+      ++this.speechCut;
+      for (const turn of this.turns.values()) { turn.interrupted = true; clearTimeout(turn.fillerTimer); }
+      audit("voice", "interrupted", this.turn?.id ?? null, { by: "button", at_ms: this.atMs() });
+      return;
+    }
+    if (message.action === "mode") {
+      this.manualInput = message.enabled === true;
+      this.inputOpen = this.firstInput = this.manualInput && message.firstTurn === true;
+      this.pendingDelegation = null;
+      clearTimeout(this.finishInputTimer);
+      return;
+    }
+    if (!this.manualInput) return;
+    if (message.action === "open") {
+      this.inputOpen = true;
+      this.firstInput = false;
+      this.pendingDelegation = null;
+      clearTimeout(this.finishInputTimer);
+      if (this.actTimer) clearTimeout(this.actTimer);
+      this.actTimer = null;
+    } else if (message.action === "finish" && this.inputOpen) {
+      this.inputOpen = false;
+      this.firstInput = false;
+      const finish = () => {
+        this.finishInputTimer = undefined;
+        if (!this.sb || this.inputOpen || this.gathering) return;
+        const pending = this.pendingDelegation;
+        this.pendingDelegation = null;
+        if (!joinWords(this.userTurn)) { this.userTurn = []; return; }
+        void this.handOver(pending?.id ?? `tap_${++this.seq}`, pending?.offset ?? this.userTurn.at(-1)?.end ?? 0, true);
+      };
+      if (this.userTurn.length) finish();
+      else { this.finishInputTimer = setTimeout(finish, this.deps.lateMs ?? 1200); this.finishInputTimer.unref(); }
+    }
   }
 
   onEvent(e: LiveEvent) {
@@ -309,6 +363,16 @@ export class VoiceCall {
         const offset = Number(e.offset_ms ?? 0);
         this.clock(offset);
         if (d?.id) {
+          if (this.manualInput && !this.inputOpen && !this.gathering && !joinWords(this.userTurn)) {
+            this.sb?.send({ type: "session.thinking.append", delegation_id: d.id, content: "" });
+            return;
+          }
+          if (this.manualInput && this.inputOpen && !this.firstInput) {
+            this.pendingDelegation = { id: d.id, offset };
+            this.sb?.send({ type: "session.thinking.append", delegation_id: d.id, content: "" });
+            return;
+          }
+          if (this.manualInput && this.firstInput) { this.firstInput = this.inputOpen = false; }
           // at a round table the acknowledgement isn't wanted: the call's voice is muted there (Stage 18.1)
           if (this.deps.table?.()) this.sb?.send({ type: "session.thinking.append", delegation_id: d.id, content: "" });
           void this.handOver(d.id, offset);
@@ -388,6 +452,7 @@ export class VoiceCall {
    * brain's own latest line of what it's doing ("Checking the official rules for cancelling the booking."), when it has said
    * one; otherwise "Still on it." Still once. */
   private filler(turn: Turn) {
+    if (turn.interrupted) return;
     // (never at a round table: the call's voice is muted there, and the table has its own cue)
     if (turn.fillerSent || turn.answered || turn.done || turn.superseded || this.deps.sitdown?.() || this.deps.table?.()) return;
     turn.fillerSent = true;
@@ -456,10 +521,11 @@ export class VoiceCall {
     console.log(`[live] delegation ${turn.id}: ignored (${why}${prev ? ` of ${prev.id}` : ""})`);
   }
 
-  private async handOver(delegationId: string, offsetMs: number) {
+  private async handOver(delegationId: string, offsetMs: number, finishedInput = false) {
+    const cut = this.speechCut;
     const handedAt = this.now();
     // The acknowledgement is the voice service's automatic one, 800 ms in (live.ts). Nothing is sent to cancel it.
-    const turn: Turn = { id: delegationId, utterance: "", jobId: null, handedAt, answered: false, readOut: false, done: false, finishedAt: 0, sent: [], abort: new AbortController(), pieces: [] };
+    const turn: Turn = { id: delegationId, ...(finishedInput && delegationId.startsWith("tap_") ? { gateway: true } : {}), utterance: "", jobId: null, handedAt, answered: false, readOut: false, done: false, finishedAt: 0, sent: [], abort: new AbortController(), pieces: [] };
     this.gathering++;
     // A hand-over came after all: the voice's promise (Stage 18.2) is being kept, so the gateway leaves it alone. Words it
     // was waiting on that are no longer the voice's to answer are this hand-over's.
@@ -490,7 +556,8 @@ export class VoiceCall {
     try {
       await before;
       this.capturing = true;
-      words = await this.collect(claimed, offsetMs).finally(release);
+      words = finishedInput ? [...claimed, ...this.userTurn] : await this.collect(claimed, offsetMs).finally(release);
+      if (finishedInput) { this.userTurn = []; release(); }
       this.capturing = false;
     } finally {
       this.gathering--;
@@ -498,6 +565,7 @@ export class VoiceCall {
     // what he said after these words is his next line (the gateway may act on it, Stage 18.1)
     if (this.userTurn.length) this.armAct();
     const fresh = joinWords(words);
+    if (cut !== this.speechCut) turn.interrupted = true;
     if (prev && recent && (!fresh || (!prev.done && CHECK_IN.test(fresh)))) {
       if (this.lastReal === turn) this.lastReal = prev;
       return this.ignore(turn, prev, fresh ? "check-in" : "repeat");
@@ -519,7 +587,7 @@ export class VoiceCall {
     turn.utterance = utterance;
     // New words while the last one is still being worked on: one answer, for both (the voice is told a correction
     // changes the work already asked for). The first job is stopped and never said.
-    const corrects = prev && !prev.done && fresh ? prev : null;
+    const corrects = prev && !prev.done && !prev.interrupted && fresh ? prev : null;
     if (corrects) {
       corrects.superseded = delegationId;
       corrects.abort.abort();
@@ -548,7 +616,12 @@ export class VoiceCall {
     const speak = (piece: string) => this.piece(turn, piece);
     const note = (line: string) => void (turn.note = line);
     const heard = words.length ? { first: words[0].at, last: words.at(-1)!.at } : undefined;
-    const res = await this.deps.answer({ delegationId, utterance, jobId, corrects: corrects?.utterance, signal: turn.abort.signal, speak, note, by: o.by, voiceSaid: o.voiceSaid, heard }).catch(() => null);
+    const tapChange = askedTapToTalk(utterance);
+    let res: Answer;
+    if (tapChange !== null) {
+      updateSettings({ "ui.tap_to_talk": tapChange }, "brain");
+      res = { spoken: `Tap to talk is ${tapChange ? "on" : "off"}.`, fast: true };
+    } else res = await this.deps.answer({ delegationId, utterance, jobId, corrects: corrects?.utterance, signal: turn.abort.signal, speak, note, by: o.by, voiceSaid: o.voiceSaid, heard }).catch(() => null);
     clearTimeout(turn.fillerTimer);
     turn.done = true;
     turn.finishedAt = this.now();
@@ -636,6 +709,7 @@ export class VoiceCall {
 
   /** His words keep coming: about a second after the last of them, see whether the gateway acts on them itself. */
   private armAct() {
+    if (this.manualInput && this.inputOpen) return;
     if (this.actTimer) clearTimeout(this.actTimer);
     this.actTimer = setTimeout(() => this.act(), this.deps.actMs ?? ACT_MS);
     this.actTimer.unref?.();
@@ -648,7 +722,7 @@ export class VoiceCall {
    */
   private act() {
     this.actTimer = null;
-    if (!this.sb || this.gathering > 0) return;
+    if (!this.sb || this.gathering > 0 || (this.manualInput && this.inputOpen)) return;
     const pend = this.promise && this.promise.words !== this.claimable?.words ? this.promise.words : [];
     const pool = [...new Set([...pend, ...(this.claimable?.words ?? []), ...this.userTurn])].sort((a, b) => a.start - b.start);
     const text = joinWords(pool);

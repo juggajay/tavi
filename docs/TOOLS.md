@@ -89,6 +89,7 @@ Results on screen, searchable pages, saved pages, pins and setup guides.
 
 | Tool | Definition |
 |---|---|
+| `show_answer` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `show_list` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `show_table` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `show_note` | [src/brain/showTools.ts](../src/brain/showTools.ts) |

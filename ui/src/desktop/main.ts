@@ -642,6 +642,11 @@ function renderPane(camera?: CamState) {
     v.show({ view: p.view }, false);
     pane.viewer = v;
   };
+  if (it.kind === "answer") {
+    ttl.textContent = it.title;
+    const host = document.createElement("div"); host.className = "pscroll"; pbody.replaceChildren(host);
+    void import("../shared/items/answer").then(m => { if (host.isConnected) m.answerView(host, it.payload); });
+  } else
   if (it.kind === "sheet") {
     const p = it.payload;
     ttl.innerHTML = `<b>${esc(it.title)}</b><span class="mono">${esc(p.sheet_no ?? "")} · Rev ${esc(p.revision ?? "?")}${p.status === "superseded" ? " · superseded" : ""}</span>`;

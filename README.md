@@ -22,6 +22,9 @@ Recipes, instructions, plans and comparisons open as pages with a cover, quick f
 ![A recipe page with its ingredients and method](tests/fixtures/pages/look/recipe-page.png)
 
 - **Saved ways of working.** See each bot's saved steps, keep them exactly as they are, put them away or bring them back, on phone and desktop.
+- **Calls beside the answer.** A phone call bar stays visible over pages, full screen, the pad and team panels. Stop cuts the voice while work continues; End hangs up.
+- **Tap to talk when you choose.** Leave it off for ordinary calls, or open the microphone and finish a turn with two taps. An empty turn closes after eight seconds.
+- **Answers first.** Exact values and units, a short reason and a visible warning, with the working and optional drawing or table underneath.
 - **Quiet page watches.** Watch public stock, prices or words with no AI usage; hear only on news, with an optional short bot judgement. Manage watches on either screen.
 - **Lessons from corrections.** A bot proposes a short rule for next time; your tap keeps it for that bot. Read and remove lessons in Ways of working.
 - **Exact conversation search.** Find dated words with all or any search terms, local days, a bot and a speaker. Specialists see only their own conversations with you.

@@ -86,6 +86,7 @@ function PageContent({ item }: { item: Extract<Item, { kind: "page" }> }) {
 }
 function ItemContent({ item }: { item: Item }) {
   switch (item.kind) {
+    case "answer": return <AnswerContent item={item} />;
     case "watches": return <WatchesContent item={item} />;
     case "home": return <HomeContent item={item} />;
     case "ways": return <WaysContent item={item} />;
@@ -100,6 +101,15 @@ function ItemContent({ item }: { item: Item }) {
     case "draft": return <ApprovalCard card={{ kind: "card", card: "approval", ref: item.payload.approval_id, title: item.title, state: item.payload.status === "pending" ? "waiting" : item.payload.status === "sent" || item.payload.status === "done" ? "approved" : "declined" }} />;
     default: return <p>This item needs a newer version of the app.</p>;
   }
+}
+function AnswerContent({ item }: { item: Extract<Item, { kind: "answer" }> }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let remove: (() => void) | undefined, dead = false;
+    void import("../../shared/items/answer").then(m => { if (!dead && host.current) remove = m.answerView(host.current, item.payload); });
+    return () => { dead = true; remove?.(); };
+  }, [item]);
+  return <div ref={host} />;
 }
 function LoginsContent({ item }: { item: Extract<Item, { kind: "logins" }> }) {
   const host = useRef<HTMLDivElement>(null);

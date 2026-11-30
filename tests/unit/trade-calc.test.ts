@@ -12,7 +12,7 @@ import { stairCalc, barrierCalc, stairOptions } from "../../src/shared/calc/stai
 import { roofCalc, planesMeet } from "../../src/shared/calc/roof.js";
 import { setoutCalc } from "../../src/shared/calc/setout.js";
 import { quantityCalc } from "../../src/shared/calc/quantity.js";
-import { CODE_EDITION_DEFAULT, editionInForce, editionNote, NCC_BARRIERS, NCC_EDITION, NCC_HEADROOM, NCC_REVIEWED_FOR, NCC_STAIRS } from "../../src/shared/calc/ncc.js";
+import { CODE_EDITION_DEFAULT, editionInForce, editionNote, NCC_ATTRIBUTION, NCC_BARRIERS, NCC_EDITION, NCC_HEADROOM, NCC_REVIEWED_FOR, NCC_STAIRS } from "../../src/shared/calc/ncc.js";
 import { CalcInputError, type CalcResult } from "../../src/shared/calc/result.js";
 import { sketchProblem } from "../../src/store/sketch.js";
 import { getSettings, updateSettings } from "../../src/store/settings.js";
@@ -333,10 +333,10 @@ assert.match(out.on_screen, /sketch "Stair, 2,650 rise" and table "Stair: 2,650 
 const shown = ctx.turn.items.map((id) => getItem(id)!);
 assert.deepEqual(
   shown.map((i) => i.kind),
-  ["sketch", "table"],
+  ["answer"],
 );
-assert.equal(shown[1].source, "NCC 2022 Housing Provisions (ABCB), as in force in NSW");
-assert.ok(shown[1].kind === "table" && /© Commonwealth of Australia/.test(shown[1].payload.note ?? ""));
+assert.equal(shown[0].source, "NCC 2022 Housing Provisions (ABCB), as in force in NSW");
+assert.ok(shown[0].kind === "answer" && shown[0].payload.table?.note === NCC_ATTRIBUTION);
 out = await call("quantity_calc", { kind: "concrete", pours: [{ shape: "pier_square", count: 14, size_mm: 450, depth_mm: 600 }] });
 assert.equal(out.answer.order_m3, 2);
 out = await call("stair_calc", {});
@@ -348,8 +348,8 @@ updateSettings({ "code.edition": { current: "NCC 2025", next: null } }, "local")
 const before = ctx.turn.items.length;
 out = await call("stair_calc", { total_rise_mm: 2650, run_available_mm: 3600, open_side: true, baluster_mm: 42, door_at_top: true, winders: 3 });
 assert.ok(out.warnings.some((w: string) => /read from NCC 2022, but NCC 2025 is in force now/.test(w)));
-const t = getItem(ctx.turn.items[before + 1])!;
-assert.ok(t.kind === "table" && t.payload.rows.some((r) => r[0] === "!" && /NCC 2025 is in force now/.test(r[1])), "the warning is a row of the working on screen");
+const t = getItem(ctx.turn.items[before])!;
+assert.ok(t.kind === "answer" && t.payload.warnings?.some(w => /NCC 2025 is in force now/.test(w)) && t.payload.table?.rows.some(r => r[0] === "!" && /NCC 2025 is in force now/.test(r[1])), "the warning stays visible on the answer and in its working table");
 updateSettings({ "code.edition": CODE_EDITION_DEFAULT }, "local");
 
 console.log("trade calculators: ok");

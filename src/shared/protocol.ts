@@ -53,13 +53,15 @@ export type ClientSeen = { type: "seen"; ids: string[] };
 export type ClientScreen = { type: "screen" } & ScreenState;
 /** Stop a running job (Stage 5; accepted and ignored before then). */
 export type ClientCancel = { type: "cancel"; job_id: string };
+/** A call control affects only the named live session. Stop never cancels a bot's work. */
+export type ClientCallControl = { type: "call_control"; session: string; action: "stop" | "mode" | "open" | "finish"; enabled?: boolean; firstTurn?: boolean };
 
 /** Change an email draft's words before sending: makes a new approval for the same item (Stage 1.5). */
 export type ClientRevise = { type: "revise"; id: string; nonce: string; subject?: string; body?: string };
 
 /** The round table (Stage 17): End tapped; a line it was asked to say has been said; the owner cut in on it. */
 export type ClientTable = { type: "table_end" } | { type: "table_played"; id: string; ok: boolean; first_ms?: number; waited_ms?: number } | { type: "table_cut"; id: string };
-export type ClientMessage = ClientHello | ClientTyped | ClientDecide | ClientSeen | ClientScreen | ClientCancel | ClientRevise | ClientTable;
+export type ClientMessage = ClientHello | ClientTyped | ClientDecide | ClientSeen | ClientScreen | ClientCancel | ClientRevise | ClientTable | ClientCallControl;
 
 /* ---------------- server → client ---------------- */
 
@@ -137,6 +139,17 @@ export type SheetPayload = {
 /** A row with a url is a web result (a place, business or page): tapping it opens the link in the browser. */
 export type ListPayload = { heading: string; sub?: string; columns?: string[]; rows: { id: string; cells: string[]; target?: ListTarget; url?: string }[] };
 export type TablePayload = { columns: string[]; rows: string[][]; highlight?: { row: number; col: number }[]; note?: string };
+export type AnswerPayload = {
+  value: string;
+  units: string;
+  why: string;
+  working?: string[];
+  checks?: string[];
+  warnings?: string[];
+  sources?: string[];
+  sketch?: SketchPayload;
+  table?: TablePayload;
+};
 export type DraftStatus = "pending" | "sent" | "done" | "declined" | "expired" | "failed";
 /** A write waiting for the owner's OK. The nonce is never in here: it arrives only in the live approval message. */
 export type DraftPayload = {
@@ -232,7 +245,7 @@ export type ShopDrawingPayload = {
   open_at?: number;
 };
 
-export type ItemKind = "watches" | "ways" | "logins" | "home" | "page" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
+export type ItemKind = "answer" | "watches" | "ways" | "logins" | "home" | "page" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
 type ItemOf<K extends ItemKind, P> = {
   id: string;
   kind: K;
@@ -247,6 +260,7 @@ type ItemOf<K extends ItemKind, P> = {
   pinned: boolean;
 };
 export type Item =
+  | ItemOf<"answer", AnswerPayload>
   | ItemOf<"watches", import("../watches/shape.js").WatchesPayload>
   | ItemOf<"ways", import("../ways/shape.js").WaysPayload>
   | ItemOf<"logins", import("../logins/cardShape.js").LoginsPayload>

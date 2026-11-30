@@ -16,7 +16,7 @@ import { shelfCalc } from "../shared/calc/shelf.js";
 import { STIFFNESS_GROUPS, type StiffnessGroup } from "../shared/model3d/designRules.js";
 import { findSpecies, speciesTable, type Species } from "../reference/species.js";
 import { getSettings } from "../store/settings.js";
-import { showSketch, showTable } from "./showTools.js";
+import { showAnswer } from "./showTools.js";
 import { testSafe, type TurnCtx, type TurnInfo } from "./turn.js";
 import { recordSource } from "./sourceLedger.js";
 import type { Rung } from "../reference/rungs.js";
@@ -59,19 +59,30 @@ const num = () => z.number().optional();
 export function publishCalc(turn: TurnInfo, r: CalcResult, show = true) {
   const shown: string[] = [];
   if (show) {
-    if (r.sketch) {
-      const s = showSketch(turn, { title: r.sketch.title, shapes: r.sketch.shapes, note: r.sketch.note });
-      if (!("error" in s)) shown.push(`sketch "${r.sketch.title}"`);
-    }
+    if (r.sketch) shown.push(`sketch "${r.sketch.title}"`);
     const nccUsed = r.sources.some((s) => s.includes("abcb.gov.au"));
     // the warnings as rows (they can be long, and the edition one matters); the note is the ABCB's attribution
     const width = r.table.columns.length;
     const warn = r.warnings.map((w) => ["!", w, ...Array(Math.max(0, width - 2)).fill("")].slice(0, width));
-    showTable(turn, {
-      title: r.title,
-      columns: r.table.columns,
-      rows: [...r.table.rows, ...warn].map((row) => row.map((c) => (c.length > 500 ? `${c.slice(0, 497)}...` : c))),
-      ...(nccUsed ? { note: NCC_ATTRIBUTION } : {}),
+    const preferred = ["order_m3", "rafter_mm", "hip_mm", "valley_mm", "diagonal_mm", "movement_mm", "sag_mm", "risers", "needed", "studs"];
+    const key = preferred.find(key => r.answer[key] !== undefined && r.answer[key] !== null);
+    const main = key ? [key, r.answer[key]] as const : Object.entries(r.answer).find(([, value]) => value !== null);
+    const suffix = main?.[0].match(/_(mm|m2|m3|deg|pct|kg)$/)?.[1];
+    const units = suffix === "m2" ? "m²" : suffix === "m3" ? "m³" : suffix === "deg" ? "°" : suffix === "pct" ? "%" : suffix ?? (main && ["risers", "studs", "balusters", "pairs", "treads"].includes(main[0]) ? main[0] : "");
+    const value = main ? typeof main[1] === "boolean" ? main[1] ? "Yes" : "No" : String(main[1]) : r.title;
+    const why = r.say.length <= 140 ? r.say : `${r.say.slice(0, 137).replace(/\s+\S*$/, "")}…`;
+    showAnswer(turn, {
+      title: r.title, value: value.length <= 60 ? value : "See the working", units: value.length <= 60 ? units : "", why,
+      working: [...(value.length > 60 && main ? [`${main[0]}: ${value} ${units}`] : []), ...(r.say.length > 140 ? [r.say] : []), ...r.steps],
+      checks: r.checks.map(c => `${c.ok ? "passes" : "FAILS"}: ${c.what} ${c.value} (limit ${c.limit}; ${c.source})`),
+      warnings: r.warnings,
+      sources: r.sources,
+      ...(r.sketch ? { sketch: { shapes: r.sketch.shapes, ...(r.sketch.note ? { note: r.sketch.note } : {}) } } : {}),
+      table: {
+        columns: r.table.columns,
+        rows: [...r.table.rows, ...warn].map(row => row.map(c => c.length > 500 ? `${c.slice(0, 497)}...` : c)),
+        ...(nccUsed ? { note: NCC_ATTRIBUTION } : {}),
+      },
       source: nccUsed ? "NCC 2022 Housing Provisions (ABCB), as in force in NSW" : r.sources.join("; ").slice(0, 200),
     });
     shown.push(`table "${r.title}"`);
