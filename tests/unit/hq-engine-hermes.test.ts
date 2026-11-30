@@ -80,7 +80,7 @@ try {
   const yaml = files.get("config.yaml")!;
   assert.ok(yaml.includes("api_server: [todo, skills]"));
   assert.ok(yaml.includes('enabled: "off"'));
-  for (const line of ["adopt_external_logins: false", "check: false", "mode: manual", "memory_enabled: false", "user_profile_enabled: false", "connect_timeout: 30", "timeout: 600"])
+  for (const line of ["adopt_external_logins: false", "check: false", "mode: manual", "  timeout: 20", "memory_enabled: false", "user_profile_enabled: false", "connect_timeout: 30", "timeout: 600"])
     assert.ok(yaml.includes(line), line);
   assert.ok(yaml.includes(`Bearer ${toolboxToken(bot.id)}`));
   assert.ok(yaml.includes("fallback_providers:"));

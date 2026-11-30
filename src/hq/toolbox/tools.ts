@@ -22,6 +22,7 @@ import { findsTools } from "../finds/tools.js";
 import { lookTools } from "./looks.js";
 import { homeTools } from "./home.js";
 import { loginTools } from "./logins.js";
+import { travelTools } from "../../brain/travelTools.js";
 
 const factories = {
   site: siteTools,
@@ -38,7 +39,7 @@ const factories = {
   computers: computerTools,
   brainlink: brainLinkTools,
   team: (ctx: TurnCtx) => [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx), ...watchTools(ctx)],
-  web: webTools,
+  web: (ctx: TurnCtx) => [...webTools(ctx), ...travelTools(ctx)],
   home: homeTools,
 };
 

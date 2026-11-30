@@ -8,6 +8,7 @@ import { devCheckDataDir } from "../dev.js";
 import { HOME_SCHEMA } from "../home/schema.js";
 import { WAYS_SCHEMA } from "../ways/schema.js";
 import { WATCHES_SCHEMA } from "../watches/schema.js";
+import { READ_SCHEMA } from "../files/read-schema.js";
 
 // LH_DATA_DIR lets tests run on a private copy (data/isolate.ts), never the data the live gateway is using.
 export const DATA_DIR = process.env.LH_DATA_DIR ? path.resolve(process.env.LH_DATA_DIR) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../data");
@@ -633,6 +634,7 @@ export const MIGRATIONS: string[] = [
   HOME_SCHEMA,
   WAYS_SCHEMA,
   WATCHES_SCHEMA,
+  READ_SCHEMA,
 ];
 
 function migrate() {

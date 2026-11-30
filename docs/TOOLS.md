@@ -119,9 +119,15 @@ Indexed files and the file viewer.
 | `list_files` | [src/brain/fileTools.ts](../src/brain/fileTools.ts) |
 | `search_files` | [src/brain/fileTools.ts](../src/brain/fileTools.ts) |
 | `read_file` | [src/brain/fileTools.ts](../src/brain/fileTools.ts) |
+| `read_file_region` | [src/brain/fileTools.ts](../src/brain/fileTools.ts) |
 | `view_file` | [src/brain/fileTools.ts](../src/brain/fileTools.ts) |
 | `show_file` | [src/brain/fileTools.ts](../src/brain/fileTools.ts) |
 | `show_files` | [src/brain/fileTools.ts](../src/brain/fileTools.ts) |
+| `make_spreadsheet` | [src/brain/officeTools.ts](../src/brain/officeTools.ts) |
+| `word_template_places` | [src/brain/officeTools.ts](../src/brain/officeTools.ts) |
+| `make_word_file` | [src/brain/officeTools.ts](../src/brain/officeTools.ts) |
+| `type_recording` | [src/brain/recordingTools.ts](../src/brain/recordingTools.ts) |
+| `file_travel_settings` | [src/brain/recordingTools.ts](../src/brain/recordingTools.ts) |
 
 ## reference
 
@@ -263,6 +269,7 @@ Public search and page reads after privacy and address checks.
 |---|---|
 | `search` | [src/hq/toolbox/web.ts](../src/hq/toolbox/web.ts) |
 | `read` | [src/hq/toolbox/web.ts](../src/hq/toolbox/web.ts) |
+| `travel_time` | [src/brain/travelTools.ts](../src/brain/travelTools.ts) |
 
 ## home
 

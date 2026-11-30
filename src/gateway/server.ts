@@ -30,6 +30,9 @@ import { DIST, appFile, serveApp, pageHeaders, entryPage } from "./static.js";
 import { tryFastPath } from "./fastpath.js";
 import { bareGreeting } from "./greeting.js";
 import { getDoc, startFileWatcher } from "../files/library.js";
+import { startFileReader } from "../files/reader.js";
+import { fileDownload } from "../files/routes.js";
+import { installRecordingPolicy, stopRecordings } from "../recordings/service.js";
 import { startReferenceShelf } from "../reference/library.js";
 import { bookPage, refInfo, refPageImage, refTile, warmRef } from "../reference/pages.js";
 import { fileImage } from "../brain/fileTools.js";
@@ -682,6 +685,7 @@ const server = createServer(async (req, res) => {
     // Nothing that changes state may be asked for by another website open in the same browser. Routes below may
     // check again; this is the one place that covers them all (including /api/session/close).
     if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS" && !sameOrigin(req)) return send(res, 403, { error: "origin not allowed" });
+    if (await fileDownload(req, res, url.pathname)) return;
     if (process.env.LH_V3 === "1") {
       if (url.pathname.startsWith("/api/hq/") && !sameOrigin(req)) return send(res, 403, { error: "This page cannot use the bot team." });
       if (req.method !== "GET" && req.method !== "HEAD") hq?.seen();
@@ -1602,6 +1606,9 @@ server.listen(PORT, HOST, () => {
   startDrawingWatcher();
   startCacheJanitor();
   startFileWatcher();
+  const stopFileReader = startFileReader({ open: () => hq?.guard.level() === "open", call: () => call.live });
+  const restoreRecordingPolicy = installRecordingPolicy(() => hq?.guard.level() === "open");
+  server.once("close", () => { void stopFileReader(); restoreRecordingPolicy(); void stopRecordings(); });
   startReferenceShelf();
   setInterval(() => expireDue(), 30_000).unref(); // approvals that ran out: the apps take the buttons away
   setInterval(() => expirePins(), 30_000).unref(); // "for today" pins go at his midnight (13.2)

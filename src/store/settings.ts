@@ -22,6 +22,9 @@ const validZone = (tz: string) => {
 
 /** Each setting: its schema, its default, and whether it's stored as a plain string or as JSON. */
 const DEFS = {
+  "travel.provider": { schema: z.enum(["none", "routes", "traffic"]), def: "none", raw: true },
+  "recordings.program": { schema: z.string().max(500), def: "", raw: true },
+  "recordings.model": { schema: z.string().max(500), def: "", raw: true },
   "home.shop": { schema: z.string().max(300).refine(s => { if (!s) return true; try { const u = new URL(s); return u.protocol === "https:" && u.origin === s && !u.username && !u.password && !u.port; } catch { return false; } }, "Use one secure shop site address with no path."), def: "", raw: true },
   "home.limit": { schema: z.number().finite().min(0).max(1000000), def: 300, raw: false },
   "home.word": { schema: z.boolean(), def: false, raw: false },
@@ -146,6 +149,7 @@ export function updateSettings(patch: Record<string, unknown>, by: By, homeAppro
   const clean: Partial<Record<SettingKey, unknown>> = {};
   for (const [k, v] of Object.entries(patch)) {
     if (!(k in DEFS)) throw new SettingsError(`Unknown setting: ${k}`);
+    if ((k.startsWith("travel.") || k.startsWith("recordings.")) && by !== "local" && by !== "desktop") throw new SettingsError("Change file and travel settings yourself on the PC.");
     if (by === "remote" && !isUiKey(k)) throw new SettingsError(`${k} can only be changed on the PC.`);
     const r = DEFS[k as SettingKey].schema.safeParse(v);
     if (!r.success) throw new SettingsError(`Bad value for ${k}: ${r.error.issues[0]?.message ?? "invalid"}`);

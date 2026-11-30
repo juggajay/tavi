@@ -86,6 +86,7 @@ function PageContent({ item }: { item: Extract<Item, { kind: "page" }> }) {
 }
 function ItemContent({ item }: { item: Item }) {
   switch (item.kind) {
+    case "file_setup": return <FileSetupContent item={item} />;
     case "answer": return <AnswerContent item={item} />;
     case "watches": return <WatchesContent item={item} />;
     case "home": return <HomeContent item={item} />;
@@ -97,10 +98,15 @@ function ItemContent({ item }: { item: Item }) {
     case "note": return <><dl>{item.payload.rows.map((row, i) => <div key={i}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl><p className="preserve-lines">{item.payload.text}</p></>;
     case "legacy": return <>{item.payload.images.map((image, i) => <SafeImage key={i} src={image.src} alt={image.caption ?? item.title} />)}<dl>{item.payload.rows.map((row, i) => <div key={i}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl></>;
     case "image": return <SafeImage src={item.payload.src} alt={item.payload.alt} />;
-    case "doc": return <><p className="quiet">{item.payload.part_label}</p><div className="preserve-lines">{item.payload.text}</div>{item.payload.more && <p className="quiet">There's more in this file. Ask for the next part.</p>}</>;
+    case "doc": return <><p className="quiet">{item.payload.part_label}</p><div className="preserve-lines">{item.payload.text}</div>{/^doc_[a-f0-9]{16}$/.test(item.payload.file_id) && <p><a className="btn btn--secondary" href={`/api/files/${item.payload.file_id}/download`} download>Open or save a copy</a></p>}{item.payload.more && <p className="quiet">There's more in this file. Ask for the next part.</p>}</>;
     case "draft": return <ApprovalCard card={{ kind: "card", card: "approval", ref: item.payload.approval_id, title: item.title, state: item.payload.status === "pending" ? "waiting" : item.payload.status === "sent" || item.payload.status === "done" ? "approved" : "declined" }} />;
     default: return <p>This item needs a newer version of the app.</p>;
   }
+}
+function FileSetupContent({ item }: { item: Extract<Item, { kind: "file_setup" }> }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => { let closed = false, remove: (() => void) | undefined; void import("../../../../src/files/setup-view").then(m => { if (!closed && host.current) remove = m.fileSetupView(host.current, item.payload, item.id); }); return () => { closed = true; remove?.(); }; }, [item.id]);
+  return <div ref={host} />;
 }
 function AnswerContent({ item }: { item: Extract<Item, { kind: "answer" }> }) {
   const host = useRef<HTMLDivElement>(null);

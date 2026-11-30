@@ -18,6 +18,7 @@ import { extract } from "../drawings/engine.js";
 import { containsReference, insideReference } from "../reference/dir.js";
 import { fileMeta, madeFileMeta, mayUseFile } from "../hq/ownership.js";
 import type { TurnInfo } from "../brain/turn.js";
+import { readerSummary } from "./reader.js";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const MAX_FILES = 20_000;
@@ -26,9 +27,12 @@ const MAX_BYTES = 200 * 1024 * 1024;
 export type Folder = { id: string; path: string; label: string; kind: "managed" | "linked" | "remote"; enabled: number; split_subfolders: number; added_at: string; last_scan_at: string | null; last_error: string | null };
 /** made: a file the assistant made (Stage 9: a 3D model file, a turntable video, a proposal page). Kept and findable by
  * name, never read as text. */
-export type DocKind = "docx" | "xlsx" | "text" | "eml" | "image" | "old" | "pdf" | "made";
+export type DocKind = "docx" | "xlsx" | "text" | "eml" | "image" | "audio" | "old" | "pdf" | "made";
 
 const KINDS: Record<string, DocKind> = {
+  ".m4a": "audio",
+  ".mp3": "audio",
+  ".wav": "audio",
   ".docx": "docx",
   ".docm": "docx",
   ".xlsx": "xlsx",
@@ -235,7 +239,7 @@ async function scanOnce(id: string) {
       const kind = kindOf(file.path)!;
       // a page the assistant made from a model (Stage 9.6b) is its own file, not a drawing
       if (kind === "made" && f.kind !== "managed") continue; // only the ones it made itself, in its own folder
-      if (kind === "made" || (kind === "pdf" && f.kind === "managed" && insideModels(file.path))) {
+      if (kind === "made" || (f.kind === "managed" && insideModels(file.path) && (kind === "pdf" || getDoc(docId(file.path))?.type === "made"))) {
         seen.add(file.path);
         const k = known.get(file.path);
         if (!k || k.mtime !== file.mtime || k.size !== file.size) registerMade(f, file);
@@ -317,7 +321,7 @@ async function indexDoc(f: Folder, file: Found, kind: DocKind) {
   const id = docId(file.path);
   const old = getDoc(id);
   const name = path.basename(file.path);
-  const r = await extract(file.path, kind);
+  const r = kind === "audio" ? { parts: [], meta: { recording: true } } : await extract(file.path, kind);
   forgetDocs([{ id }]);
   const parts = r.parts ?? [];
   db.prepare("INSERT INTO docs (id, folder_id, project, path, name, type, mtime, size, parts, meta_json, skipped_reason, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
@@ -412,7 +416,8 @@ export function folderSummaries(turn?: TurnInfo) {
     if (pdfs.length) types.pdf = pdfs.length;
     const unread = docs.filter((d) => d.skipped_reason).length + pdfs.filter((p) => p.status === "failed").length;
     const pending = pdfs.filter((p) => p.status === "queued" || p.status === "indexing").length + (scanning.has(f.id) ? 1 : 0);
-    return { ...f, enabled: !!f.enabled, split_subfolders: !!f.split_subfolders, count: docs.length + pdfs.length, read: docs.length + pdfs.length - unread - pending, unread, pending, scanning: scanning.has(f.id), types };
+    const reader = readerSummary(f.id);
+    return { ...f, enabled: !!f.enabled, split_subfolders: !!f.split_subfolders, count: docs.length + pdfs.length, read: docs.length + pdfs.length - unread - pending, unread, pending, scanning: scanning.has(f.id), types, reader, last_error: f.last_error ?? reader.reason ?? (reader.total ? reader.progress : null) };
   });
 }
 

@@ -405,6 +405,7 @@ def extract_docx(path):
 
     d = docx.Document(path)
     parts, cur_label, cur = [], "Start", []
+    tables = []
 
     def flush():
         text = "\n".join(cur).strip()
@@ -423,10 +424,12 @@ def extract_docx(path):
                 cur.append(p.text)
         elif tag == "tbl":
             t = Table(block, d)
-            for row in t.rows:
-                cur.append("\t".join(c.text.strip() for c in row.cells))
+            grid = [[c.text.strip() for c in row.cells] for row in t.rows]
+            tables.append({"table": len(tables) + 1, "section": cur_label, "rows": grid})
+            for n, row in enumerate(t.rows, 1):
+                cur.append(f"Table row {n}: " + "\t".join(c.text.strip() for c in row.cells))
     flush()
-    return {"parts": parts or [{"label": "Document", "text": ""}]}
+    return {"parts": parts or [{"label": "Document", "text": ""}], "meta": {"tables": tables}}
 
 
 def extract_xlsx(path):

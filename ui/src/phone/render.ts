@@ -86,6 +86,11 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
       void import("../shared/items/watches").then(m => m.phoneView(sc, item.payload), () => sc.textContent = "Connect to open Watches.");
       break;
     }
+    case "file_setup": {
+      const sc = scrollPage(page, "", ctx);
+      void import("../../../src/files/setup-view").then(m => m.fileSetupView(sc, item.payload, item.id), () => sc.textContent = "Connect to open File and travel settings.");
+      break;
+    }
     case "ways": {
       const sc = scrollPage(page, "", ctx);
       void import("../shared/items/ways").then(m => m.phoneView(sc, item.payload), () => sc.textContent = "Connect to open Ways of working.");
@@ -200,7 +205,7 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
     }
     case "doc": {
       const p = item.payload;
-      scrollPage(page, `<h2 class="ph">${esc(p.name)}</h2><p class="ps">${esc(p.part_label)}</p><div class="doc-text">${esc(p.text)}</div>${p.more ? '<p class="foot">There\'s more in this file. Ask for the next part, or open it on the desktop.</p>' : ""}`, ctx);
+      scrollPage(page, `<h2 class="ph">${esc(p.name)}</h2><p class="ps">${esc(p.part_label)}</p><div class="doc-text">${esc(p.text)}</div>${/^doc_[a-f0-9]{16}$/.test(p.file_id) ? `<p><a class="btn-send file-get" href="/api/files/${p.file_id}/download" download>Open or save a copy</a></p>` : ""}${p.more ? '<p class="foot">There\'s more in this file. Ask for the next part, or open it on the desktop.</p>' : ""}`, ctx);
       break;
     }
     case "draft":

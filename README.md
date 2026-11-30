@@ -21,6 +21,8 @@ Recipes, instructions, plans and comparisons open as pages with a cover, quick f
 
 ![A recipe page with its ingredients and method](tests/fixtures/pages/look/recipe-page.png)
 
+- **Read scans and tables.** PDF table rows keep their page and position. A background Windows picture reader marks scan words as uncertain and can return a region picture for checking; it pauses during calls and explains a missing reader.
+- **Real Office files.** Make Excel workbooks with safe, working formulas or Word files from a structure or your own unchanged template. Open or save the result on either screen, with its making bot recorded.
 - **Saved ways of working.** See each bot's saved steps, keep them exactly as they are, put them away or bring them back, on phone and desktop.
 - **Calls beside the answer.** A phone call bar stays visible over pages, full screen, the pad and team panels. Stop cuts the voice while work continues; End hangs up.
 - **Tap to talk when you choose.** Leave it off for ordinary calls, or open the microphone and finish a turn with two taps. An empty turn closes after eight seconds.

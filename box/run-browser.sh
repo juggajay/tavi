@@ -41,7 +41,7 @@ done
   xdotool key --clearmodifiers F5
 ) >/dev/null 2>&1 &
 exec "$browser" --user-data-dir="$HOME/chrome-profile" --remote-debugging-port="$2" \
-  --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check \
+  --remote-debugging-address=127.0.0.1 --no-first-run --no-default-browser-check --hide-crash-restore-bubble \
   --load-extension="$HOME/.local/share/tavi-home" --disable-features=DisableLoadExtensionCommandLineSwitch --disable-gpu \
   --window-size="$window_width,$window_height" --window-position="$left,$top" \
   'chrome-extension://edckcealbnlgipblljdilomlmgphefii/home.html'

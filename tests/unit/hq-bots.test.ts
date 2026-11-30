@@ -13,8 +13,8 @@ import { fakeAccountProtection } from "../fake-hermes.js";
 
 fakeAccountProtection();
 
-assert.equal(MIGRATIONS.length, 24);
-assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 24);
+assert.equal(MIGRATIONS.length, 25);
+assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 25);
 for (const start of [0, 18]) {
   const dir = path.join(TEST_DIR, `older-${start}`);
   mkdirSync(dir);
@@ -23,7 +23,7 @@ for (const start of [0, 18]) {
   older.exec(`PRAGMA user_version = ${start}`);
   if (start) older.prepare("INSERT INTO settings(key,value) VALUES('kept','yes')").run();
   older.close();
-  const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", "import {db} from './src/store/db.ts'; if(db.prepare('PRAGMA user_version').get().user_version !== 24) process.exit(2); db.prepare('SELECT * FROM bots').all(); db.close();"],
+  const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", "import {db} from './src/store/db.ts'; if(db.prepare('PRAGMA user_version').get().user_version !== 25) process.exit(2); db.prepare('SELECT * FROM bots').all(); db.close();"],
     { env: { ...process.env, LH_DATA_DIR: dir }, encoding: "utf8", windowsHide: true });
   assert.equal(child.status, 0, child.stderr);
   const migrated = new DatabaseSync(path.join(dir, "harness.db"));

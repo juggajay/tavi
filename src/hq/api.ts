@@ -104,6 +104,26 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       const state = await response.json();
       send(res, 200, { level: state.level, until: state.until, pinSet: state.pinSet, ownerUbuntuRunning: state.ownerUbuntuRunning }); return true;
     }
+    if (route === "/file-setup" && (method === "GET" || method === "POST")) {
+      const setup = await import("../files/setup.js");
+      if (method === "POST" && !pc()) return true;
+      send(res, 200, method === "GET" ? setup.fileSetupState() : setup.saveFileSetup(await body(req))); return true;
+    }
+    if (route === "/recordings" && method === "POST") { send(res, 200, await (await import("../recordings/upload.js")).keepRecording(req)); return true; }
+    const recording = /^\/recordings\/(doc_[a-f0-9]{16}|job_[a-f0-9]{16})\/(type|stop)$/.exec(route);
+    if (recording && method === "POST") {
+      const service = await import("../recordings/service.js");
+      if (recording[2] === "type") {
+        const data = await body(req), card = typeof data.card === "string" ? (await import("../store/items.js")).getItem(data.card) : null;
+        if (card?.kind !== "file_setup" || card.payload.practice) throw new Error("Open File and travel settings from a real turn first.");
+        const bot = (await import("./ownership.js")).itemBot(card) ?? undefined;
+        send(res, 200, await service.typeRecording((await import("../brain/turn.js")).newTurn({ bot, origin: card.payload.origin ?? null }), recording[1]));
+      } else {
+        if (!service.recordingJobs().some(j => j.id === recording[1])) throw new Error("Choose a recording job to stop.");
+        send(res, 200, { stopped: (await import("../brain/tasks.js")).cancelJob(recording[1], "user") });
+      }
+      return true;
+    }
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
     if (route === "/watches" && method === "GET") {
       const { watchesService } = await import("../watches/service.js");

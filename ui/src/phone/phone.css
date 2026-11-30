@@ -151,6 +151,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .prices .dt .m{font-family:var(--f-mono);font-size:13px;color:var(--ink-2)}
 .prices .warn{color:var(--warn);font-weight:500}
 .best{display:inline-block;margin-top:8px;padding:3px 9px;border-radius:999px;background:var(--ok-soft);color:var(--ok);font-size:12.5px;font-weight:600}
+a.file-get{margin-top:22px;padding:0 22px;text-decoration:none;width:fit-content}
 .foot{margin:16px 0 0;font-size:13.5px;color:var(--ink-3);line-height:1.5}
 
 .day{position:relative;margin:6px 0 20px}

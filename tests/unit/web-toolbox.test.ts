@@ -22,7 +22,7 @@ assert.ok(cardSchema.safeParse(card).success); validateCard(card);
 const allowed = createBot({ id: "reader", name: "Reader", card });
 const denied = createBot({ id: "helper", name: "Helper", card: { ...card, servers: ["team"] } });
 assert.ok(ALL_SERVERS.includes("web"));
-assert.deepEqual(listedTools("web").map((t) => t.name), ["search", "read"]);
+assert.deepEqual(listedTools("web").map((t) => t.name), ["search", "read", "travel_time"]);
 assert.ok(JSON.stringify(describeTool(listedTools("team", lead.id).find((t) => t.name === "draft_job_card")!)).includes('"web"'), "The card presented to a model includes the new group.");
 assert.ok(standingFor(allowed).includes("mcp__public_web__search"));
 assert.ok(standingFor({ ...allowed, engine: "builtin" }).includes("mcp__web__search"));
@@ -38,7 +38,7 @@ try {
   for (const [bot, status] of [[allowed.id, 200], [denied.id, 404]] as const) {
     const r = await fetch(`${server.baseUrl}/mcp/${bot}/web`, { method: "POST", headers: { authorization: "Bearer test-only", "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
     assert.equal(r.status, status);
-    if (status === 200) assert.deepEqual((await r.json() as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name), ["search", "read"]);
+    if (status === 200) assert.deepEqual((await r.json() as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name), ["search", "read", "travel_time"]);
     else await r.text();
   }
 } finally { server.server.closeAllConnections(); await server.close(); }

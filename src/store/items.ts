@@ -1,4 +1,5 @@
 import { WAYS_PAYLOAD } from "../ways/shape.js";
+import { FILE_SETUP } from "../files/setup-shape.js";
 import { WATCHES_PAYLOAD } from "../watches/shape.js";
 import { PAGE } from "../shared/pages/shape.js";
 import { HOME_PAYLOAD } from "../home/shape.js";
@@ -40,6 +41,7 @@ export const ANSWER = z.object({
 });
 
 const PAYLOADS: Record<ItemKind, z.ZodType> = {
+  file_setup: FILE_SETUP,
   answer: ANSWER,
   watches: WATCHES_PAYLOAD,
   ways: WAYS_PAYLOAD,

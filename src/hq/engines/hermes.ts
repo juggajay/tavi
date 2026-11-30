@@ -39,6 +39,8 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
     if (bot.box.user !== `bot-${bot.id}`) throw new Error("The computer must belong to this bot.");
   }
   const q = (text: string) => JSON.stringify(text);
+  // approvals.timeout: the engine asks its client before a risky shell command and waits for an answer (five minutes
+  // by default). Nothing here can answer that card yet, so the wait was dead time before the same refusal.
   const lines = ["model:", `  default: ${q(bot.primary.model)}`, `  provider: ${q(bot.primary.provider)}`,
     "agent:", `  reasoning_effort: ${q(bot.primary.effort || "medium")}`,
     ...(bot.fallbacks.length ? ["fallback_providers:", ...bot.fallbacks.flatMap((c) => [`  - provider: ${q(c.provider)}`, `    model: ${q(c.model)}`])] : ["fallback_providers: []"]),
@@ -46,7 +48,7 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
     ...(bot.computer ? ["terminal:", '  backend: "ssh"', '  ssh_host: "127.0.0.1"', `  ssh_user: ${q(bot.box.user!)}`, "  ssh_port: 2222",
       `  ssh_key: ${q(`/srv/lh/team/keys/${bot.id}`)}`, `  cwd: ${q(`/home/${bot.box.user}/work`)}`, "browser:", `  cdp_url: ${q(`http://127.0.0.1:${bot.box.cdpPort}`)}`] : []),
     "tools:", "  tool_search:", '    enabled: "off"',
-    "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "approvals:", "  mode: manual",
+    "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "approvals:", "  mode: manual", "  timeout: 20",
     "memory:", "  memory_enabled: false", "  user_profile_enabled: false", "curator:", "  enabled: false",
     ...(Object.keys(servers).length ? ["mcp_servers:"] : ["mcp_servers: {}"]),
   ];
