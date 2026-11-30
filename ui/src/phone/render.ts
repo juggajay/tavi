@@ -31,9 +31,9 @@ export type RenderCtx = {
   draw?: import("../shared/pad-sheet").SheetPadOpen;
 };
 
+import { isBlank, isNum, tableLead, tableStacks } from "./tableFit";
 const loadPage = () => import("../shared/items/page");
 const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-const isNum = (s: string) => /^[\s$€£]*[-+]?[\d.,]+\s*(mm|m|kg|%|×.*)?$/.test(s) || /^\$/.test(s.trim());
 
 function scrollPage(page: HTMLElement, html: string, ctx: RenderCtx) {
   page.innerHTML = `<div class="scroll">${html}</div>`;
@@ -107,6 +107,11 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
     case "ways": {
       const sc = scrollPage(page, "", ctx);
       void import("../shared/items/ways").then(m => m.phoneView(sc, item.payload), () => sc.textContent = "Connect to open Ways of working.");
+      break;
+    }
+    case "code_ask": {
+      const sc = scrollPage(page, "", ctx);
+      void import("../shared/items/code-ask").then(m => m.phoneView(sc, item.payload, item.id), () => sc.textContent = "Connect to open the code card.");
       break;
     }
     case "logins": {
@@ -191,14 +196,18 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
     case "table": {
       const p = item.payload;
       const hl = new Set((p.highlight ?? []).map((h) => `${h.row}:${h.col}`));
-      scrollPage(
+      const stacks = tableStacks(p.columns, p.rows), lead = tableLead(p.columns, p.rows);
+      const tablePage = scrollPage(
         page,
         `<h2 class="ph">${esc(item.title)}</h2>${item.source ? `<p class="ps">${esc(item.source)}</p>` : ""}
-        <div class="tbl-wrap"><table class="tbl"><thead><tr>${p.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
-        <tbody>${p.rows.map((r, ri) => `<tr>${r.map((c, ci) => `<td class="${ci && isNum(c) ? "n" : ""}${hl.has(`${ri}:${ci}`) ? " hl" : ""}">${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+        <div class="tbl-wrap"><table class="tbl${stacks ? " tbl-stack" : ""}"><thead><tr>${p.columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+        <tbody>${p.rows.map((r, ri) => `<tr>${r.map((c, ci) => `<td data-label="${esc(p.columns[ci] ?? "")}" class="${ci && isNum(c) ? "n" : ""}${hl.has(`${ri}:${ci}`) ? " hl" : ""}${ci !== lead && isBlank(c) ? " blank" : ""}${ci === lead ? " lead" : ""}">${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
         ${p.note ? `<p class="foot">${esc(p.note)}</p>` : ""}`,
         ctx,
       );
+      // long codes that cannot wrap can still push a narrow table off the side: measured, it is stacked instead
+      const table = tablePage.querySelector<HTMLElement>(".tbl"), wrap = tablePage.querySelector<HTMLElement>(".tbl-wrap");
+      if (table && wrap && !stacks) requestAnimationFrame(() => { if (table.scrollWidth > wrap.clientWidth + 1) table.classList.add("tbl-stack"); });
       break;
     }
     case "note": {

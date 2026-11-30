@@ -125,6 +125,7 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       return true;
     }
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
+    if (await (await import("./screens/code-asks.js")).codeRoute(req, res, route)) return true;
     if (route === "/watches" && method === "GET") {
       const { watchesService } = await import("../watches/service.js");
       const { getBot } = await import("./bots.js");

@@ -22,6 +22,7 @@ export function createScreenRelay(deps: RelayDeps) {
   const pending = new Map<string, Promise<Buffer>>();
   const active = new Set<() => void>();
   const controllers = new Set<string>();
+  const typing = new Set<string>();
   const sessions = new Map<() => void, string>();
   let ended = false;
   const off = deps.events(() => { if (deps.level() !== "open") { cache.clear(); for (const close of active) close(); } });
@@ -64,7 +65,7 @@ export function createScreenRelay(deps: RelayDeps) {
     try {
       if (session.mode !== "watch" && session.mode !== "control") throw new Error("Choose watch or control.");
       const port = target(session.botId);
-      if (session.mode === "control" && controllers.has(session.botId)) throw new Error("Another viewer already has the mouse and keyboard.");
+      if (session.mode === "control" && (controllers.has(session.botId) || typing.has(session.botId))) throw new Error("The mouse and keyboard are already in use.");
       // Reserve control before the first wait, so two callers cannot take it together.
       if (session.mode === "control") { controllers.add(session.botId); control = true; }
       const password = await deps.password(session.botId); checkOpen();
@@ -137,8 +138,9 @@ export function createScreenRelay(deps: RelayDeps) {
       target(id); return value;
     } finally { clearTimeout(timer); active.delete(close); sessions.delete(close); close(); }
   }
-  async function screenshot(id: string): Promise<Buffer> {
+  async function screenshot(id: string, fresh = false): Promise<Buffer> {
     target(id);
+    if (fresh) return capture(id);
     const saved = cache.get(id);
     if (saved && Date.now() - saved.at < 2000) return Buffer.from(saved.value);
     let work = pending.get(id);
@@ -150,7 +152,13 @@ export function createScreenRelay(deps: RelayDeps) {
   }
   function invalidate(id: string) { cache.delete(id); for (const [close, bot] of sessions) if (id === bot) close(); }
   function close() { ended = true; off(); cache.clear(); for (const end of active) end(); }
-  return { attach, screenshot, invalidate, close };
+  function reserveTyping(id: string) {
+    target(id);
+    if (controllers.has(id) || typing.has(id)) throw new Error("The mouse and keyboard are already in use.");
+    typing.add(id);
+    return () => { typing.delete(id); cache.delete(id); };
+  }
+  return { attach, screenshot, invalidate, close, reserveTyping };
 }
 
 let mounted: ReturnType<typeof createScreenRelay> | undefined;
@@ -159,7 +167,7 @@ export function attach(socket: WebSocket, session: ScreenSession): Promise<void>
   if (!mounted) { socket.close(1000, "Screens are not ready yet."); return Promise.resolve(); }
   return mounted.attach(socket, session);
 }
-export function screenshot(botId: string): Promise<Buffer> {
+export function screenshot(botId: string, fresh = false): Promise<Buffer> {
   if (!mounted) return Promise.reject(new Error("Screens are not ready yet."));
-  return mounted.screenshot(botId);
+  return mounted.screenshot(botId, fresh);
 }

@@ -275,7 +275,7 @@ export class Hq extends EventEmitter {
       turn: (bot) => botTurn(bot.id, "work"),
       live: (id) => base.live(id), show: (id, work) => base.workState(id, work),
     });
-    this.screens = connectScreens(this.turns, guard, { screens: this.computers.screens, control: (id, on) => this.computers.control(id, on) });
+    this.screens = connectScreens(this.turns, guard, { screens: this.computers.screens, control: (id, on) => this.computers.control(id, on), computer: id => this.computer(id) });
     // After each browser step, the page the bot is working on comes to the front of its screen (see the guard's showTab).
     const lastShown = new Map<string, number>();
     base.on("row", (row) => {

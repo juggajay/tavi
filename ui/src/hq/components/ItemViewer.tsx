@@ -104,6 +104,7 @@ function PageContent({ item }: { item: Extract<Item, { kind: "page" }> }) {
 }
 function ItemContent({ item, onPick }: { item: Item; onPick: PickChange }) {
   switch (item.kind) {
+    case "code_ask": return <CodeAskContent item={item} />;
     case "layout": return <LayoutContent item={item} />;
     case "connections": return <Connections payload={item.payload} />;
     case "file_setup": return <FileSetupContent item={item} />;
@@ -170,5 +171,15 @@ function WaysContent({ item }: { item: Extract<Item, { kind: "ways" }> }) {
 function WatchesContent({ item }: { item: Extract<Item, { kind: "watches" }> }) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => { if (host.current) return watchesView(host.current, item.payload); }, [item.id]);
+  return <div ref={host} />;
+}
+
+function CodeAskContent({ item }: { item: Extract<Item, { kind: "code_ask" }> }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let closed = false, remove: (() => void) | undefined;
+    void import("../../shared/items/code-ask").then(m => { if (!closed && host.current) remove = m.codeAskView(host.current, item.payload, item.id); });
+    return () => { closed = true; remove?.(); };
+  }, [item.id]);
   return <div ref={host} />;
 }
