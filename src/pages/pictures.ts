@@ -34,9 +34,13 @@ export function checkedImage(bytes: Buffer, declared?: string): string {
   } else if (bytes.length > 20 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 && bytes[bytes.length - 2] === 255 && bytes[bytes.length - 1] === 217) mime = "image/jpeg";
   else if (bytes.length >= 30 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") mime = "image/webp";
   else if (bytes.length >= 14 && /^GIF8[79]a$/.test(bytes.toString("ascii", 0, 6)) && bytes[bytes.length - 1] === 59) mime = "image/gif";
-  if (!mime || declared && declared.split(";")[0].trim().toLowerCase() !== mime) throw new PictureProblem("That address did not return a supported picture.");
+  if (!mime || declared && declaredType(declared) !== mime) throw new PictureProblem("That address did not return a supported picture.");
   return `data:${mime};base64,${bytes.toString("base64")}`;
 }
+/** Some shops' picture servers say "image/jpg", which is not a real type name, for an ordinary JPEG. A supermarket's
+ * product photos were all refused for it, and the bot told its owner the picture tool was broken. The bytes are
+ * still checked above, so the nickname only has to match what the bytes are. */
+const declaredType = (declared: string) => { const type = declared.split(";")[0].trim().toLowerCase(); return type === "image/jpg" ? "image/jpeg" : type; };
 
 export async function webPicture(url: string, alt: string, deps: { fetch?: PictureFetch; resolve?: (host: string) => Promise<string[]>; timeoutMs?: number } = {}): Promise<KeptPicture> {
   const controller = new AbortController();
@@ -57,7 +61,7 @@ export async function webPicture(url: string, alt: string, deps: { fetch?: Pictu
         current = new URL(response.location, current); continue;
       }
       if (response.status !== 200) throw new PictureProblem("The picture couldn't be fetched.");
-      if (!/^image\/(png|jpeg|webp|gif)(;|$)/i.test(response.type)) { controller.abort(); throw new PictureProblem("That address did not return a supported picture."); }
+      if (!/^image\/(png|jpeg|webp|gif)$/.test(declaredType(response.type))) { controller.abort(); throw new PictureProblem("That address did not return a supported picture."); }
       if ((response.length ?? 0) > MAX_PICTURE_BYTES) { controller.abort(); throw new PictureProblem("The picture is larger than 2 MB."); }
       const parts: Buffer[] = []; let size = 0;
       for await (const part of response.body) { size += part.length; if (size > MAX_PICTURE_BYTES) { controller.abort(); throw new PictureProblem("The picture is larger than 2 MB."); } parts.push(Buffer.from(part)); }

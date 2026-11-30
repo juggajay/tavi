@@ -28,6 +28,9 @@ export type TurnDeps = {
   beginBotTurn(botId: string, t: { job_id: string | null; origin: Origin | null; test: boolean; background: boolean; given_items?: string[]; note?: (line: string) => void }): unknown;
   endBotTurn(botId: string): void;
   noteBuiltinTool(botId: string, toolName: string): void;
+  /** The owner's newly sent photos, as pictures to pass on with his message (see turns/pictures.ts). */
+  sentPictures?(bot: string, conversation: string, room: number): Promise<{ ids: string[]; images: string[]; words: string }>;
+  picturesGiven?(conversation: string, ids: string[]): void;
   now?: () => Date;
   stopWork?(bot: string): void;
 };
@@ -381,7 +384,13 @@ export class TurnQueues extends EventEmitter<Events> {
         if (!active.abort.signal.aborted && !terminal) this.update(bot.id, { doing: line });
       } });
       if (ctx && typeof ctx === "object") Object.assign(ctx, { given_items: ask.given_items });
-      if (!active.abort.signal.aborted) await engine.run(bot, { text: ask.text, images: ask.images, instructions, conversation, choice: aloud(ask.via) ? quickChoice(bot.primary) : bot.primary }, event, active.abort.signal);
+      // His own photos travel with his own words to a Hermes bot (the only engine that passes pictures on).
+      const ownWords = !ask.test && !ask.background && ask.question === undefined && (!ask.from || ask.from === "owner") && ["typed", "voice", "siri"].includes(ask.via);
+      const sent = ownWords && level === "open" && bot.engine === "hermes" && !active.abort.signal.aborted
+        ? await this.deps.sentPictures?.(bot.id, conversation, 4 - (ask.images?.length ?? 0)).catch(() => undefined) : undefined;
+      const images = sent?.images.length ? [...(ask.images ?? []), ...sent.images] : ask.images;
+      if (!active.abort.signal.aborted) await engine.run(bot, { text: ask.text, images, instructions: sent?.images.length ? `${instructions}\n\n${sent.words}` : instructions, conversation, choice: aloud(ask.via) ? quickChoice(bot.primary) : bot.primary }, event, active.abort.signal);
+      if (sent?.ids.length && (terminal as { type?: string } | undefined)?.type === "done") this.deps.picturesGiven?.(conversation, sent.ids);
       if (active.abort.signal.aborted) terminal = { type: "failed", reason: "stopped", message: "" };
       terminal ??= { type: "failed", reason: "engine_down", message: "" };
     } catch (e) {

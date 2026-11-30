@@ -14,6 +14,7 @@ import { HermesEngine, BuiltinEngine, limits, standingFor } from "./engines/inde
 import type { HermesOptions } from "./engines/hermes.js";
 import { startToolbox, wslHostAddress, hermesMcpServers, ALL_SERVERS, beginBotTurn, endBotTurn, botTurn, noteBuiltinTool } from "./toolbox/index.js";
 import { createTurns, type Ask, type TurnResult } from "./turns/index.js";
+import { sentPictures, picturesGiven } from "./turns/pictures.js";
 import { bus } from "../events.js";
 import { rowsOf, rewriteRow } from "./rows.js";
 import { adequacyClaim, RESAY, withoutClaimSentences } from "../brain/claims.js";
@@ -241,6 +242,7 @@ export class Hq extends EventEmitter {
       },
       endBotTurn: (id) => { this.pendingTurns.delete(id); },
       noteBuiltinTool: (id, name) => noteBuiltinTool(id, name, this.chatLanes.get(id) ?? "chat"),
+      sentPictures, picturesGiven,
       stopWork: (id) => { this.quietTurns.stop(id); for (const run of this.workRuns.values()) if (run.bot === id) run.controller.abort(); },
     });
     this.turns = Object.assign(base, { work: (bot: string, spec: TaskSpec, signal?: AbortSignal) => this.work(bot, spec, signal) });

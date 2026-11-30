@@ -13,7 +13,7 @@ import { testSafe, type TurnCtx, type TurnInfo } from "./turn.js";
 import type { Box, Item, ListTarget, Mark } from "../shared/protocol.js";
 import { SHAPE, sketchProblem } from "../store/sketch.js";
 import { getDoc } from "../files/library.js";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assistantName } from "../profile/profile.js";
@@ -447,7 +447,7 @@ export const showTools = (ctx: TurnCtx) =>
       async ({ days, all, show }) => {
         const w = whatsNew(all ? 1000 : (days ?? 1));
         if ("error" in w) return err(w.error);
-        if (show) publishItem(createItem(ctx.turn, { kind: "note", title: w.entries.length === 1 ? `What's new: ${w.entries[0].date}` : "What's new", source: "What's new (docs/v2/CHANGELOG.md)", payload: { rows: [], text: w.text.slice(0, 6000) } }), ctx.turn);
+        if (show) publishItem(createItem(ctx.turn, { kind: "note", title: w.entries.length === 1 ? `What's new: ${w.entries[0].date}` : "What's new", source: "What's new", payload: { rows: [], text: w.text.slice(0, 6000) } }), ctx.turn);
         return json({ ...w, on_screen: show ? "the list" : "nothing" });
       },
     ),
@@ -492,14 +492,12 @@ export function siriGuide(part: string): { title: string; text: string; name: st
  * The latest dated entries of the owner's "What's new" list (docs/v2/CHANGELOG.md, newest first: a "## <date>" heading,
  * then "- **Name.** what changed" lines), in plain text. An entry is added at every switch-over (TASKS.md section 7).
  */
-export function whatsNew(days: number, file = path.join(ROOT, "docs", "v2", "CHANGELOG.md")): { entries: { date: string; changes: { name: string; what: string }[] }[]; text: string; older: number } | { error: string } {
-  let md: string;
-  try {
-    md = readFileSync(file, "utf8");
-  } catch {
-    return { error: "The list of changes isn't here (docs/v2/CHANGELOG.md)." };
-  }
-  const sections = md.split(/\r?\n(?=## )/).slice(1);
+export function whatsNew(days: number, file?: string): { entries: { date: string; changes: { name: string; what: string }[] }[]; text: string; older: number } | { error: string } {
+  // The newer list comes first. Asked "what new updates have you got?", a bot read only the older list and said the
+  // latest change was twelve days old, when a dozen things had gone live since.
+  const files = file ? [file] : [path.join(ROOT, "docs", "v3", "CHANGELOG.md"), path.join(ROOT, "docs", "v2", "CHANGELOG.md")];
+  const sections = files.flatMap((f) => { try { return readFileSync(f, "utf8").split(/\r?\n(?=## )/).slice(1); } catch { return []; } });
+  if (!sections.length && !files.some((f) => existsSync(f))) return { error: "The list of changes isn't here (docs/v3/CHANGELOG.md)." };
   if (!sections.length) return { error: "The list of changes is empty." };
   const all = sections.map((s) => {
     const [head, ...rest] = s.split(/\r?\n/);
