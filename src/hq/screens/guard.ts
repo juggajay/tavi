@@ -22,6 +22,7 @@ export class ScreenGuardClient {
   fence(user: string) { return this.call<{ applied: boolean; ports: ScreenPorts | null }>("GET", `/bots/${encodeURIComponent(user)}/ports`); }
   drop(user: string) { return this.call<void>("DELETE", `/bots/${encodeURIComponent(user)}/ports`, {}); }
   prepare(user: string, wallpaper: string, home: string) { return this.call<void>("PUT", `/bots/${encodeURIComponent(user)}/screen`, { wallpaper, home }); }
+  showTab(user: string) { return this.call<{ shown: boolean }>("POST", `/bots/${encodeURIComponent(user)}/screen/show`, {}); }
   audit(botId: string, control: boolean) { return this.call<void>("POST", "/screen-audit", { botId, control }); }
   async password(user: string) { return (await this.call<{ password: string }>("GET", `/bots/${encodeURIComponent(user)}/screen/key`)).password; }
 }

@@ -9,7 +9,7 @@ import { createBot } from "../../src/hq/bots.js";
 import { fakeAccountProtection } from "../fake-hermes.js";
 import { decide } from "../../src/broker/broker.js";
 import { updateSettings } from "../../src/store/settings.js";
-import { reviewOrder, orderYes, proposeHomeSettings, requestOrderTap, clearYes } from "../../src/home/orders.js";
+import { reviewOrder, orderYes, proposeHomeSettings, requestOrderTap, clearYes, photoAddress, reviewPicture } from "../../src/home/orders.js";
 
 const cart = { shop: "https://example-basket.test", lines: [{ name: "Milk", amount: "2 L", price: 5 }], changes: [], time: "Tomorrow, morning", expected: "2026-12-02", fees: 2, total: 7 };
 fakeAccountProtection();
@@ -101,6 +101,26 @@ for (const words of ["ok", "sure", "yes please", "don't order it", "no, order it
   assert.equal(refused.yes, false); assert.match(refused.message, /Line 1 was "Milk · 2 L · \$5\.00" in the review and is "Milk · 3 L · \$5\.00" now/);
   assert.equal(yes(turn, review.id, saved).yes, true, "A slip in copying can be put right in the same turn; the yes was not spent.");
   assert.throws(() => reviewOrder(context(), { ...cart, savings: 1 }), /add up/);
+}
+{
+  // A product photo is for his eyes only: it is shown in the review and is no part of what he agrees to buy.
+  const withPhotos = { ...cart, lines: [{ ...cart.lines[0], picture: "https://www.example-basket.test/_next/image?url=https%3A%2F%2Fphotos.example-basket.test%2Fmilk.jpg&w=640&q=90" }] };
+  const ctx = context(); const review = reviewOrder(ctx, withPhotos);
+  appendRow(ctx.bot!, 0, { kind: "message", from: "bot", text: review.say });
+  assert.equal(yes(answer("yes order"), review.id, cart).yes, true, "The same cart without its photo address is the same cart.");
+  assert.equal(photoAddress(withPhotos.lines[0].picture), "https://photos.example-basket.test/milk.jpg", "A shop's resizer is unwrapped to the photo itself.");
+  assert.equal(photoAddress("https://photos.example-basket.test/milk.jpg"), "https://photos.example-basket.test/milk.jpg");
+  assert.equal(photoAddress("https://www.example-basket.test/_next/image?url=http%3A%2F%2F10.0.0.1%2Fa.jpg"), "https://www.example-basket.test/_next/image?url=http%3A%2F%2F10.0.0.1%2Fa.jpg", "Only a secure inner address is used.");
+  const asked: string[] = [];
+  const jpeg = Buffer.concat([Buffer.from([255, 216, 255, 224]), Buffer.alloc(24), Buffer.from([255, 217])]);
+  const fetched = await reviewPicture(review.id, 0, async (address, alt) => { asked.push(address); return { alt, source: address, data: `data:image/jpeg;base64,${jpeg.toString("base64")}` }; });
+  // The review started its own fetch (which fails in a test with no network), so ask until ours is the one kept.
+  const kept = fetched ?? await reviewPicture(review.id, 0, async (address, alt) => { asked.push(address); return { alt, source: address, data: `data:image/jpeg;base64,${jpeg.toString("base64")}` }; });
+  assert.equal(kept?.type, "image/jpeg"); assert.equal(kept?.bytes.length, jpeg.length);
+  assert.equal(asked.at(-1), "https://photos.example-basket.test/milk.jpg");
+  assert.equal(await reviewPicture(review.id, 7, async () => { throw new Error("never asked"); }), null, "A line with no photo has none.");
+  assert.equal(await reviewPicture("groceries_missing", 0, async () => { throw new Error("never asked"); }), null);
+  assert.throws(() => reviewOrder(context(), { ...cart, lines: [{ ...cart.lines[0], picture: "http://photos.example-basket.test/milk.jpg" }] }), /secure/);
 }
 {
   const { review } = setup(); assert.equal(yes(answer("yes order", "bot"), review.id).yes, false);

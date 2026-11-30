@@ -20,6 +20,10 @@ import { assistantName } from "../profile/profile.js";
 import { listShortcuts } from "../gateway/shortcut.js";
 import { fileAccess, itemAccess, mayUseItem } from "../hq/ownership.js";
 import { pageTools } from "./pageTools.js";
+import { DRAWING, PAD_CHANGES, readDrawing } from "../store/pad-drawing.js";
+import { changeDrawing, padList, type PadChange } from "../shared/pad-changes.js";
+import type { Drawing } from "../shared/pad-drawing.js";
+import { checkSheetPaper, sheetForPad } from "../store/pad-sheet.js";
 
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
 const err = (message: string) => json({ error: message });
@@ -132,9 +136,20 @@ export function showSketch(turn: TurnInfo, a: { title: string; shapes: unknown[]
  * Open the sketch pad on the screen the turn came from (Stage 8.5 Part B): blank, or over a photo they sent (by its file
  * id) so they can draw on it. Writes nothing; the drawing comes back as their sketch when they tap Send.
  */
-export function openSketchPad(turn: TurnInfo, a: { prompt?: string; over?: string }): { opened: string } | { error: string } {
+export function openSketchPad(turn: TurnInfo, a: { prompt?: string; over?: string; drawing?: Drawing }): { opened: string } | { error: string } {
   const clientId = turn.origin && "client" in turn.origin ? turn.origin.id : null;
   if (!clientId || !clientById(clientId)) return { error: "There's no phone or PC app open to put the pad on." };
+  if (a.drawing && a.over) return { error: "Choose a drawing or a photo, not both." };
+  if (clientById(clientId)?.screen?.pad && (a.drawing || a.over)) return { error: "The pad is already open. Read it and change it there so the owner's work is kept." };
+  let drawing: Drawing | undefined;
+  try {
+    if (a.drawing) {
+      const input = readDrawing(a.drawing); drawing = readDrawing({ ...input, things: [] });
+      if (input.paper.type === "sheet") checkSheetPaper(input.paper);
+      if (input.paper.type === "photo") { const doc = getDoc(input.paper.file); if (!doc || doc.type !== "image") throw new Error("That photo isn't available."); const refusal = fileAccess(turn, doc); if (refusal) throw new Error(refusal); }
+      for (let offset = 0; offset < input.things.length; offset += 100) drawing = changeDrawing(drawing, input.things.slice(offset, offset + 100).map(thing => ({ op: "add" as const, thing })));
+    }
+  } catch (e) { return { error: e instanceof Error ? e.message : "Please check the drawing." }; }
   let over: { file: string; src: string; w: number; h: number } | undefined;
   if (a.over) {
     const d = getDoc(a.over);
@@ -145,8 +160,55 @@ export function openSketchPad(turn: TurnInfo, a: { prompt?: string; over?: strin
     over = { file: d.id, src: `/api/files/${d.id}/image-2048.jpg`, w: meta.w, h: meta.h };
   }
   const prompt = a.prompt?.trim().slice(0, 120) || undefined;
-  bus.emit("surface", { client_id: clientId, cmd: { cmd: "pad", ...(prompt ? { prompt } : {}), ...(over ? { over } : {}) } });
+  bus.emit("surface", { client_id: clientId, cmd: { cmd: "pad", ...(prompt ? { prompt } : {}), ...(over ? { over } : {}), ...(drawing ? { drawing } : {}) } });
   return { opened: over ? `the sketch pad over ${over.file}` : "the sketch pad" };
+}
+
+async function savedForPad(turn: TurnInfo, file: string) {
+  const doc = getDoc(file);
+  if (!doc) throw new Error("That saved drawing isn't available.");
+  const refusal = fileAccess(turn, doc); if (refusal) throw new Error(refusal);
+  const d = await (await import("../gateway/api-v2.js")).savedPadDrawing(file);
+  if (!d) throw new Error("That file has no editable drawing.");
+  return d;
+}
+
+export async function readPad(turn: TurnInfo, file?: string) {
+  try {
+    if (file) { const drawing = await savedForPad(turn, file); return { file, ...padList({ session: "saved", revision: 0, drawing, newest: drawing.things.at(-1)?.id }) }; }
+    const clientId = turn.origin && "client" in turn.origin ? turn.origin.id : null;
+    const r = clientId ? clientById(clientId)?.screen?.pad_drawing : undefined;
+    return r ? padList(r) : { error: "There is no drawing reported by the open pad on this screen." };
+  } catch (e) { return { error: e instanceof Error ? e.message : "That drawing couldn't be read." }; }
+}
+
+export function changePad(turn: TurnInfo, a: { session: string; revision: number; changes: PadChange[] }) {
+  const clientId = turn.origin && "client" in turn.origin ? turn.origin.id : null;
+  const r = clientId ? clientById(clientId)?.screen?.pad_drawing : undefined;
+  if (!clientId || !r) return { error: "There is no drawing reported by the open pad on this screen.", revision: r?.revision ?? null };
+  if (r.session !== a.session || r.revision !== a.revision) return { error: "The drawing has changed. Read the pad again.", revision: r.revision };
+  try {
+    changeDrawing(r.drawing, a.changes);
+    const length = a.changes.length === 1 && a.changes[0].op === "length" ? a.changes[0] : undefined;
+    const message = length ? `The bot set that size to ${length.mm}${length.source === "suggested" ? " as a suggestion" : " as you said"}.` : a.changes.some(c => c.op === "tidy") ? "The bot tidied the drawing." : `The bot made ${a.changes.length === 1 ? "one change" : `${a.changes.length} changes`}.`;
+    const request = crypto.randomUUID();
+    bus.emit("surface", { client_id: clientId, cmd: { cmd: "pad_change", ...a, message, request } });
+    return { sent: true, request, revision: r.revision, note: "The device checks again and waits for any stroke or edit to finish." };
+  } catch (e) { return { error: e instanceof Error ? e.message : "Please check the changes.", revision: r.revision }; }
+}
+
+export async function confirmedPadChange(turn: TurnInfo, a: { session: string; revision: number; changes: PadChange[] }) {
+  const result = changePad(turn, a); if (!result.sent) return result;
+  const clientId = turn.origin && "client" in turn.origin ? turn.origin.id : null;
+  for (let i = 0; i < 120; i++) {
+    const r = clientId ? clientById(clientId)?.screen?.pad_drawing : undefined;
+    if (!r || r.session !== a.session) return { error: "The pad closed or the connection dropped before the change was confirmed. Read it again before retrying.", revision: r?.revision ?? null };
+    const receipt = r.receipts?.find(receipt => receipt.request === result.request);
+    if (receipt) return receipt.error ? { error: receipt.error, revision: r.revision } : { changed: true, revision: r.revision };
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  const r = clientId ? clientById(clientId)?.screen?.pad_drawing : undefined;
+  return { sent: true, waiting: "The device has not confirmed this change yet; a stroke or edit may still be in progress. Read the pad before retrying.", revision: r?.revision ?? null };
 }
 
 /** Bring something shown earlier back up. One clear match: shown. Several: their titles, so the model can ask. */
@@ -319,12 +381,46 @@ export const showTools = (ctx: TurnCtx) =>
       "Open the sketch pad on their screen so they can draw what they mean with a finger: on blank paper, or over a photo " +
         "they sent (over: its file id). Use it when they ask ('let me draw it', 'I'll sketch it', 'can I show you'), or when " +
         "they said yes to your offer to draw it. prompt: one short line shown at the top, e.g. 'Draw me the corner you mean'. " +
-        "Then say one short line ('Go ahead, draw it'). Their drawing comes back as their sketch when they tap Send.",
-      { prompt: z.string().max(120).optional(), over: z.string().optional().describe("File id of a photo to draw on") },
+        "Then say one short line ('Go ahead, draw it'). file reopens a sent drawing; drawing starts one; sheet and box open a plan part. Their drawing comes back as their sketch when they tap Send.",
+      { prompt: z.string().max(120).optional(), over: z.string().optional().describe("File id of a photo to draw on"), file: z.string().optional().describe("File id of a saved editable drawing"), drawing: DRAWING.optional().describe("A new drawing: bot sizes are said by owner or suggested"), sheet: z.string().optional().describe("Sheet id from the drawing library"), box: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional().describe("Part of the sheet in page fractions") },
       async (a) => {
+        if (a.sheet) {
+          if (a.drawing || a.over || a.file) return err("Choose one sheet, saved drawing, photo or new drawing.");
+          try {
+            const clientId = ctx.turn.origin && "client" in ctx.turn.origin ? ctx.turn.origin.id : null;
+            if (!clientId || !clientById(clientId)) return err("There is no open app for this turn.");
+            if (clientById(clientId)?.screen?.pad) return err("The pad is already open. Read it first so the owner's work is kept.");
+            const result = await sheetForPad(a.sheet, a.box ?? [0, 0, 1, 1]);
+            bus.emit("surface", { client_id: clientId, cmd: { cmd: "pad", drawing: result.drawing, over: result.over, prompt: a.prompt } });
+            return json({ opened: "the sheet for drawing", warning: result.warning });
+          } catch (e) { return err(e instanceof Error ? e.message : "That sheet couldn't be opened for drawing."); }
+        }
+        if (a.file) {
+          if (a.drawing || a.over) return err("Choose one saved drawing, photo or new drawing.");
+          try {
+            const drawing = readDrawing(await savedForPad(ctx.turn, a.file)); drawing.previous = a.file;
+            const clientId = ctx.turn.origin && "client" in ctx.turn.origin ? ctx.turn.origin.id : null;
+            if (!clientId || !clientById(clientId)) return err("There is no open app for this turn.");
+            if (clientById(clientId)?.screen?.pad) return err("The pad is already open. Read it first so the owner's work is kept.");
+            bus.emit("surface", { client_id: clientId, cmd: { cmd: "pad", drawing, prompt: a.prompt } });
+            return json({ opened: "the saved drawing" });
+          } catch (e) { return err(e instanceof Error ? e.message : "That saved drawing couldn't be opened."); }
+        }
         const r = openSketchPad(ctx.turn, a);
         return "error" in r ? err(r.error) : json(r);
       },
+    ),
+    tool(
+      "read_pad",
+      "Read the live pad on this turn's screen, or a sent drawing by file id. Gives revision, session, selection, newest, positions, sizes and their sources. Read before changing. Stroke points are summarised.",
+      { file: z.string().optional() },
+      async ({ file }) => json(await readPad(ctx.turn, file)),
+    ),
+    tool(
+      "change_pad",
+      "Change the open pad against read_pad's session and revision, as one Undo step. All changes must pass. Use source said only for a measurement the owner gave; otherwise suggested. Target selected, else newest, else an unambiguous described thing; ask if unsure. Tidy is done on the device and offers Keep or Put it back. Read again after the device has applied a change.",
+      { session: z.string().max(64), revision: z.number().int().min(0), changes: PAD_CHANGES },
+      async (a) => json(await confirmedPadChange(ctx.turn, a as { session: string; revision: number; changes: PadChange[] })),
     ),
     tool(
       "show_again",
@@ -451,7 +547,7 @@ export const showTools = (ctx: TurnCtx) =>
         return json({ ...w, on_screen: show ? "the list" : "nothing" });
       },
     ),
-  ], ["show_page", "save_page", "show_list", "show_table", "show_note", "show_sketch", "open_sketch_pad", "show_again", "show_card_again", "list_shown", "point_at", "list_pins", "siri_setup", "whats_new"]);
+  ], ["show_page", "save_page", "show_list", "show_table", "show_note", "show_sketch", "open_sketch_pad", "read_pad", "show_again", "show_card_again", "list_shown", "point_at", "list_pins", "siri_setup", "whats_new"]);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const PARTS: Record<string, RegExp> = { before: /^What you need first/, name: /^Pick a name/, tell: /^1\./, open: /^2\./, action: /^3\./, share: /^4\./, car: /^5\./, remove: /^6\./, trouble: /^If something/ };

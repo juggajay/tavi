@@ -354,6 +354,17 @@ export class Guard extends EventEmitter {
     const profiles = this.knownProfiles(); profiles.delete(id); this.store.save("login-profiles.json", [...profiles]);
     this.audit("profile-removed", "owner", `${id}: its saved logins were removed`);
   }
+  /**
+   * A bot's browser tools work in a tab that usually sits behind the tab its screen is showing, so an owner watching
+   * a bot fill a shopping trolley for ten minutes saw a still screen and asked whether it was stuck. This brings the
+   * bot's web page to the front. It changes nothing on the page and never fails a turn.
+   */
+  async showTab(user: unknown) {
+    const port = typeof user === "string" ? this.ports.get(user) : undefined;
+    if (!port || !this.fenced || this.saved.level !== "open" || this.closing) return { shown: false };
+    try { return { shown: (await this.runner.run("lh-team", scripts.showTab, { args: [String(port.cdpPort)], timeoutMs: 10_000 })).code === 0 }; }
+    catch { return { shown: false }; }
+  }
   fenceState(user: unknown) {
     const port = typeof user === "string" ? this.ports.get(user) : undefined;
     return { applied: this.fenced && this.saved.level === "open" && !!port, ports: port ?? null };

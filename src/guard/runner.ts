@@ -57,6 +57,18 @@ print(json.dumps([i.to_dict() for i in s.list_items()]))
 `,
   // Only the saved logins go. What else the engine keeps for a removed bot is left as it always was.
   removeProfile: 'set -eu\ncd /srv/lh/team\ntest ! -L profiles\ntest ! -L "profiles/$1"\ntest ! -L "profiles/$1/vault"\nrm -rf -- "profiles/$1/vault"\n',
+  // Bring a bot's working web page to the front of its own screen. The argument is its browser's control port.
+  showTab: `set -eu
+port="$1"
+case "$port" in 92[1-9][0-9]|930[0-9]) ;; *) exit 2;; esac
+id=$(curl -s -m 3 "http://127.0.0.1:$port/json/list" | python3 -c '
+import sys, json
+pages = [t for t in json.load(sys.stdin) if t.get("type") == "page" and str(t.get("url", "")).startswith(("http://", "https://"))]
+print(pages[0]["id"] if pages else "")')
+[ -n "$id" ] || exit 0
+case "$id" in *[!A-Za-z0-9-]*) exit 2;; esac
+exec curl -s -m 3 -o /dev/null "http://127.0.0.1:$port/json/activate/$id"
+`,
   fence: 'exec bash /opt/lh/fence.sh apply\n',
   screenBoot: 'exec bash /opt/lh/screen/boot.sh\n',
   screenProbe: 'exec bash /opt/lh/screen/probe.sh\n',

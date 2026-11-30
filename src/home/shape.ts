@@ -13,7 +13,10 @@ export type Food = { name: string; place: z.infer<typeof place>; amount: string;
 const money = z.number().finite().min(0).max(1000000).refine(n => Math.abs(n * 100 - Math.round(n * 100)) < 0.00001, "Use dollars and cents.");
 export const cartShape = z.object({
   shop: z.string().url().max(300),
-  lines: z.array(z.object({ name: words, amount: words, price: money, place: place.optional() }).strict()).min(1).max(200),
+  lines: z.array(z.object({ name: words, amount: words, price: money, place: place.optional(),
+    picture: z.string().max(1000).refine(s => { try { return new URL(s).protocol === "https:"; } catch { return false; } }, "Use the picture's secure web address.").optional()
+      .describe("The product photo's own web address, read from the shop's page for this thing. It is shown beside the line in the review. Leave out when the page has none."),
+  }).strict()).min(1).max(200),
   changes: z.array(words).max(100), time: words,
   expected: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(s => !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s, "Use a real day."),
   fees: money, savings: money.default(0).describe("Discounts, vouchers and credits the shop takes off the whole order. Leave out when there are none."), total: money,

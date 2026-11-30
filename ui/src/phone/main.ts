@@ -11,7 +11,7 @@ import { createGateway } from "../shared/gateway";
 import { createVoice, speakLocal, stopLocal, type VoiceState } from "../shared/voice";
 import { esc } from "../shared/items/describe";
 import { PHONE_HTML } from "./markup";
-import { createShots, type Shot } from "./photos";
+import { createShots } from "./photos";
 import { Trail } from "../shared/trail";
 import { editedEmail, pagesOf, renderDraft, renderItem, type PageRec, type RenderCtx } from "./render";
 import { createPins, pinPages, placeOf } from "./pins";
@@ -51,6 +51,7 @@ const gw = createGateway("phone", { onStatus: (s) => onStatus(s) });
 function onStatus(s: string) {
   if (new URLSearchParams(location.search).has("team-fixtures")) return;
   if (s === "open") {
+    reportScreen();
     if (offlineTimer) clearTimeout(offlineTimer);
     offlineTimer = 0;
     if (app.classList.contains("offline")) {
@@ -346,7 +347,7 @@ function reportScreen() {
     const model = (v as ModelView | null)?.state?.();
     const camera = model ? (v as ModelView).camera() : undefined;
     const set = state.open && state.set.length > 1 ? { set: state.set.map((i) => i.id) } : {}; // "pin this" keeps the pages beside it (13.2)
-    gw.send({ type: "screen", item_id: it?.id ?? null, view: v?.getView(), stack_depth: state.history.length, page_index: state.idx, page_count: state.set.length, ...(padIsOpen ? { pad: true } : {}), ...(model ? { model } : {}), ...(camera ? { camera } : {}), ...set });
+    gw.send({ type: "screen", item_id: it?.id ?? null, view: v?.getView(), stack_depth: state.history.length, page_index: state.idx, page_count: state.set.length, pad: !!padIsOpen, pad_drawing: padIsOpen, ...(model ? { model } : {}), ...(camera ? { camera } : {}), ...set });
   }, 200);
 }
 
@@ -359,6 +360,7 @@ function originFromCharacter(from?: HTMLElement) {
   pull.style.setProperty("--oy", host.top + host.height / 2 - a.top + "px");
 }
 const ctx: RenderCtx = {
+  draw: openSketchPad,
   send: gw.send,
   delegate: (phase, axis, dx = 0, dy = 0, v = { x: 0, y: 0 }) => delegate(phase, axis, dx, dy, v),
   attachGestures: (page, sc) => attachPageGestures(page, sc),
@@ -843,7 +845,10 @@ function onSurface(cmd: SurfaceCommand) {
     case "model_save":
       return void ((cmd.cmd === "model" ? v : state.pages.find((p) => p.item.id === cmd.item_id)?.viewer) as ModelView | undefined)?.handle?.(cmd);
     case "pad":
-      return void openSketchPad({ prompt: cmd.prompt, over: cmd.over });
+      return void openSketchPad(cmd);
+    case "pad_change":
+      onPadChange?.(cmd);
+      return;
     case "clear":
       return closePull("voice");
     case "back":
@@ -1085,40 +1090,27 @@ $("kbdStrip").addEventListener("click", openTyper);
 $("typeClose").addEventListener("click", closeTyper);
 
 /* ---------- photos (Stage 8.4): the camera button at the end of the type field ---------- */
-const shots = createShots($("shots"), { say: (t) => line(t), onOpen: (s) => openPadFor(s) });
+const shots = createShots($("shots"), { say: (t) => line(t), onOpen: ({ file, url: src, w, h }) => { if (file) void openSketchPad({ over: { file, src, w, h } }); } });
 const camIn = $<HTMLInputElement>("camIn");
 $("camBtn").addEventListener("click", () => camIn.click());
 /* ---------- the sketch pad (Stage 8.5): asked for, or a sent photo tapped; loaded only when first opened ---------- */
-let padIsOpen = false;
-async function openSketchPad(o: { prompt?: string; over?: { file: string; src: string; w: number; h: number } } = {}) {
+let padIsOpen: import("../../../src/shared/pad-drawing").PadReport | undefined;
+let onPadChange: typeof import("../shared/pad").changeOpenPad | undefined;
+async function openSketchPad(o: { prompt?: string; over?: { file: string; src: string; w: number; h: number }; drawing?: import("../../../src/shared/pad-drawing").Drawing } = {}) {
   closeTyper();
-  const { openPad, postPadDrawing } = await import("../shared/pad");
+  const { openPadReady: openPad, changeOpenPad } = await import("../shared/pad"); onPadChange = changeOpenPad;
   openPad({
     ...o,
-    onState: (open) => ((padIsOpen = open), reportScreen()),
-    onSend: async (blob, info) => {
-      const r = await postPadDrawing(blob, info.drawing);
+    onReport: (report) => { padIsOpen = report; reportScreen(); },
+    onSent: (file) => {
       // On a call the voice is told and hands it to the brain itself; otherwise the sketch starts a turn of its own.
-      if (voice.on) return r;
+      if (voice.on) return;
       ++token;
-      setSub(esc("“Here's my sketch.”"), "you");
+      setSub("Sketch sent.", "you");
       anim.set("thinking");
-      teamSend(gw, { type: "typed", text: "Here's my sketch.", request_id: `r-${Date.now().toString(36)}`, files: [r.file] });
-      return r;
+      teamSend(gw, { type: "typed", text: "Here's my sketch.", request_id: `r-${Date.now().toString(36)}`, files: [file] });
     },
   });
-}
-/** Tapping a sent photo opens it in the pad, ready to draw on. */
-async function openPadFor(s: Shot) {
-  if (!s.file) return;
-  let { w, h } = s;
-  if (!w || !h) {
-    const img = new Image();
-    img.src = s.url;
-    await img.decode().catch(() => undefined);
-    (w = img.naturalWidth), (h = img.naturalHeight);
-  }
-  if (w && h) void openSketchPad({ over: { file: s.file, src: s.url, w, h } });
 }
 camIn.addEventListener("change", () => {
   if (camIn.files?.length) void shots.add(camIn.files);

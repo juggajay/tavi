@@ -12,6 +12,7 @@ import { cartShape, type Cart, type CartIn } from "./shape.js";
 import { comingOrder, homeTransaction } from "./store.js";
 import type { Origin } from "../shared/protocol.js";
 import { getItem } from "../store/items.js";
+import { webPicture } from "../pages/pictures.js";
 
 let resume: ((bot: string, origin: Origin | null) => boolean) | undefined;
 export function installHomeOrders(next: NonNullable<typeof resume>) {
@@ -24,7 +25,34 @@ export const shopSite = z.string().max(300).refine(s => {
   try { const u = new URL(s); return u.protocol === "https:" && !u.username && !u.password && u.origin === s && !u.port; } catch { return false; }
 }, "Use one secure shop address, with no path or sign-in details.");
 export const homeSettingsShape = z.object({ "home.shop": shopSite.optional(), "home.limit": z.number().finite().min(0).max(1000000).optional(), "home.word": z.boolean().optional() }).strict();
-const hash = (cart: Cart) => createHash("sha256").update(JSON.stringify(cart)).digest("hex");
+// A product photo is for the owner's eyes. It is no part of what he agrees to buy, so a missing or different
+// photo address never makes a cart "changed".
+const hash = (cart: Cart) => createHash("sha256").update(JSON.stringify({ ...cart, lines: cart.lines.map(({ picture: _picture, ...line }) => line) })).digest("hex");
+const shown = new Map<string, Promise<{ type: string; bytes: Buffer } | null>>();
+/** Some shops' pages give a photo's address wrapped in their own resizer, which answers only a browser. Use the photo itself. */
+export function photoAddress(address: string) {
+  try {
+    const url = new URL(address), inner = url.pathname.endsWith("/_next/image") ? url.searchParams.get("url") : null;
+    return inner && new URL(inner).protocol === "https:" ? inner : address;
+  } catch { return address; }
+}
+/** One line's product photo, fetched by the app (public addresses only, picture bytes only, 2 MB at most) and kept a while. */
+export function reviewPicture(id: string, n: number, fetchPicture: typeof webPicture = webPicture) {
+  const key = `${id}:${n}`;
+  let kept = shown.get(key);
+  if (!kept) {
+    const address = load(id) && (JSON.parse(load(id)!.cart) as Cart).lines[n]?.picture;
+    kept = !address ? Promise.resolve(null) : fetchPicture(photoAddress(address), "").then(p => {
+      const found = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/.exec(p.data ?? "");
+      return found ? { type: found[1], bytes: Buffer.from(found[2], "base64") } : null;
+    }).catch(() => null);
+    shown.set(key, kept);
+    // A photo that could not be fetched may be tried again; the list of kept photos stays small.
+    void kept.then(value => { if (!value) shown.delete(key); });
+    while (shown.size > 400) shown.delete(shown.keys().next().value!);
+  }
+  return kept;
+}
 type Review = { id: string; bot: string; generation: number; boundary: number; revision: number; created: number; cart: string; origin: string | null; say: string; approval: string | null; tapped: number; used: number; placed: number };
 function load(id: string) { return db.prepare("SELECT * FROM home_reviews WHERE id = ?").get(id) as Review | undefined; }
 function newest(r: Review) {
@@ -66,6 +94,8 @@ export function reviewOrder(ctx: TurnCtx, input: CartIn) {
   const rows = rowsOf(bot.id, bot.generation), boundary = rows.at(-1)?.seq ?? 0, revision = Math.max(0, ...rows.map(row => row.rev));
   db.prepare("INSERT INTO home_reviews(id,bot,generation,boundary,revision,created,cart,say,origin) VALUES (?,?,?,?,?,?,?,?,?)").run(id, bot.id, bot.generation, boundary, revision, Date.now(), JSON.stringify(cart), say, ctx.turn.origin ? JSON.stringify(ctx.turn.origin) : null);
   audit("brain", "home.review", id, { cart });
+  // Start fetching the photos now, so the review opens with them in place.
+  cart.lines.slice(0, 60).forEach((line, n) => { if (line.picture) void reviewPicture(id, n); });
   return { id, say };
 }
 export function requestOrderTap(id: string) {

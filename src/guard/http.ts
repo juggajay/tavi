@@ -9,7 +9,7 @@ function requestRoute(req: IncomingMessage) {
   try {
     const path = new URL(req.url ?? "/", "http://127.0.0.1:3091").pathname;
     if (/^\/(state|events|audit|level|pin|probe|team|bots|seen|trip|screen-audit|space\/(start|stop))$/.test(path)) route = path;
-    else if (/^\/bots\/[^/]+\/(ports|screen(?:\/key)?)$/.test(path)) route = path.replace(/^\/bots\/[^/]+/, "/bots/:bot");
+    else if (/^\/bots\/[^/]+\/(ports|screen(?:\/key|\/show)?)$/.test(path)) route = path.replace(/^\/bots\/[^/]+/, "/bots/:bot");
     else if (/^\/bots\/[^/]+\/file\/[^/]+$/.test(path)) route = "/bots/:bot/file/:file";
     else if (/^\/bots\/[^/]+\/logins(?:\/[^/]+)?$/.test(path)) route = "/bots/:bot/logins/:login";
     else if (/^\/bots\/[^/]+\/profile$/.test(path)) route = "/bots/:bot/profile";
@@ -115,6 +115,9 @@ export function createGuardServer(guard: Guard) {
       }
       if (method === "PUT" && parts[0] === "bots" && parts.length === 3 && parts[2] === "screen") {
         await guard.prepareScreen(parts[1], await body(req)); json(res, 200, { ok: true }); return;
+      }
+      if (method === "POST" && parts[0] === "bots" && parts.length === 4 && parts[2] === "screen" && parts[3] === "show") {
+        await body(req); json(res, 200, await guard.showTab(parts[1])); return;
       }
       if (method === "GET" && parts[0] === "bots" && parts.length === 4 && parts[2] === "screen" && parts[3] === "key") {
         json(res, 200, { password: guard.getScreenPassword(parts[1]) }); return;

@@ -2,6 +2,10 @@
 
 These dates describe capabilities in the source. They are not a claim that every feature has been tried on every PC or phone. Installation and release review still matter.
 
+## 3 December 2026
+
+- Draw with a bot while you talk: say a length, ask for a door, change a note or remove the last thing. Bot changes use blue ink and take one Undo step; spoken and typed measurements stay apart from worked out sizes and labelled suggestions. Tidy cleans simple rough lines and boxes on this device, with Keep and Put it back. Draw on the part of a plan sheet you are viewing, send it and open its marks again; an older revision warns before drawing starts.
+
 ## 1 December 2026
 
 - Keep a food record by fridge, freezer and cupboard; change amounts or tick things gone on either screen. Plan meals around what is there, review a grocery cart, and approve it with a tap or clear ordering words within the limits you choose. Grocery ordering on your word starts off. Confirmed orders show as coming food until their delivery day.

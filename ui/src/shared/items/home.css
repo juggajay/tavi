@@ -18,8 +18,23 @@
 .home-error { color:#b54836; }
 .home-error:empty { display:none; }
 .home-footnote { font-size:12px; margin-top:28px; }
-.home-order-lines > div { display:grid; grid-template-columns:1fr auto auto; gap:20px; border-bottom:1px solid var(--home-line); padding:16px 0; }
+.home-order-count { opacity:.7; margin:0 0 4px; }
+.home-order-lines > div { display:grid; grid-template-columns:64px minmax(0,1fr) auto; gap:14px; align-items:center; border-bottom:1px solid var(--home-line); padding:12px 0; }
+.home-order-lines > div:first-child { border-top:1px solid var(--home-line); }
+.home-order-photo { width:64px; height:64px; border-radius:10px; background:#fff; border:1px solid var(--home-line); display:grid; place-items:center; overflow:hidden; }
+.home-order-photo img { width:100%; height:100%; object-fit:contain; display:block; }
+.home-order-words { min-width:0; overflow-wrap:anywhere; }
+.home-order-words b { display:block; font-weight:600; line-height:1.3; }
+.home-order-words span { display:block; font-size:13px; opacity:.7; margin-top:2px; }
+.home-order-price { font-variant-numeric:tabular-nums; font-weight:600; white-space:nowrap; }
+.home-order-sums { display:grid; grid-template-columns:1fr auto; gap:8px 16px; margin:20px 0 0; align-items:baseline; }
+.home-order-sums dt { opacity:.7; font-size:14px; }
+.home-order-sums dd { margin:0; text-align:right; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.home-order-sums .home-total { opacity:1; border-top:1px solid var(--home-line); padding-top:12px; margin-top:4px; align-self:stretch; display:flex; align-items:flex-end; }
+.home-order-sums :is(dd).home-total { justify-content:flex-end; }
+.home-order-sums :is(dt).home-total { font-size:16px; letter-spacing:0; padding-bottom:6px; }
 .home-total { font-size:28px; font-weight:650; letter-spacing:-.03em; }
+@media(max-width:480px) { .home-order-lines > div { grid-template-columns:52px minmax(0,1fr) auto; gap:12px; } .home-order-photo { width:52px; height:52px; } }
 .home-settings { display:grid; gap:22px; margin-top:28px; }
 .home-settings label { display:grid; gap:8px; }
 .home-settings label:has(input[type=checkbox]) { grid-template-columns:1fr auto; align-items:center; }

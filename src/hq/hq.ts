@@ -266,6 +266,18 @@ export class Hq extends EventEmitter {
       live: (id) => base.live(id), show: (id, work) => base.workState(id, work),
     });
     this.screens = connectScreens(this.turns, guard, { screens: this.computers.screens, control: (id, on) => this.computers.control(id, on) });
+    // After each browser step, the page the bot is working on comes to the front of its screen (see the guard's showTab).
+    const lastShown = new Map<string, number>();
+    base.on("row", (row) => {
+      if (row.body.kind !== "step" || row.body.state === "running" || !row.body.tool.startsWith("browser_")) return;
+      const bot = getBot(row.bot);
+      if (!bot?.computer || !bot.box.user || this.closed || this.stopped || this.guard.level() !== "open" || this.computers.get(bot).controlledBy) return;
+      const now = Date.now();
+      if (now - (lastShown.get(bot.id) ?? 0) < 1500) return;
+      lastShown.set(bot.id, now);
+      const user = bot.box.user;
+      void Promise.resolve().then(() => this.computers.screens.showTab(user)).catch(() => {});
+    });
     base.on("row", (row) => {
       if (!isActive(row.bot)) return;
       const routine = [...this.managed.entries()].find(([job, m]) => m.background && m.bot === row.bot &&

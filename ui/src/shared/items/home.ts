@@ -66,10 +66,25 @@ export function homeView(host: HTMLElement, payload: HomePayload, approve: (id: 
     const r = await request<{ bot: string; cart: Cart; created: number; current: boolean; tapped: boolean; used: boolean; placed: boolean; order?: { number: string; expected: string }; approval?: ApprovalView }>(route); if (stopped) return;
     root.replaceChildren(element("span", "BEFORE YOU ORDER", "home-eyebrow"), element("h1", "Your grocery order"), element("p", r.cart.shop, "home-intro"), error);
     const list = element("div", "", "home-order-lines");
-    for (const line of r.cart.lines) { const row = element("div"); row.append(element("b", line.name), element("span", line.amount), element("span", `$${line.price.toFixed(2)}`)); list.append(row); }
-    root.append(list);
+    r.cart.lines.forEach((line, n) => {
+      const row = element("div"), photo = element("span", "", "home-order-photo"), words = element("div", "", "home-order-words");
+      if (line.picture) {
+        // The app fetches the shop's photo itself; this screen never asks the shop for anything.
+        const img = element("img"); img.alt = ""; img.loading = "lazy"; img.decoding = "async";
+        img.onerror = () => img.remove();
+        img.src = `/api/hq/home/${route}/pictures/${n}`; photo.append(img);
+      }
+      words.append(element("b", line.name), element("span", line.amount));
+      row.append(photo, words, element("span", `$${line.price.toFixed(2)}`, "home-order-price")); list.append(row);
+    });
+    root.append(element("p", `${r.cart.lines.length} ${r.cart.lines.length === 1 ? "thing" : "things"}`, "home-order-count"), list);
     for (const text of r.cart.changes) root.append(element("p", text, "home-low"));
-    root.append(element("p", r.cart.time), element("p", `Fees $${r.cart.fees.toFixed(2)}`), ...(r.cart.savings ? [element("p", `Savings $${r.cart.savings.toFixed(2)}`)] : []), element("p", `Total $${r.cart.total.toFixed(2)}`, "home-total"));
+    const sums = element("dl", "", "home-order-sums");
+    const sum = (label: string, value: string, className = "") => { const term = element("dt", label, className), amount = element("dd", value, className); sums.append(term, amount); };
+    sum("When", r.cart.time); sum("Fees", `$${r.cart.fees.toFixed(2)}`);
+    if (r.cart.savings) sum("Savings", `−$${r.cart.savings.toFixed(2)}`);
+    sum("Total", `$${r.cart.total.toFixed(2)}`, "home-total");
+    root.append(sums);
     root.append(element("p", `Reviewed ${new Date(r.created).toLocaleTimeString()}. This review lasts 15 minutes.`, "home-footnote"));
     if (r.placed || r.used || r.tapped) root.append(element("p", r.order ? `Order ${r.order.number}. Expected ${r.order.expected}.` : r.used ? "Permission used. Check the shop for confirmation." : "Your tap is recorded. The bot must check this cart before ordering.", "home-success"));
     else if (r.current) {

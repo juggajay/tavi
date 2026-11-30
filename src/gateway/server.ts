@@ -39,7 +39,8 @@ import { docPart } from "../files/library.js";
 import { handleModelPicture, handleModelUpload, handlePictureUpload, handleV2, recentPadWords } from "./api-v2.js";
 import { handleShortcut, saveAttachment, shortcutRequest, type ShortcutTurn } from "./shortcut.js";
 import { handleShopRoute } from "../drawings/shop.js";
-import { describeScreen } from "./surface.js";
+import { checkedPad, describeScreen } from "./surface.js";
+import { sheetForPad } from "../store/pad-sheet.js";
 import { uiBuild } from "./build.js";
 import { addClient, clientById, clients, toAll, toClient, toEach, toKind } from "./clients.js";
 import { createItem, findItems, getItem, publishItem, recentItems, shownToday, touchItem, updateItem } from "../store/items.js";
@@ -734,6 +735,15 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname.startsWith("/app/")) return serveApp(res, appFile(url.pathname), req.headers.host);
     /* ---------- whole sheets for the zoomable viewer (v2): page images and tiles, by sheet id only ---------- */
+    const padSheet = /^\/api\/sheets\/(sht_[a-f0-9]{16})\/pad(-image)?$/.exec(url.pathname);
+    if (req.method === "GET" && padSheet) {
+      try {
+        const box = (url.searchParams.get("box") ?? "0,0,1,1").split(",").map(Number);
+        const result = await sheetForPad(padSheet[1], box as [number, number, number, number], url.searchParams.has("file") ? { file: url.searchParams.get("file")!, page: Number(url.searchParams.get("page")) } : undefined);
+        if (padSheet[2]) { const png = await readFile(result.crop.path); res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "private, max-age=604800", "X-Content-Type-Options": "nosniff" }); return res.end(png); }
+        return send(res, 200, { drawing: result.drawing, over: result.over, warning: result.warning });
+      } catch (error) { return send(res, 400, { error: error instanceof Error ? error.message : "That sheet couldn't be opened for drawing." }); }
+    }
     const sheetPath = /^\/api\/sheets\/([\w-]{1,64})(?:\/page\.png|\/tile\/(\d{1,2})\/(\d{1,3})\/(\d{1,3})\.png)?$/.exec(url.pathname);
     if (req.method === "GET" && sheetPath) {
       const sheet = sheetById(sheetPath[1]);
@@ -1380,6 +1390,7 @@ wss.on("connection", (ws) => {
     if (msg.type === "screen" && me.v === 2) {
       const item_id = typeof msg.item_id === "string" ? msg.item_id.slice(0, 64) : null;
       const model = msg.model as ScreenState["model"] | undefined;
+      const pad_drawing = checkedPad(msg.pad, msg.pad_drawing);
       me.screen = {
         item_id,
         view: msg.view as ScreenState["view"],
@@ -1387,6 +1398,7 @@ wss.on("connection", (ws) => {
         page_index: Number(msg.page_index) || 0,
         page_count: Number(msg.page_count) || 0,
         ...(msg.pad === true ? { pad: true } : {}),
+        ...(pad_drawing ? { pad_drawing } : {}),
         ...(model && typeof model === "object" ? { model: { apart: model.apart === true, sizes: model.sizes === true } } : {}),
         // the pages beside it and a model's camera (13.2), only in the shapes the apps send
         ...(Array.isArray(msg.set) ? { set: (msg.set as unknown[]).filter((x): x is string => typeof x === "string" && /^itm_\w{1,40}$/.test(x)).slice(0, 20) } : {}),

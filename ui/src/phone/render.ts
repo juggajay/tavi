@@ -26,6 +26,7 @@ export type RenderCtx = {
   missing?: () => string | undefined;
   /** A kind of item this build can't show (13.4): a newer build has probably gone live. */
   onUnknown?: () => void;
+  draw?: import("../shared/pad-sheet").SheetPadOpen;
 };
 
 const loadPage = () => import("../shared/items/page");
@@ -60,7 +61,7 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
     host.className = "sv-host";
     page.appendChild(host);
     const offline = ctx.missing?.();
-    const v = new SheetViewer(host, sheet, { onDelegate: ctx.delegate, onView: ctx.onViewerView, ...(base ? { base, missing: "I can't open that page right now.", bands: true } : {}), ...(offline ? { missing: offline } : {}) });
+    const v = new SheetViewer(host, sheet, { onDelegate: ctx.delegate, onView: ctx.onViewerView, onDraw: base ? undefined : ctx.draw, ...(base ? { base, missing: "I can't open that page right now.", bands: true } : {}), ...(offline ? { missing: offline } : {}) });
     v.setMarks(sheet.marks);
     const whole: [number, number, number, number] = [0, 0, 1, 1];
     const close = sheet.view.some((x, i) => x !== whole[i]);

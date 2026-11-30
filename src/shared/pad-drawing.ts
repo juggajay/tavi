@@ -1,24 +1,29 @@
 import type { Pt, SketchShape } from "./protocol.js";
 
-export type Measure = { mm: number; source: "typed" | "worked" };
-type Made = { id: string; by: "owner" | "bot"; ink?: "dark" | "red"; name?: string };
-export type Piece = { type: "piece"; piece: "door" | "window" | "opening" | "post" | "run"; at: Pt; rotation: number; width: number; depth: number; hand: "left" | "right"; count: number; centres: number; sized?: boolean };
+export type SizeSource = "typed" | "said" | "worked" | "suggested";
+export type Measure = { mm: number; source: SizeSource };
+type Made = { id: string; by: "owner" | "bot"; ink?: "dark" | "red"; name?: string; changedBy?: "bot" };
+export type Piece = { type: "piece"; piece: "door" | "window" | "opening" | "post" | "run"; at: Pt; rotation: number; width: number; depth: number; hand: "left" | "right"; count: number; centres: number; sized?: boolean; by?: "owner" | "bot"; sizeSources?: Partial<Record<"width" | "depth" | "centres", SizeSource>> };
 export type DrawingThing = Made & (
   | { type: "stroke"; points: Pt[] }
   | (Extract<SketchShape, { type: "line" }> & { length?: Measure })
-  | (Extract<SketchShape, { type: "rect" }> & { width?: Measure; height?: Measure })
+  | (Extract<SketchShape, { type: "rect" }> & { width?: Measure; height?: Measure; rotation?: number })
   | (Extract<SketchShape, { type: "dim" }> & { measurement: Measure })
-  | Extract<SketchShape, { type: "angle" | "label" }>
+  | Extract<SketchShape, { type: "label" }>
+  | (Extract<SketchShape, { type: "angle" }> & { source?: SizeSource })
   | Piece
 );
 export type Drawing = {
   version: 1;
-  paper: { type: "blank" } | { type: "photo"; file: string; w: number; h: number };
+  paper: { type: "blank" } | { type: "photo"; file: string; w: number; h: number } | SheetPaper;
   scale?: number;
   things: DrawingThing[];
   previous?: string;
 };
+export type SheetPaper = { type: "sheet"; sheet: string; file: string; page: number; box: [number, number, number, number]; w: number; h: number; number?: string; title?: string; revision?: string };
+export const sheetPadUrl = (p: SheetPaper, image = false) => `/api/sheets/${encodeURIComponent(p.sheet)}/pad${image ? "-image" : ""}?box=${p.box.join(",")}&file=${encodeURIComponent(p.file)}&page=${p.page}`;
 export const blankDrawing = (): Drawing => ({ version: 1, paper: { type: "blank" }, things: [] });
+export type PadReport = { session: string; revision: number; drawing: Drawing; selected?: string; newest?: string; receipts?: { request: string; revision: number; error?: string }[] };
 export const distance = (a: Pt, b: Pt) => Math.hypot(b[0] - a[0], b[1] - a[1]);
 export function newPiece(piece: Piece["piece"], at: Pt): DrawingThing & Piece {
   return { type: "piece", piece, id: crypto.randomUUID(), by: "owner", at, rotation: 0, width: piece === "post" ? 90 : piece === "run" ? 2250 : piece === "door" ? 820 : 1200, depth: piece === "post" || piece === "run" ? 45 : 100, hand: "left", count: 6, centres: 450 };
@@ -42,9 +47,11 @@ export function piecePaths(p: Piece, scale?: number): Pt[][] {
 /** The short label written beside a piece on the paper. The bot gets the fuller words below. */
 export const pieceLabel = (p: Piece) => {
   const n = (v: number) => String(Math.round(v * 10) / 10);
-  return p.piece === "run" ? `${p.count} at ${n(p.centres)} centres` : p.piece === "post" ? `${n(p.width)} × ${n(p.depth)}` : `${p.piece[0].toUpperCase()}${p.piece.slice(1)} ${n(p.width)}`;
+  const v = (key: "width" | "depth" | "centres") => `${pieceSource(p, key) === "worked" ? "≈ " : ""}${n(p[key])}${pieceSource(p, key) === "suggested" ? " suggested" : ""}`;
+  return p.piece === "run" ? `${p.count} at ${v("centres")} centres` : p.piece === "post" ? `${v("width")} × ${v("depth")}` : `${p.piece[0].toUpperCase()}${p.piece.slice(1)} ${v("width")}`;
 };
-export const pieceWords = (p: Piece) => p.piece === "run" ? `${p.count} at ${p.centres} mm centres` : `${p.piece}: ${p.width} mm${p.piece === "post" ? ` by ${p.depth} mm` : p.piece === "door" ? `, ${p.hand} hand` : ""}`;
+export const pieceSource = (p: Piece, key: "width" | "depth" | "centres") => p.sizeSources?.[key] ?? (p.sized && p.by !== "bot" ? "typed" : "suggested");
+export const pieceWords = (p: Piece) => `${p.piece}: width ${measureWords({ mm: p.width, source: pieceSource(p, "width") })}, depth ${measureWords({ mm: p.depth, source: pieceSource(p, "depth") })}${p.piece === "run" ? `; ${p.count} at ${measureWords({ mm: p.centres, source: pieceSource(p, "centres") })} centres` : p.piece === "door" ? `, ${p.hand} hand` : ""}`;
 
 export function parseLength(words: string): number | null {
   const m = /^\s*(\d+(?:,\d{3})*(?:\.\d+)?)\s*(mm|m)?\s*$/i.exec(words);
@@ -54,25 +61,39 @@ export function parseLength(words: string): number | null {
 }
 
 /** A first real length sets paper scale. Later lengths keep the start and direction. */
-export function setLineLength(d: Drawing, line: Extract<DrawingThing, { type: "line" }>, mm: number) {
+export function setLineLength(d: Drawing, line: Extract<DrawingThing, { type: "line" }>, mm: number, source: "typed" | "said" | "suggested" = "typed") {
   const len = distance(line.a, line.b);
   if (!len || !Number.isFinite(mm) || mm <= 0 || mm > 200_000) return;
+  const firstScale = d.paper.type === "blank" && !d.scale && source !== "suggested";
   if (d.paper.type === "blank") {
-    if (!d.scale) d.scale = mm / len;
-    const k = mm / d.scale / len;
-    line.b = [line.a[0] + (line.b[0] - line.a[0]) * k, line.a[1] + (line.b[1] - line.a[1]) * k];
+    if (!d.scale && source !== "suggested") d.scale = mm / len;
+    if (d.scale) { const k = mm / d.scale / len;
+      line.b = [line.a[0] + (line.b[0] - line.a[0]) * k, line.a[1] + (line.b[1] - line.a[1]) * k]; }
   }
-  line.length = { mm, source: "typed" };
+  line.length = { mm, source };
+  if (firstScale) fitSuggestions(d);
   refreshLengths(d);
+}
+/** Sizes proposed before a scale was known take their place when the first measurement supplies it. */
+function fitSuggestions(d: Drawing) {
+  if (d.paper.type === "blank" && d.scale) {
+    for (const t of d.things) {
+      if (t.type === "line" && t.length?.source === "suggested") {
+        const len = distance(t.a, t.b);
+        if (len) { const k = t.length.mm / d.scale / len; t.b = [t.a[0] + (t.b[0] - t.a[0]) * k, t.a[1] + (t.b[1] - t.a[1]) * k]; }
+      }
+      if (t.type === "rect") { if (t.width?.source === "suggested") t.w = t.width.mm / d.scale; if (t.height?.source === "suggested") t.h = t.height.mm / d.scale; }
+    }
+  }
 }
 export function refreshLengths(d: Drawing) {
   for (const t of d.things) {
     if (t.type === "dim" && t.measurement.source === "worked" && d.paper.type === "blank" && d.scale) t.measurement.mm = distance(t.a, t.b) * d.scale;
-    if (t.type === "line" && t.length?.source !== "typed") {
-      t.length = d.paper.type === "blank" && d.scale ? { mm: distance(t.a, t.b) * d.scale, source: "worked" } : undefined;
+    if (t.type === "line" && (!t.length || t.length.source === "worked")) {
+      t.length = d.paper.type === "blank" && d.scale ? { mm: distance(t.a, t.b) * d.scale, source: t.length?.source === "worked" || t.by === "owner" ? "worked" : "suggested" } : undefined;
     }
     if (t.type === "rect") for (const [key, size] of [["width", t.w], ["height", t.h]] as const) {
-      if (t[key]?.source !== "typed") t[key] = d.paper.type === "blank" && d.scale ? { mm: size * d.scale, source: "worked" } : undefined;
+      if (!t[key] || t[key]?.source === "worked") t[key] = d.paper.type === "blank" && d.scale ? { mm: size * d.scale, source: t[key]?.source === "worked" || t.by === "owner" ? "worked" : "suggested" } : undefined;
     }
   }
 }
@@ -82,13 +103,15 @@ export function angleFromPoints(a: Pt, at: Pt, b: Pt) {
   if (((to_deg - from_deg) % 360 + 360) % 360 > 180) [from_deg, to_deg] = [to_deg, from_deg];
   return { from_deg, to_deg };
 }
-export function setRectLength(d: Drawing, r: Extract<DrawingThing, { type: "rect" }>, side: "width" | "height", mm: number) {
+export function setRectLength(d: Drawing, r: Extract<DrawingThing, { type: "rect" }>, side: "width" | "height", mm: number, source: "typed" | "said" | "suggested" = "typed") {
   const key = side === "width" ? "w" : "h";
+  const firstScale = d.paper.type === "blank" && !d.scale && source !== "suggested";
   if (d.paper.type === "blank") {
-    if (!d.scale) d.scale = mm / r[key];
-    r[key] = mm / d.scale;
+    if (!d.scale && source !== "suggested") d.scale = mm / r[key];
+    if (d.scale) r[key] = mm / d.scale;
   }
-  r[side] = { mm, source: "typed" };
+  r[side] = { mm, source };
+  if (firstScale) fitSuggestions(d);
   refreshLengths(d);
 }
 
@@ -117,12 +140,17 @@ export function snapPoint(a: Pt, raw: Pt, things: DrawingThing[], tolerance: num
   return hit;
 }
 
-export const measureWords = (m: Measure) => `${m.source === "typed" ? m.mm : Math.round(m.mm * 10) / 10} mm (${m.source === "typed" ? "measured" : "worked out"})`;
+export const sourceWords = (source: SizeSource) => source === "typed" ? "measured" : source === "said" ? "measured, said by owner" : source === "suggested" ? "bot suggestion, not measured" : "worked out";
+export const measureWords = (m: Measure) => `${m.source === "worked" ? Math.round(m.mm * 10) / 10 : m.mm} mm (${sourceWords(m.source)})`;
+export const angleSource = (t: Extract<DrawingThing, { type: "angle" }>): SizeSource => t.source ?? (t.by === "bot" ? "suggested" : t.text ? "typed" : "worked");
+export const angleWords = (t: Extract<DrawingThing, { type: "angle" }>) => `${t.text?.replace(/\s*\(typed\)$/, "").replace(/\s+/g, " ") ?? `${Math.round(((t.to_deg - t.from_deg) % 360 + 360) % 360)} degrees`} (${sourceWords(angleSource(t))})`;
 /** On the paper a typed size is the bare number in millimetres; a worked out one always carries "≈". */
-export const measureShort = (m: Measure) => m.source === "typed" ? String(m.mm) : `≈ ${Math.round(m.mm)}`;
+export const measureShort = (m: Measure) => m.source === "worked" ? `≈ ${Math.round(m.mm)}` : `${m.mm}${m.source === "suggested" ? " suggested" : ""}`;
 export function drawingWords(d: Drawing): string {
-  const typed = d.things.some(t => t.type === "dim" && t.measurement.source === "typed" || t.type === "line" && t.length?.source === "typed" || t.type === "rect" && (t.width?.source === "typed" || t.height?.source === "typed"));
-  const head = !typed ? "drawn by hand (not to scale)" : d.paper.type === "photo" ? "marked photo; only typed sizes are measurements; not to scale" : d.scale ? "paper drawing to scale; typed sizes are measurements" : "drawn by hand (not to scale); typed sizes are measurements";
+  const sizes = d.things.flatMap(t => t.type === "line" ? [t.length] : t.type === "dim" ? [t.measurement] : t.type === "rect" ? [t.width, t.height] : t.type === "piece" ? ["width", "depth", ...(t.piece === "run" ? ["centres"] : [])].map(key => ({ mm: t[key as "width" | "depth" | "centres"], source: pieceSource(t, key as "width" | "depth" | "centres") })) : []);
+  const typed = sizes.some(m => m?.source === "typed" || m?.source === "said");
+  const said = sizes.some(m => m?.source === "said");
+  const head = !typed ? "drawn by hand (not to scale)" : d.paper.type === "photo" ? `marked photo; only typed${said ? " or said" : ""} sizes are measurements; not to scale` : d.scale ? "paper drawing to scale; typed and said sizes are measurements" : "drawn by hand (not to scale); typed and said sizes are measurements";
   const lines: string[] = [];
   for (const t of d.things) {
     const name = (t.name || `${t.type} ${d.things.indexOf(t) + 1}`).replace(/\s+/g, " ");
@@ -130,8 +158,9 @@ export function drawingWords(d: Drawing): string {
     if (t.type === "rect") for (const [side, m] of [["width", t.width], ["height", t.height]] as const) if (m) lines.push(`${name} ${side}: ${measureWords(m)}`);
     if (t.type === "dim") lines.push(`${name}: ${measureWords(t.measurement)}`);
     if (t.type === "label") lines.push(`Note: ${t.text.replace(/\s+/g, " ")}`);
-    if (t.type === "angle") lines.push(`Angle: ${t.text?.replace(/\s+/g, " ") ?? `${Math.round(((t.to_deg - t.from_deg) % 360 + 360) % 360)} degrees (worked out)`}`);
-    if (t.type === "piece") lines.push(`${pieceWords(t)} (${t.sized ? "entered size" : "starting size, not measured"})`);
+    if (t.type === "angle") lines.push(`Angle: ${angleWords(t)}`);
+    if (t.type === "piece") lines.push(`${pieceWords(t)}${!t.sizeSources && !t.sized ? " (starting size, not measured)" : ""}`);
   }
-  return [head, ...lines.slice(0, 18), ...(lines.length > 18 ? [`${lines.length - 18} more labels or sizes are in the drawing; ask which matters.`] : [])].join("\n");
+  const sheet = d.paper.type === "sheet" ? `Marked sheet ${d.paper.number ?? d.paper.sheet}, ${d.paper.title ?? "untitled"}, revision ${d.paper.revision ?? "unknown"}; file ${d.paper.file}, page ${d.paper.page + 1}, part ${d.paper.box.join(", ")}; not to scale; only typed or said sizes are measurements. ` : "";
+  return [sheet + head, ...lines.slice(0, 18), ...(lines.length > 18 ? [`${lines.length - 18} more labels or sizes are in the drawing; ask which matters.`] : [])].join("\n");
 }

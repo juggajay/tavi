@@ -1,6 +1,7 @@
 /* Sheet viewer (from mockups/v2/src/shared.css "Sheet viewer"). No SVG filters on anything that zooms (DESIGN §8). */
 .sv{position:relative;overflow:hidden;touch-action:none;background:var(--desk);-webkit-user-select:none;user-select:none;cursor:grab;-webkit-touch-callout:none}
 .sv.grabbing{cursor:grabbing}
+.sv-draw{position:absolute;right:14px;bottom:14px;z-index:2;min-height:44px;padding:10px 16px;border:1px solid var(--line,#ccc);border-radius:12px;background:var(--raised,#fff);color:var(--ink,#222);font:500 14px system-ui;cursor:pointer}
 .sv > svg{position:absolute;inset:0;width:100%;height:100%;display:block}
 .sheet-paper{fill:var(--paper)}
 .sv image{image-rendering:auto}

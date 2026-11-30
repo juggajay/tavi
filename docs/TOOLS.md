@@ -94,6 +94,8 @@ Results on screen, searchable pages, saved pages, pins and setup guides.
 | `show_note` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `show_sketch` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `open_sketch_pad` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
+| `read_pad` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
+| `change_pad` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `show_again` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `show_card_again` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `list_shown` | [src/brain/showTools.ts](../src/brain/showTools.ts) |

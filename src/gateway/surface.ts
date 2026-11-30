@@ -5,6 +5,13 @@ import { getItem } from "../store/items.js";
 import { revisionsOf } from "../store/shopdrawings.js";
 import { bus } from "../events.js";
 import type { Item, SurfaceCommand } from "../shared/protocol.js";
+import { measureWords } from "../shared/pad-drawing.js";
+import { readPadReport } from "../store/pad-drawing.js";
+
+export function checkedPad(open: unknown, input: unknown) {
+  if (open !== true || !input) return undefined;
+  try { return readPadReport(input); } catch { return undefined; }
+}
 
 export function surfaceOf(clientId: string | null) {
   const c = clientId ? clientById(clientId) : undefined;
@@ -21,7 +28,11 @@ export function command(clientId: string, cmd: SurfaceCommand) {
 export function describeScreen(clientId: string | null): string | null {
   const { screen, item } = surfaceOf(clientId);
   // the sketch pad covers everything else while it's open (Stage 8.5)
-  if (screen?.pad) return "On screen now: the sketch pad is open; they're drawing something to show you. It arrives as their sketch when they tap Send.";
+  if (screen?.pad) {
+    const r = screen.pad_drawing, newest = r?.drawing.things.at(-1);
+    const size = newest?.type === "line" ? newest.length : newest?.type === "dim" ? newest.measurement : newest?.type === "rect" ? newest.width : undefined;
+    return `On screen now: the sketch pad is open${r ? ` with ${r.drawing.things.length} things; revision ${r.revision}${newest ? `; newest is ${newest.type} ${newest.id}${size ? `, ${measureWords(size)}` : ""}` : ""}. Use read_pad to draw together.` : "; they're drawing something to show you. It arrives as their sketch when they tap Send."}`;
+  }
   if (!item) return null;
   if (item.kind === "model" && screen?.model) return `On screen now: ${describeItem(item)}${screen.model.apart ? ", pulled apart" : ""}${screen.model.sizes ? ", sizes showing" : ""}`;
   const pages = screen?.page_count && screen.page_count > 1 ? ` (page ${(screen.page_index ?? 0) + 1} of ${screen.page_count}; they can say "next")` : "";

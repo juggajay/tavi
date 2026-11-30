@@ -129,7 +129,7 @@ function setWho() {
   else if (opening) (el.classList.toggle("say", true), (el.innerHTML = `<i></i><span>${esc(opening)}</span>`));
   else el.innerHTML = `<i></i>Ready`;
 }
-onStatus(() => setWho());
+onStatus(() => { setWho(); if (gw.status === "open") reportScreen(); });
 
 /* ---------- navigation ---------- */
 const go = (p: string, o: { keepPane?: boolean } = {}) => {
@@ -615,7 +615,7 @@ function reportScreen() {
   // a preview in the file viewer isn't shown to the assistant: "Ask about this" puts it up for real (15.1)
   const shown = pane.open && !pane.preview && !pane.live && host === "conversation";
   const model = shown && pane.item?.kind === "model" ? (pane.viewer as ModelView | null)?.state() : null;
-  screenTimer = setTimeout(() => gw.send({ type: "screen", item_id: shown ? (pane.item?.id ?? null) : null, view: shown ? pane.viewer?.getView() : undefined, stack_depth: 0, ...(shown && pane.item?.kind === "shopdrawing" ? { page_index: (paneSheet.get(pane.item.id) ?? 1) - 1, page_count: pane.item.payload.sheets.length } : { page_index: 0, page_count: shown ? 1 : 0 }), ...(padIsOpen ? { pad: true } : {}), ...(model ? { model } : {}) }), 200);
+  screenTimer = setTimeout(() => gw.send({ type: "screen", item_id: shown ? (pane.item?.id ?? null) : null, view: shown ? pane.viewer?.getView() : undefined, stack_depth: 0, ...(shown && pane.item?.kind === "shopdrawing" ? { page_index: (paneSheet.get(pane.item.id) ?? 1) - 1, page_count: pane.item.payload.sheets.length } : { page_index: 0, page_count: shown ? 1 : 0 }), ...(padIsOpen ? { pad: true, pad_drawing: padReport } : {}), ...(model ? { model } : {}) }), 200);
 }
 function renderPane(camera?: CamState) {
   const it = pane.item;
@@ -631,6 +631,7 @@ function renderPane(camera?: CamState) {
     pbody.innerHTML = '<div class="sv-host"></div><div class="pfoot"><span>Scroll or pinch to zoom · drag to move · double-click to zoom in</span></div>';
     const v = new SheetViewer(pbody.firstElementChild as HTMLElement, p, {
       minSpan: 900,
+      ...(!base ? { onDraw: openSketchPad } : {}),
       ...(base ? { base, missing: "I can't open that page right now.", bands: true } : {}),
       onView: (v) => {
         $("zpct").textContent = v.zoomPct + "%";
@@ -880,20 +881,20 @@ $("composer").addEventListener("submit", (e) => {
 
 /* the sketch pad (Stage 8.5): the pencil beside the paperclip, or the assistant opening it; loaded when first opened */
 let padIsOpen = false;
-async function openSketchPad(o: { prompt?: string; over?: { file: string; src: string; w: number; h: number } } = {}) {
-  const { openPad, postPadDrawing } = await import("../shared/pad");
+let onPadChange: typeof import("../shared/pad").changeOpenPad | undefined;
+let padReport: import("../../../src/shared/pad-drawing").PadReport | undefined;
+async function openSketchPad(o: { prompt?: string; over?: { file: string; src: string; w: number; h: number }; drawing?: import("../../../src/shared/pad-drawing").Drawing } = {}) {
+  const { openPad, changeOpenPad } = await import("../shared/pad"); onPadChange = changeOpenPad;
   openPad({
     ...o,
     onState: (open) => ((padIsOpen = open), reportScreen()),
-    onSend: async (blob, info) => {
-      const sent = await postPadDrawing(blob, info.drawing);
-      const { file } = sent;
-      if (voice.on) return sent; // on a call the voice is told and hands it to the brain itself
+    onReport: (report) => { padReport = report; reportScreen(); },
+    onSent: (file) => {
+      if (voice.on) return; // on a call the voice is told and hands it to the brain itself
       const v = "Here's my sketch.";
       lines.set(tempId--, { id: tempId + 1, role: "user", channel: "typed", text: v, at: new Date().toISOString(), job_id: null, started_by: "you", items: [], trace: null });
       renderThread(true);
       gw.send({ type: "typed", text: v, request_id: `d-${Date.now().toString(36)}`, files: [file] });
-      return sent;
     },
   });
 }
@@ -1016,7 +1017,8 @@ gw.on("*", (m: ServerMessage) => {
     }
     case "surface":
       // one place for every screen command (the sketch pad's had its own case, which hid all the others from Stage 8)
-      if (m.cmd === "pad") void openSketchPad({ prompt: m.prompt, over: m.over });
+      if (m.cmd === "pad") void openSketchPad(m);
+      else if (m.cmd === "pad_change") onPadChange?.(m);
       else if (m.cmd === "clear") closePane();
       else if (m.cmd === "model" && pane.item?.kind === "model") void (pane.viewer as ModelView | null)?.handle(m);
       else if ((m.cmd === "model_pictures" || m.cmd === "model_save") && pane.item?.id === m.item_id) void (pane.viewer as ModelView | null)?.handle(m);

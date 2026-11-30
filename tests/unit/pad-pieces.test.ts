@@ -10,8 +10,8 @@ for (const kind of ["door", "window", "opening", "post", "run"] as const) {
   assert.match(drawingWords(d), /starting size, not measured/);
 }
 const door = newPiece("door", [0, 0]); door.hand = "right"; assert.equal(piecePaths(door, 1)[1][0][0], 820);
-const run = newPiece("run", [0, 0]); assert.equal(piecePaths(run, 1).length, 12); assert.equal(pieceWords(run), "6 at 450 mm centres");
+const run = newPiece("run", [0, 0]); assert.equal(piecePaths(run, 1).length, 12); assert.match(pieceWords(run), /6 at 450 mm \(bot suggestion, not measured\) centres/);
 assert.throws(() => readDrawing({ ...blankDrawing(), things: [{ ...run, count: 1000 }] }));
 assert.throws(() => readDrawing({ ...blankDrawing(), things: [{ ...run, width: 1 }] }));
-assert.equal(pieceLabel(run), "6 at 450 centres"); assert.equal(pieceLabel(door), "Door 820"); assert.equal(pieceLabel(newPiece("post", [0, 0])), "90 × 45");
+assert.equal(pieceLabel(run), "6 at 450 suggested centres"); assert.equal(pieceLabel(door), "Door 820 suggested"); assert.equal(pieceLabel(newPiece("post", [0, 0])), "90 suggested × 45 suggested");
 console.log("Each piece's sizes, paths, rotation and run count passed.");

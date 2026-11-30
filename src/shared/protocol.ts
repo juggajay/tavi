@@ -1,4 +1,6 @@
 import type { Page } from "./pages/shape.js";
+import type { Drawing, PadReport } from "./pad-drawing.js";
+import type { PadChange } from "./pad-changes.js";
 // Messages between the gateway and the phone and desktop apps over /ws. TYPES ONLY: imported by both the gateway
 // (Node) and the UI (browser), so it must never import anything or contain code. docs/v2/PROTOCOL.md describes each
 // message, who receives it, and gives an example.
@@ -21,6 +23,7 @@ export type ScreenState = {
   page_count?: number;
   /** The sketch pad is open (Stage 8.5): they're drawing something to show the assistant. */
   pad?: boolean;
+  pad_drawing?: PadReport;
   /** A 3D model is up (Stage 9): whether it's pulled apart and showing its sizes. */
   model?: { apart: boolean; sizes: boolean };
   /** The pages it's swiping between, when there's more than one (Stage 13.2: "pin this" keeps them together). */
@@ -270,7 +273,8 @@ export type SurfaceCommand =
   | { cmd: "focus"; box: Box; mark?: Mark }
   | { cmd: "open"; item_id: string }
   /** Open the sketch pad (Stage 8.5): blank, or over a photo they sent; prompt is the assistant's question, shown small. */
-  | { cmd: "pad"; prompt?: string; over?: { file: string; src: string; w: number; h: number } }
+  | { cmd: "pad"; prompt?: string; over?: { file: string; src: string; w: number; h: number }; drawing?: Drawing }
+  | { cmd: "pad_change"; session: string; revision: number; changes: PadChange[]; message: string; request?: string }
   /** A 3D model on screen (Stage 9.3, from the fast path): pull apart, sizes, look from a side, turn round, reset. */
   | { cmd: "model"; op: ModelOp; side?: ModelSide }
   /** Draw these views of a model and post them to /api/v2/model/<item>/pictures (look_at_model). */

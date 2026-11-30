@@ -1,13 +1,13 @@
-import type { Drawing, DrawingThing } from "../../../src/shared/pad-drawing";
-import { measureShort, piecePaths, pieceLabel, type Measure } from "../../../src/shared/pad-drawing";
-import type { Pt } from "../../../src/shared/protocol";
+import type { Drawing, DrawingThing } from "../../../src/shared/pad-drawing.js";
+import { measureShort, piecePaths, pieceLabel, angleSource, type Measure } from "../../../src/shared/pad-drawing.js";
+import type { Pt } from "../../../src/shared/protocol.js";
 export type View = { s: number; x: number; y: number };
 export const screenPoint = (p: Pt, v: View): Pt => [v.x + p[0] * v.s, v.y - p[1] * v.s];
 export function points(t: DrawingThing, scale?: number): Pt[] {
   if (t.type === "stroke") return t.points;
   if (t.type === "line") return [t.a, t.b];
   if (t.type === "dim") { const dx = t.b[0] - t.a[0], dy = t.b[1] - t.a[1], len = Math.hypot(dx, dy) || 1; return [t.a, t.b, [t.a[0] - dy / len * t.offset, t.a[1] + dx / len * t.offset], [t.b[0] - dy / len * t.offset, t.b[1] + dx / len * t.offset]]; }
-  if (t.type === "rect") return [[t.x, t.y], [t.x + t.w, t.y], [t.x + t.w, t.y + t.h], [t.x, t.y + t.h], [t.x, t.y]];
+  if (t.type === "rect") { const r = (t.rotation ?? 0) * Math.PI / 180; return [[0, 0], [t.w, 0], [t.w, t.h], [0, t.h], [0, 0]].map(([x, y]): Pt => [t.x + x * Math.cos(r) - y * Math.sin(r), t.y + x * Math.sin(r) + y * Math.cos(r)]); }
   if (t.type === "piece") return piecePaths(t, scale).flat();
   if (t.type === "angle") return [t.at, [t.at[0] - 80, t.at[1] - 80], [t.at[0] + 80, t.at[1] + 80]];
   return [t.at, ...(t.type === "label" && t.leader ? [t.leader] : [])];
@@ -23,7 +23,7 @@ export function drawingBounds(d: Drawing) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   const add = (p: Pt) => { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); };
   for (const t of d.things) for (const p of points(t, d.scale)) add(p);
-  if (d.paper.type === "photo") { add([0, 0]); add([d.paper.w, d.paper.h]); }
+  if (d.paper.type !== "blank") { add([0, 0]); add([d.paper.w, d.paper.h]); }
   if (!Number.isFinite(x0)) { add([-500, -700]); add([500, 700]); }
   return { x0, y0, x1, y1 };
 }
@@ -63,7 +63,7 @@ export function paintDrawing(c: CanvasRenderingContext2D, d: Drawing, v: View, s
   };
   c.lineCap = "round"; c.lineJoin = "round";
   for (const t of d.things) {
-    const colour = t.ink === "red" ? "#c93228" : "#202928"; c.fillStyle = colour;
+    const colour = t.by === "bot" || t.changedBy === "bot" ? "#216b9a" : t.ink === "red" ? "#c93228" : "#202928"; c.fillStyle = colour;
     const shape = () => {
       if (t.type === "stroke") path(t.points, true);
       else if (t.type === "line" || t.type === "rect") path(points(t));
@@ -79,7 +79,7 @@ export function paintDrawing(c: CanvasRenderingContext2D, d: Drawing, v: View, s
         for (const angle of [t.from_deg, t.to_deg]) path([t.at, [t.at[0] + 50 / v.s * Math.cos(angle * Math.PI / 180), t.at[1] + 50 / v.s * Math.sin(angle * Math.PI / 180)]]);
       }
     };
-    if (d.paper.type === "photo") { c.strokeStyle = "white"; c.lineWidth = 6; shape(); }
+    if (d.paper.type !== "blank") { c.strokeStyle = "white"; c.lineWidth = 6; shape(); }
     c.strokeStyle = colour; c.lineWidth = 2.6; shape();
     if (t.type === "label") text(t.text, P(t.at));
     if (t.type === "dim" && t.id !== preview) {
@@ -91,7 +91,12 @@ export function paintDrawing(c: CanvasRenderingContext2D, d: Drawing, v: View, s
       const out = t.offset + (short ? 0 : 15 / v.s);
       size(t.measurement, P([(t.a[0] + t.b[0]) / 2 + dx / len * along - dy / len * out, (t.a[1] + t.b[1]) / 2 + dy / len * along + dx / len * out]), rotation);
     }
-    if (t.type === "angle") text(t.text ?? `${Math.round(((t.to_deg - t.from_deg) % 360 + 360) % 360)}°`, [P(t.at)[0] + 60, P(t.at)[1] - 18]);
+    if (t.type === "angle") {
+      const source = angleSource(t);
+      if (source === "worked") c.fillStyle = "#66736c";
+      text(`${source === "worked" ? "≈ " : ""}${t.text?.replace(/\s*\(typed\)$/, "") ?? `${Math.round(((t.to_deg - t.from_deg) % 360 + 360) % 360)}°`}${source === "suggested" ? " suggested" : ""}`, [P(t.at)[0] + 60, P(t.at)[1] - 18]);
+      c.fillStyle = colour;
+    }
     if (t.type === "piece") {
       // A piece's label goes under the piece however it is turned, never across it.
       const ps = piecePaths(t, d.scale).flat().map(P);
@@ -104,8 +109,10 @@ export function paintDrawing(c: CanvasRenderingContext2D, d: Drawing, v: View, s
       size(t.length, [(a[0] + b[0]) / 2 + Math.sin(rotation) * 14, (a[1] + b[1]) / 2 - Math.cos(rotation) * 14], rotation);
     }
     if (lengths && t.type === "rect") {
-      if (t.width) size(t.width, [P([t.x + t.w / 2, t.y + t.h])[0], P([t.x + t.w / 2, t.y + t.h])[1] - 14]);
-      if (t.height) size(t.height, [P([t.x + t.w, t.y + t.h / 2])[0] + 14, P([t.x + t.w, t.y + t.h / 2])[1]], -Math.PI / 2);
+      const ps = points(t).map(P);
+      const side = (m: Measure, a: Pt, b: Pt, sign: number) => { let r = Math.atan2(b[1] - a[1], b[0] - a[0]); const p: Pt = [(a[0] + b[0]) / 2 + Math.sin(r) * 14 * sign, (a[1] + b[1]) / 2 - Math.cos(r) * 14 * sign]; if (r > Math.PI / 2) r -= Math.PI; if (r < -Math.PI / 2) r += Math.PI; size(m, p, r); };
+      if (t.width) side(t.width, ps[3], ps[2], 1);
+      if (t.height) side(t.height, ps[1], ps[2], -1);
     }
     if (t.id === selected) {
       c.strokeStyle = "#df671c"; c.fillStyle = "white"; c.lineWidth = 2;

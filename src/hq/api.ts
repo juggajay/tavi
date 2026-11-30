@@ -126,6 +126,11 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       only(await body(req), []);
       send(res, 200, (await import("../home/orders.js")).requestOrderTap(route.split("/")[3])); return true;
     }
+    if (method === "GET" && /^\/home\/reviews\/[a-z0-9_]+\/pictures\/\d{1,3}$/.test(route)) {
+      const parts = route.split("/"), picture = await (await import("../home/orders.js")).reviewPicture(parts[3], Number(parts[5]));
+      if (!picture) { send(res, 404, { error: "There is no picture for that line." }); return true; }
+      res.writeHead(200, { "Content-Type": picture.type, "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff" }); res.end(picture.bytes); return true;
+    }
     if (method === "GET" && (route === "/home/settings" || /^\/home\/reviews\/[a-z0-9_]+$/.test(route))) {
       send(res, 200, (await import("../home/api.js")).homeScreen(route === "/home/settings" ? "settings" : route.split("/").at(-1)!)); return true;
     }

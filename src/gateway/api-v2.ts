@@ -30,6 +30,7 @@ import { rename, rm, writeFile, readFile, open as reserveFile } from "node:fs/pr
 import path from "node:path";
 import { readDrawing, MAX_DRAWING_BYTES } from "../store/pad-drawing.js";
 import { drawingWords, type Drawing } from "../shared/pad-drawing.js";
+import { checkSheetPaper } from "../store/pad-sheet.js";
 
 /** name.pdf, or name (2).pdf if that's taken: an attachment never replaces a file. */
 function uniqueName(dir: string, name: string) {
@@ -103,6 +104,7 @@ export async function handlePictureUpload(req: IncomingMessage, res: ServerRespo
       const body = JSON.parse((await readAll(req, 50 * 1024 * 1024)).toString("utf8"));
       if (Buffer.byteLength(JSON.stringify(body.drawing) ?? "") > MAX_DRAWING_BYTES) throw new Error("That drawing is too big. Keep it under 1 MB.");
       drawing = readDrawing(body.drawing);
+      if (drawing.paper.type === "sheet") checkSheetPaper(drawing.paper);
       if (!drawing.things.length) throw new Error("Draw something first.");
       if (typeof body.picture !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(body.picture)) throw new Error(NOT_A_PICTURE);
       picture = Buffer.from(body.picture, "base64");
@@ -161,7 +163,7 @@ export async function handlePictureUpload(req: IncomingMessage, res: ServerRespo
     await rm(tmp, { force: true }); if (target) await rm(target, { force: true }); if (sideKept) await rm(`${target}.drawing.json`, { force: true });
     return h.send(res, 400, { error: "The drawing couldn't be kept. Try sending it again." });
   }
-  const doc = await readOneFile(target, { by: "owner", kind: as, ...(over ? { over } : {}), ...(drawing ? { pad_drawing: true, drawing_words: drawingWords(drawing), ...(drawing.previous ? { previous: drawing.previous } : {}) } : {}) });
+  const doc = await readOneFile(target, { by: "owner", kind: as, ...(over ? { over } : {}), ...(drawing ? { pad_drawing: true, drawing_words: drawingWords(drawing), ...(drawing.paper.type === "sheet" ? { sheet_paper: drawing.paper } : {}), ...(drawing.previous ? { previous: drawing.previous } : {}) } : {}) });
   audit("user", as === "photo" ? "photo.sent" : "sketch.sent", doc.id, { name: doc.name, size, over });
   bus.emit("picture", { kind: as, file: doc.id, over });
   return h.send(res, 200, { file: doc.id, name: doc.name });

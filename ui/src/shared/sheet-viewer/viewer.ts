@@ -67,7 +67,7 @@ export class SheetViewer {
   /** Where the page pictures come from: a drawing sheet's routes, or a reference book page's (opts.base). */
   private base: string;
 
-  constructor(host: HTMLElement, sheet: SheetPayload, private opts: { onDelegate?: Delegate; onTap?: (p: { x: number; y: number }) => void; onView?: (v: SheetViewer) => void; minSpan?: number; base?: string; missing?: string; bands?: boolean } = {}) {
+  constructor(host: HTMLElement, sheet: SheetPayload, private opts: { onDelegate?: Delegate; onTap?: (p: { x: number; y: number }) => void; onView?: (v: SheetViewer) => void; minSpan?: number; base?: string; missing?: string; bands?: boolean; onDraw?: import("../pad-sheet").SheetPadOpen } = {}) {
     this.host = host;
     this.sheet = sheet;
     this.H = W / (sheet.aspect || Math.SQRT2);
@@ -81,6 +81,7 @@ export class SheetViewer {
     el("rect", { class: "sv-dim", width: W, height: this.H }, this.svg); // dark mode: the white paper a touch greyer
     this.marksG = el("g", { class: "sv-marks" }, this.svg);
     host.appendChild(this.svg);
+    if (opts.onDraw) void import("../pad-sheet").then(p => p.sheetButton(this, opts.onDraw!));
     // the small page first, then the sharper one once it's here
     const base = (this.base = opts.base ?? `/api/sheets/${encodeURIComponent(sheet.sheet_id)}`);
     this.page.setAttribute("href", `${base}/page.png?w=1024`);
