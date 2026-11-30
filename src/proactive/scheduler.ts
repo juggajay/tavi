@@ -15,6 +15,26 @@ import { deliverDue, queueNotification } from "./notify.js";
 import { askFollowUp, isMuted, pausedUntil, sendReminder, type FollowUp } from "./followups.js";
 import { formatLocal, partsIn } from "../time.js";
 import { runProactive, writeTeamOpener, type TeamRoutine } from "./runner.js";
+import { tickWatches } from "../watches/service.js";
+import { devAllows } from "../dev.js";
+
+// Public page watches also run in practice. Their clock is separate from routines.
+export function startWatchScheduler(check = tickWatches) {
+  let busy = false;
+  const tick = async () => {
+    if (busy) return; busy = true;
+    try {
+      await check();
+      const waiting = !devAllows("SCHEDULER") && db.prepare("SELECT 1 FROM notifications WHERE status='queued' AND source LIKE 'watch:%' LIMIT 1").get();
+      if (waiting) await deliverDue();
+    } catch { /* Try again on the next tick. */ }
+    finally { busy = false; }
+  };
+  const first = setTimeout(() => { void tick(); }, 5000);
+  const timer = setInterval(() => { void tick(); }, 30000);
+  first.unref(); timer.unref();
+  return () => { clearTimeout(first); clearInterval(timer); };
+}
 
 const TICK_MS = 30_000;
 let busy = false;

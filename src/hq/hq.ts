@@ -1,4 +1,5 @@
 import { installWays } from "../ways/service.js";
+import { wireWatches } from "../watches/wiring.js";
 // The team joins the existing server here. With the switch off this file is never loaded.
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -147,6 +148,7 @@ export class Hq extends EventEmitter {
   private offLogins: () => void;
   private offProactive?: () => void;
   private offFinds?: () => Promise<void>;
+  private offWatches?: () => Promise<void>;
   private offWeb?: () => void;
   private booted = false;
   private spaceReady?: Promise<void>;
@@ -414,6 +416,7 @@ export class Hq extends EventEmitter {
       this.offProactive = setProactiveRunner(teamProactive(this));
       this.offWeb = installWebLevel(() => this.closed || this.stopped ? "killed" : this.guard.level());
       this.offFinds = wireFinds(this, () => this.closed || this.stopped ? "killed" : this.guard.level());
+      this.offWatches = wireWatches(this, this.options.chat);
     }
     return this;
   }
@@ -908,6 +911,7 @@ export class Hq extends EventEmitter {
   async emergencyStop() {
     this.stopped = true;
     await this.offFinds?.();
+    await this.offWatches?.();
     this.screens?.close();
     for (const stop of this.engineStops) stop.abort();
     try { this.turns.stopAll(); } catch { /* The toolbox still closes if the turn queue has broken. */ }

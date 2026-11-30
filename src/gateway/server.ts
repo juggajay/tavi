@@ -59,7 +59,7 @@ import { adequacyClaim, RESAY, withoutClaimSentences } from "../brain/claims.js"
 import { limitIn, limitSentence } from "../brain/limit.js";
 import { SpokenPieces } from "../brain/spoken.js";
 import { sitdownOn } from "../memory/sitdown.js";
-import { onScheduler, startScheduler } from "../proactive/scheduler.js";
+import { onScheduler, startScheduler, startWatchScheduler } from "../proactive/scheduler.js";
 import { addChannel, deliverDue, listWaiting, markSeen, queueNotification, setBundlePush } from "../proactive/notify.js";
 import { pushDeviceCount, pushToAll, saveSubscription, setPushSubject, vapidPublicKey } from "../proactive/push.js";
 import { runRoutine } from "../proactive/scheduler.js";
@@ -1615,6 +1615,7 @@ server.listen(PORT, HOST, () => {
   void recoverCutOff().then((cut) => (cut.length ? deliverDue(new Date()) : undefined)).catch((err) => console.warn("[brainlink] restart check:", err instanceof Error ? err.message : err));
   startBrainWatch();
   if (devAllows("SCHEDULER")) startScheduler();
+  startWatchScheduler();
   if (DEV) console.log(`DEV MODE: data in ${DATA_DIR}. No pushes, routines, keeper or browser jobs; approved sends go to the demo outbox.`);
 });
 

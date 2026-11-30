@@ -74,6 +74,11 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
   };
 
   switch (item.kind) {
+    case "watches": {
+      const sc = scrollPage(page, "", ctx);
+      void import("../shared/items/watches").then(m => m.phoneView(sc, item.payload), () => sc.textContent = "Connect to open Watches.");
+      break;
+    }
     case "ways": {
       const sc = scrollPage(page, "", ctx);
       void import("../shared/items/ways").then(m => m.phoneView(sc, item.payload), () => sc.textContent = "Connect to open Ways of working.");

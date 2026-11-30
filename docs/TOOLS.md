@@ -250,6 +250,9 @@ Job cards, trials, bounded hand-overs, questions, engine settings and optional f
 | `ways_of_working` | [src/hq/toolbox/ways.ts](../src/hq/toolbox/ways.ts) |
 | `propose_lesson` | [src/hq/toolbox/ways.ts](../src/hq/toolbox/ways.ts) |
 | `search_history` | [src/hq/toolbox/ways.ts](../src/hq/toolbox/ways.ts) |
+| `watch_page` | [src/hq/toolbox/watches.ts](../src/hq/toolbox/watches.ts) |
+| `list_watches` | [src/hq/toolbox/watches.ts](../src/hq/toolbox/watches.ts) |
+| `stop_watch` | [src/hq/toolbox/watches.ts](../src/hq/toolbox/watches.ts) |
 
 ## web
 

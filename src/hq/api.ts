@@ -105,6 +105,20 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       send(res, 200, { level: state.level, until: state.until, pinSet: state.pinSet, ownerUbuntuRunning: state.ownerUbuntuRunning }); return true;
     }
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
+    if (route === "/watches" && method === "GET") {
+      const { watchesService } = await import("../watches/service.js");
+      const { getBot } = await import("./bots.js");
+      send(res, 200, { watches: watchesService().list().map(w => ({ ...w, bot_name: getBot(w.bot)?.name ?? "Former bot" })), zone: (await import("../time.js")).zone() }); return true;
+    }
+    const watchRoute = /^\/watches\/(watch_[a-f0-9]{16})$/.exec(route);
+    if (watchRoute && method === "POST") {
+      const data = await body(req); only(data, ["action"]);
+      const { watchesService } = await import("../watches/service.js");
+      if (data.action === "look") send(res, 200, await watchesService().look(watchRoute[1]));
+      else if (["pause", "resume", "stop", "restart"].includes(String(data.action))) send(res, 200, await watchesService().action(watchRoute[1], data.action as "pause" | "resume" | "stop" | "restart"));
+      else throw new Error("Choose Pause, Resume, Look now, Stop or Start again.");
+      return true;
+    }
     if (route === "/ways" && method === "GET") { send(res, 200, await (await import("../ways/service.js")).waysScreen()); return true; }
     const lessonRoute = /^\/ways\/lessons\/([a-z0-9][a-z0-9-]{0,24})\/(lesson_[a-f0-9]{16})$/.exec(route);
     if (lessonRoute && method === "DELETE") { send(res, 200, (await import("../ways/lessons.js")).removeLesson(lessonRoute[1], lessonRoute[2])); return true; }

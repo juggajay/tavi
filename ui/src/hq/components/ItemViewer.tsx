@@ -1,4 +1,5 @@
 import { waysView } from "../../shared/items/ways-load";
+import { watchesView } from "../../shared/items/watches-load";
 import { pageView, updatePageView } from "../../shared/items/page";
 import { homeView } from "../../shared/items/home-load";
 import { loginsView } from "../../shared/items/logins-load";
@@ -85,6 +86,7 @@ function PageContent({ item }: { item: Extract<Item, { kind: "page" }> }) {
 }
 function ItemContent({ item }: { item: Item }) {
   switch (item.kind) {
+    case "watches": return <WatchesContent item={item} />;
     case "home": return <HomeContent item={item} />;
     case "ways": return <WaysContent item={item} />;
     case "logins": return <LoginsContent item={item} />;
@@ -113,5 +115,10 @@ function HomeContent({ item }: { item: Extract<Item, { kind: "home" }> }) {
 function WaysContent({ item }: { item: Extract<Item, { kind: "ways" }> }) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => { if (host.current) return waysView(host.current, item.payload); }, [item.id]);
+  return <div ref={host} />;
+}
+function WatchesContent({ item }: { item: Extract<Item, { kind: "watches" }> }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (host.current) return watchesView(host.current, item.payload); }, [item.id]);
   return <div ref={host} />;
 }
