@@ -1,7 +1,7 @@
 // PC-only routes for the desktop app (/api/v2/*): the conversation thread, Activity, and Memory. The gateway calls
 // handleV2() after its own PC-only check; everything that changes something also needs the same-origin check.
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { db, nowIso } from "../store/db.js";
 import { audit } from "../store/log.js";
 import { itemsForJob } from "../store/items.js";
@@ -15,7 +15,7 @@ import { describeControls } from "../proactive/followups.js";
 import type { Schedule } from "../proactive/schedule.js";
 import { bus } from "../events.js";
 import type { Item } from "../shared/protocol.js";
-import { addFolder, ensureManagedFolder, folderFiles, folderProblem, folderSummaries, getDoc, getFolder, kindOf, MODELS_DIR, readOneFile, registerMadeFile, removeFolder, scanFolder, setFolder } from "../files/library.js";
+import { addFolder, ensureManagedFolder, folderFiles, folderProblem, folderSummaries, getDoc, getFolder, kindOf, MODELS_DIR, readOneFile, recentPictures, registerMadeFile, removeFolder, scanFolder, setFolder } from "../files/library.js";
 import { getItem } from "../store/items.js";
 import { deliverPicture, deliverSaved, saveWaiting } from "./modelLink.js";
 import { DRAWINGS_DIR, processQueue, scanForNew } from "../drawings/library.js";
@@ -26,8 +26,10 @@ import { fileFor, isGroup, itemForEntry, listEverything, previewOf, setLabel, ty
 import { browserState, liveHost } from "../browser/host.js";
 import { clearEverything, openSignIn, signedInSites, signOutSite } from "../browser/profile.js";
 import { createReadStream, createWriteStream, existsSync, mkdirSync } from "node:fs";
-import { rename, rm, writeFile } from "node:fs/promises";
+import { rename, rm, writeFile, readFile, open as reserveFile } from "node:fs/promises";
 import path from "node:path";
+import { readDrawing, MAX_DRAWING_BYTES } from "../store/pad-drawing.js";
+import { drawingWords, type Drawing } from "../shared/pad-drawing.js";
 
 /** name.pdf, or name (2).pdf if that's taken: an attachment never replaces a file. */
 function uniqueName(dir: string, name: string) {
@@ -53,13 +55,62 @@ export { pictureKind };
 
 export const NOT_A_PICTURE = "That isn't a photo. I can take JPEG, PNG, HEIC or WebP pictures.";
 
+/** The same measurements follow a sketch when the owner talks about it on a call. */
+export function recentPadWords(): string {
+  const lines = recentPictures().filter(p => p.kind === "sketch").flatMap(p => {
+    const doc = getDoc(p.id); if (!doc?.meta_json) return [];
+    const meta = JSON.parse(doc.meta_json) as { by?: string; drawing_words?: string };
+    return meta.by === "owner" && meta.drawing_words ? [`Owner's sketch ${p.id}:`, ...meta.drawing_words.split("\n")] : [];
+  });
+  return [...lines.slice(0, 19), ...(lines.length > 19 ? ["More sizes are kept with the other sketches; ask which drawing matters."] : [])].join("\n");
+}
+
+/** Only a checked side file beside a sketch in the managed folder can be reopened. */
+export async function savedPadDrawing(file: string): Promise<Drawing | undefined> {
+  const doc = /^doc_[a-f0-9]{16}$/.test(file) ? getDoc(file) : undefined;
+  if (!doc || doc.type !== "image" || !doc.meta_json || JSON.parse(doc.meta_json).kind !== "sketch") return;
+  const relative = path.relative(path.join(DRAWINGS_DIR, "sketches"), doc.path);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return;
+  try { const raw = await readFile(`${doc.path}.drawing.json`, "utf8"); if (Buffer.byteLength(raw) > MAX_DRAWING_BYTES) return; return readDrawing(JSON.parse(raw)); } catch { return; }
+}
+
 /**
- * POST /api/v2/upload?as=photo|sketch (the phone may use this one; the gateway has already checked the origin). Only a
- * picture is kept: saved into photos/<day>/ or sketches/<day>/ in the folder the app manages, named by the time
- * (photo-1432-07.jpg), read straight away, and answered with its file id. A sketch may name the photo it was drawn
- * over (over=doc_…); that photo is never changed. 50 MB at most.
+ * The phone may use this upload; the gateway checks its origin first. Pictures are checked by their first bytes
+ * and kept in the managed folder. A sketch can add a checked editable drawing beside its picture, or reopen one
+ * by its file id. Its original photo is never changed. The whole request is at most 50 MB.
  */
 export async function handlePictureUpload(req: IncomingMessage, res: ServerResponse, url: URL, h: Pick<H, "send">, as: "photo" | "sketch") {
+  if (as === "sketch" && url.searchParams.has("action")) {
+    try {
+      const action = url.searchParams.get("action");
+      const body = JSON.parse((await readAll(req, MAX_DRAWING_BYTES)).toString("utf8"));
+      if (action === "read") { const drawing = typeof body.file === "string" ? await savedPadDrawing(body.file) : undefined; return h.send(res, drawing ? 200 : 400, drawing ? { drawing, file: body.file } : { error: "That saved drawing isn't available." }); }
+      if (action === "list") {
+        const offset = body.offset ?? 0;
+        if (!Number.isInteger(offset) || offset < 0 || offset > 1_000_000) return h.send(res, 400, { error: "Please choose a valid group of drawings." });
+        const rows = db.prepare("SELECT id, name FROM docs WHERE json_extract(meta_json, '$.kind') = 'sketch' ORDER BY indexed_at DESC, id DESC LIMIT 61 OFFSET ?").all(offset) as { id: string; name: string }[];
+        const drawings = [];
+        for (const row of rows.slice(0, 60)) if (await savedPadDrawing(row.id)) drawings.push({ file: row.id, name: row.name });
+        return h.send(res, 200, { drawings, ...(rows.length > 60 ? { next: offset + 60 } : {}) });
+      }
+      return h.send(res, 400, { error: "That drawing request isn't available." });
+    } catch { return h.send(res, 400, { error: "Please send a small drawing request." }); }
+  }
+  let drawing: Drawing | undefined;
+  let picture: Buffer | undefined;
+  if (as === "sketch" && req.headers["content-type"]?.split(";")[0] === "application/json") {
+    try {
+      const body = JSON.parse((await readAll(req, 50 * 1024 * 1024)).toString("utf8"));
+      if (Buffer.byteLength(JSON.stringify(body.drawing) ?? "") > MAX_DRAWING_BYTES) throw new Error("That drawing is too big. Keep it under 1 MB.");
+      drawing = readDrawing(body.drawing);
+      if (!drawing.things.length) throw new Error("Draw something first.");
+      if (typeof body.picture !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(body.picture)) throw new Error(NOT_A_PICTURE);
+      picture = Buffer.from(body.picture, "base64");
+      if (!pictureKind(picture)) throw new Error(NOT_A_PICTURE);
+      if (drawing.previous && !(await savedPadDrawing(drawing.previous))) throw new Error("The earlier drawing isn't available.");
+      if ((drawing.paper.type === "photo" ? drawing.paper.file : null) !== url.searchParams.get("over")) throw new Error("The drawing and its photo don't match.");
+    } catch (e) { return h.send(res, 400, { error: e instanceof Error ? e.message : "Please check the drawing." }); }
+  }
   const overId = url.searchParams.get("over");
   let over: string | undefined;
   if (as === "sketch" && overId) {
@@ -72,12 +123,13 @@ export async function handlePictureUpload(req: IncomingMessage, res: ServerRespo
   const dir = path.join(DRAWINGS_DIR, as === "photo" ? "photos" : "sketches", p.ymd);
   mkdirSync(dir, { recursive: true });
   const stem = `${as}-${String(p.h).padStart(2, "0")}${String(p.mi).padStart(2, "0")}-${String(at.getUTCSeconds()).padStart(2, "0")}`;
-  const tmp = path.join(dir, `.${stem}.${process.pid}.${Date.now()}.part`);
+  const tmp = path.join(dir, `.${stem}.${randomUUID()}.part`);
   let size = 0;
   const head: Buffer[] = [];
   const out = createWriteStream(tmp);
   try {
-    for await (const chunk of req) {
+    const chunks = picture ? [picture] : req;
+    for await (const chunk of chunks) {
       size += (chunk as Buffer).length;
       if (size > 50 * 1024 * 1024) throw new Error("That's over 50 MB.");
       if (Buffer.concat(head).length < 16) head.push(chunk as Buffer);
@@ -94,9 +146,22 @@ export async function handlePictureUpload(req: IncomingMessage, res: ServerRespo
     await rm(tmp, { force: true });
     return h.send(res, 400, { error: NOT_A_PICTURE });
   }
-  const target = uniqueName(dir, `${stem}.${ext}`);
-  await rename(tmp, target);
-  const doc = await readOneFile(target, { by: "owner", kind: as, ...(over ? { over } : {}) });
+  let target = "";
+  let sideKept = false;
+  try {
+    for (let i = 1; ; i++) {
+      const candidate = path.join(dir, i === 1 ? `${stem}.${ext}` : `${stem} (${i}).${ext}`);
+      if (existsSync(`${candidate}.drawing.json`)) continue;
+      try { const held = await reserveFile(candidate, "wx"); await held.close(); target = candidate; break; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") continue; throw error; }
+    }
+    if (drawing) { await writeFile(`${target}.drawing.json`, JSON.stringify(drawing), { flag: "wx" }); sideKept = true; }
+    await rename(tmp, target);
+  } catch {
+    await rm(tmp, { force: true }); if (target) await rm(target, { force: true }); if (sideKept) await rm(`${target}.drawing.json`, { force: true });
+    return h.send(res, 400, { error: "The drawing couldn't be kept. Try sending it again." });
+  }
+  const doc = await readOneFile(target, { by: "owner", kind: as, ...(over ? { over } : {}), ...(drawing ? { pad_drawing: true, drawing_words: drawingWords(drawing), ...(drawing.previous ? { previous: drawing.previous } : {}) } : {}) });
   audit("user", as === "photo" ? "photo.sent" : "sketch.sent", doc.id, { name: doc.name, size, over });
   bus.emit("picture", { kind: as, file: doc.id, over });
   return h.send(res, 200, { file: doc.id, name: doc.name });

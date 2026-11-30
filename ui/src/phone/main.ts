@@ -11,7 +11,7 @@ import { createGateway } from "../shared/gateway";
 import { createVoice, speakLocal, stopLocal, type VoiceState } from "../shared/voice";
 import { esc } from "../shared/items/describe";
 import { PHONE_HTML } from "./markup";
-import { createShots, postPicture, type Shot } from "./photos";
+import { createShots, type Shot } from "./photos";
 import { Trail } from "../shared/trail";
 import { editedEmail, pagesOf, renderDraft, renderItem, type PageRec, type RenderCtx } from "./render";
 import { createPins, pinPages, placeOf } from "./pins";
@@ -1091,18 +1091,19 @@ $("camBtn").addEventListener("click", () => camIn.click());
 let padIsOpen = false;
 async function openSketchPad(o: { prompt?: string; over?: { file: string; src: string; w: number; h: number } } = {}) {
   closeTyper();
-  const { openPad } = await import("../shared/pad");
+  const { openPad, postPadDrawing } = await import("../shared/pad");
   openPad({
     ...o,
     onState: (open) => ((padIsOpen = open), reportScreen()),
     onSend: async (blob, info) => {
-      const r = await postPicture(blob, "sketch", () => undefined, info.over);
+      const r = await postPadDrawing(blob, info.drawing);
       // On a call the voice is told and hands it to the brain itself; otherwise the sketch starts a turn of its own.
-      if (voice.on) return;
+      if (voice.on) return r;
       ++token;
       setSub(esc("“Here's my sketch.”"), "you");
       anim.set("thinking");
       teamSend(gw, { type: "typed", text: "Here's my sketch.", request_id: `r-${Date.now().toString(36)}`, files: [r.file] });
+      return r;
     },
   });
 }

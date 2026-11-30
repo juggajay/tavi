@@ -881,19 +881,19 @@ $("composer").addEventListener("submit", (e) => {
 /* the sketch pad (Stage 8.5): the pencil beside the paperclip, or the assistant opening it; loaded when first opened */
 let padIsOpen = false;
 async function openSketchPad(o: { prompt?: string; over?: { file: string; src: string; w: number; h: number } } = {}) {
-  const { openPad } = await import("../shared/pad");
+  const { openPad, postPadDrawing } = await import("../shared/pad");
   openPad({
     ...o,
     onState: (open) => ((padIsOpen = open), reportScreen()),
     onSend: async (blob, info) => {
-      const r = await fetch(`/api/v2/upload?as=sketch${info.over ? `&over=${encodeURIComponent(info.over)}` : ""}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: blob });
-      if (!r.ok) throw new Error("not sent");
-      const { file } = (await r.json()) as { file: string };
-      if (voice.on) return; // on a call the voice is told and hands it to the brain itself
+      const sent = await postPadDrawing(blob, info.drawing);
+      const { file } = sent;
+      if (voice.on) return sent; // on a call the voice is told and hands it to the brain itself
       const v = "Here's my sketch.";
       lines.set(tempId--, { id: tempId + 1, role: "user", channel: "typed", text: v, at: new Date().toISOString(), job_id: null, started_by: "you", items: [], trace: null });
       renderThread(true);
       gw.send({ type: "typed", text: v, request_id: `d-${Date.now().toString(36)}`, files: [file] });
+      return sent;
     },
   });
 }

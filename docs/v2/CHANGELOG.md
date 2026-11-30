@@ -2,6 +2,13 @@
 
 These dates describe capabilities in the source. They are not a claim that every feature has been tried on every PC or phone. Installation and release review still matter.
 
+## 30 November 2026
+
+- Keep a sketch editable: move or erase a whole thing, change its size or words, undo and redo. Draw with a finger, pen or mouse; zoom and move the paper, or fit everything back on screen.
+- Draw straight lines that snap, type a real length, and use that scale on blank paper. Add measured dimensions, notes, numbered marks and angles to paper or a photo. Measurements you type and lengths worked out by the app are labelled separately; photos never supply a scale.
+- Place doors, windows, openings, posts and runs of equal members, then change their sizes and turn them.
+- Carry on with an unfinished drawing after reopening, retry a failed send, or open a sent drawing and make a new version. The picture and editable drawing are kept together, and the bot gets the sizes and notes in words too.
+
 ## 25 November 2026
 
 - Pages have a cover, quick facts, grouped tick lists and clear steps, with amounts apart from names and warnings beside the action. Recipes, plans, guides and comparisons arrive as pages you can follow and keep.

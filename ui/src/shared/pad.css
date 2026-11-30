@@ -1,30 +1,21 @@
-/* The sketch pad (Stage 8.5 Part B). The paper is always white with dark ink whatever the theme (the picture the model
-   sees is always the same); only the control bar follows the theme. Controls are as large as the other phone buttons. */
-.pad{position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;background:#FFFFFF;opacity:0;transition:opacity .22s var(--ease-out);touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none}
-.pad.in{opacity:1}
-.pad.over{background:#0B0D0E}
+.pad{position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;background:#fff;color:var(--ink,#242c29);touch-action:none;overscroll-behavior:none;user-select:none;font:14px/1.4 var(--f-ui,system-ui)}
 .pad-c{flex:1;min-height:0;width:100%;display:block;touch-action:none;cursor:crosshair}
-.pad-q{position:absolute;left:calc(env(safe-area-inset-left,0px) + 20px);right:calc(env(safe-area-inset-right,0px) + 20px);top:calc(env(safe-area-inset-top,0px) + 14px);margin:0;text-align:center;font:500 15px/1.35 var(--f-ui);color:#3B423F;pointer-events:none;transition:opacity .5s var(--ease-out)}
-.pad.over .pad-q{color:#FFFFFF;text-shadow:0 1px 3px rgba(0,0,0,.6)}
-.pad.drawing .pad-q{opacity:0}
-.pad-msg{position:absolute;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom,0px) + 92px);margin:0 auto;max-width:360px;padding:10px 14px;border-radius:12px;text-align:center;font:500 14.5px/1.35 var(--f-ui);color:var(--ink);background:var(--raised);box-shadow:0 0 0 1px var(--line-2),0 10px 26px -12px var(--shadow)}
-.pad-msg[hidden]{display:none}
-.pad-bar{flex:none;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px calc(env(safe-area-inset-right,0px) + 16px) calc(env(safe-area-inset-bottom,0px) + 12px) calc(env(safe-area-inset-left,0px) + 16px);background:var(--raised);box-shadow:0 -1px 0 var(--line)}
-.pad-bar button{width:48px;height:48px;border:0;border-radius:15px;display:grid;place-items:center;background:transparent;color:var(--ink-2);cursor:pointer;position:relative}
-.pad-bar button:active{background:var(--hover)}
-.pad-bar button svg{width:22px;height:22px}
-.pad-bar .ink i{width:24px;height:24px;border-radius:50%;background:#15181B;box-shadow:0 0 0 2px var(--raised),0 0 0 3.5px var(--line-2)}
-.pad-bar .ink[data-ink="red"] i{background:#D7261E}
-.pad-bar .send{background:var(--ink);color:var(--bg)}
-.pad-bar .send .ring{position:absolute;inset:4px;width:40px;height:40px;opacity:0;transform:rotate(-90deg)}
-.pad-bar .send .ring circle{fill:none;stroke:var(--accent);stroke-width:3;stroke-dasharray:100.5;stroke-dashoffset:75;stroke-linecap:round}
-.pad.sending .send .ring{opacity:1;animation:padspin .9s linear infinite}
-.pad.sending .send > svg:first-child{opacity:.35}
-@keyframes padspin{to{transform:rotate(270deg)}}
-.pad-ask{position:absolute;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom,0px) + 92px);margin:0 auto;max-width:340px;padding:16px;border-radius:16px;background:var(--raised);box-shadow:0 0 0 1px var(--line-2),0 18px 40px -16px var(--shadow);text-align:center}
-.pad-ask[hidden]{display:none}
-.pad-ask p{margin:0 0 12px;font:600 16px var(--f-ui);color:var(--ink)}
-.pad-ask div{display:flex;gap:10px;justify-content:center}
-.pad-ask button{min-height:44px;padding:0 18px;border-radius:13px;border:0;font:500 15px var(--f-ui);background:var(--sunk);color:var(--ink);cursor:pointer}
-.pad-ask button.danger{background:var(--bad);color:#fff}
-@media (prefers-reduced-motion:reduce){.pad{transition:none}.pad.sending .send .ring{animation:none}}
+.pad-q,.pad-status{position:absolute;left:20px;right:20px;top:calc(env(safe-area-inset-top,0px) + 12px);text-align:center;pointer-events:none;color:#45524b;margin:0;text-shadow:0 0 5px white}
+.pad-q:empty{display:none}.pad-status{top:auto;bottom:90px;font-size:12px}.pad.drawing .pad-q{opacity:0}
+.pad-bar{flex:none;display:flex;justify-content:space-between;gap:8px;padding:10px 16px calc(env(safe-area-inset-bottom,0px) + 12px);background:var(--raised,#f4f4ef);box-shadow:0 -1px 0 var(--line,#ddd)}
+.pad button{min-width:44px;min-height:44px;border:0;border-radius:12px;padding:8px 14px;background:var(--sunk,#e8eae4);color:var(--ink,#242c29);font:500 14px var(--f-ui,system-ui);cursor:pointer}
+.pad-bar button{width:48px;height:48px;padding:0;font-size:26px;background:transparent}.pad-bar [data-a=send]{background:var(--ink,#243b32);color:var(--bg,#fff)}
+.pad.sending [data-a=send]{opacity:.5}.pad button:focus-visible{outline:3px solid #d76b29;outline-offset:2px}
+.pad-tools,.pad-ask,.pad-msg,.pad-selection{position:absolute;bottom:calc(env(safe-area-inset-bottom,0px) + 106px);left:16px;right:16px;max-width:430px;margin:auto;padding:14px;border:1px solid var(--line,#d8ded6);border-radius:18px;background:var(--raised,#f4f4ef);color:var(--ink,#242c29);box-shadow:0 8px 36px #0002}
+.pad-tools{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.pad-tools button{padding:8px 6px}.pad-ask{z-index:4;text-align:center}.pad-ask div{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}.pad-ask p{margin:0 0 12px;font-size:18px;font-weight:600}
+.pad-msg{bottom:auto;top:64px;text-align:center;pointer-events:none;z-index:6}.pad-selection{left:auto;right:12px;width:auto;display:flex;gap:8px;padding:8px;bottom:145px}
+.pad [hidden]{display:none!important}
+.pad-resume{z-index:10;top:25%;bottom:auto}.pad-resume span{display:block;margin-bottom:18px;font-size:14px}.pad-saved{position:absolute;z-index:9;inset:24px 12px 100px;padding:20px;overflow:auto;background:var(--raised,#f4f4ef);border-radius:20px;box-shadow:0 4px 30px #0003}.pad-saved h2{margin:0;font-size:22px}.pad-cards{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:20px 0}.pad-cards button{display:flex;flex-direction:column;gap:8px;overflow:hidden;font-size:11px;padding:8px}.pad-cards img{width:100%;height:130px;object-fit:contain;background:#fff}
+.pad-tools,.pad-selection,.pad-bar{z-index:5}
+.pad-tools{display:block;max-height:50vh;overflow:auto}.pad-tool-list{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.pad-tool-tabs{display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid var(--line,#ddd);padding-bottom:10px}.pad-tool-tabs button{flex:1;background:transparent;padding:8px 5px}.pad-tool-tabs [aria-pressed=true]{background:var(--ink,#243b32);color:var(--bg,#fff)}.pad-piece-editor{top:8%;max-height:72%;overflow:auto}.pad-piece-editor label{font-size:13px;margin:0 0 8px}.pad-piece-editor input,.pad-piece-editor select{min-height:44px;width:100%;margin-top:4px}.pad-piece-editor select{font:16px system-ui;padding:8px;border-radius:8px;background:var(--bg,#fff);color:var(--ink,#222)}
+.pad-tags{position:absolute;inset:0;pointer-events:none;overflow:hidden}.pad .pad-tag{position:absolute;transform:translate(-50%,-50%);pointer-events:auto;min-width:44px;min-height:44px;padding:0;background:transparent;display:flex;align-items:center;justify-content:center}
+.pad-tag span{padding:1px 7px;border-radius:8px;white-space:nowrap;font:600 14px var(--f-ui,system-ui);color:#202928;background:#ffffffe6;box-shadow:0 0 0 1px #d8dfd7}.pad-tag.worked span{font-weight:500;color:#66736c}.pad-tag.ask span{font-weight:500;color:#b4541a;box-shadow:0 0 0 1px #e9c9b3}
+.pad-loupe{position:absolute;width:116px;height:116px;border-radius:50%;border:3px solid #fff;box-shadow:0 4px 18px #0005;transform:translate(-50%,-50%);pointer-events:none;z-index:3}
+.pad-snap{position:absolute;top:40px;left:50%;transform:translateX(-50%);padding:5px 16px;background:#eaf4e7;color:#24432d;border-radius:20px;pointer-events:none}
+.pad-editor{position:absolute;z-index:8;left:16px;right:16px;top:25%;max-width:350px;margin:auto;padding:20px;border-radius:18px;background:var(--raised,#f4f4ef);box-shadow:0 10px 60px #0005;user-select:text}.pad-editor label{display:block;font-weight:600;margin-bottom:12px}.pad-editor input{box-sizing:border-box;width:100%;min-height:48px;border:1px solid var(--line,#bbb);border-radius:9px;padding:10px;background:var(--bg,#fff);color:var(--ink,#222);font:18px system-ui}.pad-editor div{display:flex;justify-content:flex-end;gap:10px}.pad-error{font-size:13px;color:var(--bad,#ab302b)}
+@media(min-width:700px){.pad-bar{justify-content:center;gap:28px}.pad-tools{max-width:480px}}

@@ -36,7 +36,7 @@ import { fileImage } from "../brain/fileTools.js";
 import { ownerPageTurn, savePage } from "../brain/pageTools.js";
 import { fileMeta } from "../hq/ownership.js";
 import { docPart } from "../files/library.js";
-import { handleModelPicture, handleModelUpload, handlePictureUpload, handleV2 } from "./api-v2.js";
+import { handleModelPicture, handleModelUpload, handlePictureUpload, handleV2, recentPadWords } from "./api-v2.js";
 import { handleShortcut, saveAttachment, shortcutRequest, type ShortcutTurn } from "./shortcut.js";
 import { handleShopRoute } from "../drawings/shop.js";
 import { describeScreen } from "./surface.js";
@@ -525,6 +525,7 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, speak,
   if (utterance && table.wants(utterance)) return table.handOver(utterance, { origin: owner, clientId: ownerId, jobId, heard });
   const request = [
     `Context:\n${buildContext(utterance, ownerId ? describeScreen(ownerId) : undefined)}`,
+    ...(recentPadWords() ? [recentPadWords()] : []),
     `Recent conversation:\n${RECENT}`,
     SPOKEN_AFTER_HANDOVER,
     ...(corrects ? [`Just before this they asked "${corrects}". That hasn't been answered, and won't be on its own: this may correct it or add to it. Answer them as one.`] : []),
@@ -1441,13 +1442,16 @@ wss.on("connection", (ws) => {
         .slice(0, 4)
         .map((f) => getDoc(f))
         .filter((d) => d?.type === "image");
-      // ... and a sketch from the pad (Stage 8.5) is named as theirs: a hand sketch, not to scale.
+      // Their own sketch carries its sizes in words as well as its picture.
       const isSketch = (d: (typeof sentWith)[number]) => !!d?.meta_json && /"kind":"sketch"/.test(d.meta_json);
       const photos = sentWith.filter((d) => !isSketch(d)).map((d) => d!.id);
-      const sketches = sentWith.filter(isSketch).map((d) => d!.id);
+      const sketches = sentWith.filter(isSketch).map((d) => {
+        const meta = JSON.parse(d!.meta_json!) as { drawing_words?: string };
+        return `their own sketch ${d!.id}, ${meta.drawing_words ?? "drawn by hand (not to scale)"}`;
+      });
       const parts = [
         ...(photos.length ? [`${photos.length === 1 ? "photo" : "photos"} ${photos.join(", ")}`] : []),
-        ...(sketches.length ? [`their own sketch ${sketches.join(", ")}, drawn by hand (not to scale)`] : []),
+        ...sketches,
       ];
       const withPhotos = parts.length ? `\n\nSent with this message: ${parts.join("; ")} (look with view_file).` : "";
       const request = `Context:\n${buildContext(text, me.v === 2 ? describeScreen(me.id) : undefined)}\n\nRecent conversation:\n${RECENT}${withPhotos}\n\nThe user typed: "${text}"`;
