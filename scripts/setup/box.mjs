@@ -72,7 +72,7 @@ export const checkBox = `set -euo pipefail
 ${waitBoot}bash /opt/lh/screen/boot.sh
 runuser -u bot-probe -- bash /opt/lh/probe.sh
 bash /opt/lh/screen/probe.sh
-test "$(cat /opt/lh/hermes-version)" = 'v0.23.2 ae2a81ccc00e9b7c06301523e5bb09608397149c'
+test "$(cat /opt/lh/hermes-version)" = 'v0.23.5 a428f5344f777ccafe389c79d5b09384abef1437'
 echo 'ok    the pinned engine is installed'
 `;
 export function engineScript(bytes) {

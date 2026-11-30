@@ -10,8 +10,8 @@
 # not change it; each bot keeps its own settings, sign-ins and memory in its own home.
 set -euo pipefail
 
-PIN_TAG="v0.23.2"
-PIN_COMMIT="ae2a81ccc00e9b7c06301523e5bb09608397149c"
+PIN_TAG="v0.23.5"
+PIN_COMMIT="a428f5344f777ccafe389c79d5b09384abef1437"
 INSTALLER="${1:?path to Hermes install.sh}"
 export DEBIAN_FRONTEND=noninteractive
 

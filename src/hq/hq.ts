@@ -15,6 +15,9 @@ import type { HermesOptions } from "./engines/hermes.js";
 import { startToolbox, wslHostAddress, hermesMcpServers, ALL_SERVERS, beginBotTurn, endBotTurn, botTurn, noteBuiltinTool } from "./toolbox/index.js";
 import { createTurns, type Ask, type TurnResult } from "./turns/index.js";
 import { sentPictures, picturesGiven } from "./turns/pictures.js";
+
+/** The engine version this app is set up and checked against (box/install-hermes.sh installs exactly this one). */
+const HERMES_VERSION = "0.23.5";
 import { bus } from "../events.js";
 import { rowsOf, rewriteRow } from "./rows.js";
 import { adequacyClaim, RESAY, withoutClaimSentences } from "../brain/claims.js";
@@ -689,9 +692,9 @@ export class Hq extends EventEmitter {
     const ready = await (this.options.engine ?? (bot.engine === "hermes" ? this.hermes : new BuiltinEngine({ guard: this.guard }))).ready(bot);
     const starting = bot.engine === "hermes" && this.guard.level() === "open" && this.starting.has(bot.id) && !ready.ok && ready.reason === "engine_down";
     const computer = this.computers.get(bot);
-    if (bot.computer && computer.state === "error") return { status: "error", why: computer.why, version: "0.23.2", primary: bot.primary, fallbacks: bot.fallbacks, signedIn, limits: [], usage: this.turns.usage(bot.id) };
+    if (bot.computer && computer.state === "error") return { status: "error", why: computer.why, version: HERMES_VERSION, primary: bot.primary, fallbacks: bot.fallbacks, signedIn, limits: [], usage: this.turns.usage(bot.id) };
     return { status: starting ? "starting" : ready.ok ? "ready" : ready.reason === "not_signed_in" ? "not_signed_in" : ready.reason === "stopped" ? "stopped" : "error",
-      why: starting ? "The team is starting. Wait a moment." : ready.why ?? "", version: bot.engine === "hermes" ? "0.23.2" : "built-in", primary: bot.primary, fallbacks: bot.fallbacks,
+      why: starting ? "The team is starting. Wait a moment." : ready.why ?? "", version: bot.engine === "hermes" ? HERMES_VERSION : "built-in", primary: bot.primary, fallbacks: bot.fallbacks,
       signedIn, limits: limits().filter((l) => l.bot === bot.id), usage: this.turns.usage(bot.id) };
   }
   async subscriptions() {

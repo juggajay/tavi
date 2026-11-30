@@ -38,8 +38,8 @@ The engine's public installer must also be reviewed. Your helper obtains
 `https://hermes-agent.nousresearch.com/install.sh`, reads its contents, and saves
 the reviewed public script as `scripts/setup/hermes-installer.sh`. This file is
 an installation program, never a key file. The existing box script installs and
-checks Hermes v0.23.2 at commit
-`ae2a81ccc00e9b7c06301523e5bb09608397149c`; another version is refused.
+checks Hermes v0.23.5 at commit
+`a428f5344f777ccafe389c79d5b09384abef1437`; another version is refused.
 
 Then run:
 
