@@ -185,6 +185,16 @@ export function recordOrder(ctx: TurnCtx, input: { review: string; number: strin
     return { message: `Order ${input.number} recorded. Expected ${input.expected}.`, number: input.number, expected: input.expected };
   });
 }
+/**
+ * Asked to "review the order and show it to me again", a bot twice brought back a review made half an hour earlier,
+ * with no photos, instead of reading the cart again. An old review is a picture of a cart that may have changed, so a
+ * bot may bring one back only while it is still the open review and has its photos, or as the record of a placed order.
+ */
+export function staleReview(id?: string): string | null {
+  const r = id ? load(id) : undefined;
+  if (r?.placed || (r && valid(r) && (JSON.parse(r.cart) as Cart).lines.some(line => line.picture))) return null;
+  return "That grocery review is closed or has no product photos, so it is not shown again. Read the cart on the shop's site as it stands now and call review_groceries with every line and its product photo.";
+}
 export function reviewForScreen(id: string) {
   const r = load(id); if (!r) throw new Error("That review is no longer here.");
   return { id: r.id, bot: r.bot, cart: JSON.parse(r.cart) as Cart, say: r.say, created: r.created, used: !!r.used, placed: !!r.placed, tapped: !!r.tapped, current: valid(r), order: db.prepare("SELECT number,total,expected,recorded FROM home_orders WHERE review=?").get(r.id), approval: pendingApprovals().find(a => a.id === r.approval) };

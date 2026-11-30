@@ -10,6 +10,7 @@ import { addPin, clearPins, listPins, pinScreen, unpin, unpinItem } from "../sto
 import { clientById } from "../gateway/clients.js";
 import { bus } from "../events.js";
 import { testSafe, type TurnCtx, type TurnInfo } from "./turn.js";
+import { staleReview } from "../home/orders.js";
 import type { Box, Item, ListTarget, Mark } from "../shared/protocol.js";
 import { SHAPE, sketchProblem } from "../store/sketch.js";
 import { getDoc } from "../files/library.js";
@@ -222,6 +223,7 @@ export function showAgain(turn: TurnInfo, query: string) {
   if (refusal) return { error: refusal };
   const clear = found.length === 1 || query.trim() === "" || best.title.toLowerCase().includes(query.trim().toLowerCase());
   if (!clear) return { several: found.map((i) => `${i.title} (${i.source || i.kind})`) };
+  if (turn.bot && best.kind === "home" && best.payload.view === "review") { const stale = staleReview(best.payload.review); if (stale) return { error: stale }; }
   const item = turn.persist ? touchItem(best.id)! : best;
   turn.items.push(item.id);
   publishItem(item, turn);

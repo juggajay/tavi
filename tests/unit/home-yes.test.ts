@@ -9,7 +9,7 @@ import { createBot } from "../../src/hq/bots.js";
 import { fakeAccountProtection } from "../fake-hermes.js";
 import { decide } from "../../src/broker/broker.js";
 import { updateSettings } from "../../src/store/settings.js";
-import { reviewOrder, orderYes, proposeHomeSettings, requestOrderTap, clearYes, photoAddress, reviewPicture } from "../../src/home/orders.js";
+import { reviewOrder, orderYes, proposeHomeSettings, requestOrderTap, clearYes, photoAddress, reviewPicture, staleReview } from "../../src/home/orders.js";
 
 const cart = { shop: "https://example-basket.test", lines: [{ name: "Milk", amount: "2 L", price: 5 }], changes: [], time: "Tomorrow, morning", expected: "2026-12-02", fees: 2, total: 7 };
 fakeAccountProtection();
@@ -121,6 +121,19 @@ for (const words of ["ok", "sure", "yes please", "don't order it", "no, order it
   assert.equal(await reviewPicture(review.id, 7, async () => { throw new Error("never asked"); }), null, "A line with no photo has none.");
   assert.equal(await reviewPicture("groceries_missing", 0, async () => { throw new Error("never asked"); }), null);
   assert.throws(() => reviewOrder(context(), { ...cart, lines: [{ ...cart.lines[0], picture: "http://photos.example-basket.test/milk.jpg" }] }), /secure/);
+}
+{
+  // An old review is not brought back by a bot: only the open review with its photos, or a placed order's record.
+  const bare = setup().review;
+  assert.match(staleReview(bare.id)!, /Read the cart on the shop's site as it stands now/, "No photos: make a fresh one.");
+  const withPhoto = { ...cart, lines: [{ ...cart.lines[0], picture: "https://photos.example-basket.test/milk.jpg" }] };
+  const open = reviewOrder(context(), withPhoto);
+  assert.equal(staleReview(open.id), null, "The open review with its photos may be shown again.");
+  db.prepare("UPDATE home_reviews SET created = ? WHERE id = ?").run(Date.now() - 900001, open.id);
+  assert.match(staleReview(open.id)!, /closed/, "After fifteen minutes it is closed.");
+  db.prepare("UPDATE home_reviews SET placed = 1 WHERE id = ?").run(open.id);
+  assert.equal(staleReview(open.id), null, "A placed order's record stays viewable.");
+  assert.match(staleReview("groceries_missing")!, /closed/); assert.match(staleReview(undefined)!, /closed/);
 }
 {
   const { review } = setup(); assert.equal(yes(answer("yes order", "bot"), review.id).yes, false);
