@@ -7,6 +7,7 @@ import type { TeamPhone } from "../shared/team/phone";
 
 let team: TeamPhone | undefined;
 export const teamActive = () => !!team?.selected;
+export const teamBot = () => team?.selected;
 export const teamMore = () => { if (!team?.selected) return false; team.more(); return true; };
 export const teamBusy = () => team?.busy ?? false;
 export const teamPreviewApproval = (button: HTMLButtonElement) => team?.previewApproval(button) ?? false;

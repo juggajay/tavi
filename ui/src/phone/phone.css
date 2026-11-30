@@ -351,3 +351,8 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .talk-target .tt-words{font:600 22px/1.2 var(--f-ui);letter-spacing:-.01em;color:var(--ink)}
 @keyframes tt-pulse{50%{box-shadow:0 0 0 2px var(--accent),0 0 0 18px color-mix(in srgb,var(--accent) 6%,transparent)}}
 @media (prefers-reduced-motion:reduce){.talk-target .tt-ring{animation:none}}
+.owner-pick{box-shadow:inset 4px 0 #348bc5;background:color-mix(in srgb,#348bc5 12%,transparent);scroll-margin-block:14px}
+tr.owner-pick{box-shadow:none}
+tr.owner-pick>td,tr.owner-pick>th{background:color-mix(in srgb,#348bc5 12%,transparent)}
+tr.owner-pick>:first-child{box-shadow:inset 4px 0 #348bc5}
+.row-open{display:block;min-width:44px;min-height:44px;padding:8px;color:var(--accent-ink);font:500 13px var(--f-ui)}

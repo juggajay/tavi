@@ -17,6 +17,8 @@ export type Origin = { client: ClientKind | "legacy"; id: string } | { kind: "vo
 /** What a client has on screen (sent from Stage 1 on). view is the sheet viewer's state for sheets. */
 export type ScreenState = {
   item_id: string | null;
+  /** One thing the owner picked for the next question; its words are outside information. */
+  pick?: ScreenPick;
   view?: { s: number; cx: number; cy: number };
   stack_depth?: number;
   page_index?: number;
@@ -30,6 +32,15 @@ export type ScreenState = {
   set?: string[];
   /** A 3D model's camera (Stage 13.2: a pin opens it the way it was being looked at). */
   camera?: CamPlace;
+};
+
+export type ScreenPick = {
+  item_id: string;
+  kind: "text" | "dimension" | "spot" | "paragraph" | "step" | "list row" | "table row" | "answer" | "working" | "pad";
+  text: string;
+  where: string;
+  x?: number;
+  y?: number;
 };
 
 /** Where a page is being looked at: zoom (1 = the whole page) and the middle of the view, as fractions of the page. */

@@ -6,11 +6,13 @@ import { modelView } from "../shared/items/model";
 import type { CamState } from "../shared/model3d-viewer/viewer";
 import { DRAFT_CHIP, ICONS, esc, iconFor, linkRow, refViewer, sendLabel } from "../shared/items/describe";
 import { NEWER_NEEDED } from "../shared/update";
+import { pickWords, type PickChange } from "./picks";
 import type { Approval, DraftPayload, Item, SheetPayload, ClientMessage } from "../../../src/shared/protocol";
 
 export type PageRec = { item: Item; page: HTMLElement; viewer: Zoomable | null };
 
 export type RenderCtx = {
+  onPick?: PickChange;
   send: (message: ClientMessage) => void;
   delegate: Delegate;
   attachGestures: (page: HTMLElement, scroller: HTMLElement) => void;
@@ -61,7 +63,7 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
     host.className = "sv-host";
     page.appendChild(host);
     const offline = ctx.missing?.();
-    const v = new SheetViewer(host, sheet, { onDelegate: ctx.delegate, onView: ctx.onViewerView, onDraw: base ? undefined : ctx.draw, ...(base ? { base, missing: "I can't open that page right now.", bands: true } : {}), ...(offline ? { missing: offline } : {}) });
+    const v = new SheetViewer(host, sheet, { onDelegate: ctx.delegate, onView: ctx.onViewerView, onPick: (pick, release) => ctx.onPick?.(pick ? { ...pick, item_id: item.id } : null, undefined, release), onDraw: base ? undefined : ctx.draw, ...(base ? { base, missing: "I can't open that page right now.", bands: true } : {}), ...(offline ? { missing: offline } : {}) });
     v.setMarks(sheet.marks);
     const whole: [number, number, number, number] = [0, 0, 1, 1];
     const close = sheet.view.some((x, i) => x !== whole[i]);
@@ -142,7 +144,7 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
       const shownToday = p.heading === "Shown today" && p.rows.every((r) => r.target?.type === "item");
       if (shownToday) {
         const row = (r: (typeof p.rows)[number]) =>
-          `<li><button class="row trow" type="button" data-row="${esc(r.id)}"><span class="ico">${iconFor(r.cells[2] ?? "")}</span><span class="main"><b>${esc(r.cells[0])}</b><span>${esc(r.cells[2] ?? "")}</span></span><time>${esc(r.cells[1] === "Kept handy" ? "" : r.cells[1] ?? "")}</time></button></li>`;
+          `<li data-pick-row="${esc(r.id)}"><div class="row trow"><span class="ico">${iconFor(r.cells[2] ?? "")}</span><span class="main"><b>${esc(r.cells[0])}</b><span>${esc(r.cells[2] ?? "")}</span></span><span><time>${esc(r.cells[1] === "Kept handy" ? "" : r.cells[1] ?? "")}</time><button class="row-open" type="button" data-row="${esc(r.id)}" aria-label="Open ${esc(r.cells[0])}">Open</button></span></div></li>`;
         const pins = p.rows.filter((r) => r.cells[1] === "Kept handy");
         const rest = p.rows.filter((r) => r.cells[1] !== "Kept handy");
         scrollPage(
@@ -153,13 +155,12 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
           ctx,
         );
       } else if (p.rows.some((r) => r.url)) {
-        scrollPage(page, `<h2 class="ph">${esc(p.heading)}</h2>${p.sub || item.source ? `<p class="ps">${esc(p.sub ?? item.source)}</p>` : ""}<ul class="lks">${p.rows.map((r) => `<li>${linkRow(r)}</li>`).join("")}</ul>`, ctx);
+        scrollPage(page, `<h2 class="ph">${esc(p.heading)}</h2>${p.sub || item.source ? `<p class="ps">${esc(p.sub ?? item.source)}</p>` : ""}<ul class="lks">${p.rows.map((r) => `<li data-pick-row="${esc(r.id)}">${linkRow(r)}</li>`).join("")}</ul>`, ctx);
       } else {
         const row = (r: (typeof p.rows)[number]) => {
           const [first, second, ...more] = r.cells;
           const single = r.cells.length === 1;
-          const tag = r.target ? "button" : "div";
-          return `<li><${tag} class="row"${r.target ? ` type="button" data-row="${esc(r.id)}"` : ""}${single ? ' style="grid-template-columns:minmax(0,1fr) auto"' : ""}>${single ? "" : `<span class="id">${esc(first)}</span>`}<span class="main"><b>${esc(single ? first : second ?? "")}</b>${more.length ? `<span>${esc(more.join(" · "))}</span>` : ""}</span>${r.target ? ICONS.chev : "<span></span>"}</${tag}></li>`;
+          return `<li data-pick-row="${esc(r.id)}"><div class="row"${single ? ' style="grid-template-columns:minmax(0,1fr) auto"' : ""}>${single ? "" : `<span class="id">${esc(first)}</span>`}<span class="main"><b>${esc(single ? first : second ?? "")}</b>${more.length ? `<span>${esc(more.join(" · "))}</span>` : ""}</span>${r.target ? `<button class="row-open" type="button" data-row="${esc(r.id)}" aria-label="Open ${esc(first)}">Open</button>` : "<span></span>"}</div></li>`;
         };
         scrollPage(page, `<h2 class="ph">${esc(p.heading)}</h2>${p.sub || item.source ? `<p class="ps">${esc(p.sub ?? item.source)}</p>` : ""}<ul class="list">${p.rows.map(row).join("")}</ul>`, ctx);
       }
@@ -213,6 +214,7 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
     }
   }
   if (animateIn) page.classList.add("in");
+  if (ctx.onPick) pickWords(page, item, ctx.onPick);
   return rec;
 }
 

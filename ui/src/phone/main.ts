@@ -4,12 +4,13 @@
 // long-press sheet. Framework-free on purpose: one screen of gestures and animation, and a small bundle.
 import "../shared/base.css";
 import "./phone.css";
-import { startTeam, teamSend, teamBusy, teamPreviewApproval, teamVoice, teamActive, teamMore } from "./team-link";
+import { startTeam, teamSend, teamBusy, teamPreviewApproval, teamVoice, teamActive, teamMore, teamBot } from "./team-link";
 import { Animator } from "../shared/pebble/pebble";
 import * as Palette from "../shared/palette";
 import { createGateway } from "../shared/gateway";
 import { createVoice, speakLocal, stopLocal, askedTapToTalk, type VoiceState } from "../shared/voice";
 import { createCallbar } from "../shared/callbar";
+import { createPicks } from "./picks";
 import { esc } from "../shared/items/describe";
 import { PHONE_HTML } from "./markup";
 import { createShots } from "./photos";
@@ -343,16 +344,25 @@ document.addEventListener("pointerdown", (e) => {
 
 /* ---------- what's on screen, for the gateway ---------- */
 let screenTimer: ReturnType<typeof setTimeout> | 0 = 0;
-function reportScreen() {
+const picks = createPicks(() => reportScreen(true));
+gw.on("*", message => {
+  const m = message as unknown as { type: string; row?: import("../../../src/hq/contract").Row };
+  const row = m.row;
+  if (m.type !== "hq_row" || !row || row.bot !== teamBot() || row.body.kind !== "message") return;
+  if (row.body.from === "owner") picks.begin(`team:${row.bot}`);
+  else if (row.body.from === "bot" && !row.body.streaming) picks.end(`team:${row.bot}`);
+});
+function reportScreen(immediate = false) {
   if (screenTimer) clearTimeout(screenTimer);
-  screenTimer = setTimeout(() => {
+  const send = () => {
     const it = cur();
     const v = curViewer();
     const model = (v as ModelView | null)?.state?.();
     const camera = model ? (v as ModelView).camera() : undefined;
     const set = state.open && state.set.length > 1 ? { set: state.set.map((i) => i.id) } : {}; // "pin this" keeps the pages beside it (13.2)
-    gw.send({ type: "screen", item_id: it?.id ?? null, view: v?.getView(), stack_depth: state.history.length, page_index: state.idx, page_count: state.set.length, pad: !!padIsOpen, pad_drawing: padIsOpen, ...(model ? { model } : {}), ...(camera ? { camera } : {}), ...set });
-  }, 200);
+    gw.send({ type: "screen", item_id: it?.id ?? null, pick: !padIsOpen && picks.value?.item_id === it?.id ? picks.value : undefined, view: v?.getView(), stack_depth: state.history.length, page_index: state.idx, page_count: state.set.length, pad: !!padIsOpen, pad_drawing: padIsOpen, ...(model ? { model } : {}), ...(camera ? { camera } : {}), ...set });
+  };
+  if (immediate) send(); else screenTimer = setTimeout(send, 200);
 }
 
 /* ---------- open / page / close (DESIGN §4.2) ---------- */
@@ -364,6 +374,7 @@ function originFromCharacter(from?: HTMLElement) {
   pull.style.setProperty("--oy", host.top + host.height / 2 - a.top + "px");
 }
 const ctx: RenderCtx = {
+  onPick: picks.choose,
   draw: openSketchPad,
   send: gw.send,
   delegate: (phase, axis, dx = 0, dy = 0, v = { x: 0, y: 0 }) => delegate(phase, axis, dx, dy, v),
@@ -385,6 +396,7 @@ function snapshotView(): ViewState | null {
 /** pin: opened from that pin (13.2); still: exactly where it was left, no fly-in; camera: a model's; from: bloom out of this.
  *  idx counts pages, after a shop drawing is spread into its sheets. */
 function openSet(items: Item[], idx = 0, opts: { push?: boolean; view?: ViewState | null; pin?: string | null; still?: boolean; camera?: CamState | null; from?: HTMLElement } = {}) {
+  picks.clear();
   items = items.flatMap(pagesOf);
   savePinPlace();
   if (state.open && opts.push !== false && state.set.length) state.history.push({ set: state.set, idx: state.idx, view: snapshotView(), pin: state.pinId });
@@ -428,6 +440,7 @@ function addPage(item: Item) {
   reportScreen();
 }
 function gotoPage(i: number) {
+  picks.clear();
   i = Math.max(0, Math.min(state.set.length - 1, i));
   swipe = null; // "next one" said mid-drag: the finger lets go of the pages
   state.idx = i;
@@ -436,6 +449,7 @@ function gotoPage(i: number) {
   reportScreen();
 }
 function closePull(how: "voice" | "swipe" = "voice") {
+  picks.clear();
   if (!state.open) return;
   savePinPlace();
   state.pinId = null;
@@ -1054,10 +1068,12 @@ const mine = (m: ServerBrain) => ("client" in m.origin ? m.origin.id === gw.id :
 function onBrain(m: ServerBrain & { fast?: boolean }) {
   if (!mine(m)) return;
   if (m.phase === "thinking") {
+    picks.begin(m.request_id ?? m.job_id);
     voice.working(true, m.own ? m.label : "");
     if (voiceState !== "speaking") anim.set("thinking");
     hint(m.label && m.label !== "Working on it" ? m.label : "Thinking");
   } else if (m.phase === "done") {
+    picks.end(m.request_id ?? m.job_id);
     voice.brainDone();
     shots.clearSent(); // the answer came: the photo thumbnails have done their job
     if (m.source === "typed") void speak(m.spoken ?? "", { aloud: true });
@@ -1106,11 +1122,28 @@ $("camBtn").addEventListener("click", () => camIn.click());
 let padIsOpen: import("../../../src/shared/pad-drawing").PadReport | undefined;
 let onPadChange: typeof import("../shared/pad").changeOpenPad | undefined;
 async function openSketchPad(o: { prompt?: string; over?: { file: string; src: string; w: number; h: number }; drawing?: import("../../../src/shared/pad-drawing").Drawing } = {}) {
+  picks.clear();
   closeTyper();
   const { openPadReady: openPad, changeOpenPad } = await import("../shared/pad"); onPadChange = changeOpenPad;
-  openPad({
+  let padRoot: HTMLElement | undefined;
+  let tap: { x: number; y: number; selected?: string; many: boolean } | undefined;
+  const padPointers = new Set<number>();
+  let repeatTap = false;
+  const pad = await openPad({
     ...o,
-    onReport: (report) => { padIsOpen = report; reportScreen(); },
+    onReport: (report) => {
+      const previous = padIsOpen; padIsOpen = report;
+      if (report?.selected && repeatTap && previous?.selected === report.selected && JSON.stringify(previous.drawing) === JSON.stringify(report.drawing)) {
+        repeatTap = false; picks.clear();
+      } else if (report?.selected !== previous?.selected) {
+        const selected = report?.drawing.things.find(t => t.id === report.selected);
+        if (!selected) picks.clear();
+        else picks.choose({ item_id: "pad", kind: "pad", text: selected.type === "label" ? selected.text : selected.name ?? selected.type, where: `sketch pad, ${selected.type} ${selected.id}` }, undefined, () => {
+          if (padIsOpen?.selected === selected.id) padRoot?.querySelector<HTMLButtonElement>('[data-a="select"]')?.click();
+        });
+      }
+      repeatTap = false; reportScreen();
+    },
     onSent: (file) => {
       // On a call the voice is told and hands it to the brain itself; otherwise the sketch starts a turn of its own.
       if (voice.on) return;
@@ -1120,6 +1153,15 @@ async function openSketchPad(o: { prompt?: string; over?: { file: string; src: s
       teamSend(gw, { type: "typed", text: "Here's my sketch.", request_id: `r-${Date.now().toString(36)}`, files: [file] });
     },
   });
+  padRoot = pad?.root;
+  padRoot?.addEventListener("pointerdown", e => {
+    if (!(e.target as Element).matches("canvas")) return;
+    padPointers.add(e.pointerId);
+    if (padPointers.size > 1 && tap) tap.many = true;
+    else tap = { x: e.clientX, y: e.clientY, selected: padIsOpen?.selected, many: false };
+  }, true);
+  padRoot?.addEventListener("pointerup", e => { padPointers.delete(e.pointerId); repeatTap = !padPointers.size && !!tap?.selected && !tap.many && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 8; if (!padPointers.size) tap = undefined; }, true);
+  padRoot?.addEventListener("pointercancel", e => { padPointers.delete(e.pointerId); tap = undefined; repeatTap = false; }, true);
 }
 camIn.addEventListener("change", () => {
   if (camIn.files?.length) void shots.add(camIn.files);
@@ -1140,7 +1182,9 @@ typer.addEventListener("submit", async (e) => {
   if (!teamActive()) setSub(esc(`“${v}”`), "you");
   anim.set("thinking");
   const files = shots.count ? await shots.forMessage() : []; // the words go with the photos, as one message
-  teamSend(gw, { type: "typed", text: v, request_id: `r-${Date.now().toString(36)}`, ...(files.length ? { files } : {}) });
+  const request_id = `r-${Date.now().toString(36)}`;
+  picks.begin(request_id);
+  teamSend(gw, { type: "typed", text: v, request_id, ...(files.length ? { files } : {}) });
 });
 addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;

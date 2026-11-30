@@ -25,6 +25,8 @@ Recipes, instructions, plans and comparisons open as pages with a cover, quick f
 - **Calls beside the answer.** A phone call bar stays visible over pages, full screen, the pad and team panels. Stop cuts the voice while work continues; End hangs up.
 - **Tap to talk when you choose.** Leave it off for ordinary calls, or open the microphone and finish a turn with two taps. An empty turn closes after eight seconds.
 - **Answers first.** Exact values and units, a short reason and a visible warning, with the working and optional drawing or table underneath.
+- **Point on the phone.** Mark page words, sheet text or spots, rows and answer lines above the call bar. The bot is told what you picked, so "this" and "here" mean that thing.
+- **Share more from the iPhone.** Send the PC file door's accepted files through a Shortcut, with names and size checks. The guide covers voice, the Share sheet and button notes or photos. Name a bot to send it straight to that bot.
 - **Quiet page watches.** Watch public stock, prices or words with no AI usage; hear only on news, with an optional short bot judgement. Manage watches on either screen.
 - **Lessons from corrections.** A bot proposes a short rule for next time; your tap keeps it for that bot. Read and remove lessons in Ways of working.
 - **Exact conversation search.** Find dated words with all or any search terms, local days, a bot and a speaker. Specialists see only their own conversations with you.

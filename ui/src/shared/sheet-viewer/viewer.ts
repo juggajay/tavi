@@ -7,7 +7,7 @@
 // W = 1680 wide (the mockup's sheet width, so its tuned constants carry over) and W / aspect tall.
 import "./viewer.css";
 import { Trail } from "../trail";
-import type { Box, Mark, SheetPayload } from "../../../../src/shared/protocol";
+import type { Box, Mark, ScreenPick, SheetPayload } from "../../../../src/shared/protocol";
 
 const NS = "http://www.w3.org/2000/svg";
 const W = 1680;
@@ -66,8 +66,11 @@ export class SheetViewer {
   private dead = false;
   /** Where the page pictures come from: a drawing sheet's routes, or a reference book page's (opts.base). */
   private base: string;
+  private words: [number, number, number, number, string][] = [];
+  private pickTimer: ReturnType<typeof setTimeout> | undefined;
+  private pickRing: SVGElement | undefined;
 
-  constructor(host: HTMLElement, sheet: SheetPayload, private opts: { onDelegate?: Delegate; onTap?: (p: { x: number; y: number }) => void; onView?: (v: SheetViewer) => void; minSpan?: number; base?: string; missing?: string; bands?: boolean; onDraw?: import("../pad-sheet").SheetPadOpen } = {}) {
+  constructor(host: HTMLElement, sheet: SheetPayload, private opts: { onDelegate?: Delegate; onTap?: (p: { x: number; y: number }) => void; onPick?: (pick: Omit<ScreenPick, "item_id"> | null, release?: () => void) => void; onView?: (v: SheetViewer) => void; minSpan?: number; base?: string; missing?: string; bands?: boolean; onDraw?: import("../pad-sheet").SheetPadOpen } = {}) {
     this.host = host;
     this.sheet = sheet;
     this.H = W / (sheet.aspect || Math.SQRT2);
@@ -99,8 +102,10 @@ export class SheetViewer {
       .catch(() => undefined);
     fetch(base)
       .then((r) => (r.ok ? r.json() : null))
-      .then((info: { max_z?: number } | null) => {
+      .then((info: { max_z?: number; words?: unknown[] } | null) => {
+        if (this.dead) return;
         this.maxZ = info?.max_z ?? 0;
+        this.words = (info?.words ?? []).filter((w): w is [number, number, number, number, string] => Array.isArray(w) && w.length === 5 && w.slice(0, 4).every(n => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1) && w[2] >= w[0] && w[3] >= w[1] && typeof w[4] === "string").slice(0, 100000);
         this.updateTiles();
       })
       .catch(() => undefined);
@@ -364,6 +369,7 @@ export class SheetViewer {
     else this.zoomBy(3.2, p);
   }
   private down(e: PointerEvent) {
+    clearTimeout(this.pickTimer);
     if (e.pointerType === "mouse" && e.button !== 0) return;
     try {
       this.host.setPointerCapture(e.pointerId);
@@ -478,15 +484,42 @@ export class SheetViewer {
     else if (g.mode === "pending" && e.type === "pointerup") {
       const now = performance.now();
       if (this.lastTap && now - this.lastTap.t < 320 && Math.hypot(p.x - this.lastTap.x, p.y - this.lastTap.y) < 34) {
+        clearTimeout(this.pickTimer);
         this.lastTap = null;
         this.doubleTap(p);
       } else {
         this.lastTap = { t: now, x: p.x, y: p.y };
         this.opts.onTap?.(p);
+        if (this.opts.onPick) {
+          clearTimeout(this.pickTimer);
+          this.pickTimer = setTimeout(() => { if (!this.dead && !this.g) this.pickAt(p); }, 320);
+        }
       }
     } else if (g.mode === "pan") this.fling(stale ? { x: 0, y: 0 } : this.vel);
     else if (g.mode === "pinch") this.settle();
     this.g = null;
+  }
+  private pickAt(p: { x: number; y: number }) {
+    const { w, h } = this.dims();
+    const x = (this.cx + (p.x - w / 2) / this.s) / W, y = (this.cy + (p.y - h / 2) / this.s) / this.H;
+    if (x < 0 || x > 1 || y < 0 || y > 1) { this.pickRing?.remove(); this.opts.onPick?.(null); return; }
+    let nearest: typeof this.words[number] | undefined, distance = 24;
+    for (const word of this.words) {
+      const dx = (x - clamp(x, word[0], word[2])) * W * this.s;
+      const dy = (y - clamp(y, word[1], word[3])) * this.H * this.s;
+      const d = Math.hypot(dx, dy);
+      if (d < distance) { distance = d; nearest = word; }
+    }
+    const box = nearest?.slice(0, 4) as Box | undefined;
+    const px = box ? (box[0] + box[2]) / 2 : x, py = box ? (box[1] + box[3]) / 2 : y;
+    if (!nearest && this.pickRing?.isConnected && this.pickRing.getAttribute("data-spot") === "true" && Math.hypot((px * W - Number(this.pickRing.getAttribute("cx"))) * this.s, (py * this.H - Number(this.pickRing.getAttribute("cy"))) * this.s) < 24) {
+      this.pickRing.remove(); this.opts.onPick?.(null); return;
+    }
+    const ring = el("ellipse", { class: "sv-owner-pick", cx: px * W, cy: py * this.H, rx: box ? Math.max(14 / this.s, (box[2] - box[0]) * W / 2 + 7 / this.s) : 18 / this.s, ry: box ? Math.max(14 / this.s, (box[3] - box[1]) * this.H / 2 + 7 / this.s) : 18 / this.s, fill: "#348bc5", "fill-opacity": .12, stroke: "#348bc5", "stroke-width": 3, "vector-effect": "non-scaling-stroke", "pointer-events": "none" }, this.svg);
+    this.pickRing?.remove(); this.pickRing = ring;
+    ring.setAttribute("data-spot", String(!nearest));
+    const kind = nearest ? /^\s*[+−-]?[\d.,]+(?:\s*(?:mm|m|cm|°))?\s*$/.test(nearest[4]) ? "dimension" : "text" : "spot";
+    this.opts.onPick?.({ kind, text: nearest?.[4].slice(0, 300) ?? "", where: `sheet ${this.sheet.sheet_no ?? "(no number)"} ${this.sheet.title ?? ""}`.trim(), ...(nearest ? {} : { x: Number(x.toFixed(4)), y: Number(y.toFixed(4)) }) }, () => ring.remove());
   }
   private wheel(e: WheelEvent) {
     e.preventDefault();
@@ -581,6 +614,8 @@ export class SheetViewer {
 
   destroy() {
     this.dead = true;
+    clearTimeout(this.pickTimer);
+    this.pickRing?.remove();
     this.stop();
     if (this.tileTimer) clearTimeout(this.tileTimer);
     this.ro.disconnect();

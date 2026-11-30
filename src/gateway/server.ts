@@ -39,7 +39,7 @@ import { docPart } from "../files/library.js";
 import { handleModelPicture, handleModelUpload, handlePictureUpload, handleV2, recentPadWords } from "./api-v2.js";
 import { handleShortcut, saveAttachment, shortcutRequest, type ShortcutTurn } from "./shortcut.js";
 import { handleShopRoute } from "../drawings/shop.js";
-import { checkedPad, describeScreen } from "./surface.js";
+import { checkedPad, checkedPick, describeScreen, sheetPickWords } from "./surface.js";
 import { sheetForPad } from "../store/pad-sheet.js";
 import { uiBuild } from "./build.js";
 import { addClient, clientById, clients, toAll, toClient, toEach, toKind } from "./clients.js";
@@ -468,6 +468,7 @@ function muteCallVoice(muted: boolean) {
 
 /* ---------- Siri and the Action Button (Stage 14.3): a Shortcut's message is the owner's own turn ---------- */
 const shortcutTurns: ShortcutTurn = {
+  botChoice: true,
   run: (m) => {
     const said = m.text || (m.shared ? "(shared something from another app)" : "(sent a file)");
     const jobId = createJob("ask", "siri", said);
@@ -477,7 +478,7 @@ const shortcutTurns: ShortcutTurn = {
     const origin: Origin = { client: "phone", id: `shortcut:${m.device}` };
     const request = shortcutRequest(m, buildContext(said), RECENT);
     db.prepare("UPDATE jobs SET request = ? WHERE id = ?").run(request, jobId);
-    const done = askBrain({ request, said, source: "typed", test: m.test, origin, jobId }).then((r) => {
+    const done = askBrain({ request, said, source: "typed", test: m.test, origin, jobId, ...(m.bot ? { bot: m.bot } : {}) }).then((r) => {
       if (r && !m.test) remember(`Assistant (backend result): ${r.spoken}`);
       return r ? { spoken: r.spoken } : undefined;
     });
@@ -760,7 +761,7 @@ const server = createServer(async (req, res) => {
         res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=604800", "X-Content-Type-Options": "nosniff" });
         return res.end(png);
       }
-      return send(res, 200, sheetInfo(sheet));
+      return send(res, 200, { ...sheetInfo(sheet), words: await sheetPickWords(sheet) });
     }
     /* ---------- shop drawings (Stage 12.6): their sheets for the viewer and their files, by id only, like sheets ---------- */
     if (url.pathname.startsWith("/api/shopdrawings/") && (await handleShopRoute(req, res, url, send))) return;
@@ -1399,6 +1400,7 @@ wss.on("connection", (ws) => {
         page_count: Number(msg.page_count) || 0,
         ...(msg.pad === true ? { pad: true } : {}),
         ...(pad_drawing ? { pad_drawing } : {}),
+        ...(checkedPick(msg.pick, item_id) ? { pick: checkedPick(msg.pick, item_id)! } : {}),
         ...(model && typeof model === "object" ? { model: { apart: model.apart === true, sizes: model.sizes === true } } : {}),
         // the pages beside it and a model's camera (13.2), only in the shapes the apps send
         ...(Array.isArray(msg.set) ? { set: (msg.set as unknown[]).filter((x): x is string => typeof x === "string" && /^itm_\w{1,40}$/.test(x)).slice(0, 20) } : {}),
