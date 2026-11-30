@@ -16,9 +16,9 @@ import { editUser, readUser, rememberChecked, USER_SECTIONS, type WriteTrust } f
 import { answerFollowUp } from "../proactive/followups.js";
 import { markAnswered, unjudgedQuestions } from "./getToKnow.js";
 import { devAllows } from "../dev.js";
-import { formatLocal, localDay } from "../time.js";
+import { formatLocal, localDay, atLocal, addDays } from "../time.js";
 import { getSettings } from "../store/settings.js";
-import { leadBot } from "../hq/bots.js";
+import { getBot, leadBot } from "../hq/bots.js";
 import { writeTeamOpener } from "../proactive/runner.js";
 
 const KEY = "keeper_last_id";
@@ -399,26 +399,37 @@ export function answerOffer(id: string, yes: boolean) {
   audit("user", yes ? "offer.accepted" : "offer.declined", id);
 }
 
-/** Search everything ever said, plus the daily notes. */
-export function searchHistory(q: string, limit = 8) {
-  const ws = words(q);
-  if (!ws.length) return { said: [], days: [] };
-  let said: { ts: string; role: string; text: string }[] = [];
-  try {
-    said = db
-      .prepare(
-        `SELECT c.ts, c.role, c.text FROM conversation_fts f JOIN conversation_log c ON c.id = f.rowid
-         WHERE conversation_fts MATCH ? AND c.channel != 'test' ORDER BY c.id DESC LIMIT ?`,
-      )
-      .all(ws.map((w) => `"${w}"`).join(" OR "), limit) as typeof said;
-  } catch {
-    /* skip */
+/** Search quoted lines. Old lines without a conversation key use their recorded turn as the boundary. */
+export function searchHistory(q: string, limit = 20, options: { match?: "all" | "any"; from?: string; to?: string; bot?: string; who?: string; ownerOnly?: boolean } = {}) {
+  const ws = [...new Set(q.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])];
+  if (q.length > 1000 || ws.length > 64) throw new Error("Use fewer words to search.");
+  if (options.match !== undefined && !["all", "any"].includes(options.match)) throw new Error("Choose all or any of the words.");
+  const clauses = ["c.channel != 'test'"], args: (string | number)[] = [];
+  for (const key of ["from", "to"] as const) {
+    const day = options[key]; if (!day) continue;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) throw new Error("Use a local day in year-month-day form.");
+    clauses.push(key === "from" ? "c.ts >= ?" : "c.ts < ?");
+    args.push(atLocal(key === "from" ? day : addDays(day, 1), 0, 0).toISOString());
   }
-  const days = db.prepare(`SELECT day, note FROM day_notes WHERE ${ws.map(() => "lower(note) LIKE ?").join(" OR ")} ORDER BY id DESC LIMIT 5`).all(...ws.map((w) => `%${w}%`));
-  return {
-    said: said.map((s) => ({ when: formatLocal(s.ts, { dateStyle: "medium", timeStyle: "short" }), who: s.role === "user" ? "user" : s.role === "guest" ? GUEST_LABEL() : "Tavi", text: s.text.slice(0, 400) })),
-    days,
-  };
+  if (options.from && options.to && options.from > options.to) throw new Error("The first day must come before the last day.");
+  if (options.bot) { clauses.push("c.bot_id = ?"); args.push(options.bot); }
+  if (options.who) { clauses.push("c.role = ?"); args.push(options.who); }
+  if (options.ownerOnly) clauses.push("c.channel IN ('typed','voice','siri') AND c.role IN ('user','assistant')");
+  type Line = { id: number; ts: string; role: string; text: string; job_id: string | null; bot_id: string | null; conversation_key: string | null };
+  const line = (row: Line) => ({ id: row.id, when: formatLocal(row.ts, { dateStyle: "medium", timeStyle: "short" }), who: row.role === "user" ? "user" : row.role === "guest" ? GUEST_LABEL() : row.role === "assistant" ? "Tavi" : "system", role: row.role, text: row.text.slice(0, 1500), bot: row.bot_id, bot_name: row.bot_id ? getBot(row.bot_id)?.name ?? row.bot_id : "Unknown bot" });
+  const found = ws.length ? db.prepare(`SELECT c.* FROM conversation_fts f JOIN conversation_log c ON c.id = f.rowid
+    WHERE conversation_fts MATCH ? AND ${clauses.join(" AND ")} ORDER BY c.ts DESC, c.id DESC LIMIT ?`).all(ws.map(w => `"${w}"`).join(options.match === "any" ? " OR " : " AND "), ...args, Math.max(1, Math.min(20, Number.isFinite(limit) ? Math.floor(limit) : 20))) as Line[] : [];
+  const said = found.map(row => {
+    const context = (direction: "before" | "after") => {
+      if (!row.job_id && !row.conversation_key) return null;
+      const nearby = db.prepare(`SELECT c.* FROM conversation_log c WHERE ${row.conversation_key ? "c.conversation_key = ?" : "c.job_id = ? AND c.conversation_key IS NULL"} AND c.bot_id IS ? AND c.channel != 'test'
+        ${options.ownerOnly ? "AND c.channel IN ('typed','voice','siri') AND c.role IN ('user','assistant')" : ""}
+        AND c.id ${direction === "before" ? "<" : ">"} ? ORDER BY c.id ${direction === "before" ? "DESC" : "ASC"} LIMIT 1`).get(row.conversation_key ?? row.job_id, row.bot_id, row.id) as Line | undefined;
+      return nearby ? line(nearby) : null;
+    };
+    return { ...line(row), before: context("before"), after: context("after") };
+  });
+  return { said, days: [], message: said.length ? "Quote these dated words as what was said then, not what is true now." : "No matching words were found. " + (ws.length > 1 && options.match !== "any" ? "Try any of these words." : options.from || options.to || options.bot || options.who ? "Try the same words with fewer filters." : "Try one broader word."), ...(said.length ? {} : { suggestion: ws.length > 1 && options.match !== "any" ? { query: q, match: "any" } : { query: ws[0] ?? "", match: "any" } }) };
 }
 
 /** Who said a round table's guest lines (Stage 17): his own words, never the owner's or the assistant's. */

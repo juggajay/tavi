@@ -1,3 +1,4 @@
+import { WAYS_PAYLOAD } from "../ways/shape.js";
 import { PAGE } from "../shared/pages/shape.js";
 import { HOME_PAYLOAD } from "../home/shape.js";
 import { LOGINS_PAYLOAD } from "../logins/cardShape.js";
@@ -25,6 +26,7 @@ const row = z.object({ label: z.string().max(200), value: z.string().max(2000) }
 const ownSrc = z.string().regex(/^\/api\/(drawings\/crop|browser\/shot|sheets|files)\/[\w./-]+$/);
 
 const PAYLOADS: Record<ItemKind, z.ZodType> = {
+  ways: WAYS_PAYLOAD,
   logins: LOGINS_PAYLOAD,
   home: HOME_PAYLOAD,
   page: PAGE,

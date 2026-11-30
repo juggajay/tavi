@@ -40,6 +40,9 @@ assert.ok(!full.includes("WebSearch"));
 assert.ok(full.includes("show_list"));
 assert.ok(full.includes("request_action"));
 assert.ok(full.includes("share brief progress"));
+for (const phrase of ["ways_of_working", "When the owner corrects you, fix it now", "propose_lesson once", "raise the same declined lesson", "mcp__team__search_history", "not what is true now"]) {
+  assert.ok(full.toLowerCase().includes(phrase.toLowerCase()), phrase);
+}
 const long = updateBot(bot.id, { soul: "Extra words. ".repeat(4000) });
 assert.ok(standingFor(long).endsWith(long.soul));
 assert.equal(soulFor(long), short);

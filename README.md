@@ -21,6 +21,10 @@ Recipes, instructions, plans and comparisons open as pages with a cover, quick f
 
 ![A recipe page with its ingredients and method](tests/fixtures/pages/look/recipe-page.png)
 
+- **Saved ways of working.** See each bot's saved steps, keep them exactly as they are, put them away or bring them back, on phone and desktop.
+- **Lessons from corrections.** A bot proposes a short rule for next time; your tap keeps it for that bot. Read and remove lessons in Ways of working.
+- **Exact conversation search.** Find dated words with all or any search terms, local days, a bot and a speaker. Specialists see only their own conversations with you.
+
 ## Contents
 
 - [What it is, and what it is not](#what-it-is-and-what-it-is-not)

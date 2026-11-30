@@ -247,6 +247,9 @@ Job cards, trials, bounded hand-overs, questions, engine settings and optional f
 | `show_looks` | [src/hq/toolbox/looks.ts](../src/hq/toolbox/looks.ts) |
 | `set_look` | [src/hq/toolbox/looks.ts](../src/hq/toolbox/looks.ts) |
 | `saved_logins` | [src/hq/toolbox/logins.ts](../src/hq/toolbox/logins.ts) |
+| `ways_of_working` | [src/hq/toolbox/ways.ts](../src/hq/toolbox/ways.ts) |
+| `propose_lesson` | [src/hq/toolbox/ways.ts](../src/hq/toolbox/ways.ts) |
+| `search_history` | [src/hq/toolbox/ways.ts](../src/hq/toolbox/ways.ts) |
 
 ## web
 

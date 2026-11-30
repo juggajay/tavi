@@ -34,6 +34,77 @@ export function distroName(name = process.env.LH_V3_DISTRO ?? "lh-bots") {
 
 // Only these fixed scripts can be used by the guard. Values travel as separate arguments.
 export const scripts = {
+  ways: `set -eu
+cd /srv/lh/team
+exec python3 -I -c '
+import os, sys, json, re, stat
+from pathlib import Path
+bot, action, name = sys.argv[1:4]
+assert re.fullmatch(r"[a-z0-9][a-z0-9-]{0,24}", bot)
+assert action in ("list", "read", "lock", "unlock", "archive", "restore")
+assert action == "list" or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name)
+base = Path("/srv/lh/team/profiles")
+def safe(p):
+    assert p == base or base in p.parents
+    for part in [p, *p.parents]:
+        assert not part.is_symlink()
+    return p
+root = safe(base / bot / "skills")
+def read(p, cap):
+    safe(p)
+    parent = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in p.parent.parts[1:]:
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            os.close(parent)
+            parent = next_fd
+        fd = os.open(p.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    finally:
+        os.close(parent)
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        assert stat.S_ISREG(info.st_mode) and info.st_size <= cap
+        b = f.read(cap + 1)
+        assert len(b) <= cap
+        return b.decode("utf-8")
+usage = json.loads(read(root / ".usage.json", 2097152)) if (root / ".usage.json").exists() else {}
+assert isinstance(usage, dict)
+def locate(n, record):
+    if record.get("state") == "archived":
+        candidates = [root / ".archive" / n / "SKILL.md"]
+    else:
+        candidates = [root / n / "SKILL.md"]
+        for category in root.iterdir():
+            if not category.name.startswith(".") and not category.is_symlink() and category.is_dir():
+                candidates.append(category / n / "SKILL.md")
+    found = [safe(p) for p in candidates if p.exists()]
+    assert len(found) == 1
+    return found[0]
+if action == "list":
+    rows = []
+    for n, r in usage.items():
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", n) or r.get("created_by") != "agent":
+            continue
+        text = read(locate(n, r), 204800)
+        description = ""
+        lines = text.splitlines()
+        if lines and lines[0] == "---":
+            for line in lines[1:]:
+                if line == "---": break
+                if line.startswith("description:"): description = line.split(":", 1)[1].strip().strip(chr(34)).strip(chr(39))
+        rows.append(dict(name=n, description=description[:2000], use_count=r.get("use_count", 0), locked=r.get("locked", False), state=r.get("state", "active"), **{k:r.get(k) for k in ("created_at", "last_used_at", "last_patched_at")}))
+    print(json.dumps(rows))
+else:
+    record = usage.get(name)
+    assert record and record.get("created_by") == "agent"
+    file = locate(name, record)
+    if action == "read":
+        print(json.dumps(dict(text=read(file, 204800))))
+    else:
+        os.environ["HERMES_HOME"] = "/srv/lh/team"
+        os.execv("/opt/hermes/.local/bin/hermes", ["/opt/hermes/.local/bin/hermes", "-p", bot, "curator", action, name])
+' "$1" "$2" "\${3:-}"
+`,
   logins: `set -eu
 py=""
 for p in /srv/lh/team/installs/*/environments/*/venv/bin/python3; do [ -x "$p" ] && py="$p"; done

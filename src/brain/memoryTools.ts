@@ -1,3 +1,4 @@
+import { HISTORY_INPUT, HISTORY_WORDS, historyFor } from "../ways/history.js";
 // Memory, commitments and routines: the tools that let the assistant follow through over days.
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
@@ -18,7 +19,7 @@ import { decideHeld, editUser, setAssistantName } from "../profile/profile.js";
 import { requestSoulApproval } from "../broker/broker.js";
 import { testSafe, trustOf, type TurnCtx } from "./turn.js";
 import { answerFollowUp, describeControls, planFirstCheck, setControls } from "../proactive/followups.js";
-import { answerOffer, searchHistory } from "../memory/keeper.js";
+import { answerOffer } from "../memory/keeper.js";
 import { noteCuriousQuestion } from "../memory/getToKnow.js";
 import { moveSitdown } from "../memory/sitdown.js";
 import { COLOURS, updateSettings } from "../store/settings.js";
@@ -121,11 +122,9 @@ export const memoryTools = (ctx: TurnCtx) =>
     tool("recall", "Look up saved facts about a person, project or topic.", { query: z.string() }, async ({ query }) => safe(() => ({ facts: recallInScope(ctx, query) })), READ),
     tool(
       "search_history",
-      "Search everything the user and you have ever said, plus the daily notes, by key words: 'what did I say about the crane?', " +
-        "'when did Tom last come up?'. Returns dated lines. What the user said there is their own words; your own past lines may " +
-        "have quoted emails or websites.",
-      { query: z.string().describe("Key words, e.g. 'club room booking'") },
-      async ({ query }) => safe(() => searchHistory(query)),
+      HISTORY_WORDS,
+      HISTORY_INPUT.shape,
+      async args => safe(() => historyFor(ctx, args)),
       READ,
     ),
     tool(

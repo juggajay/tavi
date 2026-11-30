@@ -1,3 +1,4 @@
+import { waysView } from "../../shared/items/ways-load";
 import { pageView, updatePageView } from "../../shared/items/page";
 import { homeView } from "../../shared/items/home-load";
 import { loginsView } from "../../shared/items/logins-load";
@@ -85,6 +86,7 @@ function PageContent({ item }: { item: Extract<Item, { kind: "page" }> }) {
 function ItemContent({ item }: { item: Item }) {
   switch (item.kind) {
     case "home": return <HomeContent item={item} />;
+    case "ways": return <WaysContent item={item} />;
     case "logins": return <LoginsContent item={item} />;
     case "page": return <PageContent item={item} />;
     case "list": return <><p>{item.payload.sub}</p><ul className="item-list">{item.payload.rows.map(row => <li key={row.id}>{row.target ? <button onClick={() => { if (fixtureMode) { const found = fixtureItems.find(candidate => row.target?.type === "item" && candidate.id === row.target.item_id); if (found) set({ viewer: found }); } else void oldRequest<{ item: Item }>(`/api/items/${encodeURIComponent(item.id)}/rows/${encodeURIComponent(row.id)}/open`, { method: "POST" }).then(result => set({ viewer: result.item })).catch(reportError); }}>{row.cells.join(" · ")} <Icon name="chev_right" /></button> : row.url ? <a href={safeLink(row.url)} target="_blank" rel="noopener noreferrer">{row.cells.join(" · ")}</a> : row.cells.join(" · ")}</li>)}</ul></>;
@@ -105,5 +107,11 @@ function LoginsContent({ item }: { item: Extract<Item, { kind: "logins" }> }) {
 function HomeContent({ item }: { item: Extract<Item, { kind: "home" }> }) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => { if (host.current) return homeView(host.current, item.payload, (id, nonce) => sendSocket({ type: "decide", id, nonce, decision: "approve" }), item.id); }, [item.id]);
+  return <div ref={host} />;
+}
+
+function WaysContent({ item }: { item: Extract<Item, { kind: "ways" }> }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (host.current) return waysView(host.current, item.payload); }, [item.id]);
   return <div ref={host} />;
 }

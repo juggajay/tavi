@@ -3,7 +3,10 @@ import { db, nowIso } from "./db.js";
 import { bus } from "../events.js";
 
 const insertAudit = db.prepare("INSERT INTO audit_log (ts, actor, event, ref, detail) VALUES (?, ?, ?, ?, ?)");
-const insertConversation = db.prepare("INSERT INTO conversation_log (ts, role, channel, text, job_id) VALUES (?, ?, ?, ?, ?)");
+const insertConversation = db.prepare("INSERT INTO conversation_log (ts, role, channel, text, job_id, bot_id, conversation_key) VALUES (?, ?, ?, ?, ?, ?, ?)");
+export function botForJob(job: string | null): string | null {
+  return job?.match(/^lh-([a-z0-9][a-z0-9-]{0,24})-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/)?.[1] ?? null;
+}
 
 /** helper: a request to another computer's helper (Stage 11), or that helper connecting. guest: the round table's second
  * assistant (Stage 17): everything sent to it and everything it said. */
@@ -21,7 +24,11 @@ export function logConversation(role: "user" | "assistant" | "system" | "guest",
   const t = text.trim();
   if (!t) return;
   const at = nowIso();
-  const r = insertConversation.run(at, role, channel, t, jobId);
+  const bot = botForJob(jobId);
+  const existing = jobId ? db.prepare("SELECT conversation_key FROM conversation_log WHERE job_id = ? AND bot_id IS ? ORDER BY id LIMIT 1").get(jobId, bot) as { conversation_key: string | null } | undefined : undefined;
+  const record = bot ? db.prepare("SELECT generation FROM bots WHERE id = ? AND removed_at IS NULL").get(bot) as { generation: number } | undefined : undefined;
+  const conversation = existing ? existing.conversation_key : record ? `${bot}:${record.generation}` : null;
+  const r = insertConversation.run(at, role, channel, t, jobId, bot, conversation);
   bus.emit("line", { id: Number(r.lastInsertRowid), role, channel, text: t, at, job_id: jobId });
 }
 

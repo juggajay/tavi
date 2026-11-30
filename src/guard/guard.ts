@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { WAY_NAME, WAY_ACTION, wayList, wayText } from "../ways/shape.js";
 import { randomUUID, randomBytes } from "node:crypto";
 import { screenPorts, fenceInput, type ScreenPorts } from "./fence.js";
 import { ScreenSecrets } from "./screenSecrets.js";
@@ -313,6 +314,30 @@ export class Guard extends EventEmitter {
   async logins(id: unknown, action: "list" | "add" | "rm", value?: unknown) {
     profileId(id);
     return this.oneLogin(() => this.loginAction(id, action, value));
+  }
+  async ways(id: unknown, action: unknown, name?: unknown) {
+    profileId(id);
+    if (action !== "list" && action !== "read" && !WAY_ACTION.safeParse(action).success) throw new GuardError(400, "Choose a saved way action.");
+    if ((action === "list" && name !== undefined) || (action !== "list" && (typeof name !== "string" || !WAY_NAME.test(name)))) throw new GuardError(400, "Choose a saved way by its name.");
+    return this.oneLogin(async () => {
+      profileId(id);
+      if (!this.knownProfiles().has(id)) throw new GuardError(404, "Start this bot once before opening its saved ways.");
+      if (!this.initialized || this.closing || this.saved.level === "killed") throw new GuardError(409, "Saved ways are unavailable while the safety switch is killed.");
+      const writing = action !== "list" && action !== "read";
+      if (writing) this.assertOpen();
+      const version = this.version;
+      let value;
+      try {
+        const result = await this.loginCommand(scripts.ways, [id, action as string, ...(name === undefined ? [] : [name as string])]);
+        if (result.code) throw new Error();
+        value = action === "list" ? wayList(JSON.parse(result.out)) : action === "read" ? wayText(JSON.parse(result.out)) : { ok: /^curator:/m.test(result.out) };
+        if (writing && !(value as { ok: boolean }).ok) throw new Error();
+      } catch { throw new GuardError(503, "The saved ways could not be read or changed. Start this bot once and try again."); }
+      if (writing) this.assertOpen(version);
+      // Looking is not recorded; keeping, freeing, putting away and bringing back are.
+      if (writing) this.audit(`way-${action}`, "owner", `${id}: ${name}`);
+      return value;
+    });
   }
   private async loginAction(id: string, action: "list" | "add" | "rm", value?: unknown) {
     this.loginBot(id);

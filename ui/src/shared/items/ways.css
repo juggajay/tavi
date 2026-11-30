@@ -1,0 +1,28 @@
+.ways-card { max-width:860px; margin:auto; padding:28px; color:var(--ink,#282b32); background:var(--raised,#faf8f2); font:16px/1.55 system-ui,sans-serif; overflow-wrap:anywhere; }
+.ways-card h1 { font-size:30px; line-height:1.15; margin:8px 0 12px; }
+.ways-eyebrow { font-size:11px; letter-spacing:.16em; color:#775b43; }
+.ways-intro { color:#65635c; }
+.ways-bot { margin-top:32px; border-top:2px solid #cbbda8; padding-top:12px; }
+.ways-bot h2 { font-size:24px; margin:8px 0; }
+.ways-bot h3 { font-size:14px; text-transform:uppercase; letter-spacing:.08em; margin-top:26px; color:#775b43; }
+.ways-row,.ways-lesson { padding:18px 0; border-top:1px solid #ddd4c5; }
+.ways-card button { font:inherit; color:inherit; min-height:44px; padding:8px 14px; border:1px solid #b9ac98; background:transparent; border-radius:8px; cursor:pointer; }
+.ways-card button:disabled { opacity:.5; cursor:default; }
+.ways-card .ways-title { border:0; padding:0; font-size:20px; font-weight:650; text-align:left; }
+.ways-card small { display:block; color:#6a675f; font-size:12px; }
+.ways-controls { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-top:16px; }
+.ways-controls p { flex-basis:100%; margin:0; font-size:13px; color:#6a675f; }
+.ways-controls input { appearance:none; position:relative; width:42px; height:24px; flex:none; margin:0 10px 0 0; border:1px solid #9d968a; border-radius:14px; background:#d5cfc3; cursor:pointer; }
+.ways-controls input::after { content:""; position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:#fffdf8; box-shadow:0 1px 3px #0003; }
+.ways-controls input:checked { background:#46635b; border-color:#46635b; }
+.ways-controls input:checked::after { left:21px; }
+.ways-controls input:disabled { opacity:.5; cursor:default; }
+.ways-controls label { display:flex; align-items:center; min-height:44px; }
+.ways-lesson button { margin-top:12px; }
+.ways-steps { white-space:pre-wrap; font:14px/1.65 ui-monospace,monospace; background:#eee8dc; border-radius:8px; padding:18px; margin-top:16px; }
+.ways-steps h4 { font:650 18px/1.5 system-ui,sans-serif; margin:12px 0; }
+.ways-question { background:#eee8dc; padding:16px; border-radius:8px; margin-top:12px; }
+.ways-question button { margin-right:10px; }
+.ways-error { color:#9b352c; }
+.ways-card :focus-visible { outline:3px solid #8e6539; outline-offset:3px; }
+@media(max-width:480px) { .ways-card { padding:20px 16px 40px; } .ways-card h1 { font-size:27px; } .ways-controls { gap:8px; } }

@@ -1,3 +1,4 @@
+import { installWays } from "../ways/service.js";
 // The team joins the existing server here. With the switch off this file is never loaded.
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -142,6 +143,7 @@ export class Hq extends EventEmitter {
   private offTeam?: () => void;
   private offLooks: () => void;
   private offHome: () => void;
+  private offWays: () => void;
   private offLogins: () => void;
   private offProactive?: () => void;
   private offFinds?: () => Promise<void>;
@@ -156,6 +158,7 @@ export class Hq extends EventEmitter {
     super();
     this.offLooks = installLooks({ changed: bot => { this.botsChanged(); void this.ensure(bot); } });
     this.guard = options.guard ?? new GuardClient();
+    this.offWays = installWays(this.guard);
     this.offLogins = installLogins(this.guard);
     this.offHome = installHomeOrders((bot, origin) => {
       if (this.closed || this.stopped || this.guard.level() !== "open") return false;
@@ -915,6 +918,7 @@ export class Hq extends EventEmitter {
   async close() {
     this.offLooks();
     this.offHome();
+    this.offWays();
     this.offLogins();
     this.closed = true; this.offGuard(); this.offTeam?.(); this.offProactive?.();
     await this.emergencyStop();

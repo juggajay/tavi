@@ -105,6 +105,11 @@ export function createGuardServer(guard: Guard) {
         if (method === "POST" && parts.length === 3) { json(res, 200, await guard.logins(parts[1], "add", await body(req))); return; }
         if (method === "DELETE" && parts.length === 4) { json(res, 200, await guard.logins(parts[1], "rm", parts[3])); return; }
       }
+      if (parts[0] === "bots" && parts[2] === "ways") {
+        if (method === "GET" && parts.length === 3) { json(res, 200, await guard.ways(parts[1], "list")); return; }
+        if (method === "GET" && parts.length === 4) { json(res, 200, await guard.ways(parts[1], "read", parts[3])); return; }
+        if (method === "POST" && parts.length === 4) { const data = await body(req); if (Object.keys(data).some(k => k !== "action")) throw new GuardError(400, "Choose a saved way action."); json(res, 200, await guard.ways(parts[1], data.action, parts[3])); return; }
+      }
       if (parts[0] === "bots" && parts[2] === "profile" && parts.length === 3 && method === "DELETE") {
         await guard.removeBotProfile(parts[1]); json(res, 200, { ok: true }); return;
       }

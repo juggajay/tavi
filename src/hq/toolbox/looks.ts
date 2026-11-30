@@ -1,3 +1,4 @@
+import { waysTools } from "./ways.js";
 import { tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { testSafe, type TurnCtx } from "../../brain/turn.js";
@@ -58,4 +59,4 @@ export function lookTools(ctx: TurnCtx) {
     })),
   ], ["show_looks"]);
 }
-export const makeLookServer = (ctx: TurnCtx) => createSdkMcpServer({ name: "team", version: "0.1.0", alwaysLoad: true, tools: [...lookTools(ctx), ...loginTools(ctx)] });
+export const makeLookServer = (ctx: TurnCtx) => createSdkMcpServer({ name: "team", version: "0.1.0", alwaysLoad: true, tools: [...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx)] });

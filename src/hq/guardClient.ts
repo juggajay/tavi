@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { wayList, wayText } from "../ways/shape.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SafetyLevel } from "./contract.js";
@@ -35,6 +36,20 @@ export class GuardClient {
     if (options.watch !== false) void this.watch();
   }
   level(): SafetyLevel { return this.down ? "walled" : this.known; }
+  private async waysCall(id: string, name?: string, action?: string) {
+    try {
+      const response = await fetch(`${this.baseUrl}/bots/${piece(id)}/ways${name === undefined ? "" : "/" + piece(name)}`, {
+        method: action ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(30_000),
+        headers: { Authorization: await this.authorization(), "Content-Type": "application/json" },
+        ...(action ? { body: JSON.stringify({ action }) } : {}),
+      });
+      if (!response.ok) throw new Error();
+      return await response.json();
+    } catch { throw new Error("Saved ways could not finish. Start this bot once and check the safety switch."); }
+  }
+  async listWays(id: string) { return wayList(await this.waysCall(id)); }
+  async readWay(id: string, name: string) { return wayText(await this.waysCall(id, name)); }
+  async changeWay(id: string, name: string, action: string) { await this.waysCall(id, name, action); return { ok: true }; }
   guardDown(): boolean { return this.down; }
   private secretPath() {
     return this.options.secretPath || path.join(process.env.LH_V3_DATA || path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../data-v3"), "guard", "secret-relay");

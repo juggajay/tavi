@@ -105,6 +105,16 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       send(res, 200, { level: state.level, until: state.until, pinSet: state.pinSet, ownerUbuntuRunning: state.ownerUbuntuRunning }); return true;
     }
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
+    if (route === "/ways" && method === "GET") { send(res, 200, await (await import("../ways/service.js")).waysScreen()); return true; }
+    const lessonRoute = /^\/ways\/lessons\/([a-z0-9][a-z0-9-]{0,24})\/(lesson_[a-f0-9]{16})$/.exec(route);
+    if (lessonRoute && method === "DELETE") { send(res, 200, (await import("../ways/lessons.js")).removeLesson(lessonRoute[1], lessonRoute[2])); return true; }
+    const wayRoute = /^\/ways\/([a-z0-9][a-z0-9-]{0,24})\/([a-z0-9][a-z0-9-]{0,63})$/.exec(route);
+    if (wayRoute && (method === "GET" || method === "POST")) {
+      const ways = await import("../ways/service.js");
+      if (method === "GET") send(res, 200, await ways.readWay(wayRoute[1], wayRoute[2]));
+      else { const data = await body(req); only(data, ["action"]); send(res, 200, await ways.changeWay(wayRoute[1], wayRoute[2], data.action)); }
+      return true;
+    }
     if (route === "/logins" && (method === "GET" || method === "POST")) {
       const logins = await import("../logins/service.js");
       send(res, 200, method === "GET" ? await logins.loginsScreen() : await logins.saveLogin(await body(req))); return true;
