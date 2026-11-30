@@ -66,16 +66,23 @@ export function homeView(host: HTMLElement, payload: HomePayload, approve: (id: 
     const r = await request<{ bot: string; cart: Cart; created: number; current: boolean; tapped: boolean; used: boolean; placed: boolean; order?: { number: string; expected: string }; approval?: ApprovalView }>(route); if (stopped) return;
     root.replaceChildren(element("span", "BEFORE YOU ORDER", "home-eyebrow"), element("h1", "Your grocery order"), element("p", r.cart.shop, "home-intro"), error);
     const list = element("div", "", "home-order-lines");
+    // A review with no photos at all is a plain list. One with some keeps a quiet place where a photo is missing.
+    const photos = r.cart.lines.some(line => line.picture);
+    if (!photos) list.classList.add("home-order-plain");
     r.cart.lines.forEach((line, n) => {
-      const row = element("div"), photo = element("span", "", "home-order-photo"), words = element("div", "", "home-order-words");
-      if (line.picture) {
-        // The app fetches the shop's photo itself; this screen never asks the shop for anything.
-        const img = element("img"); img.alt = ""; img.loading = "lazy"; img.decoding = "async";
-        img.onerror = () => img.remove();
-        img.src = `/api/hq/home/${route}/pictures/${n}`; photo.append(img);
+      const row = element("div"), words = element("div", "", "home-order-words");
+      if (photos) {
+        const photo = element("span", "", "home-order-photo");
+        if (line.picture) {
+          // The app fetches the shop's photo itself; this screen never asks the shop for anything.
+          const img = element("img"); img.alt = ""; img.loading = "lazy"; img.decoding = "async";
+          img.onerror = () => img.remove();
+          img.src = `/api/hq/home/${route}/pictures/${n}`; photo.append(img);
+        }
+        row.append(photo);
       }
       words.append(element("b", line.name), element("span", line.amount));
-      row.append(photo, words, element("span", `$${line.price.toFixed(2)}`, "home-order-price")); list.append(row);
+      row.append(words, element("span", `$${line.price.toFixed(2)}`, "home-order-price")); list.append(row);
     });
     root.append(element("p", `${r.cart.lines.length} ${r.cart.lines.length === 1 ? "thing" : "things"}`, "home-order-count"), list);
     for (const text of r.cart.changes) root.append(element("p", text, "home-low"));

@@ -19,7 +19,10 @@ const engine: Engine = { kind: "hermes", ready: async () => ({ ok: true }), asyn
   };
   let text = "The order check is complete.";
   if (input.text === "Review cart") {
-    const result = await call("review_groceries", { cart }); review = result.review; text = result.say;
+    // A cart with no photo addresses is sent back once for them, before any review exists.
+    const refused = await runTool(bot.id, "home", "review_groceries", { cart }, () => "open", input.lane);
+    assert.equal(refused.isError, true); assert.match((refused.content[0] as { text: string }).text, /Give each line its picture/);
+    const result = await call("review_groceries", { cart, noPhotos: true }); review = result.review; text = result.say;
   } else {
     const current = larger ? { ...cart, lines: [...cart.lines, { name: "Rice", amount: "10 bags", price: 30 }], total: 37 } : cart;
     const result = await call("may_order_groceries", { review, cart: current }); answers.push(result);
