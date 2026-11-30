@@ -1,3 +1,4 @@
+import { second, requireSecond } from "./second.js";
 // Imperial figures in an old book, given in millimetres (Stage 20.1). The old joinery books on the shelf work in inches
 // and feet ("a 3/8-in. iron rod", "1 1/4 in. thick", "3 ft. 6 in."); the owner works in millimetres. The code reads each
 // figure, converts it exactly (1 in = 25.4 mm), and hands back "10 mm (3/8 in)", so the assistant says the millimetres
@@ -54,17 +55,21 @@ export function inMm(original: string): Conversion | null {
 
 function convert(m: RegExpExecArray): Conversion | null {
   let mm: number;
+  let inches: number;
   if (m[1] !== undefined) {
     const ft = readAmount(m[1]);
     const inch = m[2] !== undefined ? readAmount(m[2]) : 0;
     if (ft === null || inch === null) return null;
     mm = ft * MM_PER_FOOT + inch * MM_PER_INCH;
+    inches = ft * 12 + inch;
   } else {
     const inch = readAmount(m[3]);
     if (inch === null) return null;
     mm = inch * MM_PER_INCH;
+    inches = inch;
   }
   if (!(mm > 0)) return null;
+  requireSecond([second("Converted length", mm, inches * 127 / 5)]);
   const original = tidy(m[0]);
   return { original, mm: Math.round(mm * 100) / 100, text: `${mmText(mm)} (${original})` };
 }

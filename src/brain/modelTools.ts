@@ -1,3 +1,4 @@
+import { workshopTools } from "../workshop/tools.js";
 // 3D models (Stage 9.3): the common joints from tested recipes, anything else made of boards piece by piece, checked
 // before they're shown; looking at what it made; changing one size by talking; saving a picture or a 3D file. The brain
 // sends data (sizes in millimetres); the app draws. The functions are also used by the fake brain.
@@ -38,7 +39,7 @@ export function factsFor(f: ModelFacts) {
 }
 
 /** Show a model: checked against the limits first (a plain reason back if not), then the checks; replaces swaps one. */
-export function showModel(turn: TurnInfo, a: { title: string; payload: ModelPayload; replaces?: string }, via = "show_model"): { item: ModelItem; facts: ModelFacts } | { error: string } {
+export function showModel(turn: TurnInfo, a: { title: string; payload: ModelPayload; replaces?: string; apart?: boolean }, via = "show_model"): { item: ModelItem; facts: ModelFacts } | { error: string } {
   const problem = modelProblem(a.payload);
   if (problem) return { error: problem };
   if (a.replaces) {
@@ -55,7 +56,7 @@ export function showModel(turn: TurnInfo, a: { title: string; payload: ModelPayl
     return {
       error: `That model can't work, so it wasn't shown. Fix these and show it again:\n- ${facts.errors.join("\n- ")}\nIf you can't get it right in two more tries, tell them plainly you couldn't model that correctly, and why.`,
     };
-  const item = createItem(turn, { kind: "model", title: a.title || "Model", source: a.payload.made_by ? `3D model · ${a.payload.made_by.recipe.replace(/_/g, " ")}` : "3D model", payload: a.payload }) as ModelItem;
+  const item = createItem(turn, { kind: "model", title: a.title || "Model", source: a.apart ? "Assembly view" : a.payload.made_by ? `3D model · ${a.payload.made_by.recipe.replace(/_/g, " ")}` : "3D model", payload: a.payload }) as ModelItem;
   publishItem(item, turn, true, true, a.replaces);
   // the design rules its joints' proportions follow (a recipe's, or the ones the assistant named) are sources of this
   // answer, for "where did you get that?" (20.3, joined with 19.7's record at the merge)
@@ -148,6 +149,7 @@ export const modelTools = (ctx: TurnCtx) =>
     ctx,
     [
       ...renderTools(ctx),
+      ...workshopTools(ctx),
       tool(
         "list_joints",
         "The joints you can build from a tested recipe (joint_model): each one's name, what it is, its two members and its sizes with defaults.",
@@ -193,6 +195,7 @@ export const modelTools = (ctx: TurnCtx) =>
           "clash or a floating part before you speak. replaces: the item id of the model it takes the place of (the viewer keeps its angle).",
         {
           title: z.string().max(120),
+          apart: z.boolean().optional().describe("Open pulled apart, with marks and a step back together in part order"),
           parts: z.array(partArg),
           dims: z.array(dimArg).optional(),
           note: z.string().max(200).optional().describe("One line under it, e.g. 'Legs 90 × 90, rails 90 × 45, 19 ply top'"),
@@ -217,7 +220,7 @@ export const modelTools = (ctx: TurnCtx) =>
           replaces: z.string().optional(),
         },
         async (a) => {
-          const r = showModel(ctx.turn, { title: a.title, payload: { parts: a.parts, ...(a.dims ? { dims: a.dims } : {}), ...(a.note ? { note: a.note } : {}), ...(a.design ? { design: a.design } : {}) }, replaces: a.replaces });
+          const r = showModel(ctx.turn, { title: a.title, apart: a.apart, payload: { parts: a.parts, ...(a.dims ? { dims: a.dims } : {}), ...(a.note ? { note: a.note } : {}), ...(a.design ? { design: a.design } : {}) }, replaces: a.replaces });
           return "error" in r ? err(r.error) : json({ shown: r.item.title, item: r.item.id, ...factsFor(r.facts) });
         },
       ),
@@ -287,7 +290,7 @@ export const modelTools = (ctx: TurnCtx) =>
       ),
     ],
     // Showing and looking only read. Saving and rendering write files: on a test turn only in dev (the dev data folder).
-    ["list_joints", "joint_model", "show_model", "look_at_model", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
+    ["list_joints", "joint_model", "show_model", "look_at_model", "assembly_view", "room_view", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
   );
 
 /** Rendering, and the proposal page (Stage 9.6b): background jobs in Blender, added to the model tools. */

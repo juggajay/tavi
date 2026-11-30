@@ -120,6 +120,10 @@ declare module "three" {
   }
 
   export class Material {
+    transparent: boolean;
+    opacity: number;
+    depthWrite: boolean;
+    needsUpdate: boolean;
     dispose(): void;
   }
   export type MeshStandardMaterialParameters = {
@@ -224,5 +228,12 @@ declare module "three/addons/exporters/STLExporter.js" {
   import type { Object3D } from "three";
   export class STLExporter {
     parse(input: Object3D, options?: { binary?: boolean }): DataView | string;
+  }
+}
+
+declare module "three/addons/exporters/USDZExporter.js" {
+  import type { Object3D } from "three";
+  export class USDZExporter {
+    parseAsync(input: Object3D, options?: { quickLookCompatible?: boolean }): Promise<Uint8Array<ArrayBuffer>>;
   }
 }

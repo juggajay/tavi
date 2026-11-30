@@ -44,7 +44,7 @@ assert.equal(s.answer.fits_run, true);
 assert.match(s.say, /^14 risers at 189, going 246\. That passes\.$/);
 assert.ok(s.steps.some((l) => /Step-off marks .*: 310, 621, 931/.test(l)), "step-off marks at each 310.4");
 assert.ok(s.steps.some((l) => /plumb cut \(top\) 52\.4° .* level cut \(bottom\) 37\.6°/.test(l)));
-assert.ok(s.checks.every((c) => c.ok && /^NCC 2022 Housing Provisions /.test(c.source)), "every check passes and names its clause");
+assert.ok(s.checks.every((c) => c.ok && (c.kind === "second" || /^NCC 2022 Housing Provisions /.test(c.source))), "every check passes and names its clause");
 assert.ok(s.sources.some((x) => x.includes("ncc.abcb.gov.au") && x.includes("part-112")));
 assert.ok(s.sources.some((x) => x.includes("© Commonwealth of Australia and the States and Territories 2022")), "the ABCB's attribution");
 assert.ok(s.steps.some((l) => /Barrier on any open side from tread 6 up/.test(l)), "1000 ÷ 189.3 = 5.3 → tread 6 is the first 1 m up");

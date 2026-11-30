@@ -32,7 +32,7 @@ export function modelView(host: HTMLElement, itemId: string, payload: ModelPaylo
   let v: Viewer3D | null = null,
     dead = false;
   const ready = import("../model3d-viewer/viewer").then(
-    (m) => (dead ? null : (v = m.open(host, payload, opts))),
+    (m) => (dead ? null : (v = m.open(host, payload, { ...opts, itemId }))),
     () => ((host.firstChild!.textContent = "I couldn't load the 3D viewer."), null),
   );
   const later =

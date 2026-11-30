@@ -1,3 +1,4 @@
+import { isRoomFile, noteRoomDevice } from "../workshop/room.js";
 // PC-only routes for the desktop app (/api/v2/*): the conversation thread, Activity, and Memory. The gateway calls
 // handleV2() after its own PC-only check; everything that changes something also needs the same-origin check.
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -17,7 +18,7 @@ import { bus } from "../events.js";
 import type { Item } from "../shared/protocol.js";
 import { addFolder, ensureManagedFolder, folderFiles, folderProblem, folderSummaries, getDoc, getFolder, kindOf, MODELS_DIR, readOneFile, recentPictures, registerMadeFile, removeFolder, scanFolder, setFolder } from "../files/library.js";
 import { getItem } from "../store/items.js";
-import { deliverPicture, deliverSaved, saveWaiting } from "./modelLink.js";
+import { deliverPicture, deliverSaved, saveWaiting, isModelUploadFormat } from "./modelLink.js";
 import { DRAWINGS_DIR, processQueue, scanForNew } from "../drawings/library.js";
 import { scanShelf, shelfSummary } from "../reference/library.js";
 import { listShortcuts, pairShortcut, unpairShortcut } from "./shortcut.js";
@@ -192,7 +193,7 @@ function isStl(b: Buffer) {
   const head = b.subarray(0, 512).toString("latin1").trimStart();
   return head.startsWith("solid") && /facet\s+normal/.test(head) && /endsolid/.test(b.subarray(Math.max(0, b.length - 512)).toString("latin1"));
 }
-export const NOT_A_MODEL_FILE = "That isn't a model file. I keep PNG pictures, GLB and STL files of a model here.";
+export const NOT_A_MODEL_FILE = "That isn't a model file. I keep PNG pictures, GLB, STL and USDZ files of a model here.";
 
 /**
  * A title as a file name: plain letters only (the file reader can't open a name with "×" or "°" in it), "x" for "×",
@@ -219,14 +220,14 @@ export async function handleModelUpload(req: IncomingMessage, res: ServerRespons
   const item = getItem(url.searchParams.get("item") ?? "");
   if (!item || item.kind !== "model") return h.send(res, 400, { error: "That isn't a model I showed." });
   const format = url.searchParams.get("format");
-  if (format !== "png" && format !== "glb" && format !== "stl") return h.send(res, 400, { error: NOT_A_MODEL_FILE });
+  if (!isModelUploadFormat(format)) return h.send(res, 400, { error: NOT_A_MODEL_FILE });
   let body: Buffer;
   try {
     body = await readAll(req, 50 * 1024 * 1024);
   } catch (e) {
     return h.send(res, 400, { error: e instanceof Error ? e.message : String(e) });
   }
-  if (!(format === "png" ? isPng(body) : format === "glb" ? isGlb(body) : isStl(body))) return h.send(res, 400, { error: NOT_A_MODEL_FILE });
+  if (!(format === "png" ? isPng(body) : format === "glb" ? isGlb(body) : format === "usdz" ? isRoomFile(body) : isStl(body))) return h.send(res, 400, { error: NOT_A_MODEL_FILE });
   const p = partsIn(new Date());
   const dir = path.join(MODELS_DIR, p.ymd);
   mkdirSync(dir, { recursive: true });
@@ -550,6 +551,7 @@ export async function handleV2(req: IncomingMessage, res: ServerResponse, url: U
   const changes = req.method !== "GET";
   if (changes && !h.sameOrigin(req)) return h.send(res, 403, { error: "origin not allowed" }), true;
   try {
+    if (req.method === "POST" && p === "/api/v2/workshop-device") { const b = await json<{ client?: unknown; supported?: unknown }>(req, h); return h.send(res, 200, { ok: typeof b.client === "string" && typeof b.supported === "boolean" && noteRoomDevice(b.client, b.supported) }), true; }
     if (req.method === "GET" && p === "/api/v2/conversation") {
       const before = Number(url.searchParams.get("before")) || null;
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 50));

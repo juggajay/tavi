@@ -1,3 +1,5 @@
+import { evaluateSecond } from "./secondExpr.js";
+import { second, requireSecond } from "../shared/calc/second.js";
 // A small calculator (Stage 8.3): a parser written for the job. Nothing here ever runs text as code (no eval, no
 // Function): the expression is read character by character into numbers, operators and a fixed list of names.
 //
@@ -181,5 +183,7 @@ export function tidy(v: number): number {
 
 export function calculate(expression: string) {
   const exact = evaluate(expression);
-  return { expression, exact, rounded: tidy(exact) };
+  const checks = [second("Expression", exact, evaluateSecond(expression), "number")];
+  requireSecond(checks);
+  return { expression, exact, rounded: tidy(exact), checks };
 }

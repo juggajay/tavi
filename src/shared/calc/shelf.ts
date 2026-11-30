@@ -1,3 +1,4 @@
+import { checked, second, shelfInMetres } from "./second.js";
 // Shelf sag (Stage 20.2): how far a shelf resting on its two ends sags under an even load, by the standard beam formula
 // 5wL⁴ / (384EI) with I = bd³/12; against a target of about 1.7 mm per metre of span when first loaded, and half as much
 // again over time (creep). The stiffness E is the species' own where an open figure exists, else a general figure for
@@ -63,7 +64,7 @@ export function shelfCalc(a: ShelfIn): CalcResult {
     `The ${target} mm per metre target and the ${creep} times allowance for creep are rules of thumb from a summary, not confirmed on the shelf.`,
     "For a furniture or joinery shelf only. Anything people stand on, or that holds up part of the building, is for the code, the maker's tables or an engineer.",
   ];
-  return {
+  return checked({
     title: `Shelf sag, ${fmt(L)} span, ${fmt(b)} × ${fmt(d)}`,
     say: `About ${r1(sag)} mil of sag when first loaded, ${ok ? "inside" : "more than"} the ${r1(limit)} that looks flat${ok ? "" : ", so go thicker, deeper or shorter"}. It's on screen.`,
     answer: { sag_mm: r2(sag), long_term_mm: r2(longTerm), target_mm: r2(limit), passes: ok, e_mpa: E, e_general: a.e_general, load_kg_per_m: r2(loadPerM + selfPerM) },
@@ -72,5 +73,5 @@ export function shelfCalc(a: ShelfIn): CalcResult {
     warnings,
     sources: [`Formula: ${ruleCite(formula)}`, `Stiffness: ${a.e_source}`, ...(a.density_source ? [`Density: ${a.density_source}`] : [])],
     table: workingTable(steps, checks),
-  };
+  }, [second("Shelf sag", sag, shelfInMetres(a), "mm", sag >= 0 && sag < L), second("Sag over time", longTerm, sag + sag * (creep - 1), "mm", longTerm >= sag && longTerm < L)]);
 }

@@ -47,7 +47,7 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
       mounted.setMarks(payload.marks); mounted.show({ view: payload.view }, false); view = mounted;
     }
     if (item.kind === "sketch") view = new SketchView(el, item.payload, { onView });
-    if (item.kind === "model") view = modelView(el, item.id, item.payload, { title: item.title, ...(place?.camera ? { camera: place.camera } : {}), onView });
+    if (item.kind === "model") view = modelView(el, item.id, item.payload, { source: item.source, title: item.title, ...(place?.camera ? { camera: place.camera } : {}), onView });
     if (view && place?.view && item.kind !== "model") view.setView(place.view);
     viewer.current = view;
     onView();

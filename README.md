@@ -56,6 +56,11 @@ Recipes, instructions, plans and comparisons open as pages with a cover, quick f
 
 It is:
 
+- **Checked numbers.** Calculators verify their main figures a second way and hold back a failed answer.
+- **Model cut lists.** Shared drawing marks, finished sizes, grain, totals and real workbooks; ask for a mark to light its parts.
+- **Part labels.** Three printable A4 grids, with a numbered label for every piece.
+- **Cutting layouts.** Lengths and straight-cut sheets use recorded offcuts before buying, with blade, trims, grain and a separate checker. Stock changes only when asked.
+- **Room views.** True-size USDZ files for an iPhone or iPad, plus marked assembly views. Actual room placement still needs a real-phone trial.
 - **A main bot you talk to**, by typing or by voice, that learns who you are and what matters to you
   and uses that in every answer.
 - **A team.** The main bot can propose a specialist bot for a lasting area of work (for example

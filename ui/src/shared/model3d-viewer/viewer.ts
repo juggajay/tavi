@@ -1,3 +1,4 @@
+import { modelViewOptions } from "./options";
 // The 3D model viewer (Stage 9.4), loaded the first time a model is opened and never before: three.js, soft studio
 // light from three's RoomEnvironment, one key light with a soft shadow on a floor that only catches shadows, timber
 // drawn with its grain, thin edge lines, and the sizes as an overlay that always faces you at a readable size. One finger
@@ -12,6 +13,9 @@ import { buildModel, type BuiltModel } from "../../../../src/shared/model3d/buil
 import type { Dim3, ModelOp, ModelPayload, ModelShot, ModelSide, SurfaceCommand } from "../../../../src/shared/protocol";
 import type { ViewState } from "../sheet-viewer/viewer";
 import { TextureCache, materialsFor } from "./textures";
+import { analyseParts } from "../../../../src/shared/drawing/parts";
+import { clientId } from "../gateway";
+import { supportsRoom, roomFile } from "./room";
 
 export const MODEL_FOOT = "Model only. Check every size before you make it.";
 
@@ -25,7 +29,7 @@ export function open(host: HTMLElement, payload: ModelPayload, opts: ViewerOpts 
   }
 }
 export type CamState = { pos: [number, number, number]; target: [number, number, number] };
-export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean };
+export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; assembly?: boolean; room?: boolean };
 
 const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
@@ -93,12 +97,17 @@ export class Viewer3D {
   private overlayOn = false;
   private ovScale = 1;
   private css: { ink: string; bg: string; family: string } | null = null;
+  private marks: number[] = [];
+  private assemblyStep = 0;
+  private roomUrls: string[] = [];
 
   constructor(
     host: HTMLElement,
     readonly payload: ModelPayload,
     private opts: ViewerOpts = {},
   ) {
+    opts = { ...modelViewOptions(opts.source ?? ""), ...opts };
+    this.opts = opts;
     this.root = host;
     host.classList.add("m3");
     host.dataset.ready = "0";
@@ -257,7 +266,69 @@ export class Viewer3D {
     }
     this.draw();
     this.root.dataset.ready = "1";
+    this.marks = analyseParts(payload, this.built).parts.map(p => p.mark);
+    if (opts.focusMark) this.lightPart(opts.focusMark);
+    if (opts.assembly) {
+      const span = Math.max(...this.built.bbox.max.map((v, i) => v - this.built.bbox.min[i]));
+      this.parts.forEach((p, i) => { if (p.apart.length() === 0) p.apart.set(0, 0, (i + 1) * span / 3); });
+      this.assemblyStep = 0;
+      this.setApart(true, false);
+      const step = document.createElement("button"); step.className = "m3-btn"; step.type = "button";
+      step.textContent = "Next part together";
+      step.onclick = () => {
+        this.assemblyStep++;
+        this.root.dataset.assemblyStep = String(this.assemblyStep);
+        if (this.assemblyStep >= this.parts.length) { this.setApart(false, false); step.disabled = true; }
+        this.applyApart(); this.request();
+      };
+      this.stage.querySelector(".m3-bar")!.append(step);
+    }
+    const supported = supportsRoom();
+    if (opts.itemId) void fetch("/api/v2/workshop-device", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client: clientId(opts.phone ? "phone" : "desktop"), supported }) }).catch(() => undefined);
+    if (supported) this.addRoomButton();
     opts.onState?.();
+  }
+
+  private lightPart(mark: string) {
+    const lit: string[] = [];
+    this.parts.forEach((p, n) => {
+      const on = String(this.marks[n]) === mark && (this.opts.focusIndex === undefined || this.opts.focusIndex === n);
+      if (on) lit.push(p.id);
+      p.mesh.castShadow = on;
+      p.mesh.receiveShadow = on;
+      for (const material of Array.isArray(p.mesh.material) ? p.mesh.material : [p.mesh.material]) {
+        material.transparent = !on; material.opacity = on ? 1 : 0.12; material.depthWrite = on; material.needsUpdate = true;
+      }
+      for (const edge of p.group.children) if (edge !== p.mesh) edge.visible = on;
+    });
+    this.root.dataset.lit = lit.join(","); this.renderer.shadowMap.needsUpdate = true; this.request();
+  }
+
+  async usdz() { return roomFile(this.payload); }
+  private addRoomButton() {
+    const button = document.createElement("button"); button.className = "m3-btn m3-room"; button.type = "button";
+    button.textContent = "See it in the room";
+    if (this.opts.room) button.classList.add("m3-room-lit");
+    button.onclick = async () => {
+      button.disabled = true; button.textContent = "Preparing room view...";
+      try {
+        const blob = await this.usdz(), picture = await this.picture();
+        if (this.dead) return;
+        if (this.opts.itemId) {
+          const response = await fetch(`/api/v2/upload?as=model&item=${encodeURIComponent(this.opts.itemId)}&format=usdz`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: blob });
+          if (!response.ok) throw new Error("The room file could not be saved.");
+          const saved = await response.json() as { name: string };
+          this.offer(blob, saved.name);
+        }
+        if (this.dead) return;
+        const link = document.createElement("a"), img = document.createElement("img");
+        const fileUrl = URL.createObjectURL(blob), pictureUrl = URL.createObjectURL(picture); this.roomUrls.push(fileUrl, pictureUrl);
+        link.rel = "ar"; link.href = `${fileUrl}#allowsContentScaling=0`; link.className = "m3-btn m3-room m3-room-lit";
+        img.src = pictureUrl; img.alt = "See it in the room"; link.append(img, document.createTextNode("See it in the room"));
+        button.replaceWith(link);
+      } catch (e) { button.disabled = false; button.textContent = e instanceof Error ? e.message : "Room view could not be made. Tap to retry."; }
+    };
+    this.stage.querySelector(".m3-bar")!.append(button);
   }
 
   /* ---------- size and fit ---------- */
@@ -555,24 +626,37 @@ export class Viewer3D {
     }
   }
   private applyApart() {
-    for (const p of this.parts) p.group.position.copy(p.apart).multiplyScalar(this.apartT);
+    this.parts.forEach((p, i) => p.group.position.copy(p.apart).multiplyScalar(this.opts.assembly && i < this.assemblyStep ? 0 : this.apartT));
     this.renderer.shadowMap.needsUpdate = true;
   }
   private draw() {
     this.renderer.render(this.scene, this.camera);
     // the sizes: drawn each frame only while they're on; cleared and hidden once when they go off
-    if (!this.sizesOn && !this.overlayOn) return;
+    const marksOn = this.apartOn;
+    if (!this.sizesOn && !this.overlayOn && !marksOn) return;
     const ctx = this.overlay.getContext("2d")!;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.overlay.width, this.overlay.height);
-    if (this.overlayOn !== this.sizesOn) {
-      this.overlayOn = this.sizesOn;
-      this.overlay.style.visibility = this.sizesOn ? "visible" : "hidden";
+    if (this.overlayOn !== (this.sizesOn || marksOn)) {
+      this.overlayOn = this.sizesOn || marksOn;
+      this.overlay.style.visibility = this.overlayOn ? "visible" : "hidden";
     }
     if (this.sizesOn) {
       const k = this.ovScale;
       ctx.scale(k, k);
       this.drawDims(ctx, this.overlay.width / k, this.overlay.height / k, 1, this.camera, this.styles());
+    }
+    if (marksOn) {
+      ctx.setTransform(this.ovScale, 0, 0, this.ovScale, 0, 0);
+      ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
+      this.camera.updateMatrixWorld(true);
+      this.parts.forEach((p, i) => {
+        const box = this.built.parts[i].bbox;
+        const point = V(box.min).add(V(box.max)).multiplyScalar(0.5).add(p.group.position).project(this.camera);
+        if (point.z >= 1) return;
+        const x = (point.x + 1) * this.overlay.width / this.ovScale / 2, y = (1 - point.y) * this.overlay.height / this.ovScale / 2;
+        ctx.fillStyle = "#fff"; ctx.fillRect(x - 13, y - 12, 26, 22); ctx.fillStyle = "#222"; ctx.fillText(String(this.marks[i]), x, y + 4);
+      });
     }
   }
   /** The colours and font for the sizes, read once and kept while it moves. */
@@ -829,6 +913,7 @@ export class Viewer3D {
   destroy() {
     if (this.dead) return;
     this.dead = true;
+    for (const url of this.roomUrls) URL.revokeObjectURL(url);
     if (this.raf) cancelAnimationFrame(this.raf);
     this.ro.disconnect();
     this.controls.dispose();

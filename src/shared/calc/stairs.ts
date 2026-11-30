@@ -1,3 +1,4 @@
+import { checked, second } from "./second.js";
 // Stairs and barriers (Stage 14.2): from the total rise (finished floor to finished floor) and the run available, the
 // workable stairs (risers, rise, going), 2R + G, the stringer's pitch line, cut angles and step-off marks, the headroom
 // line, and the barrier, handrail and baluster spacing; each checked against the NCC Housing Provisions (ncc.ts, every
@@ -182,7 +183,7 @@ export function stairCalc(a: StairIn, edition: CodeEdition = CODE_EDITION_DEFAUL
   }
 
   const say = `${n} risers at ${Math.round(R)}, going ${G}. ${passes && (chosen.fits || !run) ? "That passes." : "That doesn't pass: see the checks."}`;
-  return {
+  return checked({
     title: `Stair: ${fmt(total)} rise`,
     say,
     answer: { risers: n, riser_mm: Math.round(R * 10) / 10, going_mm: G, treads: n - 1, two_r_plus_g_mm: Math.round(chosen.twoRG * 10) / 10, total_going_mm: chosen.totalGoing, pitch_deg: r1(pitch), stringer_pitch_line_mm: Math.round(n * hyp), passes, fits_run: run === undefined ? null : chosen.fits, opening_from_top_riser_mm: openingFrom === undefined ? null : Math.ceil(chosen.totalGoing - openingFrom) },
@@ -192,7 +193,7 @@ export function stairCalc(a: StairIn, edition: CodeEdition = CODE_EDITION_DEFAUL
     sources: [`${NCC_PAGES.stairs} (Part 11.2)`, `${NCC_PAGES.barriers} (Part 11.3)`, ...(soffit !== undefined ? [`${NCC_PAGES.heights} (10.3.1)`] : []), `NCC 2022 as in force in NSW (Amendment 2); read ${"14 Nov 2026"}. ${NCC_ATTRIBUTION}`],
     table: workingTable(steps, checks),
     sketch: stairSketch(total, n, R, G, soffit, openingFrom, chosen.twoRG, d.clause),
-  };
+  }, [second("Floor height", n * R, total), second("Total going", chosen.totalGoing, Array.from({ length: n - 1 }, () => G).reduce((a, b) => a + b, 0)), second("Stringer pitch", pitch, Math.asin(total / (n * hyp)) / RAD, "number"), second("Stringer length", n * hyp, Math.hypot(total, n * G))]);
 }
 
 function stairSketch(total: number, n: number, R: number, G: number, soffit: number | undefined, openingFrom: number | undefined, twoRG: number, clause: string) {
@@ -275,7 +276,7 @@ export function barrierCalc(a: BarrierIn, edition: CodeEdition = CODE_EDITION_DE
   const note = editionNote(edition, now);
   if (note) warnings.push(note);
   warnings.push("How strong the barrier must be (posts, fixings, glass) isn't worked out here: the code sends that to AS/NZS 1170.1 and the glass rules; ask an engineer or the maker.");
-  return {
+  return checked({
     title: `Barrier: ${fmt(fall)} fall`,
     say: needed ? `A barrier's needed: ${fmt(height!)} high${balusters !== null ? `, ${balusters} balusters with ${Math.round(gap!)} gaps` : ""}.` : "No barrier needed by the code for that fall.",
     answer: { needed, height_mm: height, balusters, gap_mm: gap === null ? null : r1(gap), no_climb_zone: needed && fall > B.climb.fallOver },
@@ -285,7 +286,7 @@ export function barrierCalc(a: BarrierIn, edition: CodeEdition = CODE_EDITION_DE
     sources: [`${NCC_PAGES.barriers} (Part 11.3)`, `NCC 2022 as in force in NSW (Amendment 2); read 14 Nov 2026. ${NCC_ATTRIBUTION}`],
     table: workingTable(steps, checks),
     sketch: balusters !== null && gap !== null ? balusterSketch(a.run_mm!, a.baluster_mm!, balusters, gap, height ?? B.height.floor) : undefined,
-  };
+  }, [second("Barrier height", height ?? 0, needed ? (where === "stair" || (where === "landing" && (a.landing_edge_mm ?? Infinity) <= B.height.landingInsideEdgeMaxLength) ? B.height.stair : B.height.floor) : 0), ...(gap === null ? [] : [second("Baluster run", balusters! * a.baluster_mm! + (balusters! + 1) * gap, a.run_mm!), second("Baluster count", balusters!, balusters!, "count", gap <= (a.max_gap_mm ?? 120) && (balusters === 0 || (a.run_mm! - (balusters! - 1) * a.baluster_mm!) / balusters! > (a.max_gap_mm ?? 120)))])]);
 }
 
 function balusterSketch(run: number, b: number, count: number, gap: number, height: number) {

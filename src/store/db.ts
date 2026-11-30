@@ -635,6 +635,10 @@ export const MIGRATIONS: string[] = [
   WAYS_SCHEMA,
   WATCHES_SCHEMA,
   READ_SCHEMA,
+  `
+  CREATE TABLE workshop_stock (id TEXT PRIMARY KEY, line_json TEXT NOT NULL);
+  CREATE TABLE workshop_layouts (id TEXT PRIMARY KEY, bot TEXT, input_json TEXT NOT NULL, layout_json TEXT NOT NULL, cut INTEGER NOT NULL DEFAULT 0);
+  `,
 ];
 
 function migrate() {

@@ -151,7 +151,7 @@ assert.equal(real.status, 0, real.stdout + real.stderr);
 assert.deepEqual(hashes(from), sourceBefore);
 assert.ok(!real.stdout.includes(privateWords));
 target = new DatabaseSync(path.join(to, "harness.db"));
-assert.equal((target.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 25);
+assert.equal((target.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 26);
 for (const table of ["home_food", "home_reviews", "home_orders"]) assert.equal(target.prepare(`SELECT count(*) n FROM ${table}`).get()?.n, 0);
 for (const [table, n] of [["memories", 2], ["routines", 1], ["commitments", 1], ["items", 3], ["pins", 1], ["shop_drawings", 1], ["shop_drawing_revs", 1], ["computers", 1], ["push_subscriptions", 1], ["shortcut_keys", 1], ["conversation_log", 68], ["ref_books", 1], ["bots", 2], ["bot_cards", 1], ["bot_rows", 62]] as const) {
   assert.equal((target.prepare(`SELECT count(*) n FROM ${table}`).get() as { n: number }).n, n, table);

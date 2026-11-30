@@ -1,3 +1,4 @@
+import { checked, second, coverage, concreteSecond, plasterSecond } from "./second.js";
 // Quantities (Stage 14.2): concrete with rounding to an order quantity, decking boards and screws, cladding boards or
 // sheets for a wall less its openings (with the maker's cover width, looked up in their guide), and plasterboard by real
 // sheet sizes. Waste is a stated percentage he can change, and it's shown in the answer. Quantities only: no prices.
@@ -87,9 +88,9 @@ function concrete(a: QuantityIn): CalcResult {
   const withWaste = total * (1 + waste / 100);
   const order = Math.ceil(withWaste / stepM3 - 1e-9) * stepM3;
   steps.push(`Total ${r3(total)} m³; with ${waste}% waste ${r3(withWaste)} m³; ordered in ${stepM3} m³ steps: ${r2(order)} m³.`);
-  return result(`Concrete: ${r2(order)} m³ to order`, `${r2(total)} cubic metres, so order ${r2(order)} with ${waste} per cent waste.`, { volume_m3: r3(total), with_waste_m3: r3(withWaste), order_m3: r2(order), waste_pct: waste }, steps, [
+  return checked(result(`Concrete: ${r2(order)} m³ to order`, `${r2(total)} cubic metres, so order ${r2(order)} with ${waste} per cent waste.`, { volume_m3: r3(total), with_waste_m3: r3(withWaste), order_m3: r2(order), waste_pct: waste }, steps, [
     `Waste is ${waste}%: change it if you like. Check your supplier's minimum order and steps.`,
-  ]);
+  ]), concreteSecond(a, total, withWaste, order));
 }
 
 function decking(a: QuantityIn): CalcResult {
@@ -119,13 +120,13 @@ function decking(a: QuantityIn): CalcResult {
     screws = Math.ceil(rows * joists * per * (1 + waste / 100) - 1e-9);
     steps.push(`Joists under: ${fmt(L)} ÷ ${js} + 1 = ${joists}. Screws: ${rows} rows × ${joists} joists × ${per} = ${rows * joists * per}; with ${waste}% waste ${screws}.`);
   }
-  return result(
+  return checked(result(
     `Decking ${fmt(L)} × ${fmt(W)}`,
     `${r1(lmW)} lineal metres${boards ? `, ${boards} boards` : ""}${screws ? `, ${screws} screws` : ""}.`,
     { rows, lineal_m: r2(lm), lineal_with_waste_m: r2(lmW), boards, screws, waste_pct: waste },
     steps,
     [`Waste is ${waste}%: change it if you like. Board gap and fixing pattern come from the board maker's guide.`],
-  );
+  ), [coverage("Board rows", rows, b + g, W), second("Deck length", lm * 1000, Array.from({ length: rows }, () => L).reduce((x, y) => x + y, 0)), second("Deck length with waste", lmW * 1000, lm * 1000 + lm * waste * 10), ...(bl ? [coverage("Board count", boards!, bl, lmW * 1000)] : []), ...(js ? [coverage("Screw count", screws!, 1, rows * (Math.floor(L / js + 1e-9) + 1) * per * (1 + waste / 100))] : [])]);
 }
 
 function netWall(a: QuantityIn, steps: string[]) {
@@ -152,7 +153,7 @@ function cladding(a: QuantityIn): CalcResult {
     const sheets = Math.ceil((net * (1 + waste / 100)) / area - 1e-9);
     steps.push(`Sheets ${fmt(sw)} × ${fmt(sh)} = ${r2(area)} m² each: ${r2(net)} × ${1 + waste / 100} ÷ ${r2(area)} = ${sheets} sheets.`);
     if (a.cover_source) sources.push(a.cover_source);
-    return result("Cladding sheets", `${sheets} sheets with ${waste} per cent waste.`, { net_m2: r2(net), sheets, waste_pct: waste }, steps, warnings, sources.length ? sources : ["Arithmetic only."]);
+    return checked(result("Cladding sheets", `${sheets} sheets with ${waste} per cent waste.`, { net_m2: r2(net), sheets, waste_pct: waste }, steps, warnings, sources.length ? sources : ["Arithmetic only."]), [second("Wall area", net, ((a.length_mm! * a.height_mm!) - (a.openings ?? []).reduce((s, o) => s + (o.count ?? 1) * o.width_mm * o.height_mm, 0)) / 1e6, "number"), coverage("Sheet count", sheets, sw * sh, net * (1 + waste / 100) * 1e6)]);
   }
   const cover = opt(a.cover_mm, "cover_mm");
   if (!cover) throw new CalcInputError("I need the board's effective cover (from the maker's guide: look it up first and give the page), or the sheet size.");
@@ -167,7 +168,7 @@ function cladding(a: QuantityIn): CalcResult {
     boards = Math.ceil((lmW * 1000) / bl - 1e-9);
     steps.push(`In ${fmt(bl)} lengths: ${boards} boards.`);
   }
-  return result("Cladding boards", `${r1(lmW)} lineal metres${boards ? `, ${boards} boards` : ""}.`, { net_m2: r2(net), lineal_m: r2(lm), lineal_with_waste_m: r2(lmW), boards, waste_pct: waste }, steps, warnings, sources.length ? sources : ["Arithmetic only."]);
+  return checked(result("Cladding boards", `${r1(lmW)} lineal metres${boards ? `, ${boards} boards` : ""}.`, { net_m2: r2(net), lineal_m: r2(lm), lineal_with_waste_m: r2(lmW), boards, waste_pct: waste }, steps, warnings, sources.length ? sources : ["Arithmetic only."]), [second("Cladding cover", lm * cover / 1000, net, "number"), second("Cladding with waste", lmW * cover / 1000, net * (1 + waste / 100), "number"), ...(bl ? [coverage("Board count", boards!, bl, lmW * 1000)] : [])]);
 }
 
 /** Common plasterboard lengths in mm. The maker's range differs by thickness and type: check before ordering. */
@@ -197,11 +198,11 @@ function plasterboard(a: QuantityIn): CalcResult {
   const order = [...bySize.entries()].sort(([x], [y]) => x - y).map(([len, count]) => ({ len, count, withWaste: Math.ceil(count * (1 + waste / 100) - 1e-9) }));
   const total = order.reduce((t, o) => t + o.withWaste, 0);
   steps.push(`Area ${r2(area)} m². To order with ${waste}% waste: ${order.map((o) => `${o.withWaste} × ${fmt(o.len)}`).join(", ")} (${sw} wide): ${total} sheets.`);
-  return result(
+  return checked(result(
     "Plasterboard",
     `${total} sheets: ${order.map((o) => `${o.withWaste} at ${(o.len / 1000).toFixed(1)}`).join(", ")}.`,
     { area_m2: r2(area), sheets: total, ...Object.fromEntries(order.map((o) => [`sheets_${o.len}`, o.withWaste])), waste_pct: waste },
     steps,
     [`Waste is ${waste}%: change it if you like.`, `Sheet lengths assumed: ${lengths.map((l) => fmt(l)).join(", ")} at ${sw} wide; the maker's range depends on the board's thickness and type, so check it (their guide is on the shelf).`],
-  );
+  ), plasterSecond(a, area, order, sw));
 }

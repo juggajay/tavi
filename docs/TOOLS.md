@@ -176,6 +176,14 @@ Calculations with stated inputs and sources.
 | `save_model` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
 | `render_model` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
 | `proposal_sheet` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
+| `assembly_view` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
+| `room_view` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
+| `cut_list` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
+| `show_part` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
+| `part_labels` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
+| `stock_on_hand` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
+| `set_stock` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
+| `cutting_layout` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
 
 ## shop
 

@@ -1,3 +1,4 @@
+import { second, requireSecond, coverage } from "../shared/calc/second.js";
 // Worked figures for building things (Stage 8.3): roof geometry, setting out members along a length, and stairs.
 // Pure functions, millimetres and degrees. Each result says what it assumed, so nobody reads more into it than it is.
 import { CalcError, tidy } from "./expr.js";
@@ -64,6 +65,9 @@ export function roofGeometry(a: RoofIn) {
     ...(overhang ? ["The overhang is measured level, out from the outside of the wall plate."] : []),
     ...(a.hip ? ["Hip or valley: equal pitches both sides and a square corner."] : []),
   ];
+  const secondChecks = [second("Rafter length", rafter, Math.hypot(run, rise)), second("Rafter overall", rafterWithOverhang, Math.hypot(run + overhang, rise + overhang * Math.tan(pitch * RAD))), ...(a.hip ? [second("Hip length", Math.hypot(run * Math.SQRT2, rise), Math.hypot(run, run) / Math.cos(Math.atan2(rise, Math.hypot(run, run))))] : [])];
+  requireSecond(secondChecks);
+  out.second_checks = secondChecks;
   return out;
 }
 
@@ -87,7 +91,10 @@ export function setOut(a: SetOutIn) {
   const spaces = Math.ceil(between / max - 1e-9); // fewest spaces that keep every space at or under the maximum
   const members = ends === "both" ? spaces + 1 : spaces - 1;
   const spacing = between / spaces;
+  const secondChecks = [second("Set-out length", spaces * spacing, between), coverage("Space count", spaces, max, between), second("Member count", members, ends === "both" ? spaces + 1 : spaces - 1, "count")];
+  requireSecond(secondChecks);
   return {
+    second_checks: secondChecks,
     members,
     spaces,
     spacing_mm: tidy(spacing),
@@ -132,7 +139,10 @@ export function stairs(a: StairsIn) {
     { what: "going", value: tidy(going), ok: going >= STAIR_LIMITS.going.min && going <= STAIR_LIMITS.going.max, limits: `${STAIR_LIMITS.going.min} to ${STAIR_LIMITS.going.max}` },
     { what: "2R + G", value: tidy(twoRG), ok: twoRG >= STAIR_LIMITS.twoRPlusG.min && twoRG <= STAIR_LIMITS.twoRPlusG.max, limits: `${STAIR_LIMITS.twoRPlusG.min} to ${STAIR_LIMITS.twoRPlusG.max}` },
   ];
+  const secondChecks = [second("Floor height", risers * riser, total), second("Total going", treads * going, Array.from({ length: treads }, () => going).reduce((x, y) => x + y, 0))];
+  requireSecond(secondChecks);
   return {
+    second_checks: secondChecks,
     risers,
     riser_mm: tidy(riser),
     riser_exact_mm: riser,

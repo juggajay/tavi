@@ -3,7 +3,7 @@
 // Pure code: no network, no files, no model. Millimetres and degrees throughout.
 import type { SketchShape } from "../protocol.js";
 
-export type Check = { what: string; value: string; limit: string; ok: boolean; source: string };
+export type Check = { kind?: "rule" | "second"; first?: number; other?: number; tolerance?: number; what: string; value: string; limit: string; ok: boolean; source: string };
 export type Sketch = { title: string; shapes: SketchShape[]; note?: string };
 
 export type CalcResult = {

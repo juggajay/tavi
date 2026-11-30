@@ -15,6 +15,7 @@ export function answerView(host: HTMLElement, answer: AnswerPayload) {
   const value = make("span", answer.value, heading); value.className = "answer-value";
   if (answer.units) { const units = make("span", answer.units, heading); units.className = "answer-units"; }
   make("p", answer.why).className = "answer-why";
+  if (answer.checks?.some(line => line.includes("Checked a second way"))) make("p", "Checked a second way").className = "answer-second";
   if (answer.warnings?.length) {
     const warning = make("p", answer.warnings[0]); warning.className = "answer-warning";
     warning.setAttribute("role", "note");

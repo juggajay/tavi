@@ -1,3 +1,4 @@
+import { requireSecond } from "../shared/calc/second.js";
 // The calculator (Stage 8.3) and the trade calculators (Stage 14.2): thin wrappers over src/calc and src/shared/calc.
 // Every figure worked out beyond adding two round numbers goes through here (rules.ts), so the brain never does
 // arithmetic in its head. All of it only computes and shows; allowed in test turns.
@@ -57,6 +58,7 @@ const num = () => z.number().optional();
  * the turn came from; the brain gets the figures, the checks and a short line to say.
  */
 export function publishCalc(turn: TurnInfo, r: CalcResult, show = true) {
+  requireSecond(r.checks);
   const shown: string[] = [];
   if (show) {
     if (r.sketch) shown.push(`sketch "${r.sketch.title}"`);

@@ -134,7 +134,7 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
       const host = document.createElement("div");
       host.style.cssText = "width:100%;height:100%";
       page.appendChild(host);
-      const v = (rec.viewer = modelView(host, item.id, item.payload, { title: item.title, camera, phone: true, onView: () => ctx.onViewerView(v), onState: ctx.onModelState }));
+      const v = (rec.viewer = modelView(host, item.id, item.payload, { source: item.source, title: item.title, camera, phone: true, onView: () => ctx.onViewerView(v), onState: ctx.onModelState }));
       break;
     }
     case "page": {

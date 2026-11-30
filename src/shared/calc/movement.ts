@@ -1,3 +1,4 @@
+import { checked, second } from "./second.js";
 // How much a board or panel moves across its width with a change in moisture content, and so the gap to leave
 // (Stage 20.2). Movement = width × unit shrinkage (% per 1% change in moisture content) × the change ÷ 100 (the design
 // rule movement_formula, WoodSolutions Timber Flooring guide, Appendix A4, page 92). The unit shrinkage is the species'
@@ -36,7 +37,7 @@ export function movementCalc(a: MovementIn): CalcResult {
     `Movement = ${fmt(w)} × ${u} × ${r2(Math.abs(change))} ÷ 100 = ${r2(move)} mm (${f.words.split("=")[0].trim()})`,
     swells ? `It swells: leave ${mm(move)} mm of room across the ${what} for it.` : `It shrinks: the ${what} gets ${mm(move)} mm narrower, so a groove or cover must hide that much.`,
   ];
-  return {
+  return checked({
     title: `Movement across a ${fmt(w)} mm ${what}`,
     say: `About ${mm(move)} mil across the ${fmt(w)}, ${swells ? "swelling" : "shrinking"}${swells ? `, so leave that much room` : ""}. It's on screen.`,
     answer: { movement_mm: r2(move), direction: swells ? "swells" : "shrinks", gap_mm: swells ? mm(move) : null, unit_pct: u, change_pct: r2(change) },
@@ -49,5 +50,5 @@ export function movementCalc(a: MovementIn): CalcResult {
     ],
     sources: [`Formula: ${ruleCite(f)}`, `Unit shrinkage: ${a.unit_source}`],
     table: workingTable(steps, []),
-  };
+  }, [second("Board movement", move, Math.abs(w * (a.mc_to_pct * u / 100) - w * (a.mc_from_pct * u / 100)), "mm", move >= 0 && move < w)]);
 }

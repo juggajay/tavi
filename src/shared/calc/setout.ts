@@ -1,3 +1,4 @@
+import { checked, second, levelSecond, studSecond } from "./second.js";
 // Set-out (Stage 14.2): squaring by diagonals and 3-4-5, falls and gradients, reduced levels from readings, and a stud
 // wall's set-out and count. Pure arithmetic and geometry, every step shown.
 import type { SketchShape } from "../protocol.js";
@@ -75,7 +76,7 @@ function square(a: SetoutIn): CalcResult {
     if (Math.abs((d1 + d2) / 2 - d) > 5) steps.push(`The two average ${r1((d1 + d2) / 2)}, not ${fmt(mm(d))}: check the length and width too.`);
     say = out < 1 ? "It's square." : `Out by ${Math.round(out)}. Both should read ${fmt(Math.round(d))}.`;
   }
-  return done(`Squaring ${fmt(L)} × ${fmt(W)}`, say, { diagonal_mm: r1(d), out_by_mm: out === null ? null : r1(out) }, steps, {
+  return checked(done(`Squaring ${fmt(L)} × ${fmt(W)}`, say, { diagonal_mm: r1(d), out_by_mm: out === null ? null : r1(out) }, steps, {
     sketch: {
       title: `Square ${fmt(L)} × ${fmt(W)}`,
       shapes: [
@@ -87,7 +88,7 @@ function square(a: SetoutIn): CalcResult {
         { type: "label", at: [L * 0.55, W * 0.62], text: `${fmt(mm(d))} each`, leader: [L * 0.5, W * 0.5] },
       ],
     },
-  });
+  }), [second("Diagonal", d, L / Math.cos(Math.atan2(W, L))), second("Length from far corner", L, d * Math.cos(Math.atan2(W, L))), second("Width from far corner", W, d * Math.sin(Math.atan2(W, L)))]);
 }
 
 const TRIANGLES = [
@@ -106,7 +107,7 @@ function threeFourFive(a: SetoutIn): CalcResult {
     `Mark ${fmt(pick[0])} along one line and ${fmt(pick[1])} along the other from the corner; the corner is square when the marks are ${fmt(pick[2])} apart (3-4-5: ${fmt(pick[0])}² + ${fmt(pick[1])}² = ${fmt(pick[2])}²).`,
     `Bigger is more accurate: ${TRIANGLES.map((t) => t.map((v) => fmt(v)).join("-")).join(", ")}.`,
   ];
-  return done("3-4-5 square corner", `${fmt(pick[0])}, ${fmt(pick[1])}, and ${fmt(pick[2])} across.`, { a_mm: pick[0], b_mm: pick[1], c_mm: pick[2] }, steps, {
+  return checked(done("3-4-5 square corner", `${fmt(pick[0])}, ${fmt(pick[1])}, and ${fmt(pick[2])} across.`, { a_mm: pick[0], b_mm: pick[1], c_mm: pick[2] }, steps, {
     sketch: {
       title: "3-4-5",
       shapes: [
@@ -118,7 +119,7 @@ function threeFourFive(a: SetoutIn): CalcResult {
         { type: "label", at: [pick[1] * 0.6, pick[0] * 0.7], text: fmt(pick[2]), leader: [pick[1] / 2, pick[0] / 2] },
       ],
     },
-  });
+  }), [second("Square triangle", pick[2], Math.sqrt(pick[0] ** 2 + pick[1] ** 2)), second("Short side", pick[0], pick[2] * 3 / 5), second("Long side", pick[1], pick[2] * 4 / 5)]);
 }
 
 function fall(a: SetoutIn): CalcResult {
@@ -132,7 +133,7 @@ function fall(a: SetoutIn): CalcResult {
   else throw new CalcInputError("Give the fall, or the gradient (1 in n, per cent or degrees).");
   const ratio = L / f;
   steps.push(`Fall ${r1(f)} over ${fmt(L)}: 1 in ${r1(ratio)}, ${r2((f / L) * 100)}%, ${r2(Math.atan(f / L) / RAD)}°, ${r1((f / L) * 1000)} per metre.`);
-  return done(`Fall over ${fmt(L)}`, `${Math.round(f)} mil over ${fmt(L)}, that's 1 in ${Math.round(ratio)}.`, { fall_mm: r1(f), one_in: r1(ratio), percent: r2((f / L) * 100), degrees: r2(Math.atan(f / L) / RAD), per_metre_mm: r1((f / L) * 1000) }, steps);
+  return checked(done(`Fall over ${fmt(L)}`, `${Math.round(f)} mil over ${fmt(L)}, that's 1 in ${Math.round(ratio)}.`, { fall_mm: r1(f), one_in: r1(ratio), percent: r2((f / L) * 100), degrees: r2(Math.atan(f / L) / RAD), per_metre_mm: r1((f / L) * 1000) }, steps), [second("Given gradient", a.ratio !== undefined && a.fall_mm === undefined ? L / f : a.percent !== undefined && a.fall_mm === undefined ? f / L * 100 : a.degrees !== undefined && a.fall_mm === undefined ? Math.atan2(f, L) / RAD : f, a.fall_mm ?? a.ratio ?? a.percent ?? a.degrees!, a.fall_mm !== undefined ? "mm" : "number"), second("Fall", f, Math.hypot(L, f) * Math.sin(Math.atan2(f, L))), second("Length from lower end", L, ratio * f)]);
 }
 
 function levels(a: SetoutIn): CalcResult {
@@ -173,7 +174,7 @@ function levels(a: SetoutIn): CalcResult {
   const check = sumBs - lastBs - sumFs;
   const agrees = Math.abs(check - (last - bm)) < 0.0005;
   steps.push(`Check: Σ backsights ${r3(sumBs - lastBs)} − Σ foresights ${r3(sumFs)} = ${r3(check)}; last RL − first = ${r3(last - bm)}${closed ? (agrees ? ": agrees." : ": doesn't agree, recheck the bookings.") : " (finish on a foresight to close the check)."}`);
-  return {
+  return checked({
     title: "Reduced levels",
     say: `${out.length} levels worked out from the benchmark at ${r3(bm)}.`,
     answer: Object.fromEntries(out.map((o) => [o.label, r3(o.rl)])),
@@ -182,7 +183,7 @@ function levels(a: SetoutIn): CalcResult {
     warnings: [],
     sources: ["Height-of-instrument method: RL = HI − reading; HI = RL + backsight."],
     table: { columns: ["Point", "BS", "IS", "FS", "HI", "RL", "Design"], rows },
-  };
+  }, levelSecond(a, out, closed ? [check * 1000, (last - bm) * 1000] : undefined));
 }
 
 function studs(a: SetoutIn): CalcResult {
@@ -234,7 +235,7 @@ function studs(a: SetoutIn): CalcResult {
   for (const o of openings) shapes.push({ type: "rect", x: o.from_mm, y: o.kind === "door" ? pt : 900, w: o.width_mm, h: o.kind === "door" ? 2100 - pt : 1200, fill: "hatch" });
   shapes.push({ type: "dim", a: [0, 0], b: [L, 0], offset: -250, text: fmt(L) });
   if (marks.length > 1) shapes.push({ type: "dim", a: [marks[0], top + 100], b: [marks[1], top + 100], offset: 200, text: `${c} crs` });
-  return {
+  return checked({
     title: `Stud wall ${fmt(L)} at ${c} centres`,
     say: `${full} studs${short ? ` and ${short} short ones` : ""}, ${plateLengths} lengths of plate.`,
     answer: { studs: full, short_studs: short, stud_length_mm: studLen, plate_lengths: plateLengths, nogging_lengths: rows ? nogLengths : 0, waste_pct: waste },
@@ -247,5 +248,5 @@ function studs(a: SetoutIn): CalcResult {
     sources: ["Arithmetic only."],
     table: workingTable(steps, []),
     sketch: { title: `Wall ${fmt(L)}, studs at ${c}`, shapes, note: "Elevation. Studs at exact centres from the left end." },
-  };
+  }, studSecond(a, marks, full, short, studLen, plateLengths, nogLengths));
 }

@@ -669,6 +669,7 @@ function renderPane(camera?: CamState) {
     ttl.innerHTML = `<b>${esc(it.title)}</b><span>3D model</span>`;
     pbody.innerHTML = '<div class="sk-pane"></div>';
     const v = modelView(pbody.firstElementChild as HTMLElement, it.id, it.payload, {
+      source: it.source,
       title: it.title,
       camera,
       onView: () => {

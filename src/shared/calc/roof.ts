@@ -1,3 +1,4 @@
+import { checked, second } from "./second.js";
 // Roof framing geometry (Stage 14.2): common, hip, valley and jack (creeper) rafters, equal pitch and unequal pitch.
 // Lengths to the birdsmouth and overall with the eave, plumb, level, edge and backing angles, the birdsmouth seat and
 // depth, hip drop, creeper length steps at a spacing, and the ridge and wall-plate set-out. Pure geometry: member sizes
@@ -161,7 +162,7 @@ export function roofCalc(a: RoofIn): CalcResult {
     count = spaces + 1;
     steps.push(`Along ${fmt(Lb)} at no more than ${S} centres: ${spaces} spaces, ${count} pairs, at ${r1(Lb / spaces)} centres.`);
   }
-  return {
+  return checked({
     title: `Common rafters: ${deg(pitch)}, run ${fmt(mm(run))}`,
     say: `Rafter ${speakMm(cm.length)} to the birdsmouth${cm.o ? `, ${speakMm(cm.overall)} with the eave` : ""}, plumb cut ${Math.round(pitch * 10) / 10} degrees.`,
     answer: { run_mm: mm(run), rise_mm: mm(cm.rise), pitch_deg: r1(pitch), rafter_mm: mm(cm.length), rafter_overall_mm: mm(cm.overall), plumb_cut_deg: r1(90 - pitch), birdsmouth_plumb_mm: cm.bird ? r1(cm.bird.plumb) : null, height_above_plate_mm: cm.bird ? r1(cm.bird.hap) : null, pairs: count },
@@ -171,7 +172,7 @@ export function roofCalc(a: RoofIn): CalcResult {
     sources: ["Geometry only: lengths from the run and pitch (run ÷ cos pitch)."],
     table: workingTable(steps, []),
     sketch: rafterSketch(run, pitch, cm.o, a.rafter_depth_mm, cm.bird?.seat),
-  };
+  }, [second("Rafter length", cm.length, Math.hypot(run, cm.rise)), second("Rafter overall", cm.overall, Math.hypot(run + cm.o, cm.rise + cm.o * Math.tan(pitch * RAD))), second("Roof rise", cm.rise, cm.length * Math.sin(pitch * RAD))]);
 }
 
 const speakMm = (v: number) => `${(Math.round(v / 10) / 100).toFixed(2)} m`;
@@ -229,7 +230,7 @@ function hipRoof(a: RoofIn): CalcResult {
     table.rows.push(["", "Creepers", "", ""]);
     for (const c of creepers) table.rows.push(["", `${c.side === "side" ? "Side" : "End"} creeper ${fmt(mm(c.at))} from the ridge-end common: ${fmt(mm(c.length))}`, "", ""]);
   }
-  return {
+  return checked({
     title: `Hip roof: ${fmt(W)} × ${fmt(Lb)}, ${equal ? deg(p1) : `${deg(p1)} / ${deg(p2)}`}`,
     say: `Commons ${speakMm(cm1.length)}, hips ${speakMm(m.length)} at ${r1(m.pitch)} degrees, ridge ${speakMm(Math.max(0, ridge))}.`,
     answer: {
@@ -253,7 +254,7 @@ function hipRoof(a: RoofIn): CalcResult {
     sources: ["Geometry only: two roof planes meeting (see the formulas in the working)."],
     table,
     sketch: hipPlanSketch(W, Lb, run2, ridge, S, run1),
-  };
+  }, [second("Common length", cm1.length, Math.hypot(run1, rise)), second("Hip end run", m.run2, rise / Math.tan(p2 * RAD)), second("Hip side run", m.run1, W / 2), second("Hip length", m.length, Math.hypot(run1, run2) / Math.cos(Math.atan2(rise, Math.hypot(run1, run2)))), second("Roof rise", rise, cm1.length * Math.sin(p1 * RAD)), second("Ridge set-out", ridge + run2 + run2, Lb)]);
 }
 
 function valley(a: RoofIn): CalcResult {
@@ -283,7 +284,7 @@ function valley(a: RoofIn): CalcResult {
     for (let x = S; x < m.run2 - 1; x += S) jacks.push(`main ${fmt(x)} from the corner: ${fmt(mm(fullMain - (x * (m.run1 / m.run2)) / Math.cos(pm * RAD)))}`);
   }
   if (jacks.length) steps.push(`Main roof jacks, valley to main ridge centre: ${jacks.join("; ")}.`);
-  return {
+  return checked({
     title: `Valley: ${fmt(Wm)} main, ${fmt(Ww)} wing`,
     say: `Valley ${speakMm(m.length)} at ${r1(m.pitch)} degrees${S ? `, jacks step ${Math.round(S * m.stepPer1)}` : ""}.`,
     answer: { valley_mm: mm(m.length), valley_pitch_deg: r1(m.pitch), wing_rise_mm: mm(wingRise), jack_step_mm: S ? r1(S * m.stepPer1) : null, backing_deg: r1(m.backing1) },
@@ -292,7 +293,7 @@ function valley(a: RoofIn): CalcResult {
     warnings: [ASSUME, "Member sizes and valley boards or gutters aren't chosen here: the span tables, the roofing maker's guide or an engineer."],
     sources: ["Geometry only: two roof planes meeting."],
     table: workingTable(steps, []),
-  };
+  }, [second("Valley main run", m.run1, wingRise / Math.tan(pm * RAD)), second("Valley wing run", m.run2, Ww / 2), second("Valley length", m.length, Math.hypot(m.run1, m.run2) / Math.cos(Math.atan2(wingRise, Math.hypot(m.run1, m.run2)))), second("Wing rise", wingRise, (Ww / 2 / Math.cos(pw * RAD)) * Math.sin(pw * RAD))]);
 }
 
 function rafterSketch(run: number, pitch: number, o: number, depth: number | undefined, seat: number | undefined) {

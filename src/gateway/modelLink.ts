@@ -58,3 +58,5 @@ export function deliverSaved(req: string, result: { file: string; name: string }
   const w = waiting.get(req);
   if (w?.kind === "save") w.done(result);
 }
+
+export const isModelUploadFormat = (value: string | null): value is "png" | "glb" | "stl" | "usdz" => value === "png" || value === "glb" || value === "stl" || value === "usdz";

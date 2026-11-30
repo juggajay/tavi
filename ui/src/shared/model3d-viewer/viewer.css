@@ -20,3 +20,8 @@
 @keyframes m3in{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translate(-50%,0)}}
 @media (prefers-reduced-motion:reduce){.m3-btn,.m3-offer{transition:none;animation:none}}
 .m3-cant{position:absolute;inset:0;margin:0;display:grid;place-items:center;padding:24px;text-align:center;font-size:15px;color:var(--ink-2)}
+
+.m3-room img { width: 24px; height: 24px; object-fit: contain; }
+.m3-room-lit { outline: 2px solid var(--accent-ink, #9a4b18); }
+
+.m3-bar { flex-wrap: wrap; padding: 0 8px; box-sizing: border-box; }

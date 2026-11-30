@@ -1060,6 +1060,8 @@ const server = createServer(async (req, res) => {
     // pictures of a model the assistant asked to look at (Stage 9.3), from whichever app has it on screen
     const modelPics = /^\/api\/v2\/model\/(itm_[\w]{1,40})\/pictures$/.exec(url.pathname);
     if (modelPics && req.method === "POST") return void (await handleModelPicture(req, res, url, modelPics[1], { send }));
+    // whether this phone can place a model in the room (Stage 38): the phone's own yes or no, for an app that is open
+    if (req.method === "POST" && url.pathname === "/api/v2/workshop-device" && !isLocal(req)) return void (await handleV2(req, res, url, { send, readBody, sameOrigin }));
     if (url.pathname.startsWith("/api/v2/")) {
       if (!isLocal(req)) return send(res, 404, { error: "Only available on the PC." });
       if (req.method === "GET" && url.pathname === "/api/v2/firstrun") return send(res, 200, await firstRun());
