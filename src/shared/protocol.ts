@@ -229,7 +229,7 @@ export type ShopDrawingPayload = {
   open_at?: number;
 };
 
-export type ItemKind = "home" | "page" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
+export type ItemKind = "logins" | "home" | "page" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
 type ItemOf<K extends ItemKind, P> = {
   id: string;
   kind: K;
@@ -244,6 +244,7 @@ type ItemOf<K extends ItemKind, P> = {
   pinned: boolean;
 };
 export type Item =
+  | ItemOf<"logins", import("../logins/cardShape.js").LoginsPayload>
   | ItemOf<"page", Page>
   | ItemOf<"sheet", SheetPayload>
   | ItemOf<"list", ListPayload>

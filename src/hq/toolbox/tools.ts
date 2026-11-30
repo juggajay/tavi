@@ -19,6 +19,7 @@ import { webTools } from "./web.js";
 import { findsTools } from "../finds/tools.js";
 import { lookTools } from "./looks.js";
 import { homeTools } from "./home.js";
+import { loginTools } from "./logins.js";
 
 const factories = {
   site: siteTools,
@@ -34,7 +35,7 @@ const factories = {
   shop: shopTools,
   computers: computerTools,
   brainlink: brainLinkTools,
-  team: (ctx: TurnCtx) => [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx)],
+  team: (ctx: TurnCtx) => [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx)],
   web: webTools,
   home: homeTools,
 };
@@ -60,7 +61,7 @@ listingCtx.turn.persist = false;
 export const listedTools = (server: string, bot?: string) => {
   if (server !== "team" || !bot) return toolsFor(listingCtx, server);
   const ctx = newTurnCtx(); ctx.bot = bot; ctx.test = true; ctx.turn.persist = false;
-  return [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx)];
+  return [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx)];
 };
 export const toolNames = (server: string): string[] => listedTools(server).map((t) => t.name);
 

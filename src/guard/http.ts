@@ -11,6 +11,8 @@ function requestRoute(req: IncomingMessage) {
     if (/^\/(state|events|audit|level|pin|probe|team|bots|seen|trip|screen-audit|space\/(start|stop))$/.test(path)) route = path;
     else if (/^\/bots\/[^/]+\/(ports|screen(?:\/key)?)$/.test(path)) route = path.replace(/^\/bots\/[^/]+/, "/bots/:bot");
     else if (/^\/bots\/[^/]+\/file\/[^/]+$/.test(path)) route = "/bots/:bot/file/:file";
+    else if (/^\/bots\/[^/]+\/logins(?:\/[^/]+)?$/.test(path)) route = "/bots/:bot/logins/:login";
+    else if (/^\/bots\/[^/]+\/profile$/.test(path)) route = "/bots/:bot/profile";
     else if (/^\/team\/file\/[^/]+$/.test(path)) route = "/team/file/:file";
     else if (/^\/bots\/[^/]+\/procs\/[^/]+\/(start|stop|log)$/.test(path)) route = path.replace(/^\/bots\/[^/]+\/procs\/[^/]+/, "/bots/:bot/procs/:kind");
     else if (/^\/subscriptions\/[^/]+(?:\/sign-in)?$/.test(path)) route = path.replace(/^\/subscriptions\/[^/]+/, "/subscriptions/:provider");
@@ -98,6 +100,14 @@ export function createGuardServer(guard: Guard) {
         json(res, 200, { level: guard.saved.level }); return;
       }
       const parts = url.pathname.split("/").slice(1).map((part) => { try { return decodeURIComponent(part); } catch { throw new GuardError(400, "That address could not be read."); } });
+      if (parts[0] === "bots" && parts[2] === "logins") {
+        if (method === "GET" && parts.length === 3) { json(res, 200, await guard.logins(parts[1], "list")); return; }
+        if (method === "POST" && parts.length === 3) { json(res, 200, await guard.logins(parts[1], "add", await body(req))); return; }
+        if (method === "DELETE" && parts.length === 4) { json(res, 200, await guard.logins(parts[1], "rm", parts[3])); return; }
+      }
+      if (parts[0] === "bots" && parts[2] === "profile" && parts.length === 3 && method === "DELETE") {
+        await guard.removeBotProfile(parts[1]); json(res, 200, { ok: true }); return;
+      }
       if (parts[0] === "bots" && parts.length === 3 && parts[2] === "ports") {
         if (method === "PUT") { json(res, 200, await guard.setPorts(parts[1], await body(req))); return; }
         if (method === "GET") { json(res, 200, guard.fenceState(parts[1])); return; }

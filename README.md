@@ -51,6 +51,7 @@ It is:
   tools it may use. You approve every new bot.
 - **Bots with computers.** A bot can have its own Linux desktop with a web browser and a terminal.
   You watch it live beside the conversation and can take control of it.
+- **Saved logins.** Save or remove a login for one bot and one site on either screen; its password is filled on that exact site without being shown to the bot.
 - **A keeper of things.** Reminders, follow-ups, routines that run at set times, memory you can
   read and correct, files and folders you choose to let it read, searchable pages it makes for you.
 - **Careful by construction.** Anything that sends, spends, books, deletes or changes something

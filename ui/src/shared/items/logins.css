@@ -1,0 +1,17 @@
+.logins-card { width:100%; }
+.logins-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:16px; align-items:start; border-top:1px solid var(--home-line); padding:18px 0; }
+.logins-row span,.logins-row small { display:block; overflow-wrap:anywhere; }
+.logins-row small { opacity:.65; margin-top:6px; }
+.logins-add { border-top:1px solid var(--home-line); margin-top:28px; padding-top:20px; }
+.logins-add summary { font-size:18px; font-weight:650; cursor:pointer; padding:8px 0; }
+.logins-card select { padding:10px; border:1px solid var(--home-line); border-radius:8px; font:inherit; background:var(--raised,#faf8f2); color:inherit; width:100%; }
+.logins-card select:focus-visible,.logins-card summary:focus-visible { outline:3px solid #cc783d; outline-offset:3px; }
+.logins-card .home-settings { gap:18px; }
+.logins-card .home-footnote { margin:0; }
+.logins-card input { scroll-margin-block:90px; }
+.logins-actions { position:sticky; bottom:0; background:var(--raised,#faf8f2); border-top:1px solid var(--home-line); box-shadow:0 -10px 14px -12px rgba(0,0,0,.25); padding:12px 0 max(12px,env(safe-area-inset-bottom)); z-index:1; }
+.logins-actions button { min-height:44px; min-width:110px; }
+.logins-question { grid-column:1 / -1; border-radius:12px; background:#ad592d10; padding:16px; }
+.logins-question p { margin-top:0; }
+.logins-question button { margin:0 8px 4px 0; min-height:44px; }
+@media(max-width:480px) { .logins-actions button { width:100%; } .logins-card .home-settings { gap:16px; } }

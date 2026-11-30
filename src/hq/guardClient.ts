@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SafetyLevel } from "./contract.js";
 import { SseDecoder } from "./engines/sse.js";
+import { loginList, type LoginInput } from "../logins/shape.js";
 
 export type GuardProcess = { kind: string; state: string; pid: number | null; startedAt: string | null; restarts: number };
 export type GuardState = {
@@ -96,6 +97,27 @@ export class GuardClient {
   makeTeam() { return this.call<{ home: string }>("POST", "/team", {}, SETUP_MS); }
   writeTeamFile(name: Exclude<GuardFile, "SOUL.md">, content: string) { return this.call<void>("PUT", `/team/file/${piece(name)}`, { content }, SETUP_MS); }
   makeBot(id: string) { return this.call<{ home: string }>("POST", "/bots", { id }, SETUP_MS); }
+  private async loginCall(id: string, method: string, input?: LoginInput, handle?: string) {
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}/bots/${piece(id)}/logins${handle ? "/" + piece(handle) : ""}`, {
+        method, redirect: "error", headers: { Authorization: await this.authorization(), "Content-Type": "application/json" },
+        body: input === undefined ? undefined : JSON.stringify(input), signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch { throw new Error("The safety switch is not answering. Check it before trying again."); }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(response.status === 409 ? (method === "POST" ? "Open the safety switch to save a login." : "Saved logins cannot be listed or removed while the safety switch is killed.") :
+        response.status === 400 ? "Check the login fields and use a secure site address with no sign-in details." :
+        response.status === 404 ? "Start this bot once before using saved logins." : "The saved login store could not finish. Start the bot once and try again.");
+    }
+    try { return loginList(await response.json()); }
+    catch { throw new Error("The saved login list could not be read."); }
+  }
+  listLogins(id: string) { return this.loginCall(id, "GET"); }
+  addLogin(id: string, input: LoginInput) { return this.loginCall(id, "POST", input); }
+  removeLogin(id: string, handle: string) { return this.loginCall(id, "DELETE", undefined, handle); }
+  removeBotProfile(id: string) { return this.call<void>("DELETE", `/bots/${piece(id)}/profile`); }
   writeBotFile(user: string, name: GuardFile, content: string) { return this.call<void>("PUT", `/bots/${piece(user)}/file/${piece(name)}`, { content }, SETUP_MS); }
   readBotFile(user: string, name: Exclude<GuardFile, ".env">) { return this.call<{ content: string }>("GET", `/bots/${piece(user)}/file/${piece(name)}`); }
   startProcess(user: string, kind = "gateway") { return this.call<GuardProcess>("POST", `/bots/${piece(user)}/procs/${piece(kind)}/start`, {}, 125000); }

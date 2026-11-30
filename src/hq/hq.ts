@@ -34,6 +34,7 @@ import { setProactiveRunner } from "../proactive/runner.js";
 import { teamProactive } from "./proactive.js";
 import { installLooks } from "./toolbox/looks.js";
 import { installHomeOrders } from "../home/orders.js";
+import { installLogins } from "../logins/service.js";
 import { twinName, twinSecret, separateWork, workLane, conversationLane, laneKey, type TurnLane } from "./toolbox/lanes.js";
 import { wireFinds } from "./finds/wiring.js";
 import { installWebLevel } from "../web/index.js";
@@ -138,6 +139,7 @@ export class Hq extends EventEmitter {
   private offTeam?: () => void;
   private offLooks: () => void;
   private offHome: () => void;
+  private offLogins: () => void;
   private offProactive?: () => void;
   private offFinds?: () => Promise<void>;
   private offWeb?: () => void;
@@ -151,6 +153,7 @@ export class Hq extends EventEmitter {
     super();
     this.offLooks = installLooks({ changed: bot => { this.botsChanged(); void this.ensure(bot); } });
     this.guard = options.guard ?? new GuardClient();
+    this.offLogins = installLogins(this.guard);
     this.offHome = installHomeOrders((bot, origin) => {
       if (this.closed || this.stopped || this.guard.level() !== "open") return false;
       try { this.ask(bot, { text: "Place the grocery order I just approved.", via: "typed", origin }); return true; }
@@ -897,6 +900,7 @@ export class Hq extends EventEmitter {
   async close() {
     this.offLooks();
     this.offHome();
+    this.offLogins();
     this.closed = true; this.offGuard(); this.offTeam?.(); this.offProactive?.();
     await this.emergencyStop();
     this.offWeb?.();

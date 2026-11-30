@@ -1,5 +1,6 @@
 import { pageView, updatePageView } from "../../shared/items/page";
 import { homeView } from "../../shared/items/home-load";
+import { loginsView } from "../../shared/items/logins-load";
 import { useEffect, useRef, useState } from "react";
 import type { Item, SheetPayload } from "../../../../src/shared/protocol";
 import { SheetViewer, type Zoomable } from "../../shared/sheet-viewer/viewer";
@@ -84,6 +85,7 @@ function PageContent({ item }: { item: Extract<Item, { kind: "page" }> }) {
 function ItemContent({ item }: { item: Item }) {
   switch (item.kind) {
     case "home": return <HomeContent item={item} />;
+    case "logins": return <LoginsContent item={item} />;
     case "page": return <PageContent item={item} />;
     case "list": return <><p>{item.payload.sub}</p><ul className="item-list">{item.payload.rows.map(row => <li key={row.id}>{row.target ? <button onClick={() => { if (fixtureMode) { const found = fixtureItems.find(candidate => row.target?.type === "item" && candidate.id === row.target.item_id); if (found) set({ viewer: found }); } else void oldRequest<{ item: Item }>(`/api/items/${encodeURIComponent(item.id)}/rows/${encodeURIComponent(row.id)}/open`, { method: "POST" }).then(result => set({ viewer: result.item })).catch(reportError); }}>{row.cells.join(" · ")} <Icon name="chev_right" /></button> : row.url ? <a href={safeLink(row.url)} target="_blank" rel="noopener noreferrer">{row.cells.join(" · ")}</a> : row.cells.join(" · ")}</li>)}</ul></>;
     case "table": return <><div className="md-table"><table><thead><tr>{item.payload.columns.map((column, i) => <th key={i}>{column}</th>)}</tr></thead><tbody>{item.payload.rows.map((row, i) => <tr key={i}>{row.map((cell, j) => <td className={item.payload.highlight?.some(mark => mark.row === i && mark.col === j) ? "highlight" : ""} key={j}>{cell}</td>)}</tr>)}</tbody></table></div><p>{item.payload.note}</p></>;
@@ -94,6 +96,11 @@ function ItemContent({ item }: { item: Item }) {
     case "draft": return <ApprovalCard card={{ kind: "card", card: "approval", ref: item.payload.approval_id, title: item.title, state: item.payload.status === "pending" ? "waiting" : item.payload.status === "sent" || item.payload.status === "done" ? "approved" : "declined" }} />;
     default: return <p>This item needs a newer version of the app.</p>;
   }
+}
+function LoginsContent({ item }: { item: Extract<Item, { kind: "logins" }> }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (host.current) return loginsView(host.current, item.payload); }, [item.id]);
+  return <div ref={host} />;
 }
 function HomeContent({ item }: { item: Extract<Item, { kind: "home" }> }) {
   const host = useRef<HTMLDivElement>(null);

@@ -244,6 +244,7 @@ Job cards, trials, bounded hand-overs, questions, engine settings and optional f
 | `sent_finds` | [src/hq/finds/tools.ts](../src/hq/finds/tools.ts) |
 | `show_looks` | [src/hq/toolbox/looks.ts](../src/hq/toolbox/looks.ts) |
 | `set_look` | [src/hq/toolbox/looks.ts](../src/hq/toolbox/looks.ts) |
+| `saved_logins` | [src/hq/toolbox/logins.ts](../src/hq/toolbox/logins.ts) |
 
 ## web
 

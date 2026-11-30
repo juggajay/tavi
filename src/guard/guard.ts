@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID, randomBytes } from "node:crypto";
 import { screenPorts, fenceInput, type ScreenPorts } from "./fence.js";
 import { ScreenSecrets } from "./screenSecrets.js";
+import { LOGIN_INPUT, HANDLE, siteOrigin, loginList } from "../logins/shape.js";
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Store } from "./store.js";
@@ -47,6 +48,7 @@ export class Guard extends EventEmitter {
   private stopping = false;
   private initialized = false;
   private pinQueue: Promise<unknown> = Promise.resolve();
+  private loginQueue: Promise<void> = Promise.resolve();
   constructor(readonly runner: Runner, private options: { data?: string; clock?: Clock; secrets?: { get(name: string): string | undefined; put(name: string, value: string): void } } = {}) {
     super();
     this.clock = options.clock ?? realClock;
@@ -282,7 +284,75 @@ export class Guard extends EventEmitter {
     profileId(id); this.assertOpen();
     await this.makeTeam();
     await this.checked("lh-team", scripts.makeProfile, [id]);
+    const profiles = this.knownProfiles(); profiles.add(id); this.store.save("login-profiles.json", [...profiles]);
     return { home: `/srv/lh/team/profiles/${id}` };
+  }
+  private knownProfiles(): Set<string> {
+    try {
+      const value = this.store.read("login-profiles.json") ?? [];
+      if (!Array.isArray(value)) throw new Error();
+      for (const id of value) profileId(id);
+      return new Set(value);
+    } catch { throw new GuardError(503, "The bot profile list could not be read."); }
+  }
+  private loginBot(id: unknown): asserts id is string {
+    profileId(id);
+    if (!this.knownProfiles().has(id)) throw new GuardError(404, "Start this bot once before using saved logins.");
+    if (!this.initialized || this.closing || this.saved.level === "killed") throw new GuardError(409, "Saved logins are unavailable while the safety switch is killed.");
+  }
+  private oneLogin<T>(run: () => Promise<T>) {
+    // Keep profile removal behind saves, and let a walled request shut the space down before the next.
+    const work = this.loginQueue.then(run);
+    this.loginQueue = work.then(() => {}, () => {});
+    return work;
+  }
+  private async loginCommand(script: string, args: string[], stdin?: string) {
+    try { return await this.runner.run("lh-team", script, { args, stdin }); }
+    finally { if (this.saved.level === "walled") await this.terminate(); }
+  }
+  async logins(id: unknown, action: "list" | "add" | "rm", value?: unknown) {
+    profileId(id);
+    return this.oneLogin(() => this.loginAction(id, action, value));
+  }
+  private async loginAction(id: string, action: "list" | "add" | "rm", value?: unknown) {
+    this.loginBot(id);
+    let input: string | undefined, origin: string | undefined;
+    if (action === "add") {
+      this.assertOpen();
+      const parsed = LOGIN_INPUT.safeParse(value);
+      if (!parsed.success) throw new GuardError(400, "Use a label of 1 to 80 characters, a sign-in value of 1 to 200 and a password of 1 to 500, without line breaks. Choose Email, Phone number or User name.");
+      try { origin = siteOrigin(parsed.data.origin); }
+      catch { throw new GuardError(400, "Use a secure site address with a host name and no sign-in details."); }
+      input = JSON.stringify({ ...parsed.data, origin });
+    }
+    if (action === "rm" && (typeof value !== "string" || !HANDLE.test(value))) throw new GuardError(400, "Choose a saved login to remove.");
+    const version = this.version;
+    let list;
+    try {
+      const result = await this.loginCommand(scripts.logins, [id, action, ...(action === "rm" ? [value as string] : [])], input);
+      if (result.code) throw new Error();
+      list = loginList(JSON.parse(result.out));
+    } catch { throw new GuardError(503, "The saved login store could not finish. Start the bot once and try again."); }
+    if (action === "add") {
+      this.assertOpen(version);
+      this.audit("login-saved", "owner", `${id}: a login was saved for ${origin}`);
+    } else if (action === "rm") this.audit("login-removed", "owner", `${id}: a login was removed`);
+    return list;
+  }
+  async removeBotProfile(id: unknown) {
+    profileId(id);
+    return this.oneLogin(() => this.removeLoginProfile(id));
+  }
+  private async removeLoginProfile(id: string) {
+    // A bot that never started has no store made through these doors.
+    if (!this.knownProfiles().has(id)) return;
+    this.loginBot(id);
+    try {
+      const result = await this.loginCommand(scripts.removeProfile, [id]);
+      if (result.code) throw new Error();
+    } catch { throw new GuardError(503, "The saved logins could not be removed. Try again before removing the bot."); }
+    const profiles = this.knownProfiles(); profiles.delete(id); this.store.save("login-profiles.json", [...profiles]);
+    this.audit("profile-removed", "owner", `${id}: its saved logins were removed`);
   }
   fenceState(user: unknown) {
     const port = typeof user === "string" ? this.ports.get(user) : undefined;

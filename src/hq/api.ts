@@ -105,6 +105,14 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       send(res, 200, { level: state.level, until: state.until, pinSet: state.pinSet, ownerUbuntuRunning: state.ownerUbuntuRunning }); return true;
     }
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
+    if (route === "/logins" && (method === "GET" || method === "POST")) {
+      const logins = await import("../logins/service.js");
+      send(res, 200, method === "GET" ? await logins.loginsScreen() : await logins.saveLogin(await body(req))); return true;
+    }
+    if (method === "DELETE" && /^\/logins\/[a-z0-9][a-z0-9-]{0,24}\/vault_[a-f0-9]{12}$/.test(route)) {
+      const parts = route.split("/");
+      send(res, 200, await (await import("../logins/service.js")).removeLogin(parts[2], parts[3])); return true;
+    }
     if (route === "/home/pantry" && method === "GET") {
       send(res, 200, (await import("../home/store.js")).lookPantry([], url.searchParams.get("practice") !== "1")); return true;
     }
@@ -287,7 +295,7 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       if (!pc()) return true;
       if (hq.members().length <= 1) { send(res, 409, { error: "Keep at least one bot on the team." }); return true; }
       if (bot.lead) bots.updateBot(hq.members().find((member) => member.id !== bot.id)!.id, { lead: true });
-      hq.stopBot(bot.id); await hq.hermes.remove(bot); bots.removeBot(bot.id); hq.botsChanged(); send(res, 200, { ok: true }); return true;
+      hq.stopBot(bot.id); await hq.hermes.remove(bot); await hq.guard.removeBotProfile(bot.id); bots.removeBot(bot.id); hq.botsChanged(); send(res, 200, { ok: true }); return true;
     }
     send(res, 405, { error: "That action is not available on this team page." }); return true;
   } catch (error) {

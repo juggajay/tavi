@@ -1,5 +1,6 @@
 import { PAGE } from "../shared/pages/shape.js";
 import { HOME_PAYLOAD } from "../home/shape.js";
+import { LOGINS_PAYLOAD } from "../logins/cardShape.js";
 // Items: everything the assistant shows on the phone and desktop (v2). A drawing sheet opened at the right spot, a list
 // whose rows open sheets, a table, a draft waiting for the owner's OK, a note, a picture. Every item is kept so it can
 // be brought back ("show me that again", "what have you shown me today"); pinned ones (in a pin on the phone's home
@@ -24,6 +25,7 @@ const row = z.object({ label: z.string().max(200), value: z.string().max(2000) }
 const ownSrc = z.string().regex(/^\/api\/(drawings\/crop|browser\/shot|sheets|files)\/[\w./-]+$/);
 
 const PAYLOADS: Record<ItemKind, z.ZodType> = {
+  logins: LOGINS_PAYLOAD,
   home: HOME_PAYLOAD,
   page: PAGE,
   sheet: z.object({

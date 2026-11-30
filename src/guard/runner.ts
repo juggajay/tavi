@@ -34,6 +34,29 @@ export function distroName(name = process.env.LH_V3_DISTRO ?? "lh-bots") {
 
 // Only these fixed scripts can be used by the guard. Values travel as separate arguments.
 export const scripts = {
+  logins: `set -eu
+py=""
+for p in /srv/lh/team/installs/*/environments/*/venv/bin/python3; do [ -x "$p" ] && py="$p"; done
+[ -n "$py" ] || exit 3
+test ! -L /srv/lh/team/profiles
+test ! -L "/srv/lh/team/profiles/$1"
+test -d "/srv/lh/team/profiles/$1"
+cd /opt/hermes/hermes-agent
+HERMES_HOME="/srv/lh/team/profiles/$1" exec "$py" -I -c '
+import sys, json
+sys.path.insert(0, "/opt/hermes/hermes-agent")
+from agent.vault_store import get_vault_store
+s = get_vault_store()
+if sys.argv[1] == "add":
+    a = json.load(sys.stdin)
+    s.add_item("login", a["label"], {"identifier_type": a["type"], "identifier": a["identifier"], "password": a["password"]}, a["origin"])
+elif sys.argv[1] == "rm":
+    s.remove_item(sys.argv[2])
+print(json.dumps([i.to_dict() for i in s.list_items()]))
+' "$2" "\${3:-}"
+`,
+  // Only the saved logins go. What else the engine keeps for a removed bot is left as it always was.
+  removeProfile: 'set -eu\ncd /srv/lh/team\ntest ! -L profiles\ntest ! -L "profiles/$1"\ntest ! -L "profiles/$1/vault"\nrm -rf -- "profiles/$1/vault"\n',
   fence: 'exec bash /opt/lh/fence.sh apply\n',
   screenBoot: 'exec bash /opt/lh/screen/boot.sh\n',
   screenProbe: 'exec bash /opt/lh/screen/probe.sh\n',

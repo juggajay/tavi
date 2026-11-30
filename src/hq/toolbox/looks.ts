@@ -5,6 +5,7 @@ import { toClient, clientById } from "../../gateway/clients.js";
 import { getBot, listBots, updateBot } from "../bots.js";
 import type { Bot } from "../contract.js";
 import { lookChoices, colours, shapeNamed, colourNamed } from "../looks/choices.js";
+import { loginTools } from "./logins.js";
 
 type LookHost = { changed(bot: Bot): void };
 let host: LookHost | undefined;
@@ -57,4 +58,4 @@ export function lookTools(ctx: TurnCtx) {
     })),
   ], ["show_looks"]);
 }
-export const makeLookServer = (ctx: TurnCtx) => createSdkMcpServer({ name: "team", version: "0.1.0", alwaysLoad: true, tools: lookTools(ctx) });
+export const makeLookServer = (ctx: TurnCtx) => createSdkMcpServer({ name: "team", version: "0.1.0", alwaysLoad: true, tools: [...lookTools(ctx), ...loginTools(ctx)] });
