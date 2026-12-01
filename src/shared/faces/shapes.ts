@@ -1,6 +1,20 @@
+// The original drawing at rest, in the still faces' smaller coordinate space.
+function restingPebble() {
+  const f = (n: number) => Math.round(n * 100) / 100;
+  const points = Array.from({ length: 44 }, (_, i) => {
+    const a = i / 44 * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
+    return [50 + 33 * Math.sign(c) * Math.pow(Math.abs(c), 2 / 2.35), 50 + 30 * Math.sign(s) * Math.pow(Math.abs(s), 2 / 2.35) * (s > 0 ? 1 - .08 * s * s : 1)];
+  });
+  let d = `M${f(points[0][0])} ${f(points[0][1])}`;
+  for (let i = 0; i < 44; i++) {
+    const [a, b, c, e] = [points[(i + 43) % 44], points[i], points[(i + 1) % 44], points[(i + 2) % 44]];
+    d += `C${f(b[0] + (c[0] - a[0]) / 6)} ${f(b[1] + (c[1] - a[1]) / 6)} ${f(c[0] - (e[0] - b[0]) / 6)} ${f(c[1] - (e[1] - b[1]) / 6)} ${f(c[0])} ${f(c[1])}`;
+  }
+  return d + "Z";
+}
 // Original rounded silhouettes. Saved names keep their place in the family.
 export const shapes = {
-  pebble: "M10 73 C10 47 27 25 49 25 C73 25 90 47 90 73 C90 86 84 89 50 89 C16 89 10 86 10 73 Z",
+  pebble: restingPebble(),
   cobble: "M16 74 L16 36 C16 17 25 12 50 12 C75 12 84 17 84 36 L84 74 C84 87 76 90 50 90 C24 90 16 87 16 74 Z",
   skimmer: "M7 73 C7 52 27 40 50 40 C73 40 93 52 93 73 C93 85 84 89 50 89 C16 89 7 85 7 73 Z",
   boulder: "M10 72 C10 39 26 13 50 13 C74 13 90 39 90 72 C90 87 82 90 50 90 C18 90 10 87 10 72 Z",

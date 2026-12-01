@@ -1,0 +1,21 @@
+export type WorkKind = "dots" | "search" | "page" | "pencil" | "globe" | "screen";
+
+// These are the toolbox names and the two built-in web tools. A known tool wins over its label.
+const groups: [WorkKind, string[]][] = [
+  ["search", ["search", "WebSearch", "search_drawings", "find_on_sheet", "search_files", "search_email", "recall", "search_history", "find_on_computer", "look_now"]],
+  ["page", ["read_file", "read_file_region", "view_file", "read_sheet", "view_drawing", "schedule_rows", "read_email", "read_reference", "read_from_computer", "word_template_places", "look_at_model", "show_note", "show_table", "show_drawing"]],
+  ["pencil", ["draft_email", "make_word_file", "make_spreadsheet", "make_shop_drawing", "show_model", "joint_model", "remember", "update_profile", "change_pantry", "propose_lesson"]],
+  ["globe", ["read", "WebFetch", "browser_task", "travel_time", "connection_look", "connection_tools", "connections"]],
+  ["screen", ["list_computers", "list_computer_folder", "bring_from_computer", "name_computer"]],
+];
+export function workKind(tool: unknown = "", label: unknown = ""): WorkKind {
+  const name = typeof tool === "string" ? tool.slice(0, 256).trim().toLowerCase().split("__").pop()! : "";
+  for (const [kind, names] of groups) if (names.some(n => n.toLowerCase() === name)) return kind;
+  const words = typeof label === "string" ? label.slice(0, 512).toLowerCase() : "";
+  if (/\b(searching|search|finding|find)\b/.test(words)) return "search";
+  if (/\b(computer|screen|clicking|typing)\b/.test(words)) return "screen";
+  if (/\b(online|website|web|browsing)\b/.test(words)) return "globe";
+  if (/\b(writing|write|drafting|draft|making|creating|drawing)\b/.test(words)) return "pencil";
+  if (/\b(reading|read|files?|drawings?|sheets?|documents?)\b/.test(words)) return "page";
+  return "dots";
+}

@@ -78,6 +78,18 @@ a { color: inherit; }
 
 .bot-avatar { position: relative; display: inline-block; flex-shrink: 0; }
 .bot-avatar svg { pointer-events: none; }
+.bot-avatar-state { display:inline-flex; position:relative; flex-shrink:0; }
+.avatar-thought { position:absolute; right:-4px; top:-3px; display:flex; gap:2px; align-items:center; justify-content:center; width:21px; height:15px; border-radius:8px; background:var(--color-bg-pane); color:var(--color-text-primary); border:1px solid var(--color-border-secondary); pointer-events:none; opacity:0; transform:scale(.6); transform-origin:bottom left; transition:opacity .15s,transform .2s cubic-bezier(.2,1.6,.4,1); }
+.avatar-thought::before,.avatar-thought::after { content:""; position:absolute; border-radius:50%; background:var(--color-bg-pane); border:1px solid var(--color-border-secondary); width:4px; height:4px; left:1px; bottom:-5px; }
+.avatar-thought::after { width:2px; height:2px; left:-2px; bottom:-8px; }
+.avatar-thought i { width:3px; height:3px; background:currentColor; border-radius:50%; }
+.bot-avatar-state[data-busy=true]>.avatar-thought { opacity:1; transform:scale(1); }
+.bot-row__avatar:has(.bot-avatar-state[data-busy=true])>.status-dot.is-working,.pinned__avatar:has(.bot-avatar-state[data-busy=true])>.status-dot.is-working { opacity:0; animation:none; }
+.bot-avatar-state[data-busy=true]>.avatar-thought i { animation:avatar-thought-dot 1.5s ease-in-out infinite; }
+.avatar-thought i:nth-child(2) { animation-delay:.2s!important; }
+.avatar-thought i:nth-child(3) { animation-delay:.4s!important; }
+@keyframes avatar-thought-dot { 0%,60%,100% { opacity:.35; } 30% { opacity:1; } }
+@media(prefers-reduced-motion:reduce) { .avatar-thought { transition:none; } .avatar-thought i { animation:none!important; } }
 .bot-avatar__star {
   position: absolute; right: 0; bottom: 0; border-radius: var(--radius-full);
   background: var(--color-bot-yellow); box-shadow: var(--color-bg-tertiary) 0 0 0 0.5px inset;

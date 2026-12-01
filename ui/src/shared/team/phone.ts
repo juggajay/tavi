@@ -7,6 +7,8 @@ import type { Animator } from "../pebble/pebble";
 import type { Voice } from "../voice";
 import { esc } from "../items/describe";
 import { dress, face } from "./character";
+import { thoughtBubble, tinyBubble } from "./bubble";
+import { workKind } from "../../../../src/shared/faces/work-kind";
 import { createLayers } from "./layers";
 import type { phoneLooks } from "./looks";
 import { elapsed, stepCount, stepJob, stepSummary } from "./progress";
@@ -49,6 +51,7 @@ const levelText = { open: "On", paused: "Paused · All bots are paused", walled:
 export function createTeamPhone(h: Hooks) {
   const app = document.getElementById("app")!;
   const wear = dress(h.animator);
+  const bubble = thoughtBubble(h.animator);
   const root = document.createElement("div"); root.className = "team";
   root.innerHTML = `<header class="team-top"><nav aria-label="Your team"></nav><button class="team-more" aria-label="More">${menuIcon}</button><button class="team-shield" aria-label="Safety switch">${shield}</button></header><button class="team-band" hidden></button><div class="team-home" hidden><button class="team-chat team-conversation" aria-label="Conversation">${chatIcon}<span></span><i hidden></i></button></div><div class="team-who" hidden><b></b><button type="button" hidden></button></div><div class="team-work" hidden></div><div class="team-shade" hidden></div><section class="team-panel" role="dialog" aria-modal="true" hidden tabindex="-1"><header><h2></h2><button class="team-close" aria-label="Close team panel">×</button></header><div class="team-body"></div></section>`;
   app.append(root);
@@ -182,7 +185,7 @@ export function createTeamPhone(h: Hooks) {
   }
   find(".team-shield").onclick = () => safetyPanel(); find(".team-band").onclick = () => safetyPanel();
   function paintTeam() {
-    const nav = find("nav"); nav.hidden = bots.length < 2; nav.innerHTML = bots.map(b => `<button class="team-face" data-bot="${esc(b.id)}" aria-label="Talk to ${esc(b.name)}" aria-pressed="${b.id === selected}">${face(b.look)}<span>${esc(b.name)}</span></button>`).join("");
+    const nav = find("nav"); nav.hidden = bots.length < 2; nav.innerHTML = bots.map(b => `<button class="team-face" data-bot="${esc(b.id)}" aria-label="Talk to ${esc(b.name)}" aria-pressed="${b.id === selected}">${face(b.look)}${tinyBubble}<span>${esc(b.name)}</span></button>`).join("");
     nav.querySelectorAll<HTMLButtonElement>("button").forEach(button => {
       let timer: ReturnType<typeof setTimeout> | undefined, long = false;
       const cancel = () => clearTimeout(timer);
@@ -399,20 +402,24 @@ export function createTeamPhone(h: Hooks) {
     document.dispatchEvent(new Event("call-bot"));
   }
   function workText(job: Work) { return `${job.doing || job.title} · ${job.observed ? "Seen for " : ""}${elapsed(job.since)}${job.steps ? " · " + stepCount(job.steps) : ""}`; }
-  function updateLive(_words = true) {
+  /** fromVoice: the call's own state changed. The bubble follows it, but the call is not told anything back: telling it
+   *  "the bot is not working" at that moment put a call that had just handed a request over straight back to Listening. */
+  function updateLive(_words = true, fromVoice = false) {
     const live = lives.find(l => l.bot === selected);
     const all = jobs(), own = all.filter(w => w.bot === selected), stopped = safety.level !== "open" || guard === "down";
-    h.voice.working(own.length > 0, live?.doing ?? "");
-    document.dispatchEvent(new Event("call-bot"));
+    if (!fromVoice) { h.voice.working(own.length > 0, live?.doing ?? ""); document.dispatchEvent(new Event("call-bot")); }
     const longer = own.filter(w => !w.id.startsWith("live-")), shown = longer.length ? longer : own;
     const attention = (id: string) => lives.find(l => l.bot === id)?.state === "waiting_for_owner" || (rows.get(id) ?? []).some(r => r.body.kind === "card" && r.body.card === "approval" && r.body.state === "waiting" && h.approvals.has(r.body.ref));
     const state = stopped || live?.reason === "engine_down" ? "stopped" : attention(selected) ? "needs-you" : h.animator.state === "speaking" ? "speaking" : own.length ? (live?.state === "thinking" && !live.work?.length ? "thinking" : "working") : h.voice.on ? h.animator.state : "idle";
     app.dataset.teamState = state;
-    h.animator.working = !stopped && own.length > 0;
-    document.getElementById("charBtn")!.classList.toggle("team-working", !stopped && own.length > 0);
+    const active = state === "thinking" || state === "working";
+    const running = [...(rows.get(selected) ?? [])].reverse().find(r => { const b = r.body; return b.kind === "step" && b.state === "running" && (b.job ? own.some(w => w.id === b.job) : !!live?.since && Date.parse(r.ts) >= Date.parse(live.since)); });
+    const step = running?.body;
+    bubble(active ? state === "thinking" ? "dots" : workKind(step?.kind === "step" ? step.tool : "", step?.kind === "step" ? step.label : live?.doing ?? shown[0]?.doing) : null);
+    h.animator.working = active;
     if (!h.voice.on && h.animator.state !== "speaking") h.animator.set(state === "thinking" ? "thinking" : "idle");
     document.getElementById("charBtn")!.setAttribute("aria-description", state.replaceAll("-", " "));
-    root.querySelectorAll<HTMLElement>("[data-bot]").forEach(el => { el.dataset.busy = String(!stopped && all.some(w => w.bot === el.dataset.bot)); el.dataset.needs = String(attention(el.dataset.bot!)); });
+    root.querySelectorAll<HTMLElement>("[data-bot]").forEach(el => { const other = lives.find(l => l.bot === el.dataset.bot); el.dataset.busy = String(!stopped && !attention(el.dataset.bot!) && (other?.state === "thinking" || other?.state === "working" || !!other?.work?.some(w => w.state !== "queued"))); el.dataset.needs = String(attention(el.dataset.bot!)); });
     if (h.voice.on && !talked) { talked = true; try { localStorage.setItem(TALKED, "1"); } catch { /* it shows again next time, no harm */ } }
     const who = find(".team-who"), act = who.querySelector("button")!;
     const word = state === "needs-you" ? "Needs your OK" : state === "idle" && !h.voice.on && !talked ? "Tap to talk" : "";
@@ -617,6 +624,8 @@ export function createTeamPhone(h: Hooks) {
       this.state({ on: true, bots: fixture.bots, live: fixture.live, safety: { level: level && level in rank ? level as SafetyLevel : "open", pinSet: true }, guard: params.has("guard-down") ? "down" : "up" });
     },
   };
+  const stateChanged = h.animator.onState;
+  h.animator.onState = state => { stateChanged?.(state); if (bots.length) updateLive(false, true); };
   return api;
 }
 export type TeamPhone = ReturnType<typeof createTeamPhone>;

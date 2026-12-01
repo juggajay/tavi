@@ -15,7 +15,20 @@
 .team-face svg{width:36px;height:36px;opacity:.65}
 .team-face span{display:none}
 .team-face[aria-pressed=true] svg{opacity:1}
-.team-face[data-busy=true]::before{content:"";position:absolute;inset:0;border:1.5px solid transparent;border-top-color:var(--ink-2);border-right-color:var(--ink-2);border-radius:50%;animation:team-orbit 2.8s linear infinite}
+.team-face .team-tiny-bubble{display:none;position:absolute;right:0;top:0;width:20px;height:14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);align-items:center;justify-content:center;gap:2px;pointer-events:none}
+.team-face[data-busy=true] .team-tiny-bubble{display:flex}
+.team-tiny-bubble::before,.team-tiny-bubble::after{content:"";position:absolute;width:4px;height:4px;left:0;bottom:-5px;border-radius:50%;background:var(--bg);border:1px solid var(--line)}
+.team-tiny-bubble::after{width:2px;height:2px;left:-3px;bottom:-8px}
+.team-tiny-bubble i{width:3px;height:3px;border-radius:50%;background:currentColor}
+.team-bubble{pointer-events:none;opacity:0;visibility:hidden;transform:scale(.7);transform-box:fill-box;transform-origin:bottom left;transition:opacity .16s,transform .16s,visibility 0s .16s;color:var(--ink)}
+.team-bubble[data-show=true]{opacity:1;visibility:visible;transform:scale(1);transition:opacity .18s,transform .3s cubic-bezier(.2,1.65,.4,1),visibility 0s}
+.thought-cloud{fill:var(--raised);stroke:var(--line);stroke-width:.7}
+.thought-picture{stroke:currentColor}
+.thought-dot{stroke:none;animation:thought-pulse 1.5s ease-in-out infinite}
+.thought-dot:nth-child(2){animation-delay:.2s}
+.thought-dot:nth-child(3){animation-delay:.4s}
+@keyframes thought-pulse{0%,60%,100%{opacity:.3}30%{opacity:1}}
+@media(prefers-reduced-motion:reduce){.team-bubble{transition:none!important}.thought-dot{animation:none!important;opacity:1}}
 .team-face[data-needs=true]::after{content:"";position:absolute;right:0;top:0;width:7px;height:7px;border-radius:50%;background:#f2bf65;box-shadow:0 0 0 3px var(--bg)}
 .team-shield,.team-top .team-more{width:44px;height:44px;display:grid;place-items:center;pointer-events:auto;color:var(--ink-3)}
 .team-top .team-more{margin-left:auto}
@@ -148,17 +161,12 @@ body.call-open .team-home{display:none}
 .team-on .team-compose .team-photo svg{width:23px;height:23px}
 .team-panel:has(.team-compose){height:calc(100% - env(safe-area-inset-top,0px) - 82px)}
 .team-panel:has(.team-compose) .team-body{flex:1;padding-bottom:12px}
-.team-on[data-team-state=working] #charStage{animation:team-working 3.6s ease-in-out infinite}
-.team-on[data-team-state=thinking] #charStage{animation:team-thinking 2.8s ease-in-out infinite}
 .team-on[data-team-state=needs-you] .char-btn::after{content:"";position:absolute;inset:12%;border:2px solid #f2bf65;border-radius:45%;box-shadow:0 0 38px #f2bf6528;transition:opacity .4s}
 .team-on[data-team-state=stopped] #charStage{filter:saturate(.15);opacity:.55;transition:filter .4s,opacity .4s}
-@keyframes team-orbit{to{transform:rotate(360deg)}}
-@keyframes team-working{0%,100%{transform:translateY(0) rotate(-3deg)}50%{transform:translateY(-12px) rotate(3deg)}}
-@keyframes team-thinking{50%{transform:translateY(-5px) scale(.97)}}
 @keyframes team-arrive{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 @media(max-height:700px){.team-on .sub{font-size:17px}.team-body{padding-top:12px}.team-safety-choices button{min-height:72px;padding:12px 16px}}
 @media(orientation:landscape){.team-full>header{padding-top:6px;padding-bottom:6px}.team-full .team-body>p:first-child{display:none}.team-screen-status{margin:2px!important}.team-full{max-height:none}}
-@media(prefers-reduced-motion:reduce){.team *,.team-on #charStage,.team-on .rings span{animation:none!important;transition:none!important;scroll-behavior:auto!important}.team-face[data-busy=true]::before{border-color:var(--ink-2)}.team-on[data-team-state=thinking] .char-btn{opacity:.75}}
+@media(prefers-reduced-motion:reduce){.team *,.team-on #charStage,.team-on .rings span{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 .team-on .stage{touch-action:none}
 .team-panel{bottom:var(--team-lift,0px);max-height:calc(100% - env(safe-area-inset-top,0px) - 82px - var(--team-lift,0px))}.team-panel:has(.team-compose){height:calc(100% - env(safe-area-inset-top,0px) - 82px - var(--team-lift,0px))}.team-full{bottom:0;max-height:none}
 .team-on{color:var(--ink)}
@@ -177,9 +185,6 @@ body.call-open .team-home{display:none}
 .team-on .quick:has(.team-settings-header)>.grab{display:none}
 .team-on .quick .swatch{width:44px;height:44px;flex-shrink:0}
 .team-on .quick .swatch-daily{min-height:44px}
-.team-on .char-btn.team-working::before{content:"";position:absolute;inset:8% 2% 0;border:1.5px solid #b6bcb82e;border-top-color:#cbd4ce;border-right-color:#b6bcb88c;border-radius:50%;animation:team-orbit 4s linear infinite;pointer-events:none}
-.team-on .char-btn.team-working #charStage{animation:team-working 3.6s ease-in-out infinite}
-@media(prefers-reduced-motion:reduce){.team-on .char-btn.team-working::before{animation:none;border-color:#b6bcb88c}.team-on .char-btn.team-working #charStage{animation:none}}
  .team-first-conversation { position:fixed; inset:0; z-index:30; display:flex; flex-direction:column; justify-content:center; padding:32px; background:var(--bg, #f7f8fa); color:var(--ink, #233043); }
  .team-first-conversation h1 { max-width:300px; font-size:30px; line-height:1.2; letter-spacing:-.7px; }
  .team-first-conversation p { max-width:440px; font-size:16px; line-height:1.6; }
