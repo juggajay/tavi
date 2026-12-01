@@ -31,6 +31,8 @@ const sendIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 
 
 const rank = { open: 0, paused: 1, walled: 2, killed: 3 };
+const micIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11v1a6 6 0 0 0 12 0v-1M12 18v3M9 21h6"/></svg>`;
+const stopIcon = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
 const levelText = { open: "On", paused: "Paused · All bots are paused", walled: "Walled off · Computers and tools are off", killed: "Killed · The bots' space is stopped" };
 
 export function createTeamPhone(h: Hooks) {
@@ -39,6 +41,8 @@ export function createTeamPhone(h: Hooks) {
   const root = document.createElement("div"); root.className = "team";
   root.innerHTML = `<header class="team-top"><nav aria-label="Your team"></nav><button class="team-more" aria-label="More">${menuIcon}</button><button class="team-shield" aria-label="Safety switch">${shield}</button></header><button class="team-band" hidden></button><div class="team-home" hidden><button class="team-chat team-conversation" aria-label="Conversation">${chatIcon}<span></span><i hidden></i></button></div><div class="team-who" hidden><b></b><button type="button" hidden></button></div><div class="team-work" hidden></div><div class="team-shade" hidden></div><section class="team-panel" role="dialog" aria-modal="true" hidden tabindex="-1"><header><h2></h2><button class="team-close" aria-label="Close team panel">×</button></header><div class="team-body"></div></section>`;
   app.append(root);
+  const homeMic = document.createElement("button"); homeMic.className = "team-home-dictate"; homeMic.type = "button"; homeMic.hidden = true; homeMic.setAttribute("aria-label", "Speak a message"); homeMic.innerHTML = micIcon;
+  root.querySelector(".team-home")!.append(homeMic);
   if (!h.fixtures) void fetch("/api/hq/onboarding").then(r => r.ok ? r.json() : null).then(value => {
     if (value?.welcome && !value.welcome.opened) {
       const screen = phoneWelcome(); app.append(screen);
@@ -77,7 +81,20 @@ export function createTeamPhone(h: Hooks) {
     if (!response.ok) throw Object.assign(new Error(value.error || value.warning || "That didn't go through. Please try again."), { status: response.status, guard: value.guard });
     return value;
   }
-  function cleanup() { screenClose?.(); screenClose = undefined; clearInterval(pictureTimer); pictureTimer = undefined; }
+  let dictationReady = false, dictateAbort: AbortController | undefined, dictateRun: ReturnType<typeof import("../dictate").dictate> | undefined;
+  function endDictation() {
+    dictateAbort?.abort(); dictateAbort = undefined; dictateRun = undefined;
+    const button = panel.querySelector<HTMLButtonElement>(".team-dictate");
+    if (button) { button.disabled = false; button.dataset.state = "idle"; button.innerHTML = micIcon; button.setAttribute("aria-label", "Speak a message"); }
+    const input = panel.querySelector<HTMLTextAreaElement>(".team-compose textarea"); if (input) input.placeholder = `Message ${bot()?.name ?? "the bot"}`;
+  }
+  function paintDictation() {
+    const available = dictationReady && !h.voice.on;
+    homeMic.hidden = !available; root.classList.toggle("team-has-dictation", available);
+    const button = panel.querySelector<HTMLButtonElement>(".team-dictate"); if (button) button.hidden = !available;
+  }
+  void fetch("/api/hq/dictation").then(r => r.ok ? r.json() : null).then(value => { dictationReady = value?.ready === true; paintDictation(); }).catch(() => {});
+  function cleanup() { endDictation(); screenClose?.(); screenClose = undefined; clearInterval(pictureTimer); pictureTimer = undefined; }
   function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); body.onscroll = null; body.ontouchstart = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); }
   function show(title: string, nextMode: string) {
     cleanup(); panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); body.onscroll = null; body.ontouchstart = null; if (panel.hidden) focusBack = document.activeElement as HTMLElement;
@@ -103,7 +120,7 @@ export function createTeamPhone(h: Hooks) {
   };
   panel.addEventListener("keydown", trap);
   document.querySelector(".callbar")?.addEventListener("keydown", event => trap(event as KeyboardEvent));
-  document.addEventListener("call-presence", () => panel.setAttribute("aria-modal", String(!h.voice.on)));
+  document.addEventListener("call-presence", () => { panel.setAttribute("aria-modal", String(!h.voice.on)); if (h.voice.on) endDictation(); paintDictation(); });
   function paintSafety() {
     const band = find<HTMLButtonElement>(".team-band");
     band.hidden = safety.level === "open" && guard === "up";
@@ -207,14 +224,44 @@ export function createTeamPhone(h: Hooks) {
     const again = document.createElement("button"); again.className = "team-fresh"; again.type = "button"; again.textContent = "New"; again.setAttribute("aria-label", "New conversation"); again.onclick = () => void fresh(selected);
     head.insertBefore(again, find(".team-close"));
     const footer = document.createElement("form"); footer.className = "team-compose";
-    footer.innerHTML = `<button type="button" class="team-photo" aria-label="Send a photo">${cameraIcon}</button><input aria-label="Reply" placeholder="Message ${esc(bot()?.name ?? "the bot")}" enterkeyhint="send" autocapitalize="sentences" autocomplete="off"><button class="team-send" aria-label="Send reply">${sendIcon}</button>`;
+    footer.innerHTML = `<button type="button" class="team-photo" aria-label="Send a photo">${cameraIcon}</button><textarea aria-label="Reply" rows="1" placeholder="Message ${esc(bot()?.name ?? "the bot")}" enterkeyhint="send" autocapitalize="sentences" autocomplete="off"></textarea><button class="team-send" aria-label="Send reply">${sendIcon}</button>`;
     panel.append(footer);
-    const input = footer.querySelector("input")!;
+    const input = footer.querySelector("textarea")!;
+    // The field grows with its words, to about five lines, then scrolls. Enter sends, as it did when it was one line.
+    const grow = () => { input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight + input.offsetHeight - input.clientHeight, 132)}px`; };
+    input.addEventListener("input", grow);
+    input.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); footer.requestSubmit(); } };
+    const microphone = document.createElement("button"); microphone.type = "button"; microphone.className = "team-dictate"; microphone.setAttribute("aria-label", "Speak a message"); microphone.innerHTML = micIcon;
+    input.after(microphone); paintDictation();
+    const placeholder = input.placeholder;
+    microphone.onclick = () => {
+      if (h.voice.on || !dictationReady) return;
+      if (microphone.dataset.state === "recording") { dictateRun?.stop(); return; }
+      endDictation(); const controller = new AbortController(); dictateAbort = controller;
+      microphone.disabled = true;
+      // Ask inside the tap, while the recorder code loads on its own.
+      let stream: Promise<MediaStream>, acquired: MediaStream | undefined;
+      try { stream = navigator.mediaDevices.getUserMedia({ audio: true }); }
+      catch { stream = Promise.reject(new Error()); }
+      controller.signal.addEventListener("abort", () => acquired?.getTracks().forEach(track => track.stop()), { once: true });
+      void stream.then(value => { acquired = value; if (controller.signal.aborted) value.getTracks().forEach(track => track.stop()); }, () => {});
+      void Promise.all([import("../dictate"), stream]).then(([module, value]) => {
+        if (controller.signal.aborted) { value.getTracks().forEach(track => track.stop()); return; }
+        dictateRun = module.dictate(value, {
+          state: (state, words) => { if (controller.signal.aborted) return; microphone.dataset.state = state; microphone.disabled = state === "working"; microphone.innerHTML = state === "recording" ? stopIcon : micIcon; microphone.setAttribute("aria-label", state === "recording" ? "Stop recording" : "Speak a message"); input.placeholder = words ?? placeholder; },
+          words: text => { input.value = [input.value.trimEnd(), text].filter(Boolean).join(" "); grow(); input.focus(); input.setSelectionRange(input.value.length, input.value.length); },
+          error,
+        }, controller.signal);
+      }).catch(() => {
+        void stream.then(value => value.getTracks().forEach(track => track.stop()), () => {});
+        if (!controller.signal.aborted) { microphone.disabled = false; error("The microphone is switched off for this page."); }
+      });
+    };
     footer.querySelector<HTMLButtonElement>(".team-photo")!.onclick = () => h.photos.pick();
     footer.onsubmit = e => {
       e.preventDefault();
       const text = input.value.trim(); if (!text) return; // photos on their own start nothing: they wait for the words
-      input.value = ""; following = true;
+      input.value = ""; grow(); following = true;
       if (fixture) api.previewTyped({ type: "typed", bot: selected, text, request_id: crypto.randomUUID() } as ClientMessage); else h.typed(text);
     };
     body.onscroll = () => { following = body.scrollHeight - body.scrollTop - body.clientHeight < 48; if (body.scrollTop < 12) void older(); };
@@ -301,6 +348,7 @@ export function createTeamPhone(h: Hooks) {
   }
   const openChat = () => conversation(!h.voice.on);
   find(".team-chat").onclick = openChat;
+  homeMic.onclick = () => { if (!dictationReady || h.voice.on) return; conversation(); panel.querySelector<HTMLButtonElement>(".team-dictate")!.click(); };
   function jobs(): Work[] {
     const all = new Map(work);
     for (const live of lives) {
@@ -443,7 +491,7 @@ export function createTeamPhone(h: Hooks) {
       const quick = document.getElementById("quick")!;
       if (!quick.querySelector(".team-settings-header")) { const header = document.createElement("header"); header.className = "team-settings-header"; header.innerHTML = '<h2>Settings</h2><button aria-label="Close settings">×</button>'; header.querySelector("button")!.onclick = () => document.getElementById("quickScrim")!.click(); quick.prepend(header); }
     },
-    tell: text => { const lead = bots.find(b => b.lead) ?? bots[0]; if (!lead) return; choose(lead.id); conversation(); const input = panel.querySelector<HTMLInputElement>(".team-compose input")!; input.value = text; input.focus(); },
+    tell: text => { const lead = bots.find(b => b.lead) ?? bots[0]; if (!lead) return; choose(lead.id); conversation(); const input = panel.querySelector<HTMLTextAreaElement>(".team-compose textarea")!; input.value = text; input.dispatchEvent(new Event("input")); input.focus(); },
   });
   function morePanel() { layers.more(); }
   find(".team-more").onclick = morePanel;

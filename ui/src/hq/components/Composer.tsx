@@ -7,21 +7,49 @@ import { createVoice, type Voice } from "../lib/voice";
 import { callWord } from "../../shared/callbar";
 import { Icon } from "./Icon";
 import { presence } from "../lib/presence";
+import { Phone } from "lucide-react";
 const drafts = new Map<string, string>();
 export function Composer({ bot, running }: { bot: TeamBot; running: boolean }) {
   const [text, edit] = useState(drafts.get(bot.id) ?? ""), [sending, busy] = useState(false);
+  const [dictationReady, readyDictation] = useState(false), [dictationState, dictationStateSet] = useState("idle"), [dictationPlaceholder, placeholderSet] = useState<string>();
+  const dictation = useRef<ReturnType<typeof import("../../shared/dictate").dictate>>(), dictationAbort = useRef<AbortController>(), focusWords = useRef(false);
+  useEffect(() => { let active = true; void fetch("/api/hq/dictation").then(r => r.ok ? r.json() : null).then(value => { if (active) readyDictation(value?.ready === true); }).catch(() => {}); return () => { active = false; }; }, []);
+  useEffect(() => { dictationStateSet("idle"); placeholderSet(undefined); return () => { dictationAbort.current?.abort(); }; }, [bot.id]);
   const draft = useStore(s => s.composeDraft);
   useEffect(() => { if (draft?.bot === bot.id) { edit(draft.text); set({ composeDraft: null }); input.current?.focus(); } }, [draft, bot.id]);
   const input = useRef<HTMLTextAreaElement>(null), voice = useRef<Voice | null>(null);
   const safety = useStore(s => s.safety.level), call = useStore(s => s.call);
+  useEffect(() => { if (call) { dictationAbort.current?.abort(); dictationStateSet("idle"); placeholderSet(undefined); } }, [call]);
   const chatBusy = useStore(s => presence(s.live[bot.id] ? { ...s.live[bot.id], work: [] } : undefined).busy);
   useEffect(() => () => { voice.current?.destroy(); set({ call: null }); }, [bot.id]);
   useEffect(() => { if (safety !== "open") { voice.current?.end(); set({ call: null }); } }, [safety]);
   useEffect(() => { if (!chatBusy) voice.current?.brainDone(); }, [chatBusy]);
   useEffect(() => { drafts.set(bot.id, text); }, [bot.id, text]);
   useLayoutEffect(() => { if (input.current) { input.current.style.height = "0px"; input.current.style.height = `${Math.min(200, input.current.scrollHeight)}px`; } }, [text]);
+  useLayoutEffect(() => { if (focusWords.current && input.current) { focusWords.current = false; input.current.focus(); input.current.setSelectionRange(text.length, text.length); } }, [text]);
+  const speak = () => {
+    if (call || !dictationReady) return;
+    if (dictationState === "recording") { dictation.current?.stop(); return; }
+    dictationAbort.current?.abort(); const controller = new AbortController(); dictationAbort.current = controller;
+    dictationStateSet("starting");
+    let stream: Promise<MediaStream>, acquired: MediaStream | undefined;
+    try { stream = navigator.mediaDevices.getUserMedia({ audio: true }); } catch { stream = Promise.reject(new Error()); }
+    controller.signal.addEventListener("abort", () => acquired?.getTracks().forEach(track => track.stop()), { once: true });
+    void stream.then(value => { acquired = value; if (controller.signal.aborted) value.getTracks().forEach(track => track.stop()); }, () => {});
+    void Promise.all([import("../../shared/dictate"), stream]).then(([module, value]) => {
+      if (controller.signal.aborted) { value.getTracks().forEach(track => track.stop()); return; }
+      dictation.current = module.dictate(value, {
+        state: (state, placeholder) => { if (!controller.signal.aborted) { dictationStateSet(state); placeholderSet(placeholder); } },
+        words: words => { focusWords.current = true; edit(current => [current.trimEnd(), words].filter(Boolean).join(" ")); },
+        error: words => reportError(new Error(words)),
+      }, controller.signal);
+    }).catch(() => {
+      void stream.then(value => value.getTracks().forEach(track => track.stop()), () => {});
+      if (!controller.signal.aborted) { dictationStateSet("idle"); reportError(new Error("The microphone is switched off for this page.")); }
+    });
+  };
   const send = async () => {
-    if (!text.trim() || sending) return;
+    if (!text.trim() || sending || safety === "paused" || safety === "killed") return;
     busy(true);
     try { await request(`/bots/${encodeURIComponent(bot.id)}/messages`, "POST", { text: text.trim(), client_id: socketId() }); edit(""); drafts.delete(bot.id); set({ setupBot: null }); }
     catch (error) { reportError(error); }
@@ -32,6 +60,6 @@ export function Composer({ bot, running }: { bot: TeamBot; running: boolean }) {
     if (!voice.current) voice.current = createVoice(socketId(), { onState: state => set({ call: state === "off" ? null : { bot: bot.id, state } }), onHeard: () => {}, onSaid: () => {}, onControl: sendSocket, onEnded: message => { set({ call: null }); if (message) reportError(new Error(message)); } }, bot.id);
     void voice.current.start();
   };
-  return <>{call && <div className="voice-call-bar" role="status"><Icon name="mic" />On a call with {bot.name}<span className="quiet">{callWord(call.state)}</span><button className="btn btn--secondary btn--sm" aria-label="Stop" onClick={() => { voice.current?.stop(); if (fixtureMode) set({ call: { bot: bot.id, state: "listening" } }); }}>Stop</button><button className="btn btn--secondary btn--sm" onClick={() => { voice.current?.end(); set({ call: null }); }}><Icon name="hangup" />Hang up</button></div>}<div className="composer-area"><div className={`composer${text.includes("\n") ? " is-multiline" : ""}`}><div className="composer__left"><button className="composer__btn" aria-label="New conversation" onClick={() => void request(`/bots/${encodeURIComponent(bot.id)}/fresh`, "POST").catch(reportError)}><Icon name="fresh" /></button><textarea ref={input} className="composer__input" rows={1} value={text} onChange={e => edit(e.target.value)} placeholder={`Message ${bot.name}`} aria-label={`Message ${bot.name}`} disabled={safety === "paused" || safety === "killed"} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} /></div><div className="composer__right"><button className="composer__btn" aria-label={`Call ${bot.name}`} disabled={safety !== "open" || !!call} onClick={startCall}><Icon name="mic" /></button>{running && !text.trim() ? <button className="composer__cta" aria-label="Stop work" onClick={() => void request(`/bots/${encodeURIComponent(bot.id)}/stop`, "POST").catch(reportError)}><Icon name="stop" /></button> : <button className="composer__cta" aria-label="Send message" disabled={sending || !text.trim() || safety === "paused" || safety === "killed"} onClick={() => void send()}><Icon name="arrow_up" /></button>}</div></div></div></>;
+  return <>{call && <div className="voice-call-bar" role="status"><Icon name="mic" />On a call with {bot.name}<span className="quiet">{callWord(call.state)}</span><button className="btn btn--secondary btn--sm" aria-label="Stop" onClick={() => { voice.current?.stop(); if (fixtureMode) set({ call: { bot: bot.id, state: "listening" } }); }}>Stop</button><button className="btn btn--secondary btn--sm" onClick={() => { voice.current?.end(); set({ call: null }); }}><Icon name="hangup" />Hang up</button></div>}<div className="composer-area"><div className={`composer${text.includes("\n") ? " is-multiline" : ""}`}><div className="composer__left"><button className="composer__btn" aria-label="New conversation" onClick={() => void request(`/bots/${encodeURIComponent(bot.id)}/fresh`, "POST").catch(reportError)}><Icon name="fresh" /></button><textarea ref={input} className="composer__input" rows={1} value={text} onChange={e => edit(e.target.value)} placeholder={dictationPlaceholder ?? `Message ${bot.name}`} aria-label={`Message ${bot.name}`} disabled={!dictationReady && (safety === "paused" || safety === "killed")} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} /></div><div className="composer__right"><button className="composer__btn" aria-label={`Call ${bot.name}`} disabled={safety !== "open" || !!call || ["starting", "recording", "working"].includes(dictationState)} onClick={startCall}><Phone size={16} strokeWidth={1.6} aria-hidden="true" /></button>{dictationReady && !call && <button className="composer__btn composer__dictate" data-state={dictationState} aria-label={dictationState === "recording" ? "Stop recording" : "Speak a message"} disabled={dictationState === "starting" || dictationState === "working"} onClick={speak}><Icon name={dictationState === "recording" ? "stop" : "mic"} /></button>}{running && !text.trim() ? <button className="composer__cta" aria-label="Stop work" onClick={() => void request(`/bots/${encodeURIComponent(bot.id)}/stop`, "POST").catch(reportError)}><Icon name="stop" /></button> : <button className="composer__cta" aria-label="Send message" disabled={sending || !text.trim() || safety === "paused" || safety === "killed"} onClick={() => void send()}><Icon name="arrow_up" /></button>}</div></div></div></>;
 }
 

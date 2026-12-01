@@ -30,6 +30,7 @@ const call = new VoiceCall({
   },
   settleMs: 10,
   lineIdleMs: 60,
+  speakAfterMs: 0, // these scripted events run in milliseconds: the wait before reading an answer is tested in voice-one
 });
 call.attach(sb, "sess_test");
 

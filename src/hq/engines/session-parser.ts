@@ -25,6 +25,8 @@ export class SessionParser {
   /** The session the engine says the turn ended in. It can move on from the one the turn was sent to. */
   session: string;
   terminal = false;
+  /** The engine put these words in a queue behind a turn that had not finished: no answer will come on this reply. */
+  queued = false;
   odd: string[] = [];
   constructor(session: string, choice: EngineChoice, private now: number) { this.session = session; this.choice = choice; }
   private note(what: string) { if (this.odd.length < 20 && !this.odd.includes(what)) this.odd.push(what.slice(0, 80)); }
@@ -40,6 +42,7 @@ export class SessionParser {
       const words = (v: unknown) => (typeof v === "string" ? v : "");
       switch (frame.event) {
         case "run.started": case "message.started": break;
+        case "run.queued": this.queued = true; break;
         case "assistant.delta": { const delta = words(p.delta); if (delta) { this.text += delta; out.push({ type: "text", delta }); } break; }
         case "assistant.commentary": if (p.already_streamed !== true && words(p.text).trim()) out.push({ type: "status", text: words(p.text) }); break;
         case "tool.progress": if (p.tool_name === "_thinking" && words(p.delta)) out.push({ type: "thinking", delta: words(p.delta) }); break;

@@ -77,6 +77,7 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
   const local = helpers.isLocal(req);
   const pc = () => { if (!local) { send(res, 403, { error: "Do that on this PC." }); return false; } return true; };
   try {
+    if (route === "/dictation") { await (await import("./dictation.js")).dictation.handle(req, res); return true; }
     // Nothing above this branch loads bots, tools, turns or the database.
     if ((route === "/safety" && method === "POST") || (route === "/safety/pin" && method === "POST")) {
       const pin = route.endsWith("/pin");

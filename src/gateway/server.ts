@@ -84,6 +84,7 @@ import { createRoundTable, TABLE_VOICE_LINE } from "./roundTable.js";
 import { clipFor, fakeVoices, RATE, realtimeVoices } from "../guest/voice.js";
 import { guestConfig } from "../guest/guest.js";
 import { voiceSaidNote } from "./promises.js";
+import { asksProgress, smallTalk } from "./smalltalk.js";
 import type { Hq } from "../hq/hq.js";
 
 let hq: Hq | undefined;
@@ -156,6 +157,11 @@ const call = new VoiceCall({
   } : {}),
   answer: (t) => answerHandOver(t),
   cancel: (jobId) => void cancelJob(jobId, "user"),
+  // One person on a team call: small talk is the voice's to answer, everything else the bot's (smalltalk.ts).
+  ...(process.env.LH_V3 === "1" ? {
+    talk: (text: string) => !table.on && smallTalk(text, (hq?.members() ?? []).filter((b) => b.id === callBot).map((b) => b.name), [...(hq?.members() ?? []).filter((b) => b.id !== callBot).map((b) => b.name), guestConfig().name]),
+    progress: asksProgress,
+  } : {}),
   remember,
   sitdown: sitdownOn,
   // Stage 18: at a round table (and for the words that start one) the gateway acts on his words itself, hand-over or not
@@ -1023,7 +1029,8 @@ const server = createServer(async (req, res) => {
       endLive();
       callVoiceBot = callBot;
       const asked = Date.now();
-      const session = await createLiveSession(openaiKey(), sdp, hq?.pick("", callBot).bot.voice ?? VOICE);
+      const onCall = hq?.pick("", callBot).bot;
+      const session = await createLiveSession(openaiKey(), sdp, onCall?.voice ?? VOICE, process.env.LH_V3 === "1" && onCall ? { name: onCall.name } : undefined);
       console.log(`[live] session ${session.id} created`);
       // How long the call took to set up, for when a start feels slow: the microphone and the device's own network
       // check (timed on the device), then the voice service making the session.
@@ -1500,10 +1507,12 @@ wss.on("connection", (ws) => {
 const pagePictures = await import("../pages/made.js");
 pagePictures.closePendingPictures();
 server.once("close", () => { pagePictures.madePictures.stop(); pagePictures.stopMadePictures(); if (hq) void import("../hq/hq.js").then((m) => m.stopHq()); });
+server.once("close", () => { void import("../hq/dictation.js").then(m => m.dictation.close()); });
 if (process.env.LH_V3 === "1") for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => {
   void (async () => {
     pagePictures.madePictures.stop(); pagePictures.stopMadePictures();
     await pagePictures.madePictures.drain();
+    await (await import("../hq/dictation.js")).dictation.close();
     await (await import("../hq/hq.js")).stopHq();
     for (const ws of wss.clients) ws.terminate();
     server.closeAllConnections();

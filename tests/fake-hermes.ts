@@ -53,6 +53,8 @@ export type FakeHermesOptions = FakeReply & {
   approvalEndMs?: number;
   beforeApproval?: () => void;
   conflictOnce?: boolean;
+  /** After a stop, the run's state says "running" this many more times before it says it has ended. */
+  windDown?: number;
   sessionScript?: (frame: (event: string, data?: Record<string, unknown>) => string) => string;
   authenticated?: boolean | Record<string, boolean>; health?: boolean;
   rootKey?: string;
@@ -67,6 +69,8 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
   let runCount = 0;
   let disconnected = 0;
   let replies = 0;
+  /** Runs asked to stop that are still winding down: how many more times their state says "running". */
+  const winding = new Map<string, number>();
   const server = createServer(async (req, res) => {
     connections.add(res);
     res.on("close", () => { connections.delete(res); if (!res.writableEnded) disconnected++; });
@@ -106,14 +110,19 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
     const runState = /^\/v1\/runs\/([^/]+)$/.exec(route || "");
     if (runState && req.method === "GET") {
       const run = runs.get(sessionKey(runState[1]));
-      if (!run) { res.writeHead(404); res.end(); return; }
+      if (!run) {
+        const left = winding.get(sessionKey(runState[1]));
+        if (left === undefined) { res.writeHead(404); res.end(); return; }
+        if (left > 0) winding.set(sessionKey(runState[1]), left - 1);
+        res.end(JSON.stringify({ object: "hermes.run", run_id: runState[1], status: left > 0 ? "running" : "cancelled" })); return;
+      }
       res.end(JSON.stringify({ object: "hermes.run", run_id: runState[1], status: run.asked ? "waiting_for_approval" : "running", execution_generation: 3, pending_controls: run.asked ? [{ prompt_id: "ask-" + runState[1], kind: "approval" }] : [] })); return;
     }
     const runAction = /^\/v1\/runs\/([^/]+)\/(approval|stop)$/.exec(route || "");
     if (runAction) {
       const run = runs.get(sessionKey(runAction[1]));
       if (!run || run.res.writableEnded || run.res.destroyed) { res.writeHead(409); res.end(); return; }
-      if (runAction[2] === "stop") { run.res.end(run.frame("run.cancelled") + run.frame("done")); runs.delete(sessionKey(runAction[1])); }
+      if (runAction[2] === "stop") { run.res.end(run.frame("run.cancelled") + run.frame("done")); runs.delete(sessionKey(runAction[1])); if (options.windDown) winding.set(sessionKey(runAction[1]), options.windDown); }
       else if (body.choice !== "once" && body.choice !== "deny") { res.writeHead(400); res.end(); return; }
       // an answer must name the question and the generation, and nothing else
       else if (Object.keys(body).sort().join() !== "choice,execution_generation,request_id" || body.execution_generation !== 3) { res.writeHead(400); res.end(JSON.stringify({ error: { code: "invalid_params" } })); return; }
@@ -136,7 +145,8 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
         runs.delete(sessionKey(runId));
       };
       runs.set(sessionKey(runId), { res, frame: sf, finish, asked: !!options.approval });
-      res.once("close", () => runs.delete(sessionKey(runId)));
+      // (hanging up on the reply does not end the run at once either: it winds down like a stopped one)
+      res.once("close", () => { if (runs.delete(sessionKey(runId)) && options.windDown && !winding.has(sessionKey(runId))) winding.set(sessionKey(runId), options.windDown); });
       if (options.approval) {
         options.beforeApproval?.();
         res.writeHead(200, { "Content-Type": "text/event-stream" });

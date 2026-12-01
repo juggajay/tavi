@@ -35,6 +35,7 @@ import { listenForCallControls, type LiveEvent } from "./live.js";
 import type { ClientCallControl } from "../shared/protocol.js";
 import { continues, mustGo, noise, overreach, readoutPromise } from "./promises.js";
 import { askedTapToTalk, updateSettings } from "../store/settings.js";
+import { answers, saysAgain } from "./smalltalk.js";
 
 /** at: when the words reached the gateway (wall clock), for telling him from the round table's own voices. */
 type Heard = { text: string; start: number; end: number; at: number; duringWork?: boolean };
@@ -75,7 +76,8 @@ export type Turn = {
 };
 
 /** Why the gateway started a turn itself (Stage 18). */
-export type ActedBy = "table" | "table-start" | "promise" | "claim" | "naming" | "setting" | "by name" | "added";
+/** "unhanded": the voice replied by itself to something that was not small talk, and no hand-over came for it. */
+export type ActedBy = "table" | "table-start" | "promise" | "claim" | "naming" | "setting" | "by name" | "added" | "unhanded";
 
 type Line = { text: string; start: number; end: number; turn: Turn | null; when: "before" | "after" | null; unheard?: boolean };
 
@@ -139,6 +141,13 @@ export type VoiceDeps = {
   /** After the voice promises work, refuses, or is asked something only the brain may answer, how long a hand-over has
    * to turn up before the gateway sends the words to the brain itself (ms). */
   promiseWaitMs?: number;
+  /** One person on a call: true when the whole line is small talk. The voice answers it, once, and no bot is asked.
+   * Everything else is the bot's: if the voice replies to it by itself and hands nothing over, the gateway does. */
+  talk?: (text: string) => boolean;
+  /** "How's it going?", "any luck?": about the work while a bot is working, so it gets the one "Still on it." */
+  progress?: (text: string) => boolean;
+  /** When he has spoken since asking, an answer waits this long after his last words before it is read out (ms). */
+  speakAfterMs?: number;
 };
 
 /** The one filler (Stage 10.5): said once, through the sideband, when an answer has taken FILLER_MS. */
@@ -159,6 +168,11 @@ export const PROMISE_WAIT_MS = 1500;
 export const HUSH = "(Tavi) A round table is on: say nothing at all. The user can't hear you; the round table answers for itself. Only listen, and generate <|SpawnThinking|> for whatever the user says.";
 
 const SORRY = "Sorry, I couldn't get that done just now. Try me again in a sec.";
+/** Quiet notes that close a hand-over of small talk: the voice answers it itself, once. */
+export const TALK_NOTE = "(Tavi) That was small talk, and it is yours to answer. Reply now, once, in a few warm words as yourself, then stop and listen. No offers of help. If you have already replied to it, say nothing more.";
+export const TALK_DONE = "(Tavi) That was small talk and you have replied to it. Say nothing more about it.";
+/** An answer waits this long after his last words before it is read out, when he has spoken since asking. */
+export const SPEAK_AFTER_MS = 1200;
 
 export function joinWords(words: Heard[]) {
   return words.map((w) => w.text).join("").replace(/\s+/g, " ").trim();
@@ -200,6 +214,11 @@ export class VoiceCall {
   private finishInputTimer?: ReturnType<typeof setTimeout>;
   private pendingDelegation: { id: string; offset: number } | null = null;
   private speechCut = 0;
+  private seen = new Map<string, number>();
+  /** The last small talk dealt with (and when): a hand-over that turns up for it afterwards has nothing to answer. */
+  private lastTalk: { text: string; at: number } | null = null;
+  /** The bot's last answer asked him something, and nothing of his has gone to a bot since: a yes or a no is his answer. */
+  private asked = false;
 
   constructor(private deps: VoiceDeps) {}
 
@@ -243,7 +262,8 @@ export class VoiceCall {
     if (!this.sb) return;
     this.flushLine();
     this.recordWaiting([], null, true);
-    audit("voice", "call.end", null, { at_ms: this.atMs(), ...(reason ? { reason } : {}), ...(usage ? { usage } : {}) });
+    audit("voice", "call.end", null, { at_ms: this.atMs(), ...(reason ? { reason } : {}), ...(usage ? { usage } : {}), ...(this.seen.size ? { events: Object.fromEntries([...this.seen].slice(0, 40)) } : {}) });
+    this.seen.clear();
     this.sb = undefined;
     this.callAbort.abort();
     for (const turn of this.turns.values()) clearTimeout(turn.fillerTimer);
@@ -255,6 +275,8 @@ export class VoiceCall {
     this.turn = null;
     this.lastReal = null;
     this.latestWork = null;
+    this.lastTalk = null;
+    this.asked = false;
     this.t0 = null;
     this.receipts.clear();
     if (this.lineTimer) clearTimeout(this.lineTimer);
@@ -310,10 +332,11 @@ export class VoiceCall {
   }
 
   onEvent(e: LiveEvent) {
+    if (typeof e.type === "string" && e.type.length < 80) this.seen.set(e.type, (this.seen.get(e.type) ?? 0) + 1);
     switch (e.type) {
       case "session.input_transcript.delta": {
         const first = this.promise?.words[0] ?? this.claimable?.words[0] ?? this.userTurn[0];
-        const working = !this.deps.table?.() && !this.deps.sitdown?.() && this.latestWork && !this.latestWork.done;
+        const working = !this.deps.table?.() && !this.deps.sitdown?.() && this.latestWork && (!this.latestWork.done || this.spokenBefore(Number(e.start_ms ?? 0), this.latestWork.finishedAt));
         const h: Heard = { text: String(e.delta ?? ""), start: Number(e.start_ms ?? 0), end: Number(e.end_ms ?? 0), at: Date.now(), duringWork: first?.duringWork ?? !!working };
         this.clock(h.end);
         this.lastHeardAt = h.at;
@@ -428,10 +451,24 @@ export class VoiceCall {
         // at a round table (or bringing the guest in) they're never the voice's to answer: the gateway takes them (18.1)
         this.userTurn = [...c.words, ...this.userTurn];
         if (!this.actTimer) this.armAct();
+      } else if (!this.promise && !l?.turn && this.unhandedNow(c, l)) {
+        // The voice replied by itself, and now that all his words are in they were a request (the first of them, alone,
+        // looked like small talk): the bot gets all of them, told what the voice said.
+        const words = [...c.words, ...this.userTurn];
+        this.userTurn = [];
+        if (l) this.line = l; // (so the turn takes the voice's line as said before its answer)
+        this.gatewayTurn(words, joinWords(words), "unhanded", l?.text.replace(/s+/g, " ").trim() || undefined);
+        this.line = null;
       } else {
         // (words the gateway may still send to the brain itself, Stage 18.2, are written down when that's decided)
-        if (this.promise?.words !== c.words) this.heard(c.said, c.words, false);
-        this.deps.remember?.(`User: ${c.said}`);
+        // (the last of his words may have arrived after the voice began its reply: small talk takes them with it, so
+        // they do not sit waiting and join onto his next line)
+        const whole = joinWords([...c.words, ...this.userTurn]);
+        const all = this.userTurn.length && this.promise?.words !== c.words && this.isTalk(whole) ? { said: whole, words: [...c.words, ...this.userTurn] } : c;
+        if (all !== c) this.userTurn = [];
+        if (this.promise?.words !== c.words) this.heard(all.said, all.words, false);
+        this.deps.remember?.(`User: ${all.said}`);
+        if (this.isTalk(all.said)) this.lastTalk = { text: all.said, at: this.now() };
       }
     }
     const text = l?.text.replace(/\s+/g, " ").trim();
@@ -453,12 +490,20 @@ export class VoiceCall {
     });
   }
 
+  /** With the voice's own line finished and no hand-over: were his words, all of them, something for the bot? */
+  private unhandedNow(c: { words: Heard[]; said: string }, l: Line | null) {
+    if (!this.deps.talk || !this.sb) return false;
+    const all = joinWords([...c.words, ...this.userTurn]);
+    return !noise(all) && !CHECK_IN.test(all) && all.trim().split(/\s+/).length >= 3 && !this.isTalk(all) && !saysAgain(l?.text ?? "");
+  }
+
   /** Send something for the voice to say, for a hand-over (and record it). */
   private say(turn: Turn, content: string, kind: "answer" | "fast" | "sorry" | "filler", piece = 1, last = true) {
     if (!this.sb) return; // the call has ended: nothing to say it to
     // What the voice said before this is a finished line; what it says from here is the answer (or the filler).
     this.flushLine();
     if (kind !== "filler") turn.answered = true;
+    if (kind === "answer") this.asked = /\?["')\]]*\s*$/.test(content.trim());
     turn.sent.push(content);
     // (a turn the gateway started itself has no hand-over to answer: it goes to the session as a whole)
     const id = this.sb?.send({ type: "session.commentary.append", delegation_id: turn.gateway ? null : turn.id, content });
@@ -549,6 +594,37 @@ export class VoiceCall {
     console.log(`[live] delegation ${turn.id}: ignored (${why}${prev ? ` of ${prev.id}` : ""})`);
   }
 
+  /** Small talk, for the voice to answer itself. Never while the bot's own question is waiting and the line has a yes or a
+   * no in it ("Shall I book it?" "Yeah, thanks."): that is his answer, and it is the bot's. */
+  private isTalk(text: string): boolean {
+    return !!this.deps.talk && this.deps.talk(text) && !(this.asked && answers(text));
+  }
+
+  /** Was something said at this point on the call's timeline before that moment of real time? (False when the call's
+   * timeline is not known yet.) */
+  private spokenBefore(callMs: number, wall: number) {
+    return this.t0 !== null && callMs > 0 && callMs < wall - this.t0;
+  }
+
+  /** A line that is only small talk: the voice answers it itself, once. The hand-over is closed with a quiet note, no
+   * bot is asked, and whatever the voice says to it is its answer. */
+  private smallTalk(turn: Turn, prev: Turn | null, words: Heard[], fresh: string, known = false) {
+    turn.done = true;
+    turn.ignored = true;
+    turn.utterance = fresh;
+    turn.finishedAt = this.now();
+    // what is said next still belongs to work being answered, if there is any
+    this.turn = prev && !prev.done ? prev : null;
+    const replied = known || (!!this.line && words.length > 0 && this.line.start >= words[0].start);
+    if (this.line?.turn === turn) Object.assign(this.line, { turn: null, when: null });
+    if (!turn.gateway) this.sb?.send({ type: "session.thinking.append", delegation_id: turn.id, content: replied ? TALK_DONE : TALK_NOTE });
+    if (!known) { this.heard(fresh, words, false); this.deps.remember?.(`User: ${fresh}`); }
+    this.lastUserLine = fresh;
+    this.lastTalk = { text: fresh, at: this.now() };
+    audit("voice", "talk", turn.id, { utterance: fresh, replied, ...(known ? { late: true } : {}), at_ms: this.atMs() });
+    console.log(`[live] small talk, left to the voice: "${fresh}"`);
+  }
+
   private async handOver(delegationId: string, offsetMs: number, finishedInput = false) {
     const cut = this.speechCut;
     const handedAt = this.now();
@@ -594,9 +670,19 @@ export class VoiceCall {
     if (this.userTurn.length) this.armAct();
     const fresh = joinWords(words);
     if (cut !== this.speechCut) turn.interrupted = true;
-    if (prev && recent && (!fresh || (!prev.done && CHECK_IN.test(fresh)))) {
+    const busy = !!this.latestWork && !this.latestWork.done;
+    if (!fresh && this.lastTalk && this.now() - this.lastTalk.at < 15_000 && !this.deps.table?.() && !this.deps.sitdown?.()) {
+      if (this.lastReal === turn) this.lastReal = prev;
+      return this.smallTalk(turn, prev, [], this.lastTalk.text, true);
+    }
+    if (prev && recent && (!fresh || (!prev.done && (CHECK_IN.test(fresh) || !!this.deps.progress?.(fresh))))) {
       if (this.lastReal === turn) this.lastReal = prev;
       return this.ignore(turn, prev, fresh ? "check-in" : "repeat");
+    }
+    // Small talk is the voice's own to answer, once: no bot is asked (not at a round table or in the sit-down, which take every line).
+    if (fresh && !this.deps.table?.() && !this.deps.sitdown?.() && this.isTalk(fresh) && !(busy && this.deps.progress?.(fresh))) {
+      if (this.lastReal === turn) this.lastReal = prev;
+      return this.smallTalk(turn, prev, words, fresh);
     }
     // At a round table the gateway takes every line of his itself (Stage 18.1), so a hand-over with nothing new is for
     // words already dealt with (or dropped as the table's own echo): never the "last thing said" again.
@@ -630,6 +716,7 @@ export class VoiceCall {
     if (utterance) this.lastUserLine = utterance;
     if (fresh) this.heard(fresh, words, true, o.by);
     if (utterance) this.deps.remember?.(`User: ${utterance}`);
+    this.asked = false;
     const jobId = createJob("ask", "voice", utterance);
     turn.jobId = jobId;
     logConversation("user", "voice", utterance, jobId);
@@ -682,6 +769,12 @@ export class VoiceCall {
       audit("voice", "answered", turn.id, { ...(this.deps.bot?.() ? { bot: this.deps.bot() } : {}), pieces: turn.pieces.length, chars: res?.spoken.length ?? 0, ms: this.now() - handedAt, at_ms: this.atMs(), ...extra });
     if (!turn.pieces.length) {
       // the whole answer at once (not streamed, or nothing whole came before the end)
+      const own = words.at(-1)?.at ?? 0;
+      if (!turn.interrupted && res && !res.fast && this.lastHeardAt > own) {
+        const until = Date.now() + 4000;
+        const gap = this.deps.speakAfterMs ?? SPEAK_AFTER_MS;
+        while (this.sb && Date.now() - this.lastHeardAt < gap && Date.now() < until) await sleep(100);
+      }
       if (!turn.interrupted) this.say(turn, res ? res.spoken : SORRY, !res ? "sorry" : res.fast ? "fast" : "answer");
       return done({ streamed: false });
     }
@@ -764,7 +857,14 @@ export class VoiceCall {
     if (!text) return;
     const by: ActedBy | null = this.deps.table?.() ? "table" : this.deps.startsTable?.(text) ? "table-start"
       : !this.deps.sitdown?.() && pool[0]?.duringWork ? "added" : null;
-    if (!by) return;
+    if (!by) {
+      // Small talk (or a noise) that nobody is answering is finished with: it must not join onto his next line.
+      if (this.deps.talk && !this.claimable && !this.promise && !this.line && (noise(text) || this.isTalk(text))) {
+        this.userTurn = [];
+        if (!noise(text)) { this.heard(text, pool, false); this.deps.remember?.(`User: ${text}`); this.lastUserLine = text; this.lastTalk = { text, at: this.now() }; }
+      }
+      return;
+    }
     // they're the gateway's now: no hand-over will take them, and nothing the voice said to them is his answer
     this.claimable = null;
     this.userTurn = [];
@@ -773,10 +873,11 @@ export class VoiceCall {
     if (by === "table" || by === "added") {
       // a filler or a noise, or the round table's own voice coming back through the speaker: not a turn
       const echo = !noise(text) && !!this.deps.echo?.(text, heardAt);
-      if (noise(text) || echo || (by === "added" && CHECK_IN.test(text))) {
+      const checkIn = by === "added" && (CHECK_IN.test(text) || (!!this.latestWork && !this.latestWork.done && !!this.deps.progress?.(text)));
+      if (noise(text) || echo || checkIn) {
         this.recordWaiting(pool, null);
         audit("user", "heard", null, { text, start_ms: pool[0].start, end_ms: pool.at(-1)!.end, at_ms: pool[0].start, handed: false, ...(echo ? { echo: true } : {}) });
-        if (by === "added" && !echo && !noise(text) && this.lastReal && !this.lastReal.done) this.filler(this.lastReal);
+        if (checkIn && !echo && !noise(text) && this.lastReal && !this.lastReal.done) this.filler(this.lastReal);
         return;
       }
     }
@@ -810,7 +911,8 @@ export class VoiceCall {
     const last = this.turn ?? this.lastReal;
     if (last?.answered && continues(l.text, last.sent.join(" "))) return;
     const g = this.deps.guest?.() ?? "Tim";
-    const why: ActedBy | null = l.turn ? (readoutPromise(l.text, l.turn.sent.join(" ")) ? "promise" : null) : mustGo(c.said, g) ?? overreach(l.text, g);
+    const why: ActedBy | null = l.turn ? (readoutPromise(l.text, l.turn.sent.join(" ")) ? "promise" : null)
+      : mustGo(c.said, g) ?? overreach(l.text, g) ?? (this.deps.talk && !this.isTalk(c.said) && c.said.trim().split(/\s+/).length >= 3 ? "unhanded" : null);
     if (!why) return;
     const timer = setTimeout(() => this.firePromise(), this.deps.promiseWaitMs ?? PROMISE_WAIT_MS);
     timer.unref?.();
@@ -822,8 +924,22 @@ export class VoiceCall {
     const p = this.promise;
     if (!p || !this.sb) return;
     this.promise = null;
-    const words = p.words[0]?.duringWork
-      ? [...new Set([...p.words, ...(this.claimable?.words ?? []), ...this.userTurn])].sort((a, b) => a.start - b.start)
+    const waiting = () => [...new Set([...p.words, ...(this.claimable?.words ?? []), ...this.userTurn])].sort((a, b) => a.start - b.start);
+    if (p.why === "unhanded") {
+      // Judged now that all his words are in (the first of them may have arrived alone). Nothing to pass on when the
+      // voice only asked him to say it again, or when the whole of it was small talk after all.
+      const held = waiting(), all = joinWords(held);
+      if (saysAgain(p.line?.text ?? "") || noise(all) || this.isTalk(all)) {
+        // dealt with here: written down once, and not left to join onto his next line
+        if (this.claimable?.words.some(w => held.includes(w))) this.claimable = null;
+        this.userTurn = this.userTurn.filter(w => !held.includes(w));
+        if (all && !noise(all)) { this.heard(all, held, false); this.deps.remember?.(`User: ${all}`); this.lastUserLine = all; }
+        if (this.isTalk(all)) this.lastTalk = { text: all, at: this.now() };
+        return;
+      }
+    }
+    const words = p.words[0]?.duringWork || p.why === "unhanded"
+      ? waiting()
       : p.words;
     if (this.claimable?.words.some(w => words.includes(w))) this.claimable = null;
     this.userTurn = this.userTurn.filter(w => !words.includes(w));

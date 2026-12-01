@@ -21,7 +21,7 @@ export type HermesMcpServers = (botId: string, options: { baseUrl: string; token
 type Guard = Pick<GuardClient, "level" | "makeTeam" | "writeTeamFile" | "makeBot" | "writeBotFile" | "startProcess" | "stopProcess"> & Partial<Pick<GuardClient, "events">>;
 export type HermesOptions = {
   guard?: Guard; toolboxBaseUrl?: string; hermesMcpServers?: HermesMcpServers; allServers?: readonly string[];
-  gatewayUrl?: (bot: Bot) => string; requestTimeoutMs?: number; firstByteMs?: number; startupMs?: number; pollMs?: number;
+  gatewayUrl?: (bot: Bot) => string; requestTimeoutMs?: number; firstByteMs?: number; stopWaitMs?: number; startupMs?: number; pollMs?: number;
   now?: () => number; busy?: () => boolean; teamGatewayUrl?: string;
   computer?: (bot: Bot) => Promise<void>;
   computerFenced?: (user: string) => Promise<boolean>;
@@ -387,7 +387,8 @@ export class HermesEngine implements Engine {
       const parser = new SessionParser(record.session, input.choice, this.clock());
       while (true) {
         const { value, done } = await reader.read();
-        if (done) return engineDown();
+        // (the engine put the words in a queue behind a turn still winding down: it is not down, and saying so helps nobody)
+        if (done) return parser.queued ? { type: "failed" as const, reason: "error" as const, message: "The bot was still finishing its last turn. Say that again in a moment" } : engineDown();
         if (value.byteLength) clearTimeout(timer);
         let events: ReturnType<SessionParser["push"]>;
         try { events = parser.push(value); }
@@ -419,6 +420,24 @@ export class HermesEngine implements Engine {
       question?.close(signal.aborted || !this.allowed() ? "The turn was stopped." : "The turn has ended.");
       if (controller.signal.aborted) stop();
       await stopping; controller.abort(); await reader?.cancel().catch(() => {});
+      if (stopping && run) await this.runEnded(base, headers, run);
+    }
+  }
+  /**
+   * After a stop: wait until the engine says the run is over. Asking it to stop only starts the stopping. A new turn sent
+   * to the same conversation while the old one is still winding down is put in a queue behind it by the engine and never
+   * answered here: on a call that was "the engine isn't running", said the moment one request replaced another.
+   */
+  private async runEnded(base: string, headers: Record<string, string>, run: string) {
+    const until = Date.now() + (this.options.stopWaitMs ?? 5000);
+    while (Date.now() < until) {
+      try {
+        const state = await fetch(base + `/v1/runs/${encodeURIComponent(run)}`, { redirect: "error", headers, signal: AbortSignal.timeout(2000) });
+        if (!state.ok) { await state.body?.cancel(); return; }
+        const status = (await state.json() as { status?: unknown }).status;
+        if (typeof status !== "string" || !["queued", "running", "waiting_for_approval"].includes(status)) return;
+      } catch { return; }
+      await new Promise((resolve) => setTimeout(resolve, 150));
     }
   }
   private async request(bot: Bot, input: TurnInput, on: (event: EngineEvent) => void, signal: AbortSignal): Promise<Failure | undefined> {

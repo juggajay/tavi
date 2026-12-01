@@ -34,6 +34,9 @@
 .team-chat i{flex:none;width:9px;height:9px;border-radius:50%;background:var(--accent)}
 .team-chat[data-unread=true],.team-on .strip .kbd[data-unread=true]{color:var(--ink);font-weight:500}
 .team-chat:active,.team-on .strip .kbd:active{background:var(--sunk)}
+.team-has-dictation .team-chat{padding-right:62px}
+.team .team-home-dictate{position:absolute;pointer-events:auto;right:calc(env(safe-area-inset-right,0px) + 18px);bottom:calc(env(safe-area-inset-bottom,0px) + 16px);width:44px;height:44px;display:grid;place-items:center;color:var(--ink-2);border-radius:50%}
+.team-home-dictate svg{width:21px;height:21px}
 body.call-open .team-home{display:none}
 /* Under a page: the same bar, beside the small bot. Its words come from the team (data-label). */
 .team-on .strip-sub{display:none}
@@ -137,9 +140,11 @@ body.call-open .team-home{display:none}
 .team-compose{display:flex;gap:8px;padding:10px 10px calc(env(safe-area-inset-bottom,0px) + 10px);border-top:1px solid var(--line);background:var(--bg);flex-shrink:0}
 .team-compose button{width:44px;min-width:44px;display:grid;place-items:center;background:var(--raised)}
 .team-compose button svg{width:20px;height:20px}
-.team-compose input{width:100%;min-width:0;font-size:16px;border-radius:22px;padding:10px 16px}
+.team-on .team-dictate[data-state=recording]{background:var(--accent);color:var(--on-accent)}
+.team .team-compose textarea{display:block;width:100%;min-width:0;min-height:44px;max-height:132px;height:44px;font-size:16px;line-height:1.4;border-radius:22px;padding:10px 16px;resize:none;overflow-y:auto}
+.team-compose{align-items:flex-end}
 .team-on .team-compose .team-photo{background:transparent;color:var(--ink-2)}
-.team-compose input:focus-visible{outline:none;border-color:var(--accent)}
+.team-compose textarea:focus-visible{outline:none;border-color:var(--accent)}
 .team-on .team-compose .team-photo svg{width:23px;height:23px}
 .team-panel:has(.team-compose){height:calc(100% - env(safe-area-inset-top,0px) - 82px)}
 .team-panel:has(.team-compose) .team-body{flex:1;padding-bottom:12px}
