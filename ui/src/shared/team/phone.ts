@@ -27,8 +27,19 @@ const shield = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strok
 const menuIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 7.5h14M5 12h14M5 16.5h14"/></svg>`;
 const chatIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-6.2L8.5 20.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z"/></svg>`;
 const cameraIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5A1.5 1.5 0 0 1 5 7h2.6l1.5-2h5.8l1.5 2H19a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/><circle cx="12" cy="12.8" r="3.4"/></svg>`;
+const plusIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
+const downIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`;
+const pageIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h8l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20z"/><path d="M14 3.5v4h4M9 12h6M9 15.5h6"/></svg>`;
+const okIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 20 6v6c0 5-8 9-8 9s-8-4-8-9V6z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>`;
 const sendIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>`;
 
+
+/** "Today 4:41 pm", "Yesterday 9:02 am", "Mon 1 Dec, 4:41 pm": shown in a conversation where there was a gap. */
+export function dayAndTime(at: number, now = Date.now()): string {
+  const d = new Date(at), time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 86_400_000);
+  return days === 0 ? `Today ${time}` : days === 1 ? `Yesterday ${time}` : `${d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}, ${time}`;
+}
 
 const rank = { open: 0, paused: 1, walled: 2, killed: 3 };
 const micIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11v1a6 6 0 0 0 12 0v-1M12 18v3M9 21h6"/></svg>`;
@@ -95,9 +106,9 @@ export function createTeamPhone(h: Hooks) {
   }
   void fetch("/api/hq/dictation").then(r => r.ok ? r.json() : null).then(value => { dictationReady = value?.ready === true; paintDictation(); }).catch(() => {});
   function cleanup() { endDictation(); screenClose?.(); screenClose = undefined; clearInterval(pictureTimer); pictureTimer = undefined; }
-  function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); body.onscroll = null; body.ontouchstart = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); }
+  function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; body.ontouchstart = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); }
   function show(title: string, nextMode: string) {
-    cleanup(); panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); body.onscroll = null; body.ontouchstart = null; if (panel.hidden) focusBack = document.activeElement as HTMLElement;
+    cleanup(); panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; body.ontouchstart = null; if (panel.hidden) focusBack = document.activeElement as HTMLElement;
     if (mode === "room" && nextMode !== "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); }
     app.classList.add("team-sheet");
     mode = nextMode; panel.hidden = shade.hidden = false; panel.classList.toggle("team-full", mode === "screen");
@@ -221,8 +232,11 @@ export function createTeamPhone(h: Hooks) {
     show(bot()?.name ?? "Conversation", "conversation");
     visibleRows = 50; historyLoaded = false; following = true;
     const head = find(".team-panel > header");
-    const again = document.createElement("button"); again.className = "team-fresh"; again.type = "button"; again.textContent = "New"; again.setAttribute("aria-label", "New conversation"); again.onclick = () => void fresh(selected);
+    const who = document.createElement("span"); who.className = "team-head-face"; who.setAttribute("aria-hidden", "true"); who.innerHTML = bot() ? face(bot()!.look) : "";
+    head.prepend(who);
+    const again = document.createElement("button"); again.className = "team-fresh"; again.type = "button"; again.innerHTML = plusIcon; again.setAttribute("aria-label", "New conversation"); again.onclick = () => void fresh(selected);
     head.insertBefore(again, find(".team-close"));
+    find(".team-close").innerHTML = downIcon;
     const footer = document.createElement("form"); footer.className = "team-compose";
     footer.innerHTML = `<button type="button" class="team-photo" aria-label="Send a photo">${cameraIcon}</button><textarea aria-label="Reply" rows="1" placeholder="Message ${esc(bot()?.name ?? "the bot")}" enterkeyhint="send" autocapitalize="sentences" autocomplete="off"></textarea><button class="team-send" aria-label="Send reply">${sendIcon}</button>`;
     panel.append(footer);
@@ -298,7 +312,7 @@ export function createTeamPhone(h: Hooks) {
     const grouped = new Map<string, Row[]>();
     for (const row of list) { const job = stepJob(row); if (job) grouped.set(job, [...(grouped.get(job) ?? []), row]); }
     const shown = new Set<string>(); chips.clear();
-    let html = "";
+    let html = "", lastAt = 0;
     for (let i = 0; i < list.length; i++) {
       const row = list[i], b = row.body;
       if (b.kind === "step") {
@@ -314,10 +328,16 @@ export function createTeamPhone(h: Hooks) {
         if (b.from === "system" || b.from === "other-bot") {
           const key = `team-${row.seq}`;
           html += `<details class="team-entry" data-entry="${key}" ${openEntries.has(key) ? "open" : ""}><summary><span>${esc(b.who || (b.from === "system" ? "Tavi" : "Team"))} · ${esc(text.split("\n")[0])}</span></summary><p>${esc(text)}</p></details>`;
-        } else html += `<article class="team-message ${b.from === "owner" ? "team-you" : "team-bot"}"><small>${esc(b.from === "owner" ? "You" : b.who || bot()?.name || "Bot")}</small>${b.from === "owner" ? `<p>${esc(text)}</p>` : `<div class="team-words">${setOut(text)}</div>`}</article>`;
+        } else {
+          const at = Date.parse(row.ts);
+          if (Number.isFinite(at) && at - lastAt > 30 * 60_000) html += `<p class="team-day">${esc(dayAndTime(at))}</p>`;
+          if (Number.isFinite(at)) lastAt = at;
+          const name = b.from === "owner" ? "You" : b.who || bot()?.name || "Bot", own = b.from === "owner" || name === bot()?.name;
+          html += `<article class="team-message ${b.from === "owner" ? "team-you" : "team-bot"}"><small${own ? ' class="team-hidden"' : ""}>${esc(name)}</small>${b.from === "owner" ? `<p>${esc(text)}</p>` : `<div class="team-words">${setOut(text)}</div>`}</article>`;
+        }
       }
       else if (b.kind === "notice") html += `<aside class="team-notice"><p>${esc(b.text)}</p>${b.action === "sign_in" ? "<small>Sign in on the PC.</small>" : b.action === "open_switch" ? '<button data-switch>Open safety switch</button>' : ""}</aside>`;
-      else html += `<button class="team-card" data-ref="${esc(b.ref)}" data-card="${b.card}" ${b.card === "approval" && b.state && b.state !== "waiting" ? "disabled" : ""}><small>${b.card === "approval" ? "Needs your OK" : "Open page"}</small><b>${esc(b.title)}</b>${b.state && b.state !== "waiting" ? `<span>${esc(b.state)}</span>` : ""}</button>${b.card === "approval" && b.state === "waiting" ? `<div class="team-work-actions"><button data-decide="approve" data-approval="${esc(b.ref)}">Approve</button><button data-decide="reject" data-approval="${esc(b.ref)}">Don't</button></div>` : ""}`;
+      else html += `<button class="team-card team-card-row" data-ref="${esc(b.ref)}" data-card="${b.card}" ${b.card === "approval" && b.state && b.state !== "waiting" ? "disabled" : ""}><span class="team-card-ic">${b.card === "approval" ? okIcon : pageIcon}</span><span class="team-card-words"><small>${b.card === "approval" ? "Needs your OK" : "Page"}</small><b>${esc(b.title)}</b>${b.state && b.state !== "waiting" ? `<span>${esc(b.state)}</span>` : ""}</span><span class="team-card-go" aria-hidden="true">›</span></button>${b.card === "approval" && b.state === "waiting" ? `<div class="team-work-actions team-ok"><button data-decide="approve" data-approval="${esc(b.ref)}">Approve</button><button data-decide="reject" data-approval="${esc(b.ref)}">Don't</button></div>` : ""}`;
     }
     const engineNotice = engineNotices.get(selected);
     if (engineNotice && !list.some(r => r.body.kind === "notice" && r.body.text === engineNotice)) html += `<aside class="team-notice"><p>${esc(engineNotice)}</p><small>Sign in on the PC.</small></aside>`;

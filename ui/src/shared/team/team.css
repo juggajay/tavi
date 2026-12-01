@@ -195,3 +195,55 @@ body.call-open .team-home{display:none}
 .team-on .c-peye{fill:#FFF1DF;}
 .team-first-conversation,.team-on:has(> .team-first-conversation) .team-top{background:var(--bg)!important;color:var(--ink)!important;}
 .team-on .team-first-conversation{--ink:inherit;--ink-2:inherit;--ink-3:inherit;}
+
+/* ---------- The conversation: the whole screen, no box and no rules. Spacing does the separating. ---------- */
+.team-panel[data-layer=conversation]{left:0;right:0;top:0;bottom:var(--team-lift,0px);height:auto;max-height:none;border-radius:0;box-shadow:none;padding-top:env(safe-area-inset-top,0px)}
+.app:has(.team-panel[data-layer=conversation]:not([hidden])) .team-top{visibility:hidden}
+.team-panel[data-layer=conversation]>header{border-bottom:0;padding:10px 8px 6px 18px;gap:10px}
+.team-head-face{flex:none;width:36px;height:36px;display:grid;place-items:center}
+.team-head-face svg{width:36px;height:36px}
+.team-panel[data-layer=conversation] h2{font-size:18px;font-weight:600}
+.team-panel[data-layer=conversation] .team-fresh,.team-panel[data-layer=conversation] .team-close{width:44px;height:44px;padding:0;display:grid;place-items:center;color:var(--ink-3)}
+.team-fresh svg,.team-close svg{width:21px;height:21px}
+.team-panel[data-layer=conversation] .team-body{padding:8px 18px 12px;font-size:16.5px;line-height:1.5}
+.team-panel[data-layer=conversation] .team-message{padding:0;margin:0 0 20px;border-bottom:0}
+.team-panel[data-layer=conversation] .team-message.team-bot{margin-right:0;max-width:94%}
+.team-panel[data-layer=conversation] .team-message.team-you{margin-left:auto;width:fit-content;max-width:82%;padding:10px 15px;border-radius:20px 20px 6px 20px}
+.team-panel[data-layer=conversation] .team-message p,.team-panel[data-layer=conversation] .team-words p{margin:0}
+.team-panel[data-layer=conversation] .team-words p+p{margin-top:10px}
+.team-hidden{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.team-panel[data-layer=conversation] .team-message small:not(.team-hidden){display:block;margin-bottom:3px;font-size:12.5px}
+.team-day{text-align:center;font-size:12.5px;color:var(--ink-3);margin:4px 0 16px}
+/* the work done for a reply, and a line from the team: one quiet line each, opened by a tap */
+.team-panel[data-layer=conversation] .team-body details{background:transparent;padding:0;margin:-8px 0 14px;border-radius:0;border-bottom:0}
+.team-panel[data-layer=conversation] .team-body details>summary{display:flex;align-items:center;gap:6px;min-height:32px;padding:4px 0;list-style:none;font-size:13.5px;color:var(--ink-3)}
+.team-panel[data-layer=conversation] .team-body summary::-webkit-details-marker{display:none}
+.team-panel[data-layer=conversation] .team-body summary::marker{content:""}
+.team-panel[data-layer=conversation] .team-body details>summary::before{content:"›";flex:none;transition:transform .2s}
+.team-panel[data-layer=conversation] .team-body details[open]>summary::before{transform:rotate(90deg)}
+.team-panel[data-layer=conversation] .team-body details ol{padding:2px 0 8px 20px;font-size:13.5px;color:var(--ink-2)}
+.team-panel[data-layer=conversation] .team-body details li{padding:3px 0}
+/* a page or an approval: a card, so it stands out from the words */
+.team-card-row{flex-direction:row;align-items:center;gap:12px;padding:12px 14px;border-radius:18px;margin:-6px 0 18px;max-width:94%}
+.team-card-ic{flex:none;width:36px;height:36px;border-radius:11px;background:var(--hover);display:grid;place-items:center;color:var(--ink-2)}
+.team-card-ic svg{width:19px;height:19px}
+.team-card-words{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.team-body .team-card-words small{font-size:12.5px;color:var(--ink-3)}
+.team-card-words b{font-weight:500;font-size:16px;overflow-wrap:anywhere}
+.team-card-words span{font-size:13px;color:var(--ink-3)}
+.team-card-go{flex:none;color:var(--ink-3);font-size:18px}
+.team-ok{margin:-8px 0 20px;max-width:94%}
+.team-on .team-ok button{min-height:46px;border-radius:14px;font-size:15.5px;font-weight:600;background:var(--accent);color:var(--on-accent)}
+.team-on .team-ok button:last-child{flex:0 0 88px;background:var(--raised);color:var(--ink-2);font-weight:500}
+.team-panel[data-layer=conversation] .team-notice{border-radius:18px;margin:-4px 0 18px}
+/* the message box: one soft pill, with the send button only when there is something to send */
+.team-panel .team-compose{margin:0 12px calc(env(safe-area-inset-bottom,0px) + 10px);padding:4px;gap:0;border-top:0;border-radius:26px;background:var(--raised);align-items:flex-end}
+.team-on .team-compose button{width:44px;min-width:44px;height:44px;border-radius:50%;background:transparent;color:var(--ink-3)}
+.team-on .team-compose button svg{width:22px;height:22px}
+.team .team-compose textarea{border:0;background:transparent;border-radius:0;padding:10px 4px;min-height:44px;height:44px;font-size:16.5px}
+.team-on .team-compose .team-send{background:var(--accent);color:var(--on-accent)}
+.team-on .team-compose .team-send svg{width:19px;height:19px}
+.team-compose:has(textarea:placeholder-shown) .team-send{display:none}
+.team-on .team-compose .team-dictate[data-state=recording]{background:var(--accent);color:var(--on-accent)}
+.team-panel[data-layer=conversation] .team-words ul+p,.team-panel[data-layer=conversation] .team-words ol+p{margin-top:10px}
+.team-panel[data-layer=conversation] .team-body .team-words ul,.team-panel[data-layer=conversation] .team-body .team-words ol{margin-top:6px}
