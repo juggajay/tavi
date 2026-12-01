@@ -114,6 +114,11 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
       void import("../shared/items/code-ask").then(m => m.phoneView(sc, item.payload, item.id), () => sc.textContent = "Connect to open the code card.");
       break;
     }
+    case "engine_approval": {
+      const sc = scrollPage(page, "", ctx);
+      void import("../shared/items/engine-approval").then(m => m.phoneView(sc, item.payload, item.id), () => sc.textContent = "Connect to open the permission card.");
+      break;
+    }
     case "logins": {
       const sc = scrollPage(page, "", ctx);
       void import("../shared/items/logins").then(m => m.phoneView(sc, item.payload), () => sc.textContent = "Connect to open Saved logins.");

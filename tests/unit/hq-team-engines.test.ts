@@ -7,6 +7,10 @@ import { newTurnCtx } from "../../src/brain/turn.js";
 import { getBot, toolboxToken } from "../../src/hq/bots.js";
 import { matchChoice, readEngineOptions } from "../../src/hq/team/engines.js";
 import { db } from "../../src/store/db.js";
+import { updateSettings } from "../../src/store/settings.js";
+
+const sessions = process.env.ENGINE_TEST_ROUTE !== "responses";
+updateSettings({ "engine.route": sessions ? "sessions" : "responses" }, "local");
 
 const r = await rig();
 const original = globalThis.fetch;
@@ -50,7 +54,7 @@ try {
   const queued = await r.request("/bots/tim/messages", "POST", { text: "Use the new choice", test: true });
   await until(() => r.hq.turns.live("tim").state === "idle");
   assert.ok(r.hq.testRows("tim", queued.data.job_id).some((r) => r.body.kind === "message" && r.body.from === "bot"), JSON.stringify(r.hq.testRows("tim", queued.data.job_id)));
-  const request = r.gateway.requests.findLast((q) => q.path === "/p/tim/v1/responses")!;
+  const request = r.gateway.requests.findLast((q) => q.path.startsWith("/p/tim/") && q.path.endsWith(sessions ? "/chat/stream" : "/v1/responses"))!;
   assert.equal(request.body.provider, "anthropic");
   assert.equal(request.body.model, "claude-opus-5-5");
   assert.deepEqual(request.body.model_options, { reasoning_effort: "minimal" });

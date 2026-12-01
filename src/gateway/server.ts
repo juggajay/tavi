@@ -35,6 +35,7 @@ import { getDoc, startFileWatcher } from "../files/library.js";
 import { startFileReader } from "../files/reader.js";
 import { fileDownload } from "../files/routes.js";
 import { installRecordingPolicy, stopRecordings } from "../recordings/service.js";
+import { installTravelPolicy } from "../travel/service.js";
 import { startReferenceShelf } from "../reference/library.js";
 import { bookPage, refInfo, refPageImage, refTile, warmRef } from "../reference/pages.js";
 import { fileImage } from "../brain/fileTools.js";
@@ -1616,7 +1617,8 @@ server.listen(PORT, HOST, () => {
   startFileWatcher();
   const stopFileReader = startFileReader({ open: () => hq?.guard.level() === "open", call: () => call.live });
   const restoreRecordingPolicy = installRecordingPolicy(() => hq?.guard.level() === "open");
-  server.once("close", () => { void stopFileReader(); restoreRecordingPolicy(); void stopRecordings(); });
+  const restoreTravelPolicy = installTravelPolicy(() => hq?.guard.level() === "open");
+  server.once("close", () => { void stopFileReader(); restoreRecordingPolicy(); restoreTravelPolicy(); void stopRecordings(); });
   startReferenceShelf();
   setInterval(() => expireDue(), 30_000).unref(); // approvals that ran out: the apps take the buttons away
   setInterval(() => expirePins(), 30_000).unref(); // "for today" pins go at his midnight (13.2)

@@ -8,9 +8,9 @@ export function fileSetupView(host: HTMLElement, payload: FileSetupPayload, card
   const form = el("form"), status = el("p"), list = el("div");
   form.style.cssText = "display:grid;gap:12px;max-width:640px;margin:auto;padding:16px";
   const heading = el("h2", "File and travel settings"); form.append(heading);
-  const help = el("p", "Travel stays off until you choose a service and enter your own key. Recordings stay on this PC and need an installed speech program and model. Nothing is downloaded."); form.append(help);
+  const help = el("p", "Travel stays off until you choose a service. The free public maps need no key and give ordinary driving times without live traffic; the other two need your own key and know the traffic. Recordings stay on this PC and need an installed speech program and model. Nothing is downloaded."); form.append(help);
   const field = (label: string, input: HTMLElement) => { const wrap = el("label", label); wrap.style.cssText = "display:grid;gap:6px"; input.setAttribute("aria-label", label); input.style.cssText = "font:inherit;padding:10px;width:100%;box-sizing:border-box"; if (input instanceof HTMLInputElement && input.type === "checkbox") { input.style.cssText = "width:20px;height:20px;flex-shrink:0"; wrap.style.cssText = "display:flex;flex-direction:row;gap:10px;align-items:center;justify-content:flex-start;text-align:left"; wrap.prepend(input); } else wrap.append(input); form.append(wrap); return wrap; };
-  const provider = el("select"); for (const [value, label] of [["none", "None"], ["routes", "Routes API"], ["traffic", "Traffic API"]]) { const option = el("option", label); option.value = value; provider.append(option); } field("Routing service", provider);
+  const provider = el("select"); for (const [value, label] of [["none", "None"], ["open", "Free public maps (no key, no live traffic)"], ["routes", "Routes API"], ["traffic", "Traffic API"]]) { const option = el("option", label); option.value = value; provider.append(option); } field("Routing service", provider);
   const key = el("input"); key.type = "password"; key.autocomplete = "off"; field("Your routing key (leave empty to keep it)", key);
   const keyState = el("p"); form.append(keyState);
   const remove = el("input"); remove.type = "checkbox"; field("Remove the selected service's saved key", remove);

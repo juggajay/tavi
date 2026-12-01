@@ -5,6 +5,11 @@ import { guardClient, type GuardClient } from "../guardClient.js";
 import { soulFor, standingFor } from "./standing.js";
 import { BOT_ID, PORTS, type Bot, type Engine, type EngineChoice, type EngineEvent, type TurnInput } from "../contract.js";
 import { EngineParser } from "./parser.js";
+import { SessionParser } from "./session-parser.js";
+import { Sessions } from "./sessions.js";
+import { engineQuestion } from "./approvals.js";
+import { audit } from "../../store/log.js";
+import { getSettings } from "../../store/settings.js";
 import { engineDown, failure, stopped, type Failure } from "./failures.js";
 import { ensureComputer, stopComputer } from "../screens/computer.js";
 import { ScreenGuardClient } from "../screens/guard.js";
@@ -39,8 +44,7 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
     if (bot.box.user !== `bot-${bot.id}`) throw new Error("The computer must belong to this bot.");
   }
   const q = (text: string) => JSON.stringify(text);
-  // approvals.timeout: the engine asks its client before a risky shell command and waits for an answer (five minutes
-  // by default). Nothing here can answer that card yet, so the wait was dead time before the same refusal.
+  // The session route gives the owner time to read the question and answer.
   const lines = ["model:", `  default: ${q(bot.primary.model)}`, `  provider: ${q(bot.primary.provider)}`,
     "agent:", `  reasoning_effort: ${q(bot.primary.effort || "medium")}`,
     ...(bot.fallbacks.length ? ["fallback_providers:", ...bot.fallbacks.flatMap((c) => [`  - provider: ${q(c.provider)}`, `    model: ${q(c.model)}`])] : ["fallback_providers: []"]),
@@ -48,7 +52,7 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
     ...(bot.computer ? ["terminal:", '  backend: "ssh"', '  ssh_host: "127.0.0.1"', `  ssh_user: ${q(bot.box.user!)}`, "  ssh_port: 2222",
       `  ssh_key: ${q(`/srv/lh/team/keys/${bot.id}`)}`, `  cwd: ${q(`/home/${bot.box.user}/work`)}`, "browser:", `  cdp_url: ${q(`http://127.0.0.1:${bot.box.cdpPort}`)}`] : []),
     "tools:", "  tool_search:", '    enabled: "off"',
-    "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "approvals:", "  mode: manual", "  timeout: 20",
+    "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "approvals:", "  mode: manual", `  timeout: ${getSettings()["engine.route"] === "sessions" ? 180 : 20}`,
     "memory:", "  memory_enabled: false", "  user_profile_enabled: false", "curator:", "  enabled: false",
     ...(Object.keys(servers).length ? ["mcp_servers:"] : ["mcp_servers: {}"]),
   ];
@@ -268,6 +272,7 @@ export class HermesEngine implements Engine {
     finally { this.active--; if (this.setting("team:restart-needed") === "yes") this.scheduleQuiet(); }
   }
   private async runTurn(bot: Bot, input: TurnInput, on: (event: EngineEvent) => void, signal: AbortSignal): Promise<void> {
+    const sessionRoute = getSettings()["engine.route"] === "sessions";
     try {
       if (signal.aborted || !this.allowed()) { on(stopped()); return; }
       let choices = [input.choice, ...bot.fallbacks].filter((c, i, all) => all.findIndex((a) => a.provider === c.provider) === i);
@@ -281,7 +286,8 @@ export class HermesEngine implements Engine {
       for (let attempt = 0; attempt < Math.min(2, choices.length); attempt++) {
         let wrote = false;
         const choice = choices[attempt];
-        const result = await this.request(bot, { ...input, choice }, (event) => {
+        const request = sessionRoute ? this.sessionRequest.bind(this) : this.request.bind(this);
+        const result = await request(bot, { ...input, choice }, (event) => {
           if (event.type === "text" && event.delta) wrote = true;
           on(event);
         }, signal);
@@ -298,6 +304,122 @@ export class HermesEngine implements Engine {
         return;
       }
     } catch { on(signal.aborted ? stopped() : engineDown()); }
+  }
+  /**
+   * Answers one waiting question. The engine takes an answer only when it names the question and the turn's generation
+   * exactly, and it publishes both on the run, so they are read from there first. An engine that publishes neither
+   * gets the plain form. Returns the engine's status for the answer.
+   */
+  private async answerQuestion(base: string, headers: Record<string, string>, run: string, id: string, choice: "once" | "deny"): Promise<number> {
+    const at = base + `/v1/runs/${encodeURIComponent(run)}`, wait = () => AbortSignal.timeout(this.options.requestTimeoutMs ?? 10000);
+    let body: Record<string, unknown> = { choice, ...(id ? { request_id: id } : {}) };
+    try {
+      const state = await fetch(at, { redirect: "error", headers, signal: wait() });
+      const info = state.ok ? await state.json() as { pending_controls?: unknown; execution_generation?: unknown } : (await state.body?.cancel(), undefined);
+      const waiting = (Array.isArray(info?.pending_controls) ? info.pending_controls : []).filter((p): p is { prompt_id: string; kind: string } => !!p && p.kind === "approval" && typeof p.prompt_id === "string" && !!p.prompt_id);
+      // The named question, or the only one waiting. With several and no name there is no telling which was meant.
+      const one = waiting.find(p => p.prompt_id === id) ?? (waiting.length === 1 ? waiting[0] : undefined);
+      if (Number.isInteger(info?.execution_generation) && one) body = { request_id: one.prompt_id, execution_generation: info!.execution_generation, choice };
+    } catch { /* the plain form is tried */ }
+    const answer = await fetch(at + "/approval", { method: "POST", redirect: "error", headers, body: JSON.stringify(body), signal: wait() });
+    await answer.body?.cancel();
+    return answer.status;
+  }
+  private async sessionRequest(bot: Bot, input: TurnInput, on: (event: EngineEvent) => void, signal: AbortSignal): Promise<Failure | undefined> {
+    const controller = new AbortController();
+    const work = input.lane === "work", base = this.url(bot, work);
+    const key = work ? twinSecret(bot.id, "gateway-key") : gatewayKey(bot.id);
+    if (!key) return stopped();
+    const headers = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
+    const call = (path: string, method: string, body?: unknown, stream = false) => fetch(base + path, {
+      method, redirect: "error", headers: { ...headers, ...(stream ? { Accept: "text/event-stream" } : {}) },
+      body: body === undefined ? undefined : JSON.stringify(body), signal: stream ? controller.signal : AbortSignal.any([controller.signal, AbortSignal.timeout(this.options.requestTimeoutMs ?? 10000)]),
+    });
+    let run: string | undefined, reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let question: Awaited<ReturnType<typeof engineQuestion>> | undefined;
+    const receiveQuestion = (value: Parameters<typeof engineQuestion>[3]) => engineQuestion(bot, work ? "work" : "chat", run!, value, () => this.allowed() && !signal.aborted,
+      choice => this.answerQuestion(base, headers, run!, value.id, choice), on);
+    let stopping: Promise<unknown> | undefined;
+    const stop = () => {
+      if (run) stopping ??= fetch(base + `/v1/runs/${encodeURIComponent(run)}/stop`, { method: "POST", redirect: "error", headers, signal: AbortSignal.timeout(this.options.requestTimeoutMs ?? 10000) }).then(r => r.body?.cancel()).catch(() => {});
+    };
+    const abort = () => { if (!this.allowed()) void question?.safety(); stop(); question?.close("The turn was stopped."); controller.abort(); };
+    signal.addEventListener("abort", abort, { once: true });
+    const off = this.guard.events?.(() => { if (!this.allowed()) { void question?.safety(); abort(); } });
+    const timer = setTimeout(() => controller.abort(), this.options.firstByteMs ?? 30000);
+    try {
+      if (signal.aborted || !this.allowed()) return stopped();
+      const sessions = new Sessions(bot, input);
+      let record = sessions.current();
+      const create = async () => {
+        const next = sessions.fresh();
+        const response = await call("/api/sessions", "POST", { id: next.session });
+        if (!response.ok) throw new Error();
+        // The engine answers with the session wrapped in a record; the id is the one sent, so that is what is kept.
+        await response.body?.cancel();
+        sessions.save(next); return next;
+      };
+      if (record) {
+        const response = await call(`/api/sessions/${encodeURIComponent(record.session)}`, "GET");
+        await response.body?.cancel();
+        if (response.status === 404) record = undefined;
+        else if (!response.ok) return response.status >= 500 ? engineDown() : failure("", response.status, this.clock());
+      }
+      record ??= await create();
+      let response: Response | undefined;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        response = await call(`/api/sessions/${encodeURIComponent(record.session)}/chat/stream`, "POST", {
+          model: input.choice.model, provider: input.choice.provider, model_options: { reasoning_effort: input.choice.effort || "medium" },
+          input: input.images?.length ? [{ type: "input_text", text: input.text }, ...input.images.map((image_url) => ({ type: "input_image", image_url }))] : input.text,
+          instructions: standingFor(bot, true) + "\n\n" + input.instructions + sessions.carry(record),
+        }, true);
+        if (response.ok) break;
+        const message = await response.text();
+        if (attempt === 0 && (response.status === 404 || response.status === 409)) { record = await create(); continue; }
+        if (response.status >= 500) return engineDown();
+        const retry = response.headers.get("Retry-After");
+        const hint = retry && /^\d+$/.test(retry) ? ` Retry in ${retry} seconds.` : retry && Number.isFinite(Date.parse(retry)) ? ` resets at ${new Date(retry).toISOString()}` : "";
+        return failure(message + hint, response.status, this.clock());
+      }
+      if (!response?.ok || !response.body) return engineDown();
+      record.carried = 1; sessions.save(record);
+      reader = response.body.getReader();
+      const parser = new SessionParser(record.session, input.choice, this.clock());
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) return engineDown();
+        if (value.byteLength) clearTimeout(timer);
+        let events: ReturnType<SessionParser["push"]>;
+        try { events = parser.push(value); }
+        finally { run = parser.run; }
+        if (signal.aborted || !this.allowed()) {
+          if (!this.allowed()) { await question?.safety(); for (const event of events) if (event.type === "question") await receiveQuestion(event.question); }
+          stop(); return stopped();
+        }
+        for (const event of events) {
+          if (signal.aborted || !this.allowed()) { if (!this.allowed() && event.type === "question") await receiveQuestion(event.question); stop(); return stopped(); }
+          if (event.type === "question") {
+            question = await receiveQuestion(event.question);
+          } else if (event.type === "failed") return event;
+          else on(event);
+        }
+        if (parser.terminal) {
+          if (parser.session !== record.session) { record.session = parser.session; sessions.save(record); }
+          if (parser.odd.length) audit("system", "engine.unexpected", run ?? null, { bot: bot.id, seen: parser.odd });
+          return;
+        }
+      }
+    } catch (error) {
+      if (signal.aborted || !this.allowed()) return stopped();
+      if (error instanceof SyntaxError || error instanceof Error && error.message.startsWith("The engine")) { stop(); return failure(""); }
+      return engineDown();
+    } finally {
+      clearTimeout(timer); signal.removeEventListener("abort", abort); off?.();
+      if (!this.allowed()) await question?.safety();
+      question?.close(signal.aborted || !this.allowed() ? "The turn was stopped." : "The turn has ended.");
+      if (controller.signal.aborted) stop();
+      await stopping; controller.abort(); await reader?.cancel().catch(() => {});
+    }
   }
   private async request(bot: Bot, input: TurnInput, on: (event: EngineEvent) => void, signal: AbortSignal): Promise<Failure | undefined> {
     const controller = new AbortController();

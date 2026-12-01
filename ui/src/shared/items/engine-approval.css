@@ -1,0 +1,9 @@
+.engine-permission { max-width:640px; margin:auto; padding:24px 18px; color:var(--ink, inherit); font:16px/1.55 var(--f-ui, sans-serif); }
+.engine-permission h2 { font-size:21px; line-height:1.35; margin:0 0 24px; }
+.engine-permission > p { font-size:14px; color:var(--ink-2, inherit); }
+.engine-permission blockquote { margin:8px 0 24px; padding:14px 16px; border-left:3px solid var(--line, #aaa); background:var(--raised, #f1f1f1); white-space:pre-wrap; overflow-wrap:anywhere; }
+.engine-permission pre { margin:0; font:14px/1.6 monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+.engine-permission-actions { display:flex; gap:12px; margin-top:24px; }
+.engine-permission button { border:1px solid var(--line, #aaa); border-radius:24px; padding:12px 22px; min-height:48px; background:var(--raised, #f1f1f1); color:inherit; cursor:pointer; font:inherit; }
+.engine-permission button:disabled { opacity:.5; cursor:wait; }
+.engine-permission button:focus-visible { outline:2px solid currentColor; outline-offset:3px; }

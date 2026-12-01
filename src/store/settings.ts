@@ -22,7 +22,8 @@ const validZone = (tz: string) => {
 
 /** Each setting: its schema, its default, and whether it's stored as a plain string or as JSON. */
 const DEFS = {
-  "travel.provider": { schema: z.enum(["none", "routes", "traffic"]), def: "none", raw: true },
+  "engine.route": { schema: z.enum(["sessions", "responses"]), def: "sessions", raw: true },
+  "travel.provider": { schema: z.enum(["none", "open", "routes", "traffic"]), def: "none", raw: true },
   "recordings.program": { schema: z.string().max(500), def: "", raw: true },
   "recordings.model": { schema: z.string().max(500), def: "", raw: true },
   "home.shop": { schema: z.string().max(300).refine(s => { if (!s) return true; try { const u = new URL(s); return u.protocol === "https:" && u.origin === s && !u.username && !u.password && !u.port; } catch { return false; } }, "Use one secure shop site address with no path."), def: "", raw: true },
@@ -148,6 +149,7 @@ export class SettingsError extends Error {}
 export function updateSettings(patch: Record<string, unknown>, by: By, homeApproved = false): Settings {
   const clean: Partial<Record<SettingKey, unknown>> = {};
   for (const [k, v] of Object.entries(patch)) {
+    if (k === "engine.route" && by !== "local" && by !== "desktop") throw new SettingsError("The engine route can only be changed on the PC.");
     if (!(k in DEFS)) throw new SettingsError(`Unknown setting: ${k}`);
     if ((k.startsWith("travel.") || k.startsWith("recordings.")) && by !== "local" && by !== "desktop") throw new SettingsError("Change file and travel settings yourself on the PC.");
     if (by === "remote" && !isUiKey(k)) throw new SettingsError(`${k} can only be changed on the PC.`);

@@ -639,6 +639,13 @@ export const MIGRATIONS: string[] = [
   CREATE TABLE workshop_stock (id TEXT PRIMARY KEY, line_json TEXT NOT NULL);
   CREATE TABLE workshop_layouts (id TEXT PRIMARY KEY, bot TEXT, input_json TEXT NOT NULL, layout_json TEXT NOT NULL, cut INTEGER NOT NULL DEFAULT 0);
   `,
+  `
+  CREATE TABLE engine_sessions (
+    bot TEXT NOT NULL, lane TEXT NOT NULL, conversation TEXT NOT NULL,
+    session TEXT NOT NULL, carried INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (bot, lane, conversation)
+  );
+  `,
 ];
 
 function migrate() {

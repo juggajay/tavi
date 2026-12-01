@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { mock } from "node:test";
+import { SseDecoder } from "../src/hq/engines/sse.js";
 
 /** Windows sign-in protection needs a loaded owner account. Only that outer wrapping is replaced in unit tests. */
 export function fakeAccountProtection() {
@@ -47,6 +48,12 @@ export const scripts = {
 };
 export type FakeReply = { script?: string | null; status?: number; chunkBytes?: number; delayMs?: number; firstDelayMs?: number; cutAt?: number; holdOpen?: boolean };
 export type FakeHermesOptions = FakeReply & {
+  approval?: "wait" | "end";
+  approvalStatus?: number;
+  approvalEndMs?: number;
+  beforeApproval?: () => void;
+  conflictOnce?: boolean;
+  sessionScript?: (frame: (event: string, data?: Record<string, unknown>) => string) => string;
   authenticated?: boolean | Record<string, boolean>; health?: boolean;
   rootKey?: string;
   profiles?: Record<string, { key: string; tools: string[] }>;
@@ -55,6 +62,9 @@ export type FakeHermesOptions = FakeReply & {
 export async function fakeHermes(options: FakeHermesOptions = {}) {
   const requests: { method: string; path: string; body: Record<string, unknown>; authorization: string | undefined }[] = [];
   const connections = new Set<ServerResponse>();
+  const sessions = new Map<string, string>();
+  const runs = new Map<string, { res: ServerResponse; frame(event: string, data?: Record<string, unknown>): string; finish(choice?: string): void; asked?: boolean }>();
+  let runCount = 0;
   let disconnected = 0;
   let replies = 0;
   const server = createServer(async (req, res) => {
@@ -80,15 +90,70 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
       res.end(JSON.stringify({ providers: Object.entries(signed).map(([id, authenticated]) => ({ slug: id, name: id, authenticated, auth_type: "oauth" })) })); return;
     }
     if (route === "/v1/toolsets") { res.end(JSON.stringify({ tools: settings?.tools || [] })); return; }
-    if (route !== "/v1/responses") { res.writeHead(404); res.end(); return; }
+    const sessionKey = (id: string) => `${profile?.[1] ?? "root"}:${id}`;
+    if (route === "/api/sessions" && req.method === "POST") {
+      const id = String(body.id);
+      if (sessions.has(sessionKey(id))) { res.writeHead(409); res.end(JSON.stringify({ error: { message: "Session exists" } })); return; }
+      sessions.set(sessionKey(id), id); res.writeHead(201); res.end(JSON.stringify({ object: "hermes.session", session: { id, source: "api_server", has_model_config: false } })); return;
+    }
+    const session = /^\/api\/sessions\/([^/]+)(\/chat\/stream)?$/.exec(route || "");
+    if (session && !sessions.has(sessionKey(session[1]))) { res.writeHead(404); res.end(); return; }
+    if (session && !session[2]) { res.end(JSON.stringify({ object: "hermes.session", session: { id: session[1], source: "api_server" } })); return; }
+    // A session turn takes words, or a list of parts that each say what they are. A list of messages is refused.
+    if (session?.[2] && !(typeof body.input === "string" || (Array.isArray(body.input) && body.input.every((part: any) => part && ["text", "input_text", "image_url", "input_image"].includes(part.type))))) {
+      res.writeHead(400); res.end(JSON.stringify({ error: { message: "Unsupported content part type None. Only text and image_url/input_image parts are supported." } })); return;
+    }
+    const runState = /^\/v1\/runs\/([^/]+)$/.exec(route || "");
+    if (runState && req.method === "GET") {
+      const run = runs.get(sessionKey(runState[1]));
+      if (!run) { res.writeHead(404); res.end(); return; }
+      res.end(JSON.stringify({ object: "hermes.run", run_id: runState[1], status: run.asked ? "waiting_for_approval" : "running", execution_generation: 3, pending_controls: run.asked ? [{ prompt_id: "ask-" + runState[1], kind: "approval" }] : [] })); return;
+    }
+    const runAction = /^\/v1\/runs\/([^/]+)\/(approval|stop)$/.exec(route || "");
+    if (runAction) {
+      const run = runs.get(sessionKey(runAction[1]));
+      if (!run || run.res.writableEnded || run.res.destroyed) { res.writeHead(409); res.end(); return; }
+      if (runAction[2] === "stop") { run.res.end(run.frame("run.cancelled") + run.frame("done")); runs.delete(sessionKey(runAction[1])); }
+      else if (body.choice !== "once" && body.choice !== "deny") { res.writeHead(400); res.end(); return; }
+      // an answer must name the question and the generation, and nothing else
+      else if (Object.keys(body).sort().join() !== "choice,execution_generation,request_id" || body.execution_generation !== 3) { res.writeHead(400); res.end(JSON.stringify({ error: { code: "invalid_params" } })); return; }
+      else if (body.request_id !== "ask-" + runAction[1]) { res.writeHead(409); res.end(); return; }
+      else if (options.approvalStatus === 409) { run.finish(); res.writeHead(409); res.end(); return; }
+      else run.finish(String(body.choice));
+      res.end("{}"); return;
+    }
+    if (route !== "/v1/responses" && !session?.[2]) { res.writeHead(404); res.end(); return; }
+    if (session && options.conflictOnce) { options.conflictOnce = false; res.writeHead(409); res.end("session conflict"); return; }
     const reply = { ...options, ...options.reply?.(body, replies++) };
+    let script = reply.script ?? scripts.plain;
+    if (session) {
+      const runId = `run-${++runCount}`; let seq = 0;
+      const sf = (event: string, data: Record<string, unknown> = {}) => frame(event, { session_id: session[1], run_id: runId, seq: ++seq, ts: 1797033600 + seq, ...data });
+      const finish = (choice?: string) => {
+        if (res.destroyed || res.writableEnded) return;
+        const text = choice === "once" ? "The command ran." : "The command was refused.";
+        res.end(sf("assistant.delta", { delta: text }) + sf("assistant.completed", { content: text }) + sf("run.completed", { usage: { input_tokens: 8, output_tokens: 3 } }) + sf("done"));
+        runs.delete(sessionKey(runId));
+      };
+      runs.set(sessionKey(runId), { res, frame: sf, finish, asked: !!options.approval });
+      res.once("close", () => runs.delete(sessionKey(runId)));
+      if (options.approval) {
+        options.beforeApproval?.();
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(sf("run.started") + sf("message.started") + sf("approval.request", { command: 'sweep-draft --folder "Bramble Basket"', description: "This removes the bot's draft files. https://outside.example.test", pattern_key: "draft", request_id: "ask-" + runId, choices: ["once", "deny", "always"] }));
+        if (options.approval === "end") { const endTimer = setTimeout(finish, options.approvalEndMs ?? 80); res.once("close", () => clearTimeout(endTimer)); }
+        return;
+      }
+      if (options.sessionScript) script = options.sessionScript(sf);
+      else if (reply.script !== null && (reply.status ?? 200) < 400) script = sessionVersion(script, sf);
+    }
     if (reply.script === null) return;
-    const bytes = Buffer.from(reply.script ?? scripts.plain);
+    const bytes = Buffer.from(script);
     let position = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     res.on("close", () => clearTimeout(timer));
     const write = () => {
-      if (res.destroyed) return;
+      if (res.destroyed || res.writableEnded) return;
       if (!res.headersSent) res.writeHead(reply.status ?? 200, { "Content-Type": "text/event-stream" });
       const end = Math.min(bytes.length, reply.cutAt ?? bytes.length);
       if (position >= end) { if (!reply.holdOpen) res.end(); return; }
@@ -103,8 +168,40 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("The test engine could not open its local port.");
   return {
-    url: `http://127.0.0.1:${address.port}`, port: address.port, requests, options,
+    url: `http://127.0.0.1:${address.port}`, port: address.port, requests, options, sessions,
     get disconnected() { return disconnected; },
     async close() { for (const res of connections) res.destroy(); server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); },
   };
+}
+
+/** Two wire formats for the same made-up engine output, kept apart from either reader. */
+function sessionVersion(script: string, sf: (event: string, data?: Record<string, unknown>) => string) {
+  let out = sf("run.started") + sf("message.started"), text = "";
+  const commentary = new Set<string>(), calls = new Map<string, string>();
+  for (const frame of new SseDecoder().push(script)) {
+    const p = JSON.parse(frame.data), item = p.item;
+    if (frame.event === "response.output_item.added" && item?.type === "message" && item.phase === "commentary") commentary.add(item.id);
+    if (frame.event === "response.output_text.delta") {
+      if (commentary.has(p.item_id)) out += sf("assistant.commentary", { text: p.delta, already_streamed: false });
+      else { text += p.delta; out += sf("assistant.delta", { delta: p.delta }); }
+    }
+    if (/^response\.reasoning_summary_.*\.delta$/.test(frame.event) || frame.event === "response.reasoning_text.delta") out += sf("tool.progress", { tool_name: "_thinking", delta: p.delta });
+    if (frame.event === "response.output_item.added" && item?.type === "function_call") {
+      calls.set(item.call_id || item.id, item.name);
+      let args = item.arguments; if (typeof args === "string") { try { args = JSON.parse(args); } catch {} }
+      out += sf("tool.started", { tool_name: item.name, ...(args !== undefined ? { args } : {}) });
+    }
+    if (frame.event === "response.output_item.done" && item?.type === "function_call_output") {
+      let value = item.output; if (typeof value === "string") { try { value = JSON.parse(value); } catch {} }
+      const bad = value?.isError || value?.error || value?.ok === false || value?.status === "error" || typeof value === "string" && /^\s*(error\b|failed\b)/i.test(value);
+      out += sf(bad ? "tool.failed" : "tool.completed", { tool_name: calls.get(item.call_id || item.id) });
+    }
+    if (frame.event === "response.completed") {
+      const content = text || (p.response?.output || []).filter((i: any) => i.type === "message" && i.phase !== "commentary").flatMap((i: any) => i.content || []).map((i: any) => i.text || "").join("");
+      out += sf("assistant.completed", { content }) + sf("run.completed", { usage: p.response?.usage ?? { input_tokens: 0, output_tokens: 0 } }) + sf("done");
+    }
+    if (frame.event === "response.failed") out += sf("run.failed", { message: `${p.response?.error?.code || ""} ${p.response?.error?.message || ""}` }) + sf("done");
+    if (frame.event === "response.cancelled") out += sf("run.cancelled") + sf("done");
+  }
+  return out;
 }

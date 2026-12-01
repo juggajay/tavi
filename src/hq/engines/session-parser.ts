@@ -1,0 +1,94 @@
+import type { EngineChoice, EngineEvent } from "../contract.js";
+import { SseDecoder } from "./sse.js";
+import { failure, stopped } from "./failures.js";
+
+export type Question = { id: string; command: string; description: string; pattern_key: string };
+type Part = Record<string, any>;
+type Out = EngineEvent | { type: "question"; question: Question };
+
+/**
+ * Reads the engine's session stream. It takes what it understands and lets the rest go by: the list of events came
+ * from reading the engine's source, and a real engine may send one that is not on it, start two steps of the same
+ * name at once, or tidy its final reply. None of that may fail a turn. What was not expected is kept by name in
+ * `odd` for the log. Unknown words never become actions.
+ */
+export class SessionParser {
+  private sse = new SseDecoder();
+  private text = "";
+  private reply?: string;
+  private ending?: EngineEvent[];
+  private calls = new Map<string, string[]>();
+  private count = 0;
+  private choice: EngineChoice;
+  /** The engine's own id for this turn, once it has said it: needed to answer a question or to stop. */
+  run?: string;
+  /** The session the engine says the turn ended in. It can move on from the one the turn was sent to. */
+  session: string;
+  terminal = false;
+  odd: string[] = [];
+  constructor(session: string, choice: EngineChoice, private now: number) { this.session = session; this.choice = choice; }
+  private note(what: string) { if (this.odd.length < 20 && !this.odd.includes(what)) this.odd.push(what.slice(0, 80)); }
+  push(chunk: Uint8Array | string): Out[] {
+    const out: Out[] = [];
+    for (const frame of this.sse.push(chunk)) {
+      if (this.terminal) { this.note("words after the end"); continue; }
+      let p: Part;
+      try { p = JSON.parse(frame.data); } catch { this.note("unreadable frame"); continue; }
+      if (!p || typeof p !== "object" || Array.isArray(p)) { this.note("unreadable frame"); continue; }
+      if (!this.run && typeof p.run_id === "string" && p.run_id) this.run = p.run_id;
+      const name = typeof p.tool_name === "string" && p.tool_name ? p.tool_name : "tool";
+      const words = (v: unknown) => (typeof v === "string" ? v : "");
+      switch (frame.event) {
+        case "run.started": case "message.started": break;
+        case "assistant.delta": { const delta = words(p.delta); if (delta) { this.text += delta; out.push({ type: "text", delta }); } break; }
+        case "assistant.commentary": if (p.already_streamed !== true && words(p.text).trim()) out.push({ type: "status", text: words(p.text) }); break;
+        case "tool.progress": if (p.tool_name === "_thinking" && words(p.delta)) out.push({ type: "thinking", delta: words(p.delta) }); break;
+        case "tool.started": {
+          const id = `session-step-${++this.count}`, open = this.calls.get(name) ?? [];
+          open.push(id); this.calls.set(name, open);
+          let input = p.args;
+          if (typeof input === "string") { try { input = JSON.parse(input); } catch { /* A tool can supply words instead of a filled form. */ } }
+          out.push({ type: "tool", phase: "start", id, name, ...(input !== undefined && input !== null ? { input } : {}) }); break;
+        }
+        case "tool.completed": case "tool.failed": {
+          // Steps of the same name are closed in the order they opened.
+          const id = this.calls.get(name)?.shift();
+          if (!id) { this.note("a step ended that never started"); break; }
+          out.push({ type: "tool", phase: "end", id, name, ok: frame.event === "tool.completed" }); break;
+        }
+        case "approval.request":
+          out.push({ type: "question", question: { id: words(p.request_id).slice(0, 256), command: words(p.command).slice(0, 30000), description: words(p.description).slice(0, 10000), pattern_key: words(p.pattern_key).slice(0, 200) } }); break;
+        case "assistant.completed":
+          if (typeof p.content === "string") this.reply = p.content;
+          this.runtime(p.runtime); this.moved(p.session_id); break;
+        case "run.completed": {
+          this.runtime(p.runtime); this.moved(p.session_id);
+          const reply = this.reply || this.text;
+          if (!this.text && reply) out.push({ type: "text", delta: reply });
+          this.ending = [{ type: "usage", input: this.tokens(p.usage?.input_tokens), output: this.tokens(p.usage?.output_tokens), engine: this.choice }, { type: "done", text: reply, engine: this.choice }]; break;
+        }
+        case "run.failed":
+          this.moved(p.session_id);
+          this.ending = [failure(words(p.message) || words(p.error?.message) || words(p.error), undefined, this.now)]; break;
+        case "run.cancelled": case "run.interrupted": this.ending = [stopped()]; break;
+        case "error": this.ending ??= [failure(words(p.message), undefined, this.now)]; break;
+        case "done":
+          for (const [step, open] of this.calls) for (const id of open) out.push({ type: "tool", phase: "end", id, name: step, ok: true });
+          this.calls.clear();
+          out.push(...(this.ending ?? [failure("", undefined, this.now)])); this.terminal = true; break;
+        default: this.note(`event ${frame.event}`);
+      }
+    }
+    return out;
+  }
+  private moved(value: unknown) { if (typeof value === "string" && value && value.length <= 200) this.session = value; }
+  private tokens(value: unknown) { return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0; }
+  private runtime(value: unknown) {
+    if (!value || typeof value !== "object") return;
+    const p = value as Part;
+    const provider = ["anthropic", "openai-codex", "openai-api", "openrouter"].includes(p.provider) ? p.provider : undefined;
+    if (typeof p.provider === "string" && p.provider && !provider) this.note("service " + p.provider);
+    // The model is only taken with a service this app knows, so a name from elsewhere cannot be shown as one of ours.
+    if (provider) this.choice = { ...this.choice, provider, ...(typeof p.model === "string" && p.model ? { model: p.model } : {}) };
+  }
+}

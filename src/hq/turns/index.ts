@@ -19,6 +19,7 @@ import { screenItem } from "../ownership.js";
 import { describeScreen } from "../../gateway/surface.js";
 import { laneReason } from "../toolbox/lanes.js";
 import { noteRequester, forgetRequester } from "./requester.js";
+import { waitingForEngine } from "../engines/approvals.js";
 
 export type TurnDeps = {
   engineFor(bot: Bot): Engine;
@@ -63,6 +64,7 @@ type Approval = { job: Job; row: Row; settled: boolean };
 const providerName = (p: EngineChoice["provider"]) => p === "anthropic" ? "Claude" : p === "openrouter" ? "OpenRouter" : "OpenAI";
 const switched = (text: string) => /\b(switch(?:ed|ing)?|carrying on with|fall(?:ing)? back|using .* instead|changed? (?:engine|model|provider))\b/i.test(text);
 function label(name: string) {
+  if (name === "engine_approval") return "Waiting for your OK";
   if (name.startsWith("mcp__")) return progressLabel(name);
   if (name.startsWith("browser_")) return "Using its browser";
   if (name.startsWith("skill")) return "Checking how it's done";
@@ -357,6 +359,7 @@ export class TurnQueues extends EventEmitter<Events> {
         }
         case "thinking": { const line = inWords(said, e.delta); if (line) this.update(bot.id, { doing: line }); break; }
         case "status":
+          if (e.text === "Waiting for your OK" || e.text === "The permission question has closed.") { said.text = ""; this.update(bot.id, { state: this.waiting(bot.id) ? "waiting_for_owner" : "working", doing: e.text, waitingSince: this.waiting(bot.id) ? this.now().toISOString() : null }); break; }
           // A switch of subscription arrives whole; a bot's own words arrive a few letters at a time.
           { const line = switched(e.text) ? e.text : inWords(said, e.text); if (line) this.update(bot.id, { doing: line }); }
           if (switched(e.text)) {
@@ -435,7 +438,7 @@ export class TurnQueues extends EventEmitter<Events> {
     this.add(job, { kind: "notice", tone: failure.reason === "stopped" ? "info" : "warn", text: message, ...(failure.reason === "not_signed_in" ? { action: "sign_in" as const } : {}) });
     return finish(this.result(job, false, message, failure.reason));
   }
-  private waiting(botId: string) { return [...this.approvals.values()].some((a) => a.job.bot.id === botId && !a.settled); }
+  private waiting(botId: string) { return waitingForEngine(botId) || [...this.approvals.values()].some((a) => a.job.bot.id === botId && !a.settled); }
   private item = (event: Parameters<typeof bus.emit<"item">>[1]) => {
     const id = event.turn?.job_id ?? event.item.job_id;
     const job = id ? this.jobs.get(id) : undefined;

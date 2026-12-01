@@ -105,6 +105,7 @@ function PageContent({ item }: { item: Extract<Item, { kind: "page" }> }) {
 function ItemContent({ item, onPick }: { item: Item; onPick: PickChange }) {
   switch (item.kind) {
     case "code_ask": return <CodeAskContent item={item} />;
+    case "engine_approval": return <EngineApprovalContent item={item} />;
     case "layout": return <LayoutContent item={item} />;
     case "connections": return <Connections payload={item.payload} />;
     case "file_setup": return <FileSetupContent item={item} />;
@@ -179,6 +180,15 @@ function CodeAskContent({ item }: { item: Extract<Item, { kind: "code_ask" }> })
   useEffect(() => {
     let closed = false, remove: (() => void) | undefined;
     void import("../../shared/items/code-ask").then(m => { if (!closed && host.current) remove = m.codeAskView(host.current, item.payload, item.id); });
+    return () => { closed = true; remove?.(); };
+  }, [item.id]);
+  return <div ref={host} />;
+}
+function EngineApprovalContent({ item }: { item: Extract<Item, { kind: "engine_approval" }> }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let closed = false, remove: (() => void) | undefined;
+    void import("../../shared/items/engine-approval").then(m => { if (!closed && host.current) remove = m.engineApprovalView(host.current, item.payload, item.id); });
     return () => { closed = true; remove?.(); };
   }, [item.id]);
   return <div ref={host} />;

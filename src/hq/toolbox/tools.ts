@@ -1,5 +1,6 @@
 import { connectionTools } from "../../connections/tools.js";
 import { waysTools } from "./ways.js";
+import { routeTools } from "../engines/route-tool.js";
 import { watchTools } from "./watches.js";
 import { z } from "zod";
 import "./registerWeb.js";
@@ -39,7 +40,7 @@ const factories = {
   shop: shopTools,
   computers: computerTools,
   brainlink: brainLinkTools,
-  team: (ctx: TurnCtx) => [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx), ...watchTools(ctx)],
+  team: (ctx: TurnCtx) => [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx), ...watchTools(ctx), ...routeTools(ctx)],
   web: (ctx: TurnCtx) => [...webTools(ctx), ...travelTools(ctx)],
   home: homeTools,
   connections: connectionTools,
@@ -66,7 +67,7 @@ listingCtx.turn.persist = false;
 export const listedTools = (server: string, bot?: string) => {
   if (server !== "team" || !bot) return toolsFor(listingCtx, server);
   const ctx = newTurnCtx(); ctx.bot = bot; ctx.test = true; ctx.turn.persist = false;
-  return [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx), ...watchTools(ctx)];
+  return [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx), ...watchTools(ctx), ...routeTools(ctx)];
 };
 export const toolNames = (server: string): string[] => listedTools(server).map((t) => t.name);
 

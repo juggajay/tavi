@@ -7,6 +7,7 @@ import { PAGE } from "../shared/pages/shape.js";
 import { HOME_PAYLOAD } from "../home/shape.js";
 import { LOGINS_PAYLOAD } from "../logins/cardShape.js";
 import { CODE_ASK } from "../logins/code-shape.js";
+import { ENGINE_APPROVAL } from "../hq/engines/approval-shape.js";
 // Items: everything the assistant shows on the phone and desktop (v2). A drawing sheet opened at the right spot, a list
 // whose rows open sheets, a table, a draft waiting for the owner's OK, a note, a picture. Every item is kept so it can
 // be brought back ("show me that again", "what have you shown me today"); pinned ones (in a pin on the phone's home
@@ -52,6 +53,7 @@ const PAYLOADS: Record<ItemKind, z.ZodType> = {
   ways: WAYS_PAYLOAD,
   logins: LOGINS_PAYLOAD,
   code_ask: CODE_ASK,
+  engine_approval: ENGINE_APPROVAL,
   home: HOME_PAYLOAD,
   page: PAGE,
   sheet: z.object({

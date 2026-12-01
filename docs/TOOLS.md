@@ -269,6 +269,7 @@ Job cards, trials, bounded hand-overs, questions, engine settings and optional f
 | `watch_page` | [src/hq/toolbox/watches.ts](../src/hq/toolbox/watches.ts) |
 | `list_watches` | [src/hq/toolbox/watches.ts](../src/hq/toolbox/watches.ts) |
 | `stop_watch` | [src/hq/toolbox/watches.ts](../src/hq/toolbox/watches.ts) |
+| `engine_route` | [src/hq/engines/route-tool.ts](../src/hq/engines/route-tool.ts) |
 
 ## web
 

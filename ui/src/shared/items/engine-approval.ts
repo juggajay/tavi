@@ -1,0 +1,46 @@
+import type { EngineApproval } from "../../../../src/hq/engines/approval-shape";
+import "./engine-approval.css";
+
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = "") => {
+  const node = document.createElement(tag); node.textContent = text; return node;
+};
+export function engineApprovalView(host: HTMLElement, initial: EngineApproval, id: string) {
+  const root = el("section"); root.className = "engine-permission"; host.append(root);
+  const heading = el("h2", `${initial.botName} wants to run this on its own computer`);
+  const label = el("p", "Command · quoted outside text"), command = el("blockquote"); command.append(el("pre", initial.command));
+  const reasonLabel = el("p", "Engine's reason · quoted outside text"), reason = el("blockquote", initial.description);
+  const message = el("p"), actions = el("div"); message.role = "status"; actions.className = "engine-permission-actions";
+  root.append(heading, label, command, reasonLabel, reason, message, actions);
+  let state = initial, busy = false, closed = false;
+  const base = `/api/hq/engine-approvals/${encodeURIComponent(id)}`;
+  const render = () => {
+    message.textContent = state.message; actions.replaceChildren();
+    if (state.state !== "open") return;
+    for (const [text, choice] of [["Allow once", "once"], ["No", "deny"]] as const) {
+      const button = el("button", text); button.type = "button"; button.disabled = busy;
+      button.onclick = async () => {
+        if (busy) return; busy = true; render();
+        try {
+          const response = await fetch(base, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ choice }) });
+          if (!response.ok) throw new Error(); state = await response.json();
+        } catch { state = { ...state, state: "done", message: "The reply did not arrive. Check the turn before trying again." }; }
+        finally { busy = false; if (!closed) render(); }
+      };
+      actions.append(button);
+    }
+  };
+  const refresh = async () => {
+    if (closed || busy) return;
+    try { const response = await fetch(base, { cache: "no-store", credentials: "same-origin" }); if (!response.ok) throw new Error(); const next = await response.json(); if (!closed && !busy) { state = next; render(); } }
+    catch { if (!closed && !busy) { state = { ...state, state: "done", message: "Connect to check whether the engine is still waiting." }; render(); } }
+  };
+  message.textContent = "Checking the question...";
+  void refresh(); const timer = setInterval(() => { void refresh(); }, 1000);
+  return () => { closed = true; clearInterval(timer); root.remove(); };
+}
+export function phoneView(host: HTMLElement, payload: EngineApproval, id: string) {
+  if (!host.isConnected) return;
+  const destroy = engineApprovalView(host, payload, id);
+  const observer = new MutationObserver(() => { if (!host.isConnected) { observer.disconnect(); destroy(); } });
+  observer.observe(document.body, { childList: true, subtree: true });
+}

@@ -10,6 +10,10 @@ import { HermesEngine, limits, configYaml, type HermesMcpServers } from "../../s
 import type { Bot, EngineEvent, SafetyLevel, TurnInput } from "../../src/hq/contract.js";
 import { fakeHermes, scripts, frame, fakeAccountProtection } from "../fake-hermes.js";
 import { standingFor } from "../../src/hq/engines/standing.js";
+import { updateSettings } from "../../src/store/settings.js";
+
+const sessions = process.env.ENGINE_TEST_ROUTE !== "responses";
+updateSettings({ "engine.route": sessions ? "sessions" : "responses" }, "local");
 
 fakeAccountProtection();
 
@@ -80,7 +84,7 @@ try {
   const yaml = files.get("config.yaml")!;
   assert.ok(yaml.includes("api_server: [todo, skills]"));
   assert.ok(yaml.includes('enabled: "off"'));
-  for (const line of ["adopt_external_logins: false", "check: false", "mode: manual", "  timeout: 20", "memory_enabled: false", "user_profile_enabled: false", "connect_timeout: 30", "timeout: 600"])
+  for (const line of ["adopt_external_logins: false", "check: false", "mode: manual", `  timeout: ${sessions ? 180 : 20}`, "memory_enabled: false", "user_profile_enabled: false", "connect_timeout: 30", "timeout: 600"])
     assert.ok(yaml.includes(line), line);
   assert.ok(yaml.includes(`Bearer ${toolboxToken(bot.id)}`));
   assert.ok(yaml.includes("fallback_providers:"));
@@ -207,11 +211,16 @@ try {
   assert.equal(stops(), soulStops);
   const plain = await run();
   assert.equal(plain.at(-1)?.type, "done");
-  const sent = gateway.requests.filter((r) => r.path === `/p/${bot.id}/v1/responses`).at(-1)!;
+  const sent = gateway.requests.filter((r) => sessions ? r.path.endsWith("/chat/stream") : r.path === `/p/${bot.id}/v1/responses`).at(-1)!;
   assert.equal(sent.authorization, `Bearer ${gatewayKey(bot.id)}`);
-  assert.deepEqual(sent.body, { model: input.choice.model, provider: input.choice.provider, model_options: { reasoning_effort: input.choice.effort }, input: input.text, instructions: standingFor(bot) + "\n\n" + input.instructions, conversation: input.conversation, stream: true, store: true });
+  assert.deepEqual(sent.body, { model: input.choice.model, provider: input.choice.provider, model_options: { reasoning_effort: input.choice.effort }, input: input.text, instructions: standingFor(bot, sessions) + "\n\n" + input.instructions, ...(sessions ? {} : { conversation: input.conversation, stream: true, store: true }) });
   await run(engine, bot, { ...input, images: ["https://example.test/picture.png"] });
-  assert.deepEqual((gateway.requests.at(-1)!.body.input as { content: unknown[] }[])[0].content[1], { type: "input_image", image_url: "https://example.test/picture.png" });
+  {
+    // the old route sends a list of messages; a session turn sends the parts themselves
+    const sentInput = gateway.requests.at(-1)!.body.input as any[];
+    assert.deepEqual(sessions ? sentInput[1] : sentInput[0].content[1], { type: "input_image", image_url: "https://example.test/picture.png" });
+    if (sessions) assert.deepEqual(sentInput[0], { type: "input_text", text: input.text });
+  }
   gateway.options.script = scripts.tools;
   assert.equal((await run()).filter((e) => e.type === "tool").length, 4);
   gateway.options.script = scripts.commentary;
@@ -329,7 +338,8 @@ try {
       assert.equal((await fetch(route, { headers: { Authorization: `Bearer ${key}` } })).status, 401);
     }
     assert.equal((await run(defaultAddress, b, { ...input, choice: b.primary })).at(-1)?.type, "done");
-    assert.equal(gateway.requests.at(-1)?.path, `/p/${b.id}/v1/responses`);
+    const path = gateway.requests.filter(q => q.body.input !== undefined).at(-1)!.path;
+    assert.ok(sessions ? path.startsWith(`/p/${b.id}/api/sessions/`) && path.endsWith("/chat/stream") : path === `/p/${b.id}/v1/responses`);
   }
   const removeStops = stops();
   await engine.remove(secondBot);

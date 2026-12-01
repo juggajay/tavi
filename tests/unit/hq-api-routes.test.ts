@@ -4,6 +4,10 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { rig, until } from "./hq-api-fixture.test.js";
+import { updateSettings } from "../../src/store/settings.js";
+
+const sessions = process.env.ENGINE_TEST_ROUTE !== "responses";
+updateSettings({ "engine.route": sessions ? "sessions" : "responses" }, "local");
 
 const r = await rig();
 const { listBots, gatewayKey, teamGatewayKey } = await import("../../src/hq/bots.js");
@@ -81,11 +85,12 @@ try {
   const savedBeforeTest = db.prepare("SELECT COUNT(*) n FROM bot_rows WHERE bot='pebble'").get()?.n;
   const asked = await r.request("/bots/pebble/messages", "POST", { text: "Hello", test: true });
   assert.equal(asked.status, 202); assert.equal(typeof asked.data.job_id, "string");
-  await until(() => r.gateway.requests.some((q) => q.path.endsWith("/v1/responses")));
+  await until(() => r.gateway.requests.some((q) => q.path.endsWith(sessions ? "/chat/stream" : "/v1/responses")));
   await until(() => r.hq.turns.live("pebble").state === "idle");
-  const sent = r.gateway.requests.find((q) => q.path === "/p/pebble/v1/responses" && q.body.input === "Hello")!;
-  assert.ok(String(sent.body.instructions).startsWith(standingFor(listBots()[0])));
-  assert.match(String(sent.body.conversation), /lh-pebble-test-/);
+  const sent = r.gateway.requests.find((q) => q.path.startsWith("/p/pebble/") && q.path.endsWith(sessions ? "/chat/stream" : "/v1/responses") && q.body.input === "Hello")!;
+  assert.ok(String(sent.body.instructions).startsWith(standingFor(listBots()[0], sessions)));
+  if (sessions) assert.equal(db.prepare("SELECT COUNT(*) n FROM engine_sessions WHERE conversation LIKE 'lh-pebble-test-%'").get()?.n, 0);
+  else assert.match(String(sent.body.conversation), /lh-pebble-test-/);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM bot_rows WHERE bot='pebble'").get()?.n, savedBeforeTest);
   assert.equal((await r.request("/bots/pebble/messages", "POST", { text: "" })).status, 400);
   assert.equal((await r.request("/bots/pebble/messages", "POST", { text: "hi", images: ["file:///private"] })).status, 400);

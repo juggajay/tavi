@@ -6,6 +6,10 @@ import { twinName, twinSecret } from "../../src/hq/toolbox/lanes.js";
 import { standingFor } from "../../src/hq/engines/standing.js";
 import type { EngineEvent, TurnInput } from "../../src/hq/contract.js";
 import { completed, frame } from "../fake-hermes.js";
+import { updateSettings } from "../../src/store/settings.js";
+
+const sessions = process.env.ENGINE_TEST_ROUTE !== "responses";
+updateSettings({ "engine.route": sessions ? "sessions" : "responses" }, "local");
 
 const r = await rig();
 try {
@@ -33,11 +37,11 @@ try {
     return events;
   };
   assert.equal((await run()).at(-1)?.type, "done");
-  const requests = () => r.gateway.requests.filter((q) => q.path.endsWith("/v1/responses"));
+  const requests = () => r.gateway.requests.filter((q) => q.path.endsWith(sessions ? "/chat/stream" : "/v1/responses"));
   const request = requests().at(-1)!;
-  assert.equal(request.path, `/p/${twinName(bot.id)}/v1/responses`);
+  assert.ok(request.path.startsWith(`/p/${twinName(bot.id)}/`) && request.path.endsWith(sessions ? "/chat/stream" : "/v1/responses"));
   assert.equal(request.authorization, `Bearer ${twinSecret(bot.id, "gateway-key")}`);
-  assert.equal(request.body.instructions, standingFor(bot) + "\n\n" + input.instructions);
+  assert.equal(request.body.instructions, standingFor(bot, sessions) + "\n\n" + input.instructions);
   const before = r.calls.filter((c) => c.route.endsWith("/stop")).length;
   bot = updateBot(bot.id, { primary: { provider: "anthropic", model: "new-model", effort: "high" }, fallbacks: [{ provider: "openai-codex", model: "other-model" }] });
   assert.equal((await run()).at(-1)?.type, "done");
@@ -50,7 +54,7 @@ try {
   };
   assert.equal((await run()).at(-1)?.type, "done");
   assert.deepEqual(tried, ["anthropic", "openai-codex"]);
-  assert.ok(requests().slice(-2).every((q) => q.path === `/p/${twinName(bot.id)}/v1/responses`));
+  assert.ok(requests().slice(-2).every((q) => q.path.startsWith(`/p/${twinName(bot.id)}/`) && q.path.endsWith(sessions ? "/chat/stream" : "/v1/responses")));
   assert.throws(() => createBot({ id: twinName(bot.id), name: "Cannot join" }));
   await r.hq.hermes.remove(bot);
   assert.equal(twinSecret(bot.id, "gateway-key"), null);

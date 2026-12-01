@@ -126,6 +126,12 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
     }
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
     if (await (await import("./screens/code-asks.js")).codeRoute(req, res, route)) return true;
+    if (await (await import("./engines/approvals.js")).engineApprovalRoute(req, res, route)) return true;
+    if (route === "/engine-route" && (method === "GET" || method === "POST")) {
+      const { getSettings, updateSettings } = await import("../store/settings.js");
+      if (method === "POST") { if (!pc()) return true; const data = await body(req); only(data, ["route"]); updateSettings({ "engine.route": data.route }, "local"); }
+      send(res, 200, { route: getSettings()["engine.route"] }); return true;
+    }
     if (route === "/watches" && method === "GET") {
       const { watchesService } = await import("../watches/service.js");
       const { getBot } = await import("./bots.js");
