@@ -7,6 +7,10 @@
 
 *{box-sizing:border-box}
 html{height:100%;box-sizing:border-box;overscroll-behavior:none}
+/* Opened from an iPhone's home screen, with the page drawn under the status bar, the phone measures the page short by
+   the height of that bar and leaves an empty strip at the bottom. Making the page that much taller fills the screen.
+   Only there: in a browser tab, on a PC or on another phone the inset is nought or the rule does not apply. */
+@media (display-mode: standalone){@supports (-webkit-touch-callout:none){html{min-height:calc(100% + env(safe-area-inset-top,0px))}}}
 body{height:100%;margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.45 var(--f-ui);-webkit-font-smoothing:antialiased;overflow:hidden;-webkit-tap-highlight-color:transparent;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;-webkit-tap-highlight-color:transparent}
 :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
