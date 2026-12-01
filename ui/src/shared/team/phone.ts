@@ -6,7 +6,8 @@ import type { Gateway } from "../gateway";
 import type { Animator } from "../pebble/pebble";
 import type { Voice } from "../voice";
 import { esc } from "../items/describe";
-import { dress, face } from "./character";
+import { dress, face, isPebble, pairOf } from "./character";
+import { link3d } from "../pebble3d/link";
 import { thoughtBubble, tinyBubble } from "./bubble";
 import { workKind } from "../../../../src/shared/faces/work-kind";
 import { createLayers } from "./layers";
@@ -78,6 +79,14 @@ export function createTeamPhone(h: Hooks) {
   let fixture: Fixture | undefined, screenClose: (() => void) | undefined, pictureTimer: ReturnType<typeof setInterval> | undefined;
   let mode = "", focusBack: HTMLElement | null = null, rowsRequest = 0, safetyRequest = 0, joined = false;
   let visibleRows = 50, historyLoaded = false, following = true, roomMembers: string[] = [];
+  // The 3D Pebble, when the chosen bot's look is a pebble and the screen can draw it. It is fetched late, takes over
+  // from the flat one in the same place, and has its own thought bubble; everything else here is the same either way.
+  // It is not drawn while anything is over the stage: the conversation, any sheet of the team's, settings, the welcome.
+  const sheets = [...document.querySelectorAll(".quick")];
+  const pebble3d = link3d({ animator: h.animator, app, busy: () => h.voice.on, clear: () => find(".team-top").getBoundingClientRect().bottom, covered: () => !panel.hidden || sheets.some(s => s.classList.contains("open")) || !!app.querySelector(":scope > .team-first-conversation"), changed: () => { if (bots.length) updateLive(false); } });
+  const sheetWatch = new MutationObserver(() => pebble3d.sync());
+  for (const sheet of sheets) sheetWatch.observe(sheet, { attributes: true, attributeFilter: ["class"] });
+  let lastBusy = 0;
   const rows = new Map<string, Row[]>(), generations = new Map<string, number>(), work = new Map<string, Work>();
   const engines = new Map<string, { status?: string; why?: string }>();
   const engineNotices = new Map<string, string>();
@@ -109,7 +118,7 @@ export function createTeamPhone(h: Hooks) {
   }
   void fetch("/api/hq/dictation").then(r => r.ok ? r.json() : null).then(value => { dictationReady = value?.ready === true; paintDictation(); }).catch(() => {});
   function cleanup() { endDictation(); screenClose?.(); screenClose = undefined; clearInterval(pictureTimer); pictureTimer = undefined; }
-  function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; body.ontouchstart = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); }
+  function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; body.ontouchstart = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); pebble3d.sync(); }
   function show(title: string, nextMode: string) {
     cleanup(); panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; body.ontouchstart = null; if (panel.hidden) focusBack = document.activeElement as HTMLElement;
     if (mode === "room" && nextMode !== "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); }
@@ -118,6 +127,7 @@ export function createTeamPhone(h: Hooks) {
     panel.setAttribute("aria-modal", String(!h.voice.on));
     panel.dataset.layer = nextMode;
     find("h2").textContent = title; body.replaceChildren(); panel.focus({ preventScroll: true });
+    pebble3d.sync();
   }
   find(".team-close").onclick = close; shade.onclick = close;
   const keyboard = () => { const view = visualViewport; app.style.setProperty("--team-lift", `${view && panel.contains(document.activeElement) ? Math.max(0, innerHeight - view.height - view.offsetTop) : 0}px`); };
@@ -199,7 +209,7 @@ export function createTeamPhone(h: Hooks) {
   function choose(id: string) {
     const next = bots.find(b => b.id === id); if (!next) { selected = ""; paintTeam(); return; }
     const switched = selected && selected !== id;
-    selected = id; wear(next.look); paintTeam();
+    selected = id; wear(next.look); pebble3d.look({ pebble: isPebble(next.look), base: pairOf(next.look)[0], tint: pairOf(next.look)[1] }); paintTeam();
     document.getElementById("charBtn")!.setAttribute("aria-label", `Talk to ${next.name}`);
     document.getElementById("stripTalk")!.setAttribute("aria-label", `Talk to ${next.name}`);
     (document.getElementById("typeIn") as HTMLInputElement).placeholder = `Message ${next.name}`;
@@ -428,7 +438,10 @@ export function createTeamPhone(h: Hooks) {
     const active = state === "thinking" || state === "working";
     const running = [...(rows.get(selected) ?? [])].reverse().find(r => { const b = r.body; return b.kind === "step" && b.state === "running" && (b.job ? own.some(w => w.id === b.job) : !!live?.since && Date.parse(r.ts) >= Date.parse(live.since)); });
     const step = running?.body;
-    bubble(active ? state === "thinking" ? "dots" : workKind(step?.kind === "step" ? step.tool : "", step?.kind === "step" ? step.label : live?.doing ?? shown[0]?.doing) : null);
+    const kind = active ? state === "thinking" ? "dots" : workKind(step?.kind === "step" ? step.tool : "", step?.kind === "step" ? step.label : live?.doing ?? shown[0]?.doing) : null;
+    if (active) lastBusy = Date.now();
+    pebble3d.state(state, kind);
+    bubble(pebble3d.showing ? null : kind); // the 3D Pebble has its own bubble, in its own world
     h.animator.working = active;
     if (!h.voice.on && h.animator.state !== "speaking") h.animator.set(state === "thinking" ? "thinking" : "idle");
     document.getElementById("charBtn")!.setAttribute("aria-description", state.replaceAll("-", " "));
@@ -587,7 +600,12 @@ export function createTeamPhone(h: Hooks) {
   }
   h.gateway.on("*", raw => {
     const m = raw as unknown as { type: string; row?: Row; live?: Live; bots?: TeamBot[]; safety?: Safety; guard?: string; bot?: string; engine?: { status?: string; why?: string; resetsAt?: string; limits?: { resetsAt?: string } }; generation?: number; seq?: number; phase?: string; title?: string; doing?: string; job_id?: string; speaker?: string; text?: string; audio?: string; id?: string };
-    if (m.type === "hq_row" && m.row) { merge(m.row); if (mode === "conversation" && m.row.bot === selected) renderRows(); if (m.row.bot === selected && m.row.body.kind === "message" && m.row.body.from === "bot") { if (!m.row.body.streaming && (mode === "conversation" || h.voice.on)) markRead(selected); caption(); if (m.row.body.via === "typed" && !m.row.body.streaming && !h.voice.on) h.say(m.row.body.text); } updateLive(); if (mode === "work") renderWork(); if (mode === "room" && roomMembers.includes(m.row.bot) && m.row.body.kind === "message" && m.row.body.from === "bot") roomAnswer(m.row.bot, m.row.body.text); }
+    if (m.type === "hq_row" && m.row) {
+      // An answer for the chosen bot, seen whole for the first time: the 3D Pebble's hop. On a call only after real
+      // work, or every "you're welcome" would get one.
+      const b = m.row.body, answer = m.row.bot === selected && b.kind === "message" && b.from === "bot" && !b.streaming && !(rows.get(selected) ?? []).some(r => r.generation === m.row!.generation && r.seq === m.row!.seq && r.body.kind === "message" && !r.body.streaming);
+      if (answer && (!h.voice.on || Date.now() - lastBusy < 15_000)) pebble3d.done();
+      merge(m.row); if (mode === "conversation" && m.row.bot === selected) renderRows(); if (m.row.bot === selected && m.row.body.kind === "message" && m.row.body.from === "bot") { if (!m.row.body.streaming && (mode === "conversation" || h.voice.on)) markRead(selected); caption(); if (m.row.body.via === "typed" && !m.row.body.streaming && !h.voice.on) h.say(m.row.body.text); } updateLive(); if (mode === "work") renderWork(); if (mode === "room" && roomMembers.includes(m.row.bot) && m.row.body.kind === "message" && m.row.body.from === "bot") roomAnswer(m.row.bot, m.row.body.text); }
     else if (m.type === "hq_row_dropped" && m.bot) { rows.set(m.bot, (rows.get(m.bot) ?? []).filter(r => r.generation !== m.generation || r.seq !== m.seq)); if (mode === "conversation") renderRows(); }
     else if (m.type === "hq_live" && m.live) { seen.live.set(m.live.bot, (seen.live.get(m.live.bot) ?? 0) + 1); lives = lives.filter(l => l.bot !== m.live!.bot).concat(m.live); for (const [id, job] of work) if (job.bot === m.live.bot && m.live.work) work.delete(id); updateLive(); if (mode === "work") renderWork(); if (mode === "conversation" && m.live.bot === selected) renderRows(); }
     else if (m.type === "hq_show_looks" && m.bot) looks(m.bot);

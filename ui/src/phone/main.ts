@@ -89,6 +89,7 @@ function applySettings(s: Settings, first = false) {
   if (first) Palette.setNow(c);
   else Palette.blendTo(c, 1200);
   voice.setSound(settings["ui.sound"] !== false);
+  app.dataset.pebble3d = settings["ui.pebble_3d"] === false ? "off" : "on"; // read by the team's 3D Pebble, once settings are in
   voice.setTapToTalk(settings["ui.tap_to_talk"] === true);
   if (changedTalk) voice.brainDone();
 }
@@ -1044,9 +1045,18 @@ let pressTimer: ReturnType<typeof setTimeout> | 0 = 0;
 let longPressed = false;
 for (const id of ["charBtn", "stripTalk"]) {
   const b = $(id);
-  b.addEventListener("pointerdown", () => {
+  // A finger that moves across the bot is stroking or turning it, not pressing it: no menu after half a second, and no
+  // call when it lifts. Only a still press is a long press, and only a still tap talks.
+  let from: { x: number; y: number } | null = null, stroked = false;
+  b.addEventListener("pointermove", (e) => {
+    if (!from || stroked || Math.hypot(e.clientX - from.x, e.clientY - from.y) < 10) return;
+    stroked = true;
+    if (pressTimer) clearTimeout(pressTimer);
+  });
+  b.addEventListener("pointerdown", (e) => {
     anim.press();
     longPressed = false;
+    from = { x: e.clientX, y: e.clientY }; stroked = false;
     pressTimer = setTimeout(() => {
       longPressed = true;
       openQuick();
@@ -1058,7 +1068,7 @@ for (const id of ["charBtn", "stripTalk"]) {
   b.addEventListener("pointercancel", cancel);
   b.addEventListener("contextmenu", (e) => e.preventDefault());
   b.addEventListener("click", () => {
-    if (longPressed) return;
+    if (longPressed || stroked) return;
     tapToTalk();
   });
 }

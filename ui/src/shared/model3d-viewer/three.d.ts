@@ -178,7 +178,7 @@ declare module "three" {
     outputColorSpace: string;
     shadowMap: { enabled: boolean; type: number; autoUpdate: boolean; needsUpdate: boolean };
     capabilities: { getMaxAnisotropy(): number };
-    constructor(p?: { antialias?: boolean; alpha?: boolean; powerPreference?: string; preserveDrawingBuffer?: boolean });
+    constructor(p?: { canvas?: HTMLCanvasElement; antialias?: boolean; alpha?: boolean; premultipliedAlpha?: boolean; stencil?: boolean; powerPreference?: string; preserveDrawingBuffer?: boolean });
     setPixelRatio(r: number): void;
     getPixelRatio(): number;
     setSize(w: number, h: number, updateStyle?: boolean): void;
@@ -190,7 +190,7 @@ declare module "three" {
   }
   export class PMREMGenerator {
     constructor(renderer: WebGLRenderer);
-    fromScene(scene: Scene, sigma?: number): WebGLRenderTarget;
+    fromScene(scene: Scene, sigma?: number, near?: number, far?: number): WebGLRenderTarget;
     dispose(): void;
   }
 }

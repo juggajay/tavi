@@ -11,6 +11,7 @@ export function quickHtml(settings: Settings, onCall: boolean, alerts: boolean) 
   return `${onCall ? '<button class="quick-row end" type="button" data-q="end">End call</button>' : ""}
     <button class="quick-row" type="button" data-q="sound">Sound<span class="v">${sound ? "On" : "Off"}</span></button>
     <button class="quick-row" type="button" data-q="talk" aria-pressed="${settings["ui.tap_to_talk"] === true}">Tap to talk<span class="v">${settings["ui.tap_to_talk"] === true ? "On" : "Off"}</span></button>
+    <button class="quick-row" type="button" data-q="pebble3d" aria-pressed="${settings["ui.pebble_3d"] !== false}">3D Pebble<span class="v">${settings["ui.pebble_3d"] !== false ? "On" : "Off"}</span></button>
     <button class="quick-row" type="button" data-q="groceries">Grocery settings</button>
     ${alerts ? '<button class="quick-row" type="button" data-q="alerts">Turn on alerts</button>' : ""}
     <div class="quick-label">Pebble's colour</div><div class="swatches">
@@ -27,6 +28,7 @@ export function bindQuick(body: HTMLElement, h: { settings: () => Settings; voic
     if (b.dataset.q === "end") { h.voice.end("Bye for now. Tap me when you need me."); h.close(); }
     else if (b.dataset.q === "sound") { await h.save({ "ui.sound": h.settings()["ui.sound"] === false }); h.refresh(); }
     else if (b.dataset.q === "talk") { await h.save({ "ui.tap_to_talk": h.settings()["ui.tap_to_talk"] !== true }); h.refresh(); }
+    else if (b.dataset.q === "pebble3d") { await h.save({ "ui.pebble_3d": h.settings()["ui.pebble_3d"] === false }); h.refresh(); }
     else if (b.dataset.q === "alerts") { await h.alerts(); h.close(); }
     else if (b.dataset.q === "groceries") {
       h.close(); const now = new Date().toISOString();

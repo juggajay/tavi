@@ -1,0 +1,11 @@
+/* The 3D Pebble's picture, laid over the flat drawing inside the big bot's host. It is wider and taller than the host
+   (room for the thought bubble, the hop and the rings) and clear everywhere the character is not. It takes no touches:
+   the button underneath keeps its tap and its long press. */
+.p3-canvas{position:absolute;display:block;max-width:none;pointer-events:none;opacity:0}
+.p3-on .p3-canvas{opacity:1}
+.p3-on #charStage>.lh-char{opacity:0}
+/* Arriving, it fades in over the flat one. Leaving (another bot, or the flat one coming back) is a plain swap. */
+.p3-in .p3-canvas,.p3-in #charStage>.lh-char{transition:opacity .45s ease}
+/* While it listens the rings are on its own floor, so the flat one's rings step aside. */
+.p3-on .stage .rings{visibility:hidden}
+@media(prefers-reduced-motion:reduce){.p3-in .p3-canvas,.p3-in #charStage>.lh-char{transition:none}}

@@ -8,6 +8,10 @@ export type Look = { shape: string; colour: string };
 const iconOf = (look: Look) => ICONS.find(icon => icon.id === look.shape);
 const colourOf = (look: Look) => Object.hasOwn(colours, look.colour) ? colours[look.colour as keyof typeof colours] : colours.orange;
 let serial = 0;
+/** A look with no outline of its own is drawn as the original Pebble. */
+export const isPebble = (look: Look) => !iconOf(look) && (!Object.hasOwn(shapes, look.shape) || look.shape === "pebble");
+/** The look's pair of colours: the body colour, then its lighter tint. */
+export const pairOf = (look: Look): readonly [string, string] => colourOf(look);
 export function face(look: Look) { return faceSvg(look.shape, look.colour, "team-face-" + ++serial); }
 
 // Pebble keeps its own drawing and movement. The others use that movement with their chosen outlines.
@@ -56,7 +60,7 @@ export function dress(animator: Animator) {
       });
     };
     preparations.push(next => {
-      const icon = iconOf(next), plain = !icon && (!Object.hasOwn(shapes, next.shape) || next.shape === "pebble");
+      const icon = iconOf(next), plain = isPebble(next);
       svg.dataset.face = plain ? "pebble" : next.shape;
       marks.innerHTML = (icon?.marks ?? []).map(d => `<path d="${d}" fill="var(--pebble-2)" opacity=".8"/>`).join("");
       marks.setAttribute("transform", "translate(20 26) scale(1.6)");

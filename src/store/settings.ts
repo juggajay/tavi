@@ -53,6 +53,8 @@ const DEFS = {
   "ui.theme": { schema: z.enum(["system", "light", "dark"]), def: "system", raw: true },
   "ui.sound": { schema: z.boolean(), def: true, raw: false },
   "ui.tap_to_talk": { schema: z.boolean(), def: false, raw: false },
+  /** The phone's big bot drawn in 3D when its look is a pebble and the screen can do it. Off: the flat drawing, and nothing of the 3D one is fetched. */
+  "ui.pebble_3d": { schema: z.boolean(), def: true, raw: false },
   "brain.mode": { schema: z.enum(["fast", "balanced", "best"]), def: "balanced", raw: true },
   /** The most one piece of work (a job it takes away to do, Stage 21.1) may take and use: guards against a runaway, not
    *  a cap on ordinary work. When it reaches either, it stops and tells him what it has and what's left. */
