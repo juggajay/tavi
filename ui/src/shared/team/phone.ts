@@ -11,14 +11,25 @@ import { createLayers } from "./layers";
 import type { phoneLooks } from "./looks";
 import { elapsed, stepCount, stepJob, stepSummary } from "./progress";
 import { phoneWelcome } from "./onboarding";
+import { setOut } from "./words";
 
 type TeamBot = Omit<Bot, "box">;
 type Safety = { level: SafetyLevel; until?: string | null; pinSet?: boolean };
 type State = { on: boolean; bots: TeamBot[]; live: Live[]; safety: Safety; guard: "up" | "down" };
-type Hooks = { gateway: Gateway; animator: Animator; voice: Voice; open: (item: Item) => void; approvals: Map<string, Approval>; line: (text: string) => void; say: (text: string) => void; fixtures: boolean };
+type Hooks = { gateway: Gateway; animator: Animator; voice: Voice; open: (item: Item) => void; approvals: Map<string, Approval>; line: (text: string) => void; say: (text: string) => void; fixtures: boolean;
+  /** Send what was typed in the conversation, the same way the older typing field does (photos waiting go with it). */
+  typed: (text: string) => void;
+  /** The phone's photo picker, and how many photos are waiting to go with the next message. */
+  photos: { pick: () => void; count: () => number } };
 type Work = { id: string; bot: string; title: string; since: string; doing?: string | null; steps?: number; observed?: boolean };
 type Fixture = typeof import("./fixtures");
 const shield = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3 20 6v6c0 5-8 9-8 9s-8-4-8-9V6z"/><path d="m8 12 3 3 5-6"/></svg>`;
+const menuIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M5 7.5h14M5 12h14M5 16.5h14"/></svg>`;
+const chatIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-6.2L8.5 20.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z"/></svg>`;
+const cameraIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5A1.5 1.5 0 0 1 5 7h2.6l1.5-2h5.8l1.5 2H19a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/><circle cx="12" cy="12.8" r="3.4"/></svg>`;
+const sendIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>`;
+
+
 const rank = { open: 0, paused: 1, walled: 2, killed: 3 };
 const levelText = { open: "On", paused: "Paused · All bots are paused", walled: "Walled off · Computers and tools are off", killed: "Killed · The bots' space is stopped" };
 
@@ -26,7 +37,7 @@ export function createTeamPhone(h: Hooks) {
   const app = document.getElementById("app")!;
   const wear = dress(h.animator);
   const root = document.createElement("div"); root.className = "team";
-  root.innerHTML = `<header class="team-top"><nav aria-label="Your team"></nav><button class="team-shield" aria-label="Safety switch">${shield}</button></header><button class="team-band" hidden></button><div class="team-home" hidden><button class="team-more" aria-label="More"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button><button class="team-conversation" aria-label="Conversation">―</button></div><div class="team-work" hidden></div><div class="team-shade" hidden></div><section class="team-panel" role="dialog" aria-modal="true" hidden tabindex="-1"><header><h2></h2><button class="team-close" aria-label="Close team panel">×</button></header><div class="team-body"></div></section>`;
+  root.innerHTML = `<header class="team-top"><nav aria-label="Your team"></nav><button class="team-more" aria-label="More">${menuIcon}</button><button class="team-shield" aria-label="Safety switch">${shield}</button></header><button class="team-band" hidden></button><div class="team-home" hidden><button class="team-chat team-conversation" aria-label="Conversation">${chatIcon}<span></span><i hidden></i></button></div><div class="team-who" hidden><b></b><button type="button" hidden></button></div><div class="team-work" hidden></div><div class="team-shade" hidden></div><section class="team-panel" role="dialog" aria-modal="true" hidden tabindex="-1"><header><h2></h2><button class="team-close" aria-label="Close team panel">×</button></header><div class="team-body"></div></section>`;
   app.append(root);
   if (!h.fixtures) void fetch("/api/hq/onboarding").then(r => r.ok ? r.json() : null).then(value => {
     if (value?.welcome && !value.welcome.opened) {
@@ -37,7 +48,13 @@ export function createTeamPhone(h: Hooks) {
     }
   }).catch(() => {});
   const find = <T extends HTMLElement = HTMLElement>(s: string) => (root.querySelector<T>(s) ?? app.querySelector<T>(s))!;
-  document.getElementById("sub")!.after(find(".team-work"));
+  document.getElementById("sub")!.after(find(".team-who"), find(".team-work"));
+  // What was last read in each bot's conversation, so the home screen can say when there is something new to read.
+  const READ = "tavi-read";
+  const read: Record<string, string> = (() => { try { return JSON.parse(localStorage.getItem(READ) ?? "{}") as Record<string, string>; } catch { return {}; } })();
+  const newest = (id: string) => { const row = [...(rows.get(id) ?? [])].reverse().find(r => r.body.kind === "message" && r.body.from === "bot" && !r.body.streaming); return row ? `${row.generation}:${row.seq}` : ""; };
+  const markRead = (id: string) => { const at = newest(id); if (read[id] === at) return; read[id] = at; try { localStorage.setItem(READ, JSON.stringify(read)); } catch { /* private window: it still works until the app closes */ } };
+  const unread = (id: string) => { const at = newest(id); return !!at && read[id] !== undefined && read[id] !== at; };
   const panel = find(".team-panel"), body = find(".team-body"), shade = find(".team-shade");
   let bots: TeamBot[] = [], lives: Live[] = [], selected = "", safety: Safety = { level: "walled" }, guard = "up";
   let fixture: Fixture | undefined, screenClose: (() => void) | undefined, pictureTimer: ReturnType<typeof setInterval> | undefined;
@@ -61,9 +78,9 @@ export function createTeamPhone(h: Hooks) {
     return value;
   }
   function cleanup() { screenClose?.(); screenClose = undefined; clearInterval(pictureTimer); pictureTimer = undefined; }
-  function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; panel.querySelector(".team-compose")?.remove(); body.onscroll = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); }
+  function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); body.onscroll = null; body.ontouchstart = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); }
   function show(title: string, nextMode: string) {
-    cleanup(); panel.querySelector(".team-compose")?.remove(); body.onscroll = null; if (panel.hidden) focusBack = document.activeElement as HTMLElement;
+    cleanup(); panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); body.onscroll = null; body.ontouchstart = null; if (panel.hidden) focusBack = document.activeElement as HTMLElement;
     if (mode === "room" && nextMode !== "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); }
     app.classList.add("team-sheet");
     mode = nextMode; panel.hidden = shade.hidden = false; panel.classList.toggle("team-full", mode === "screen");
@@ -72,7 +89,7 @@ export function createTeamPhone(h: Hooks) {
     find("h2").textContent = title; body.replaceChildren(); panel.focus({ preventScroll: true });
   }
   find(".team-close").onclick = close; shade.onclick = close;
-  const keyboard = () => { const view = visualViewport; root.style.setProperty("--team-lift", `${view && panel.contains(document.activeElement) ? Math.max(0, innerHeight - view.height - view.offsetTop) : 0}px`); };
+  const keyboard = () => { const view = visualViewport; app.style.setProperty("--team-lift", `${view && panel.contains(document.activeElement) ? Math.max(0, innerHeight - view.height - view.offsetTop) : 0}px`); };
   visualViewport?.addEventListener("resize", keyboard); panel.addEventListener("focusin", keyboard); panel.addEventListener("focusout", () => setTimeout(keyboard, 0));
   const trap = (e: KeyboardEvent) => {
     if (panel.hidden) return;
@@ -155,6 +172,7 @@ export function createTeamPhone(h: Hooks) {
     document.getElementById("charBtn")!.setAttribute("aria-label", `Talk to ${next.name}`);
     document.getElementById("stripTalk")!.setAttribute("aria-label", `Talk to ${next.name}`);
     (document.getElementById("typeIn") as HTMLInputElement).placeholder = `Message ${next.name}`;
+    find(".team-who b").textContent = next.name;
     if (switched) {
       if (h.voice.on) { h.voice.end(); void h.voice.start(); }
     }
@@ -178,20 +196,34 @@ export function createTeamPhone(h: Hooks) {
       if (order !== rowsRequest || id !== selected) return;
       if (result.generation < (generations.get(id) ?? 0)) return;
       if (result.generation > (generations.get(id) ?? 0)) { rows.set(id, []); generations.set(id, result.generation); }
-      result.rows.forEach(merge); caption(); updateLive();
+      result.rows.forEach(merge); if (read[id] === undefined) markRead(id); caption(); updateLive();
       if (mode === "conversation") renderRows();
     } catch { if (mode === "conversation" && id === selected) error("Couldn't load the conversation. Close it and try again."); }
   }
-  function conversation() {
-    show(`${bot()?.name ?? "Bot"} · Conversation`, "conversation");
+  function conversation(typing = false) {
+    show(bot()?.name ?? "Conversation", "conversation");
     visibleRows = 50; historyLoaded = false; following = true;
+    const head = find(".team-panel > header");
+    const again = document.createElement("button"); again.className = "team-fresh"; again.type = "button"; again.textContent = "New"; again.setAttribute("aria-label", "New conversation"); again.onclick = () => void fresh(selected);
+    head.insertBefore(again, find(".team-close"));
     const footer = document.createElement("form"); footer.className = "team-compose";
-    footer.innerHTML = `<button type="button" aria-label="Conversation menu">•••</button><input aria-label="Reply" placeholder="Message ${esc(bot()?.name ?? "the bot")}" required><button aria-label="Send reply">↑</button>`;
+    footer.innerHTML = `<button type="button" class="team-photo" aria-label="Send a photo">${cameraIcon}</button><input aria-label="Reply" placeholder="Message ${esc(bot()?.name ?? "the bot")}" enterkeyhint="send" autocapitalize="sentences" autocomplete="off"><button class="team-send" aria-label="Send reply">${sendIcon}</button>`;
     panel.append(footer);
-    footer.querySelector("button")!.onclick = conversationMenu;
-    footer.onsubmit = e => { e.preventDefault(); const input = footer.querySelector("input")!; if (input.value.trim()) { const message = { type: "typed", bot: selected, text: input.value.trim(), request_id: crypto.randomUUID() }; if (!api.previewTyped(message as ClientMessage)) send(message); input.value = ""; following = true; } };
+    const input = footer.querySelector("input")!;
+    footer.querySelector<HTMLButtonElement>(".team-photo")!.onclick = () => h.photos.pick();
+    footer.onsubmit = e => {
+      e.preventDefault();
+      const text = input.value.trim(); if (!text) return; // photos on their own start nothing: they wait for the words
+      input.value = ""; following = true;
+      if (fixture) api.previewTyped({ type: "typed", bot: selected, text, request_id: crypto.randomUUID() } as ClientMessage); else h.typed(text);
+    };
     body.onscroll = () => { following = body.scrollHeight - body.scrollTop - body.clientHeight < 48; if (body.scrollTop < 12) void older(); };
+    // Touching the words to read them puts the keyboard away, as a messages app does.
+    body.ontouchstart = () => { if (document.activeElement === input) input.blur(); };
     renderRows(true);
+    markRead(selected); paintHome();
+    // Opened to type (not on a call): the keyboard comes up with it. On a call it opens for reading.
+    if (typing) input.focus({ preventScroll: true });
   }
   async function older() {
     if (mode !== "conversation") return;
@@ -203,12 +235,6 @@ export function createTeamPhone(h: Hooks) {
     }
     if (visibleRows >= (rows.get(id)?.length ?? 0)) return;
     visibleRows += 50; renderRows(); body.scrollTop += body.scrollHeight - before;
-  }
-  function conversationMenu() {
-    show("Conversation", "conversation-menu");
-    body.innerHTML = `<button class="team-card" data-fresh>New conversation</button><button class="team-card" data-more>More</button>`;
-    body.querySelector<HTMLButtonElement>("[data-fresh]")!.onclick = () => void fresh(selected);
-    body.querySelector<HTMLButtonElement>("[data-more]")!.onclick = morePanel;
   }
   async function fresh(id: string) {
     show("New conversation", "fresh");
@@ -241,7 +267,7 @@ export function createTeamPhone(h: Hooks) {
         if (b.from === "system" || b.from === "other-bot") {
           const key = `team-${row.seq}`;
           html += `<details class="team-entry" data-entry="${key}" ${openEntries.has(key) ? "open" : ""}><summary><span>${esc(b.who || (b.from === "system" ? "Tavi" : "Team"))} · ${esc(text.split("\n")[0])}</span></summary><p>${esc(text)}</p></details>`;
-        } else html += `<article class="team-message ${b.from === "owner" ? "team-you" : "team-bot"}"><small>${esc(b.from === "owner" ? "You" : b.who || bot()?.name || "Bot")}</small><p>${esc(text)}</p></article>`;
+        } else html += `<article class="team-message ${b.from === "owner" ? "team-you" : "team-bot"}"><small>${esc(b.from === "owner" ? "You" : b.who || bot()?.name || "Bot")}</small>${b.from === "owner" ? `<p>${esc(text)}</p>` : `<div class="team-words">${setOut(text)}</div>`}</article>`;
       }
       else if (b.kind === "notice") html += `<aside class="team-notice"><p>${esc(b.text)}</p>${b.action === "sign_in" ? "<small>Sign in on the PC.</small>" : b.action === "open_switch" ? '<button data-switch>Open safety switch</button>' : ""}</aside>`;
       else html += `<button class="team-card" data-ref="${esc(b.ref)}" data-card="${b.card}" ${b.card === "approval" && b.state && b.state !== "waiting" ? "disabled" : ""}><small>${b.card === "approval" ? "Needs your OK" : "Open page"}</small><b>${esc(b.title)}</b>${b.state && b.state !== "waiting" ? `<span>${esc(b.state)}</span>` : ""}</button>${b.card === "approval" && b.state === "waiting" ? `<div class="team-work-actions"><button data-decide="approve" data-approval="${esc(b.ref)}">Approve</button><button data-decide="reject" data-approval="${esc(b.ref)}">Don't</button></div>` : ""}`;
@@ -273,11 +299,8 @@ export function createTeamPhone(h: Hooks) {
       close(); h.open(item);
     } catch (e) { error((e as Error).message); }
   }
-  find(".team-conversation").onclick = conversation;
-  // Pull the conversation up from its handle, as well as tapping it.
-  let pullY = 0;
-  find(".team-conversation").onpointerdown = e => { pullY = e.clientY; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); };
-  find(".team-conversation").onpointerup = e => { if (pullY - e.clientY > 25) conversation(); };
+  const openChat = () => conversation(!h.voice.on);
+  find(".team-chat").onclick = openChat;
   function jobs(): Work[] {
     const all = new Map(work);
     for (const live of lives) {
@@ -291,6 +314,21 @@ export function createTeamPhone(h: Hooks) {
   function caption() {
     const message = [...(rows.get(selected) ?? [])].reverse().find(r => r.body.kind === "message" && r.body.from === "bot" && !r.body.streaming);
     h.line(message?.body.kind === "message" ? message.body.text.trim() : "");
+    paintHome();
+  }
+  const TALKED = "tavi-talked";
+  let talked = (() => { try { return localStorage.getItem(TALKED) === "1"; } catch { return false; } })();
+  function paintHome() {
+    const b = bot(); if (!b) return;
+    const fresh = unread(selected), label = fresh ? `New reply from ${b.name}` : `Message ${b.name}`;
+    const bar = find<HTMLButtonElement>(".team-chat");
+    bar.querySelector("span")!.textContent = label;
+    bar.querySelector<HTMLElement>("i")!.hidden = !fresh;
+    bar.dataset.unread = String(fresh);
+    bar.setAttribute("aria-label", fresh ? "Conversation, new reply" : "Conversation");
+    const strip = document.getElementById("kbdStrip");
+    if (strip) { if (!strip.dataset.label) strip.innerHTML = chatIcon; strip.dataset.label = label; strip.dataset.unread = String(fresh); strip.setAttribute("aria-label", bar.getAttribute("aria-label")!); }
+    document.dispatchEvent(new Event("call-bot"));
   }
   function workText(job: Work) { return `${job.doing || job.title} · ${job.observed ? "Seen for " : ""}${elapsed(job.since)}${job.steps ? " · " + stepCount(job.steps) : ""}`; }
   function updateLive(_words = true) {
@@ -307,6 +345,12 @@ export function createTeamPhone(h: Hooks) {
     if (!h.voice.on && h.animator.state !== "speaking") h.animator.set(state === "thinking" ? "thinking" : "idle");
     document.getElementById("charBtn")!.setAttribute("aria-description", state.replaceAll("-", " "));
     root.querySelectorAll<HTMLElement>("[data-bot]").forEach(el => { el.dataset.busy = String(!stopped && all.some(w => w.bot === el.dataset.bot)); el.dataset.needs = String(attention(el.dataset.bot!)); });
+    if (h.voice.on && !talked) { talked = true; try { localStorage.setItem(TALKED, "1"); } catch { /* it shows again next time, no harm */ } }
+    const who = find(".team-who"), act = who.querySelector("button")!;
+    const word = state === "needs-you" ? "Needs your OK" : state === "idle" && !h.voice.on && !talked ? "Tap to talk" : "";
+    who.hidden = false; act.hidden = !word || own.length > 0;
+    if (act.textContent !== word) act.textContent = word;
+    act.dataset.kind = state === "needs-you" ? "needs" : "hint";
     const host = find(".team-work"); host.hidden = !own.length || stopped;
     if (shown.length) { let button = host.querySelector<HTMLButtonElement>("[data-list]"); if (!button) { button = document.createElement("button"); button.dataset.list = ""; host.append(button); button.onclick = workPanel; } button.textContent = workText(shown[0]) + (shown.length > 1 ? ` · +${shown.length - 1} more` : ""); }
     else host.replaceChildren();
@@ -403,11 +447,11 @@ export function createTeamPhone(h: Hooks) {
   });
   function morePanel() { layers.more(); }
   find(".team-more").onclick = morePanel;
+  find(".team-who button").onclick = e => { if ((e.currentTarget as HTMLElement).dataset.kind === "needs") conversation(); else document.getElementById("charBtn")!.click(); };
   let swipeX = 0, swipeY = 0;
   const stage = document.getElementById("stage")!;
   stage.addEventListener("pointerdown", e => { swipeX = e.clientX; swipeY = e.clientY; });
   stage.addEventListener("pointerup", e => { if (swipeX - e.clientX > 65 && Math.abs(swipeY - e.clientY) < 60 && panel.hidden) setTimeout(morePanel, 80); });
-  find(".team-conversation").oncontextmenu = e => { e.preventDefault(); morePanel(); };
   const audio = import("../table-audio").then(({ createTableAudio }) => createTableAudio({ send, context: () => h.voice.audioContext, soundOn: () => h.voice.on, onSpeaking: who => h.animator.set(who ? "speaking" : "listening") }));
   // The voice code asks for the microphone inside the original tap. Add only the chosen bot to its session request.
   const nativeFetch = window.fetch.bind(window);
@@ -454,7 +498,7 @@ export function createTeamPhone(h: Hooks) {
   }
   h.gateway.on("*", raw => {
     const m = raw as unknown as { type: string; row?: Row; live?: Live; bots?: TeamBot[]; safety?: Safety; guard?: string; bot?: string; engine?: { status?: string; why?: string; resetsAt?: string; limits?: { resetsAt?: string } }; generation?: number; seq?: number; phase?: string; title?: string; doing?: string; job_id?: string; speaker?: string; text?: string; audio?: string; id?: string };
-    if (m.type === "hq_row" && m.row) { merge(m.row); if (mode === "conversation" && m.row.bot === selected) renderRows(); if (m.row.bot === selected && m.row.body.kind === "message" && m.row.body.from === "bot") { caption(); if (m.row.body.via === "typed" && !m.row.body.streaming && !h.voice.on) h.say(m.row.body.text); } updateLive(); if (mode === "work") renderWork(); if (mode === "room" && roomMembers.includes(m.row.bot) && m.row.body.kind === "message" && m.row.body.from === "bot") roomAnswer(m.row.bot, m.row.body.text); }
+    if (m.type === "hq_row" && m.row) { merge(m.row); if (mode === "conversation" && m.row.bot === selected) renderRows(); if (m.row.bot === selected && m.row.body.kind === "message" && m.row.body.from === "bot") { if (!m.row.body.streaming && (mode === "conversation" || h.voice.on)) markRead(selected); caption(); if (m.row.body.via === "typed" && !m.row.body.streaming && !h.voice.on) h.say(m.row.body.text); } updateLive(); if (mode === "work") renderWork(); if (mode === "room" && roomMembers.includes(m.row.bot) && m.row.body.kind === "message" && m.row.body.from === "bot") roomAnswer(m.row.bot, m.row.body.text); }
     else if (m.type === "hq_row_dropped" && m.bot) { rows.set(m.bot, (rows.get(m.bot) ?? []).filter(r => r.generation !== m.generation || r.seq !== m.seq)); if (mode === "conversation") renderRows(); }
     else if (m.type === "hq_live" && m.live) { seen.live.set(m.live.bot, (seen.live.get(m.live.bot) ?? 0) + 1); lives = lives.filter(l => l.bot !== m.live!.bot).concat(m.live); for (const [id, job] of work) if (job.bot === m.live.bot && m.live.work) work.delete(id); updateLive(); if (mode === "work") renderWork(); if (mode === "conversation" && m.live.bot === selected) renderRows(); }
     else if (m.type === "hq_show_looks" && m.bot) looks(m.bot);
@@ -493,6 +537,8 @@ export function createTeamPhone(h: Hooks) {
     },
     voice(kind: "heard" | "level" | "end", value: string | number) { void audio.then(a => { if (kind === "heard") a.ownerHeard(String(value)); else if (kind === "level") a.liveLevel(Number(value)); else { a.hush(); h.voice.muteVoice(false); } }); },
     more: morePanel,
+    /** Open the conversation from outside the team's own controls (the call bar, the strip under a page). */
+    chat: openChat,
     safety: acceptSafety,
     previewApproval(button: HTMLButtonElement) { if (!fixture) return false; button.disabled = true; button.textContent = "Preview: approved";  h.approvals.delete(fixture.approval.id); for (const list of rows.values()) for (const row of list) if (row.body.kind === "card" && row.body.ref === fixture.approval.id) row.body.state = "approved"; return true; },
     state(s: State) { if (!s.on) return; bots = s.bots; lives = s.live; guard = s.guard; acceptSafety(s.safety); app.classList.add("team-on"); choose(selected || bots.find(b => b.lead)?.id || bots[0]?.id || ""); if (!joined) { joined = true; hello(); } },

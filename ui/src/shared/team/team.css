@@ -5,8 +5,7 @@
 .team-on .work{display:none!important}
 .team-on .stage{padding:calc(env(safe-area-inset-top,0px) + 70px) 28px calc(env(safe-area-inset-bottom,0px) + 100px);gap:16px}
 .team-on .char-btn{width:min(76cqw,40cqh,320px);flex-shrink:0}
-.team-on .sub{font:500 19px/1.4 var(--f-ui);min-height:2.8em;max-height:5.6em;overflow:hidden;mask-image:linear-gradient(black 80%,transparent)}
-.team-on .kbd{color:var(--ink-3)}
+.team-on .stage .sub,.team-on .stage>.kbd{display:none}
 .team button,.team summary,.team input,.team textarea,.team select{min-height:44px;min-width:44px}
 .team button{border-radius:16px;touch-action:manipulation}
 .team button:disabled{opacity:.5}
@@ -18,19 +17,37 @@
 .team-face[aria-pressed=true] svg{opacity:1}
 .team-face[data-busy=true]::before{content:"";position:absolute;inset:0;border:1.5px solid transparent;border-top-color:var(--ink-2);border-right-color:var(--ink-2);border-radius:50%;animation:team-orbit 2.8s linear infinite}
 .team-face[data-needs=true]::after{content:"";position:absolute;right:0;top:0;width:7px;height:7px;border-radius:50%;background:#f2bf65;box-shadow:0 0 0 3px var(--bg)}
-.team-shield{margin-left:auto;width:44px;height:44px;display:grid;place-items:center;pointer-events:auto;color:var(--ink-3)}
+.team-shield,.team-top .team-more{width:44px;height:44px;display:grid;place-items:center;pointer-events:auto;color:var(--ink-3)}
+.team-top .team-more{margin-left:auto}
+.team-top .team-more svg{width:23px;height:23px}
 .team-shield svg{width:23px;height:23px}
 .team-stopped .team-shield{color:#f2bf65}
 .team-band{position:absolute;z-index:29;top:var(--team-top);left:0;right:0;width:100%;padding:8px 20px;border-radius:0!important;font-size:13px;font-weight:500;background:#3b2b14;color:#ffe1a4}
 .team-band[data-level=killed]{background:#412020;color:#ffb5ab}
 .team-stopped .stage{padding-top:calc(env(safe-area-inset-top,0px) + 116px)}
 .team-home{position:absolute;z-index:3;inset:0;pointer-events:none}
-.team-home button{position:absolute;pointer-events:auto;height:44px;line-height:1;color:var(--ink-3);font-weight:400}
-.team-conversation{bottom:calc(env(safe-area-inset-bottom,0px) + 12px);left:calc(50% - 35px);width:70px;font-size:32px}
-.team-more{left:calc(env(safe-area-inset-left,0px) + 12px);bottom:calc(env(safe-area-inset-bottom,0px) + 14px);width:44px;display:grid;place-items:center}
-.team-more svg{width:22px;height:22px}
-.team-conversation span{display:none}
-.team-on .team-work{position:relative;z-index:3;max-width:100%;font-size:13px;line-height:1.5;text-align:center;color:var(--ink-2);margin-top:-4px}
+/* One bar at the bottom: it looks like a message field because that is what it opens. */
+.team .team-chat,.team-on .strip .kbd{display:flex;align-items:center;gap:10px;height:52px;padding:0 18px;border-radius:26px;background:var(--raised);box-shadow:0 0 0 1px var(--line-2);color:var(--ink-3);font:400 16px/1 var(--f-ui);text-align:left}
+.team .team-chat{position:absolute;pointer-events:auto;left:calc(env(safe-area-inset-left,0px) + 14px);right:calc(env(safe-area-inset-right,0px) + 14px);bottom:calc(env(safe-area-inset-bottom,0px) + 12px)}
+.team-chat svg{flex:none;width:21px;height:21px}
+.team-chat span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.team-chat i{flex:none;width:9px;height:9px;border-radius:50%;background:var(--accent)}
+.team-chat[data-unread=true],.team-on .strip .kbd[data-unread=true]{color:var(--ink);font-weight:500}
+.team-chat:active,.team-on .strip .kbd:active{background:var(--sunk)}
+body.call-open .team-home{display:none}
+/* Under a page: the same bar, beside the small bot. Its words come from the team (data-label). */
+.team-on .strip-sub{display:none}
+.team-on .strip{gap:10px}
+.team-on .strip-talk{flex:none}
+.team-on .strip .kbd{flex:1;min-width:0;width:auto}
+.team-on .strip .kbd svg{flex:none;width:21px;height:21px}
+.team-on .strip .kbd::after{content:attr(data-label);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Under the bot: its name, and one quiet line only when there is something to do. */
+.team-on .team-who{position:relative;z-index:3;display:flex;flex-direction:column;align-items:center;gap:2px;margin-top:-4px;flex-shrink:0}
+.team-who b{font:500 17px/1.3 var(--f-ui);letter-spacing:-.01em;color:var(--ink-2)}
+.team-who button{min-height:36px;padding:4px 14px;font:400 14px/1.3 var(--f-ui);color:var(--ink-3)}
+.team-who button[data-kind=needs]{color:var(--warn);font-weight:500}
+.team-on .team-work{position:relative;z-index:3;max-width:100%;font-size:14px;line-height:1.5;text-align:center;color:var(--ink-2);margin-top:-4px}
 .team-work>button{min-height:44px;padding:4px 0;max-width:100%;font:inherit;text-wrap:balance}
 .team-work-actions{display:flex;gap:8px;margin:14px 0}
 .team-work-actions button{padding:9px 10px;font-size:13px;color:var(--ink);background:var(--sunk);flex:1;line-height:1.3}
@@ -40,13 +57,16 @@
 .team-on .pull{top:calc(env(safe-area-inset-top,0px) + 76px);--sat:0px}
 .team-on.team-stopped .pull{top:calc(env(safe-area-inset-top,0px) + 122px)}
 .team-on.fs .pull{top:0;--sat:env(safe-area-inset-top,0px)}
-.team-on.fs .team-top nav,.app:has(.team-full:not([hidden])) .team-top nav{visibility:hidden}
+/* Full screen (a page, or a bot's computer): only the safety switch stays on top, clear of the close button. */
+.team-on.fs .team-top nav,.app:has(.team-full:not([hidden])) .team-top nav,.team-on.fs .team-top .team-more,.app:has(.team-full:not([hidden])) .team-top .team-more{visibility:hidden}
 .team-on.fs .fsc{right:60px}
 .team-shade{position:absolute;inset:0;z-index:31;background:var(--scrim);backdrop-filter:blur(5px)}
 .team-panel{position:absolute;z-index:32;left:8px;right:8px;bottom:0;max-height:calc(100% - env(safe-area-inset-top,0px) - 82px);background:var(--bg);border-radius:26px 26px 0 0;box-shadow:0 0 0 1px var(--line);display:flex;flex-direction:column;overflow:hidden;outline:none;animation:team-arrive .25s ease-out}
 .team-panel>header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 12px 8px 20px;border-bottom:1px solid var(--line);flex:none}
 .team-panel h2{font-size:19px;letter-spacing:-.025em;margin:0;font-weight:500}
 .team-close{width:44px;height:44px;font-size:28px;color:var(--ink-2);flex:none}
+.team-panel>header h2{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.team-fresh{flex:none;padding:0 12px;font-size:14px;color:var(--ink-2)}
 .team-body{overflow:auto;overscroll-behavior:contain;touch-action:pan-y;padding:16px 20px calc(env(safe-area-inset-bottom,0px) + 24px);font-size:16px;line-height:1.5;min-height:80px;user-select:text}
 .team-body>p:first-child{margin-top:0}
 .team-body h3{font-size:16px;margin:8px 0 12px;font-weight:500}
@@ -71,6 +91,12 @@
 .team .team-check{display:flex;align-items:center;gap:12px;min-height:44px}
 .team-message{padding:14px 0;margin:0 0 12px;border-bottom:1px solid var(--line)}
 .team-message p{white-space:pre-wrap;overflow-wrap:anywhere;margin:5px 0 0}
+.team-words{overflow-wrap:anywhere}
+.team-words p{white-space:normal;margin:6px 0 0}
+.team-words p+p{margin-top:12px}
+.team-body .team-words ul,.team-body .team-words ol{margin:8px 0 0;padding:0 0 0 22px;font-size:inherit}
+.team-body .team-words li{padding:3px 0}
+.team-words b{font-weight:600}
 .team-message small{color:var(--ink-3)}
 .team-message.team-bot{margin-right:28px}
 .team-message.team-you{margin-left:40px;padding:14px 16px;background:#20282b;border-radius:16px;border-bottom:0}
@@ -109,8 +135,12 @@
 .team-screen-content img{display:block;width:100%;height:100%;object-fit:contain}
 .team-screen-content>div{width:100%;height:100%}
 .team-compose{display:flex;gap:8px;padding:10px 10px calc(env(safe-area-inset-bottom,0px) + 10px);border-top:1px solid var(--line);background:var(--bg);flex-shrink:0}
-.team-compose button{width:44px;min-width:44px;background:var(--raised)}
-.team-compose input{width:100%;min-width:0;font-size:16px}
+.team-compose button{width:44px;min-width:44px;display:grid;place-items:center;background:var(--raised)}
+.team-compose button svg{width:20px;height:20px}
+.team-compose input{width:100%;min-width:0;font-size:16px;border-radius:22px;padding:10px 16px}
+.team-on .team-compose .team-photo{background:transparent;color:var(--ink-2)}
+.team-compose input:focus-visible{outline:none;border-color:var(--accent)}
+.team-on .team-compose .team-photo svg{width:23px;height:23px}
 .team-panel:has(.team-compose){height:calc(100% - env(safe-area-inset-top,0px) - 82px)}
 .team-panel:has(.team-compose) .team-body{flex:1;padding-bottom:12px}
 .team-on[data-team-state=working] #charStage{animation:team-working 3.6s ease-in-out infinite}
@@ -131,7 +161,7 @@
 @media(prefers-reduced-motion:reduce){.team-on[data-team-state=listening] .rings span:first-child{opacity:.5;transform:translate(-50%,-50%) scale(1.1)}}
 .team-on .stage{justify-content:flex-start;padding-top:calc(env(safe-area-inset-top,0px) + 22cqh)}
 .team-on .sub{min-height:0;flex-shrink:0}
-.team-on .team-work{margin-top:-10px;flex-shrink:0}
+.team-on .team-work{margin-top:-6px;flex-shrink:0}
 .team-stopped .stage{padding-top:calc(env(safe-area-inset-top,0px) + 22cqh)}
 .team-panel[data-layer=more] .team-card{background:transparent;border-radius:0;padding:12px 0;border-bottom:1px solid var(--line);min-height:48px;margin:0}
 @media(prefers-reduced-motion:reduce){.team-on[data-state=listening]:not([data-team-state=stopped]):not([data-team-state=needs-you]) .rings span:first-child{opacity:.5;transform:translate(-50%,-50%) scale(1.1)}}
@@ -154,7 +184,7 @@
  :root[data-theme="light"] .team-on:has(> .team-first-conversation) .team-top { --ink:#233043; --ink-2:#536173; --ink-3:#536173; }
 
 /* Surfaces and actions follow the same warm palette in both apps. */
-.team-on .team-primary,.team-on .team-compose button{background:var(--accent);color:var(--on-accent);}
+.team-on .team-primary,.team-on .team-compose .team-send{background:var(--accent);color:var(--on-accent);}
 .team-on .team-message.team-you{background:var(--hover);color:var(--ink);}
 .team-on input[type=checkbox]{accent-color:var(--accent);}
 .team-on .c-peye{fill:#FFF1DF;}

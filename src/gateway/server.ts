@@ -497,7 +497,7 @@ const shortcutTurns: ShortcutTurn = {
 
 /** A hand-over from the voice (voiceCall.ts has already logged the words and made the job): screen commands at once,
  * everything else to the brain. The answer goes back to the voice from voiceCall.ts. */
-async function answerHandOver({ delegationId, utterance, jobId, corrects, speak, note, by, voiceSaid, heard }: HandOver): Promise<Answer> {
+async function answerHandOver({ delegationId, utterance, jobId, corrects, carried, speak, note, by, voiceSaid, heard }: HandOver): Promise<Answer> {
   hq?.seen();
   const switched = !table.on && hq?.switchCall(utterance);
   if (switched) {
@@ -536,7 +536,10 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, speak,
     ...(recentPadWords() ? [recentPadWords()] : []),
     `Recent conversation:\n${RECENT}`,
     SPOKEN_AFTER_HANDOVER,
-    ...(corrects ? [`Just before this they asked "${corrects}". That hasn't been answered, and won't be on its own: this may correct it or add to it. Answer them as one.`] : []),
+    ...(by === "added" && carried?.length ? [
+      "While you were working they also said the words below. They may correct or add to what they asked, or may not have been meant for you. Answer everything still unanswered as one. If the new words were clearly not for you, carry on with what was asked.",
+      ...(carried?.length ? [`Earlier unanswered lines, in order:\n${carried.map(line => JSON.stringify(line)).join("\n")}`] : []),
+    ] : corrects && by !== "added" ? [`Just before this they asked ${(carried?.length ? carried : [corrects]).map(line => JSON.stringify(line)).join("\n")}. That hasn't been answered, and won't be on its own: this may correct it or add to it. Answer them as one.`] : []),
     // Stage 18.2: the voice answered by itself and didn't hand it over; the gateway did
     ...(by && voiceSaid ? [voiceSaidNote(voiceSaid)] : []),
     `The user said (by voice, transcribed, may contain errors): "${utterance || "(transcript missing)"}"`,

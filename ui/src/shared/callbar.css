@@ -13,6 +13,9 @@ body.call-open .pad{bottom:var(--call-room)}
 .callbar [aria-pressed=true]{background:var(--ink);color:var(--bg)}
 .callbar[data-state=speaking] [data-call=stop]{min-width:80px;min-height:52px;background:var(--ink);color:var(--bg);font-size:16px;font-weight:700}
 .callbar [data-call=end]{color:var(--bad,#a73b37)}
+.callbar [data-call=words]{display:grid;place-items:center;padding:0;width:44px}
+.callbar [data-call=words][hidden]{display:none}
+.callbar [data-call=words] svg{width:21px;height:21px}
 body.call-open #stripTalk{display:none}
 body.call-open #strip{min-height:52px;justify-content:flex-end}
 body.call-open #fsSign{display:none}

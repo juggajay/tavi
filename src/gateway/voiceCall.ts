@@ -33,11 +33,11 @@ import { createJob } from "../store/jobs.js";
 import { remainderAfter } from "../brain/spoken.js";
 import { listenForCallControls, type LiveEvent } from "./live.js";
 import type { ClientCallControl } from "../shared/protocol.js";
-import { continues, mustGo, noise, overreach } from "./promises.js";
+import { continues, mustGo, noise, overreach, readoutPromise } from "./promises.js";
 import { askedTapToTalk, updateSettings } from "../store/settings.js";
 
 /** at: when the words reached the gateway (wall clock), for telling him from the round table's own voices. */
-type Heard = { text: string; start: number; end: number; at: number };
+type Heard = { text: string; start: number; end: number; at: number; duringWork?: boolean };
 export type SidebandLike = { send(e: Record<string, unknown>): string };
 
 /** One hand-over to the brain and what came of it. */
@@ -68,10 +68,14 @@ export type Turn = {
   /** Started by the gateway from the transcript, not by a hand-over (Stage 18): its id is the gateway's own, so what's
    * sent for it goes to the session as a whole (delegation_id null). */
   gateway?: boolean;
+  by?: ActedBy;
+  carried?: string[];
+  /** He pressed Stop while this was being worked on: it is dropped, and never carried into a later turn. */
+  stopped?: boolean;
 };
 
 /** Why the gateway started a turn itself (Stage 18). */
-export type ActedBy = "table" | "table-start" | "promise" | "claim" | "naming" | "setting" | "by name";
+export type ActedBy = "table" | "table-start" | "promise" | "claim" | "naming" | "setting" | "by name" | "added";
 
 type Line = { text: string; start: number; end: number; turn: Turn | null; when: "before" | "after" | null; unheard?: boolean };
 
@@ -84,6 +88,8 @@ export type HandOver = {
   jobId: string;
   /** What they asked just before, still unanswered, that this corrects or adds to (Stage 10.3). */
   corrects?: string;
+  /** All earlier unanswered lines, in the order they were said. */
+  carried?: string[];
   /** Aborted when a correction replaces this hand-over. */
   signal?: AbortSignal;
   /** Send one whole sentence of the answer now, while the rest is still being written (Stage 10.5). */
@@ -143,6 +149,8 @@ export const QUIET_MS = 2500;
 /** At a round table, a line of his goes to it this long after his last word arrives, if no hand-over has taken it
  * (Stage 18.1). Words arrive a few tenths of a second after they're said, so that's about 1.3 s after his last word. */
 export const ACT_MS = 1000;
+/** Added words go to the bot two seconds after the last words arrive. */
+export const ADDED_MS = 2000;
 /** The voice answered by itself with a promise, a refusal or a claim: a hand-over has this long to show up (Stage 18.2).
  * In the record (13 and 14 November, 59 hand-overs) every hand-over came before the voice said anything: its "okay"
  * starts 1.2 to 1.4 s after the hand-over. So a promise with no hand-over yet almost never gets one; this is the margin. */
@@ -168,6 +176,7 @@ export class VoiceCall {
   private turn: Turn | null = null; // the latest hand-over; lines are counted against it until the next exchange
   /** Owner words the voice has started replying to, which a hand-over arriving now would claim. */
   private claimable: { words: Heard[]; said: string } | null = null;
+  private waitingLines: { words: Heard[]; line: Line }[] = [];
   readonly turns = new Map<string, Turn>();
   private receipts = new Map<string, { turn: Turn | null; piece: number }>();
   private t0: number | null = null; // wall-clock ms at the call timeline's zero (estimated)
@@ -233,9 +242,11 @@ export class VoiceCall {
     clearTimeout(this.finishInputTimer);
     if (!this.sb) return;
     this.flushLine();
+    this.recordWaiting([], null, true);
     audit("voice", "call.end", null, { at_ms: this.atMs(), ...(reason ? { reason } : {}), ...(usage ? { usage } : {}) });
     this.sb = undefined;
     this.callAbort.abort();
+    for (const turn of this.turns.values()) clearTimeout(turn.fillerTimer);
     if (this.deps.deliver) for (const turn of this.turns.values()) turn.abort.abort();
     this.userTurn = [];
     this.capturing = false;
@@ -243,6 +254,7 @@ export class VoiceCall {
     this.claimable = null;
     this.turn = null;
     this.lastReal = null;
+    this.latestWork = null;
     this.t0 = null;
     this.receipts.clear();
     if (this.lineTimer) clearTimeout(this.lineTimer);
@@ -262,7 +274,7 @@ export class VoiceCall {
     if (!this.sb) return;
     if (message.action === "stop") {
       ++this.speechCut;
-      for (const turn of this.turns.values()) { turn.interrupted = true; clearTimeout(turn.fillerTimer); }
+      for (const turn of this.turns.values()) { turn.interrupted = true; if (!turn.done) turn.stopped = true; clearTimeout(turn.fillerTimer); }
       audit("voice", "interrupted", this.turn?.id ?? null, { by: "button", at_ms: this.atMs() });
       return;
     }
@@ -300,10 +312,11 @@ export class VoiceCall {
   onEvent(e: LiveEvent) {
     switch (e.type) {
       case "session.input_transcript.delta": {
-        const h = { text: String(e.delta ?? ""), start: Number(e.start_ms ?? 0), end: Number(e.end_ms ?? 0), at: Date.now() };
+        const first = this.promise?.words[0] ?? this.claimable?.words[0] ?? this.userTurn[0];
+        const working = !this.deps.table?.() && !this.deps.sitdown?.() && this.latestWork && !this.latestWork.done;
+        const h: Heard = { text: String(e.delta ?? ""), start: Number(e.start_ms ?? 0), end: Number(e.end_ms ?? 0), at: Date.now(), duringWork: first?.duringWork ?? !!working };
         this.clock(h.end);
         this.lastHeardAt = h.at;
-        this.armAct();
         // Cutting in while a streamed answer is coming: the voice stops by itself; the rest of it is never sent.
         const t = this.turn;
         if (t && t.pieces.length && !t.done && !t.interrupted && t.firstAt != null && h.start > t.firstAt) {
@@ -314,6 +327,7 @@ export class VoiceCall {
         // sec" still waiting for its event).
         if (this.line && !this.userTurn.length && !this.claimable) this.flushLine();
         this.userTurn.push(h);
+        this.armAct();
         break;
       }
       case "session.output_transcript.delta": {
@@ -410,7 +424,7 @@ export class VoiceCall {
     const c = this.claimable;
     if (c) {
       this.claimable = null;
-      if (this.deps.table?.() || this.deps.startsTable?.(c.said)) {
+      if (this.deps.table?.() || this.deps.startsTable?.(c.said) || c.words[0]?.duringWork) {
         // at a round table (or bringing the guest in) they're never the voice's to answer: the gateway takes them (18.1)
         this.userTurn = [...c.words, ...this.userTurn];
         if (!this.actTimer) this.armAct();
@@ -423,7 +437,20 @@ export class VoiceCall {
     const text = l?.text.replace(/\s+/g, " ").trim();
     if (!l || !text) return;
     this.deps.remember?.(`Assistant: ${text}`);
+    if (c?.words[0]?.duringWork && !l.turn) {
+      this.waitingLines.push({ words: c.words, line: { ...l, text } });
+      return;
+    }
     audit("voice", "said", l.turn?.id ?? null, { text, when: l.when, start_ms: l.start, end_ms: l.end, at_ms: l.start, ...(l.unheard ? { unheard: true } : {}) });
+  }
+
+  /** A finished reply to waiting words belongs before the answer of the turn that takes them. */
+  private recordWaiting(words: Heard[], turn: Turn | null, all = false) {
+    this.waitingLines = this.waitingLines.filter(({ words: waiting, line: l }) => {
+      if (!all && !waiting.some(w => words.includes(w))) return true;
+      audit("voice", "said", turn?.id ?? null, { text: l.text, when: turn ? "before" : null, start_ms: l.start, end_ms: l.end, at_ms: l.start, ...(l.unheard ? { unheard: true } : {}) });
+      return false;
+    });
   }
 
   /** Send something for the voice to say, for a hand-over (and record it). */
@@ -504,6 +531,7 @@ export class VoiceCall {
 
   /** The last hand-over that went to the brain (or the fast path), for spotting repeats and corrections. */
   private lastReal: Turn | null = null;
+  private latestWork: Turn | null = null;
 
   /** Close a hand-over without answering it: a silent note for it, never something to say (Stage 10.3). */
   private ignore(turn: Turn, prev: Turn | null, why: "repeat" | "check-in" | "table") {
@@ -541,7 +569,7 @@ export class VoiceCall {
     const prev = this.lastReal;
     this.lastReal = turn;
     // Still being answered, or answered under 30 seconds ago: a hand-over with nothing new for it is a repeat.
-    const recent = !!prev && (!prev.done || this.now() - prev.finishedAt < 30_000);
+    const recent = !!prev && (prev.by === "added" || !prev.done || this.now() - prev.finishedAt < 30_000);
     // Nothing new heard yet and it may be a repeat: hold the automatic acknowledgement off (a repeat must say nothing).
     if (recent && !claimed.length && !this.userTurn.length) this.sb?.send({ type: "session.thinking.append", delegation_id: delegationId, content: "" });
     this.turn = turn;
@@ -585,9 +613,14 @@ export class VoiceCall {
     // The old fallback, for what it was for: a hand-over whose words never arrived, about something not yet handed over.
     const utterance = fresh || this.lastUserLine;
     turn.utterance = utterance;
+    this.recordWaiting(words, turn);
+    prev = this.latestWork ?? prev;
+    this.latestWork = turn;
     // New words while the last one is still being worked on: one answer, for both (the voice is told a correction
     // changes the work already asked for). The first job is stopped and never said.
-    const corrects = prev && !prev.done && !prev.interrupted && fresh ? prev : null;
+    const corrects = prev && !prev.done && (!prev.interrupted || o.by === "added") && fresh ? prev : null;
+    // (what he stopped with the Stop button is dropped, not answered along with the new words)
+    turn.carried = corrects && !corrects.stopped ? [...(corrects.carried ?? []), corrects.utterance] : [];
     if (corrects) {
       corrects.superseded = delegationId;
       corrects.abort.abort();
@@ -605,7 +638,7 @@ export class VoiceCall {
     const lastWord = words.at(-1)?.end;
     const after = at !== null && lastWord !== undefined ? { words_end_ms: lastWord, sent_on_ms: at - lastWord } : {};
     if (o.by) {
-      audit("voice", "acted", delegationId, { by: o.by, utterance, ...(o.voiceSaid ? { voice_said: o.voiceSaid } : {}), at_ms: at ?? lastWord ?? null, ...after, ...(corrects ? { corrects: corrects.id } : {}) });
+      audit("voice", "acted", delegationId, { by: o.by, utterance, carried: turn.carried.length, ...(o.voiceSaid ? { voice_said: o.voiceSaid } : {}), at_ms: at ?? lastWord ?? null, ...after, ...(corrects ? { corrects: corrects.id } : {}) });
       console.log(`[live] the gateway acted (${o.by}): "${utterance}"`);
     } else {
       audit("voice", "delegation", delegationId, { utterance, new_words: !!fresh, offset_ms: o.offsetMs, at_ms: o.offsetMs, ...after, ...(corrects ? { corrects: corrects.id } : {}) });
@@ -621,7 +654,7 @@ export class VoiceCall {
     if (tapChange !== null) {
       updateSettings({ "ui.tap_to_talk": tapChange }, "brain");
       res = { spoken: `Tap to talk is ${tapChange ? "on" : "off"}.`, fast: true };
-    } else res = await this.deps.answer({ delegationId, utterance, jobId, corrects: corrects?.utterance, signal: turn.abort.signal, speak, note, by: o.by, voiceSaid: o.voiceSaid, heard }).catch(() => null);
+    } else res = await this.deps.answer({ delegationId, utterance, jobId, corrects: corrects && !corrects.stopped ? corrects.utterance : undefined, carried: turn.carried, signal: turn.abort.signal, speak, note, by: o.by, voiceSaid: o.voiceSaid, heard }).catch(() => null);
     clearTimeout(turn.fillerTimer);
     turn.done = true;
     turn.finishedAt = this.now();
@@ -711,7 +744,9 @@ export class VoiceCall {
   private armAct() {
     if (this.manualInput && this.inputOpen) return;
     if (this.actTimer) clearTimeout(this.actTimer);
-    this.actTimer = setTimeout(() => this.act(), this.deps.actMs ?? ACT_MS);
+    const table = this.deps.table?.() || this.deps.startsTable?.(joinWords(this.userTurn));
+    const delay = table ? this.deps.actMs ?? ACT_MS : ADDED_MS;
+    this.actTimer = setTimeout(() => this.act(), Math.max(0, delay - (Date.now() - this.lastHeardAt)));
     this.actTimer.unref?.();
   }
 
@@ -727,18 +762,21 @@ export class VoiceCall {
     const pool = [...new Set([...pend, ...(this.claimable?.words ?? []), ...this.userTurn])].sort((a, b) => a.start - b.start);
     const text = joinWords(pool);
     if (!text) return;
-    const by: ActedBy | null = this.deps.table?.() ? "table" : this.deps.startsTable?.(text) ? "table-start" : null;
+    const by: ActedBy | null = this.deps.table?.() ? "table" : this.deps.startsTable?.(text) ? "table-start"
+      : !this.deps.sitdown?.() && pool[0]?.duringWork ? "added" : null;
     if (!by) return;
     // they're the gateway's now: no hand-over will take them, and nothing the voice said to them is his answer
     this.claimable = null;
     this.userTurn = [];
     this.dropPromise();
     const heardAt = { first: pool[0].at, last: pool.at(-1)!.at };
-    if (by === "table") {
+    if (by === "table" || by === "added") {
       // a filler or a noise, or the round table's own voice coming back through the speaker: not a turn
       const echo = !noise(text) && !!this.deps.echo?.(text, heardAt);
-      if (noise(text) || echo) {
+      if (noise(text) || echo || (by === "added" && CHECK_IN.test(text))) {
+        this.recordWaiting(pool, null);
         audit("user", "heard", null, { text, start_ms: pool[0].start, end_ms: pool.at(-1)!.end, at_ms: pool[0].start, handed: false, ...(echo ? { echo: true } : {}) });
+        if (by === "added" && !echo && !noise(text) && this.lastReal && !this.lastReal.done) this.filler(this.lastReal);
         return;
       }
     }
@@ -748,7 +786,7 @@ export class VoiceCall {
   /** A turn the gateway starts itself (Stage 18): like a hand-over that has its words, with an id of the gateway's own. */
   private gatewayTurn(words: Heard[], text: string, by: ActedBy, voiceSaid?: string) {
     const id = `gw_${Date.now().toString(36)}${(++this.seq).toString(36)}`;
-    const turn: Turn = { id, gateway: true, utterance: "", jobId: null, handedAt: this.now(), answered: false, readOut: false, done: false, finishedAt: 0, sent: [], abort: new AbortController(), pieces: [] };
+    const turn: Turn = { id, gateway: true, by, utterance: "", jobId: null, handedAt: this.now(), answered: false, readOut: false, done: false, finishedAt: 0, sent: [], abort: new AbortController(), pieces: [] };
     // what the voice is saying to these words by itself belongs to this turn, said before its answer
     if (this.line && !this.line.turn && words.length && this.line.start >= words[0].start) Object.assign(this.line, { turn, when: "before" as const });
     const prev = this.lastReal;
@@ -765,13 +803,14 @@ export class VoiceCall {
    * noise of his, nor for the rest of an answer it carries on reading after one.
    */
   private checkOverreach() {
-    const c = this.claimable;
     const l = this.line;
-    if (!c || !l || l.turn || this.promise || noise(c.said)) return;
+    const c = this.claimable ?? (l?.turn?.answered && this.userTurn.length ? { words: this.userTurn, said: joinWords(this.userTurn) } : null);
+    if (!c || !l || this.promise || noise(c.said) || CHECK_IN.test(c.said)) return;
+    if (l.turn && !l.turn.answered) return;
     const last = this.turn ?? this.lastReal;
     if (last?.answered && continues(l.text, last.sent.join(" "))) return;
     const g = this.deps.guest?.() ?? "Tim";
-    const why: ActedBy | null = mustGo(c.said, g) ?? overreach(l.text, g);
+    const why: ActedBy | null = l.turn ? (readoutPromise(l.text, l.turn.sent.join(" ")) ? "promise" : null) : mustGo(c.said, g) ?? overreach(l.text, g);
     if (!why) return;
     const timer = setTimeout(() => this.firePromise(), this.deps.promiseWaitMs ?? PROMISE_WAIT_MS);
     timer.unref?.();
@@ -783,9 +822,16 @@ export class VoiceCall {
     const p = this.promise;
     if (!p || !this.sb) return;
     this.promise = null;
-    if (this.claimable?.words === p.words) this.claimable = null;
+    const words = p.words[0]?.duringWork
+      ? [...new Set([...p.words, ...(this.claimable?.words ?? []), ...this.userTurn])].sort((a, b) => a.start - b.start)
+      : p.words;
+    if (this.claimable?.words.some(w => words.includes(w))) this.claimable = null;
+    this.userTurn = this.userTurn.filter(w => !words.includes(w));
+    if (this.actTimer) clearTimeout(this.actTimer);
+    this.actTimer = null;
     const voiceSaid = (p.line?.text ?? "").replace(/\s+/g, " ").trim();
-    this.gatewayTurn(p.words, p.said, p.why, voiceSaid || undefined);
+    this.gatewayTurn(words, joinWords(words) || p.said, p.why, voiceSaid || undefined);
+    if (this.userTurn.length) this.armAct();
   }
 
   private dropPromise() {

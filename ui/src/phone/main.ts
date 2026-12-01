@@ -4,7 +4,7 @@
 // long-press sheet. Framework-free on purpose: one screen of gestures and animation, and a small bundle.
 import "../shared/base.css";
 import "./phone.css";
-import { startTeam, teamSend, teamBusy, teamPreviewApproval, teamVoice, teamActive, teamMore, teamBot } from "./team-link";
+import { startTeam, teamSend, teamBusy, teamPreviewApproval, teamVoice, teamActive, teamMore, teamBot, teamChat } from "./team-link";
 import { Animator } from "../shared/pebble/pebble";
 import * as Palette from "../shared/palette";
 import { createGateway } from "../shared/gateway";
@@ -991,7 +991,7 @@ const voice = createVoice(gw.id, {
   },
   onControl: message => gw.send(message),
 });
-callbar = createCallbar(voice);
+callbar = createCallbar(voice, { on: teamActive, open: () => void teamChat() });
 /* "Open <name>" from a Shortcut (14.3): opened with ?talk=1, start listening, or one big "Tap to talk" */
 const testing = import.meta.env.DEV || new URLSearchParams(location.search).has("test");
 let talkFlag = takeTalkFlag();
@@ -1110,8 +1110,10 @@ function closeTyper() {
   typer.style.transform = "";
   typeIn.blur();
 }
-$("kbdStage").addEventListener("click", openTyper);
-$("kbdStrip").addEventListener("click", openTyper);
+// With the team on, the keyboard button opens the conversation: its words can be read and scrolled, and typed into.
+const openWords = () => { if (!teamChat()) openTyper(); };
+$("kbdStage").addEventListener("click", openWords);
+$("kbdStrip").addEventListener("click", openWords);
 $("typeClose").addEventListener("click", closeTyper);
 
 /* ---------- photos (Stage 8.4): the camera button at the end of the type field ---------- */
@@ -1167,12 +1169,8 @@ camIn.addEventListener("change", () => {
   if (camIn.files?.length) void shots.add(camIn.files);
   camIn.value = "";
 });
-typer.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const v = typeIn.value.trim();
-  if (!v) return; // photos on their own start nothing: they wait for him to say or type what he wants
-  typeIn.value = "";
-  closeTyper();
+/** Typed words on their way: from the typing field, or from the conversation when the team is on. Photos waiting go with them. */
+async function sendTyped(v: string) {
   ++token;
   const tapChange = askedTapToTalk(v);
   if (tapChange !== null && !shots.count) {
@@ -1185,6 +1183,14 @@ typer.addEventListener("submit", async (e) => {
   const request_id = `r-${Date.now().toString(36)}`;
   picks.begin(request_id);
   teamSend(gw, { type: "typed", text: v, request_id, ...(files.length ? { files } : {}) });
+}
+typer.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const v = typeIn.value.trim();
+  if (!v) return; // photos on their own start nothing: they wait for him to say or type what he wants
+  typeIn.value = "";
+  closeTyper();
+  void sendTyped(v);
 });
 addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
@@ -1394,7 +1400,7 @@ function greeting() {
 
 setTimeout(() => anim.attention(1), 500);
 void pins.loadKept(); // the row at once, from what's kept on the phone; the gateway's list follows when it connects
-startTeam(gw, anim, voice, item => openSet([item]), approvals, text => { stopLocal(); line(text, "", true); }, text => void speak(text, { aloud: true, owned: true }));
+startTeam(gw, anim, voice, item => openSet([item]), approvals, text => { stopLocal(); line(text, "", true); }, text => void speak(text, { aloud: true, owned: true }), text => void sendTyped(text), { pick: () => camIn.click(), count: () => shots.count });
 
 /* dev only: a handle for tests */
 if (import.meta.env.DEV || new URLSearchParams(location.search).has("test")) {

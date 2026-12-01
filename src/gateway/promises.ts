@@ -85,3 +85,14 @@ export function continues(voiceText: string, answer: string) {
   const a = new Set(norm(answer).split(" "));
   return w.filter((x) => a.has(x)).length / w.length >= 0.7;
 }
+
+/** A new promise after the answer's own words, rather than work mentioned in the answer itself. */
+export function readoutPromise(voiceText: string, answer: string) {
+  if (continues(voiceText, answer)) return false;
+  const sentences = voiceText.match(/[^.!?]+[.!?]*/g) ?? [];
+  for (const line of sentences.reverse()) {
+    if (continues(line, answer)) return false;
+    if (PROMISE.some(pattern => pattern.test(norm(line)))) return true;
+  }
+  return false;
+}

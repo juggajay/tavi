@@ -6,10 +6,10 @@ import type { Origin } from "../../shared/protocol.js";
 import { appendRow, dropRow, rewriteRow, rowsOf, type DroppedRow, type RowOptions } from "../rows.js";
 import { buildContext } from "../../brain/context.js";
 import { progressLabel } from "../../brain/brain.js";
-import { cleanSpoken, stripOpening } from "../../brain/spoken.js";
+import { cleanSpoken, stripOpening, shortenSpoken } from "../../brain/spoken.js";
 import { SPOKEN_AFTER_HANDOVER } from "../../brain/rules.js";
 import { limitIn, limitSentence, noteMissedForLimit } from "../../brain/limit.js";
-import { logConversation, type Channel } from "../../store/log.js";
+import { audit, logConversation, type Channel } from "../../store/log.js";
 import { db } from "../../store/db.js";
 import { bus } from "../../events.js";
 import { onBrokerEvent, type BrokerEvent } from "../../broker/broker.js";
@@ -76,7 +76,7 @@ function label(name: string) {
  * ("how many people are coming") got ten sentences read out over half a minute, and "the club weekend" got a recap of
  * everything done so far. A person on a call wants the answer, then to be able to ask for more.
  */
-export const ALOUD = "You are being read aloud on a call, so answer the way a person would across a table: the answer first, in one or two short sentences, about ten seconds of speech. If more is worth having (exact figures, several items, a list, your reasoning, what you are unsure of), put it on screen with a show tool and say in a few words that it is there; do not read it out and do not recap earlier work unless asked. If they only name a job or a thing without asking anything, say in a sentence that you have it and ask what they need. One question back at most.";
+export const ALOUD = "You are being read aloud on a call, so answer the way a person would across a table: the answer first, in one or two short sentences, about ten seconds of speech. More than two short sentences will be cut off when read out; the rest only shows as text. If more is worth having (exact figures, several items, a list, your reasoning, what you are unsure of), put it on screen with a show tool and say in a few words that it is there; do not read it out and do not recap earlier work unless asked. If they only name a job or a thing without asking anything, say in a sentence that you have it and ask what they need. One question back at most.";
 const aloud = (via: string) => via === "voice" || via === "siri";
 /**
  * A bot's own words reach us a few letters at a time. Shown as they came, the "what it's doing" line flickered through
@@ -262,7 +262,9 @@ export class TurnQueues extends EventEmitter<Events> {
     return next;
   }
   private result(job: Job, ok: boolean, text: string, failed?: FailReason): TurnResult {
-    const spoken = job.ask.via === "voice" || job.ask.via === "siri" ? stripOpening(cleanSpoken(text), job.ask.text) : text;
+    const full = job.ask.via === "voice" || job.ask.via === "siri" ? stripOpening(cleanSpoken(text), job.ask.text) : text;
+    const spoken = aloud(job.ask.via) && job.ask.from !== "system" && !job.ask.background ? shortenSpoken(full) : full;
+    if (spoken !== full) audit("voice", "spoken.shortened", job.id, { bot: job.bot.id, via: job.ask.via, shortened: true, full_chars: text.length, spoken_chars: spoken.length });
     return { ok, text, spoken, ...(failed ? { failed } : {}) };
   }
   private instructions(job: Job) {

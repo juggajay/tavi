@@ -140,3 +140,51 @@ export function remainderAfter(final: string, pieces: string[]): string | null {
   }
   return rest;
 }
+
+const SPOKEN_LIMIT = 340;
+const REST_IN_CHAT = "The rest is in the conversation.";
+const SCREEN = /\bon (?:your )?screen\b|\bi['’]ve put\b/i;
+
+/** Whole sentences, with decimals, short forms and quoted names left together. */
+function sentences(text: string): string[] {
+  const out: string[] = [];
+  let from = 0;
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' || c === "“" || c === "”" || c === "'" || c === "‘" || c === "’") {
+      if ((c === "'" || c === "’") && /\p{L}/u.test(text[i - 1] ?? "") && /\p{L}/u.test(text[i + 1] ?? "")) continue;
+      const kind = c === '"' || c === "“" || c === "”" ? '"' : "'";
+      quote = quote === kind ? "" : quote || kind;
+      continue;
+    }
+    if (!/[.!?]/.test(c)) continue;
+    let end = i + 1;
+    while (/[.!?"'’”)\]]/.test(text[end] ?? "") && end < text.length) end++;
+    if (end < text.length && !/\s/.test(text[end])) continue;
+    if (quote && !text.slice(i + 1, end).includes(quote) && !/[’”]/.test(text.slice(i + 1, end))) continue;
+    const word = text.slice(from, i).match(/([\p{L}.]+)$/u)?.[1] ?? "";
+    if (c === "." && (/^(?:approx|vs|e\.g|i\.e)$/i.test(word) || (/^no$/i.test(word) && /^\s*\d/.test(text.slice(end))))) continue;
+    out.push(text.slice(from, end).trim());
+    from = end;
+    i = end - 1;
+    quote = "";
+  }
+  if (text.slice(from).trim()) out.push(text.slice(from).trim());
+  return out;
+}
+
+/** Only the spoken copy is shortened. Keep the first sentence whole, even when it alone exceeds the limit. */
+export function shortenSpoken(text: string): string {
+  if (text.length <= SPOKEN_LIMIT) return text;
+  const all = sentences(text);
+  const kept: string[] = [];
+  for (const sentence of all) {
+    if (kept.length && [...kept, sentence].join(" ").length > SPOKEN_LIMIT) break;
+    kept.push(sentence);
+  }
+  if (kept.some(sentence => SCREEN.test(sentence))) return kept.join(" ");
+  const screen = all.slice(kept.length).find(sentence => SCREEN.test(sentence));
+  if (screen && [...kept, screen].join(" ").length <= SPOKEN_LIMIT) return [...kept, screen].join(" ");
+  return [...kept, REST_IN_CHAT].join(" ");
+}
