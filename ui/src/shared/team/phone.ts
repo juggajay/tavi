@@ -211,7 +211,12 @@ export function createTeamPhone(h: Hooks) {
     updateLive(); void loadRows(id);
     if (mode === "conversation") conversation();
   }
+  /** What he has just sent and the PC has not yet written back: shown at once, so he sees it went. */
+  const sending: { bot: string; text: string; at: number }[] = [];
+  const LATE_MS = 8000;
   function merge(row: Row) {
+    // his own words have arrived: the one waiting with the same words is the same message
+    if (row.body.kind === "message" && row.body.from === "owner") { const text = row.body.text.trim(), at = sending.findIndex(s => s.bot === row.bot && s.text === text); if (at >= 0) sending.splice(at, 1); }
     const generation = generations.get(row.bot) ?? 0;
     if (row.generation < generation) return;
     if (row.generation > generation) { rows.set(row.bot, []); generations.set(row.bot, row.generation); }
@@ -279,7 +284,8 @@ export function createTeamPhone(h: Hooks) {
       e.preventDefault();
       const text = input.value.trim(); if (!text) return; // photos on their own start nothing: they wait for the words
       input.value = ""; grow(); following = true;
-      if (fixture) api.previewTyped({ type: "typed", bot: selected, text, request_id: crypto.randomUUID() } as ClientMessage); else h.typed(text);
+      if (fixture) api.previewTyped({ type: "typed", bot: selected, text, request_id: crypto.randomUUID() } as ClientMessage);
+      else { sending.push({ bot: selected, text, at: Date.now() }); h.typed(text); renderRows(true); setTimeout(() => { if (mode === "conversation") renderRows(); }, LATE_MS + 50); }
     };
     body.onscroll = () => { following = body.scrollHeight - body.scrollTop - body.clientHeight < 48; if (body.scrollTop < 12) void older(); };
     // Touching the words to read them puts the keyboard away, as a messages app does.
@@ -344,6 +350,13 @@ export function createTeamPhone(h: Hooks) {
     }
     const engineNotice = engineNotices.get(selected);
     if (engineNotice && !list.some(r => r.body.kind === "notice" && r.body.text === engineNotice)) html += `<aside class="team-notice"><p>${esc(engineNotice)}</p><small>Sign in on the PC.</small></aside>`;
+    for (const s of sending.filter(s => s.bot === selected)) {
+      const late = Date.now() - s.at > LATE_MS;
+      html += `<article class="team-message team-you team-sending"><small class="team-hidden">You</small><p>${esc(s.text)}</p></article>${late ? '<p class="team-late" role="status">Not delivered yet. Check the PC is on; it will go when the phone reaches it.</p>' : ""}`;
+    }
+    // The bot has it and is on it: said here too, because the bot itself is out of sight behind the conversation.
+    const busy = jobs().filter(w => w.bot === selected), waiting = sending.some(s => s.bot === selected);
+    if ((busy.length || waiting) && safety.level === "open" && guard === "up") html += `<p class="team-typing" role="status"><span class="team-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span data-typing>${esc(busy.length ? workText(busy[0]) : "Sending")}</span></p>`;
     body.innerHTML = html || `<p class="team-muted">Your conversation with ${esc(bot()?.name ?? "this bot")} will appear here.</p>`;
     body.scrollTop = bottom || following ? body.scrollHeight : scroll;
     body.querySelectorAll<HTMLButtonElement>("[data-ref]").forEach(b => b.onclick = () => void openCard(b.dataset.ref!, b.dataset.card!));
@@ -569,6 +582,7 @@ export function createTeamPhone(h: Hooks) {
   function updateWorkTime() {
     updateLive(false);
     if (mode === "work") body.querySelectorAll<HTMLElement>("[data-time]").forEach(el => { const job = jobs().find(j => j.id === el.dataset.time); if (job) el.textContent = workText(job); });
+    if (mode === "conversation") { const line = body.querySelector<HTMLElement>("[data-typing]"), busy = jobs().filter(w => w.bot === selected); if (line && busy.length) line.textContent = workText(busy[0]); else if (!!line !== (busy.length > 0 || sending.some(s => s.bot === selected))) renderRows(); }
     if (mode === "conversation") body.querySelectorAll<HTMLDetailsElement>("details[data-steps]").forEach(el => { const steps = chips.get(el.dataset.entry!); if (steps) el.querySelector("summary")!.textContent = stepSummary(steps, jobs().find(j => j.id === el.dataset.job)); });
   }
   h.gateway.on("*", raw => {
