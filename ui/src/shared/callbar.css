@@ -23,3 +23,6 @@ body.call-open #sub.hint{visibility:hidden}
 body.call-open .team-panel{max-height:calc(100% - env(safe-area-inset-top,0px) - 82px - var(--team-lift,0px))}
 body.call-open .team-panel.team-full{max-height:none}
 @media(max-width:360px){.callbar{gap:3px;font-size:12px}.callbar button{padding:7px}.callbar [data-call=face]{min-width:32px;width:32px}.callbar [data-call=face] span{width:32px}.callbar[data-state=speaking] [data-call=stop]{min-width:64px}}
+body.call-open:has(.pad){--call-room:calc(60px + env(safe-area-inset-bottom,0px))}
+body:has(.pad) .callbar{min-height:60px;padding-top:6px;padding-bottom:calc(6px + env(safe-area-inset-bottom,0px))}
+body:has(.pad) .callbar[data-state=speaking] [data-call=stop]{min-height:46px}

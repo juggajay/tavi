@@ -32,6 +32,8 @@ type PadTag = TagFace & { thing: string; side?: "width" | "height"; measure?: Me
 const PICTURE_SIDE = 1400;
 const copy = <T>(v: T): T => structuredClone(v);
 const drawingKey = (v: Drawing | undefined) => JSON.stringify(v, (_, value) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
+/** The bottom row's faces: drawn, so they look the same on every phone. */
+const ICON = {"close":"<svg viewBox=\"0 0 24 24\" width=\"22\" height=\"22\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M6 6l12 12M18 6L6 18\"/></svg>","undo":"<svg viewBox=\"0 0 24 24\" width=\"22\" height=\"22\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9 14L4 9l5-5\"/><path d=\"M4 9h10a6 6 0 0 1 0 12h-3\"/></svg>","redo":"<svg viewBox=\"0 0 24 24\" width=\"22\" height=\"22\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 14l5-5-5-5\"/><path d=\"M20 9H10a6 6 0 0 0 0 12h3\"/></svg>","ink":"<svg viewBox=\"0 0 24 24\" width=\"22\" height=\"22\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"8\" fill=\"currentColor\"/></svg>","tools":"<svg viewBox=\"0 0 24 24\" width=\"22\" height=\"22\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"/></svg>","send":"<svg viewBox=\"0 0 24 24\" width=\"22\" height=\"22\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 19V5M5 12l7-7 7 7\"/></svg>"};
 const button = (a: string, label: string, face = label) => `<button type="button" data-a="${a}" aria-label="${label}">${face}</button>`;
 let current: Pad | null = null;
 export const padOpen = () => !!current;
@@ -108,7 +110,7 @@ class Pad {
     this.drawing = copy(o.drawing ?? (o.over ? { version: 1, paper: { type: "photo", file: o.over.file, w: o.over.w, h: o.over.h }, things: [] } : blankDrawing()));
     const r = this.root; r.className = `pad${this.drawing.paper.type === "photo" ? " over" : ""}`;
     r.setAttribute("role", "dialog"); r.setAttribute("aria-label", "Sketch pad");
-    r.innerHTML = `<canvas class="pad-c" aria-label="Draw here"></canvas><p class="pad-q"></p><p class="pad-msg" role="status" hidden></p><i class="pad-top" aria-hidden="true"></i><div class="pad-tools" hidden></div><div class="pad-selection" hidden>${button("edit", "Edit")}${button("delete", "Delete")}</div><div class="pad-ask" hidden><p>Keep this drawing for later?</p><div>${button("keep", "Keep drawing")}${button("save-close", "Keep and close")}${button("toss", "Throw away")}</div></div><p class="pad-key" hidden></p><div class="pad-strip"><p class="pad-status">Pen · draw with one finger</p><p class="pad-who" hidden></p><button type="button" class="pad-show" data-a="show"></button></div><nav class="pad-bar">${button("close", "Close", "×")}${button("undo", "Undo", "↶")}${button("redo", "Redo", "↷")}${button("ink", "Ink: dark. Tap for red", "●")}${button("tools", "Tools", "＋")}${button("send", "Send", "↑")}</nav>`;
+    r.innerHTML = `<canvas class="pad-c" aria-label="Draw here"></canvas><p class="pad-q"></p><p class="pad-msg" role="status" hidden></p><i class="pad-top" aria-hidden="true"></i><div class="pad-tools" hidden></div><div class="pad-selection" hidden><span class="pad-who" hidden></span>${button("edit", "Edit")}${button("delete", "Delete")}</div><div class="pad-ask" hidden><p>Keep this drawing for later?</p><div>${button("keep", "Keep drawing")}${button("save-close", "Keep and close")}${button("toss", "Throw away")}</div></div><p class="pad-key" hidden></p><button type="button" class="pad-show" data-a="show"></button><nav class="pad-bar">${button("close", "Close", ICON.close)}${button("undo", "Undo", ICON.undo)}${button("redo", "Redo", ICON.redo)}${button("ink", "Ink: dark. Tap for red", ICON.ink)}${button("tools", "Tools", ICON.tools)}${button("send", "Send", ICON.send)}</nav>`;
     r.querySelector(".pad-q")!.textContent = o.prompt ?? "";
     r.querySelector(".pad-tools")!.innerHTML = `${button("pen", "Pen")}${button("line", "Line")}${button("rect", "Rectangle")}${button("dim", "Dimension")}${button("note", "Note")}${button("mark", "Numbered mark")}${button("angle", "Angle")}${button("select", "Select")}${button("erase", "Eraser")}${button("snap", "Free drawing")}${button("next-length", "Next line length")}${button("grid", "Grid: 100 mm")}${button("fit", "Fit everything")}${button("clear", "Clear")}`;
     r.querySelector(".pad-tools")!.insertAdjacentHTML("beforeend", button("saved", "Sent drawings"));
@@ -256,9 +258,9 @@ class Pad {
     const chosen = this.drawing.things.find(t => t.id === this.selected);
     this.root.querySelector<HTMLElement>(".pad-selection")!.hidden = !chosen;
     // Ink no longer says who drew a thing (a bot draws in whatever ink it is asked for), so the selection says it.
-    // It takes the place of the tool's line beside Show, so it covers none of the drawing.
+    // It is said in the selection's own box, beside Edit and Delete.
     const whose = this.root.querySelector<HTMLElement>(".pad-who")!; whose.textContent = !chosen ? "" : chosen.by === "bot" ? "A bot drew this" : chosen.changedBy === "bot" ? "You drew this · a bot changed it" : "You drew this";
-    whose.hidden = !chosen; this.root.querySelector<HTMLElement>(".pad-status")!.hidden = !!chosen;
+    whose.hidden = !chosen;
     const tags = this.root.querySelector<HTMLElement>(".pad-tags")!; tags.replaceChildren();
     for (const face of faces) {
       const m = face.measure, b = document.createElement("button"); b.type = "button";
@@ -529,8 +531,8 @@ class Pad {
     else if (a === "fresh") { this.draftOffer = undefined; clearDraft(); this.root.querySelector<HTMLElement>(".pad-resume")!.hidden = true; this.changed(); }
     else if (a === "saved") { tray.hidden = true; void this.showSaved(); }
     else if (a === "saved-close") this.root.querySelector<HTMLElement>(".pad-saved")!.hidden = true;
-    else if (a.startsWith("piece-")) { this.tool = "piece"; this.pieceKind = a.slice(6) as Piece["piece"]; this.selected = undefined; tray.hidden = true; this.root.querySelector(".pad-status")!.textContent = "Piece · tap to place, drag to turn · Select to change sizes"; }
-    else if (["pen", "select", "erase", "line", "rect", "dim", "note", "mark", "angle"].includes(a)) { this.tool = a as Tool; this.anglePoints = []; tray.hidden = true; this.selected = undefined; this.root.querySelector(".pad-status")!.textContent = ({ pen: "Pen · draw with one finger", erase: "Eraser · drag across things", select: "Select · tap or move a thing", line: "Line · drag, then tap its length", rect: "Rectangle · drag, then set its sides", dim: "Dimension · drag between the measured points", note: "Note · tap, or drag for a leader", mark: "Numbered mark · tap a point", angle: "Angle · tap first arm, corner, second arm" } as Record<string, string>)[a]; }
+    else if (a.startsWith("piece-")) { this.tool = "piece"; this.pieceKind = a.slice(6) as Piece["piece"]; this.selected = undefined; tray.hidden = true; this.hint = "Piece · tap to place, drag to turn · Select to change sizes"; }
+    else if (["pen", "select", "erase", "line", "rect", "dim", "note", "mark", "angle"].includes(a)) { this.tool = a as Tool; this.anglePoints = []; tray.hidden = true; this.selected = undefined; this.hint = ({ pen: "Pen · draw with one finger", erase: "Eraser · drag across things", select: "Select · tap or move a thing", line: "Line · drag, then tap its length", rect: "Rectangle · drag, then set its sides", dim: "Dimension · drag between the measured points", note: "Note · tap, or drag for a leader", mark: "Numbered mark · tap a point", angle: "Angle · tap first arm, corner, second arm" } as Record<string, string>)[a]; }
     else if (a === "undo" || a === "redo") { const from = a === "undo" ? this.undo : this.redo, to = a === "undo" ? this.redo : this.undo; const next = from.pop(); if (next) { to.push(copy(this.drawing)); this.drawing = next; this.selected = undefined; this.changed(); } }
     else if (a === "clear" || a === "delete") { const before = copy(this.drawing); this.drawing.things = a === "clear" ? [] : this.drawing.things.filter(t => t.id !== this.selected); if (a === "clear") this.drawing.scale = undefined; this.selected = undefined; this.commit(before); tray.hidden = true; }
     else if (a === "ink") { this.ink = this.ink === "dark" ? "red" : "dark"; const b = this.root.querySelector<HTMLElement>('[data-a="ink"]')!; b.setAttribute("aria-label", this.ink === "dark" ? "Ink: dark. Tap for red" : "Ink: red. Tap for dark"); b.style.color = this.ink === "red" ? "#c93228" : ""; }
@@ -555,6 +557,8 @@ class Pad {
     const words = text.replace(/\s+/g, " ").trim(); if (!words || this.closed) return;
     this.pass(words.length > 240 ? `${words.slice(0, 237)}…` : words, Math.min(16000, 5000 + words.length * 45));
   }
+  /** What the chosen tool does: said once when it is chosen, then out of the way. */
+  private set hint(t: string) { this.pass(t, 2600); }
   /** A line that passes by itself (what the bot did or said): it goes after a while, or when he touches the paper. */
   private pass(t: string, ms: number) { this.say(t); clearTimeout(this.messageTimer); this.passing = true; this.messageTimer = setTimeout(() => { this.passing = false; this.say(""); }, ms); }
   private passing = false;
