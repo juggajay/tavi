@@ -6,14 +6,14 @@ import { changeDrawing, padList } from "../../src/shared/pad-changes.js";
 import { paintDrawing } from "../../ui/src/shared/pad-paint.js";
 
 const piece = newPiece("post", [0, 0]);
-assert.match(pieceLabel(piece), /suggested/, "a starting piece size cannot look like a measurement");
+assert.equal(pieceLabel(piece), "(90) × (45)", "a starting piece size cannot look like a measurement: it is written in brackets");
 const oldBot = { ...piece, by: "bot" as const, sized: true };
 assert.match(pieceWords(oldBot), /suggestion/, "old bot pieces cannot claim owner measurements");
 assert.doesNotMatch(JSON.stringify(padList({ session: "old-piece", revision: 1, drawing: { ...blankDrawing(), things: [oldBot] } })), /measured, typed by owner/, "a legacy flag cannot override the size source in bot words");
 const oldAngle = { type: "angle" as const, id: "old-angle", by: "bot" as const, at: [0, 0] as [number, number], from_deg: 0, to_deg: 90, text: "90°" };
 assert.match(angleWords(oldAngle), /bot suggestion, not measured/, "an old bot angle label cannot claim an owner measurement");
 const mixed = { ...piece, sizeSources: { width: "said" as const, depth: "suggested" as const } };
-assert.match(pieceLabel(mixed), /^90 × 45 suggested$/);
+assert.equal(pieceLabel(mixed), "90 × (45)");
 assert.match(pieceWords(mixed), /width 90 mm \(measured, said by owner\).*depth 45 mm \(bot suggestion, not measured\)/);
 const summary = drawingWords({ ...blankDrawing(), things: [mixed] });
 assert.match(summary, /said sizes are measurements/);
@@ -65,7 +65,8 @@ const context = new Proxy({ canvas: { width: 1200, height: 1200 }, fillStyle: ""
   get(target, key) { return key in target ? target[key as keyof typeof target] : () => {}; },
 }) as unknown as CanvasRenderingContext2D;
 paintDrawing(context, { ...scaled, things: [...scaled.things, mixed, oldAngle] }, { s: 1, x: 300, y: 600 }, undefined, true);
-assert.equal(labels.filter(label => label.text === "90° suggested").length, 2, "the old bot angle also carries its source on paper");
-for (const word of ["1000", "820", "≈ 1000", "≈ 500", "90° suggested", "90 × 45 suggested"]) assert.ok(labels.some(label => label.text === word), `the paper says ${word}`);
+assert.equal(labels.filter(label => label.text === "(90°)").length, 2, "the old bot angle also shows on paper that nobody measured it");
+for (const word of ["1000", "820", "≈ 1000", "≈ 500", "(90°)", "90 × (45)"]) assert.ok(labels.some(label => label.text === word), `the paper says ${word}`);
+assert.ok(!labels.some(label => /suggested/.test(label.text)), "the word is not written on the paper; the brackets say it");
 assert.ok(labels.filter(label => label.text.startsWith("≈")).every(label => label.colour === "#66736c"), "worked out sizes use lighter ink too");
 console.log("Sizes keep their sources through pieces, calculations, saved data and bot words.");

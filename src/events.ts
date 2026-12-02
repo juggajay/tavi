@@ -30,8 +30,8 @@ type Events = {
   background: [{ phase: "start" | "end"; title: string; doing?: string; job_id?: string }];
   /** A command for one client's pull-up surface (point_at, the voice fast path). */
   surface: [{ client_id: string; cmd: SurfaceCommand }];
-  /** The owner sent a photo or a sketch (Stage 8.4, 8.5): the voice is told mid-call. */
-  picture: [{ kind: "photo" | "sketch"; file: string; over?: string }];
+  /** The owner sent a photo or a sketch (Stage 8.4, 8.5), or showed the pad as it is on his screen: the voice is told mid-call. */
+  picture: [{ kind: "photo" | "sketch"; file: string; over?: string } | { kind: "pad" }];
   /** The assistant's browser changed (Stage 15.2, browser/host.ts): open or closed, where it is, taken over or not. */
   browser: [import("./shared/protocol.js").BrowserView];
   /** The getting-to-know-you sit-down started or ended (memory/sitdown.ts): the voice is told mid-call. */

@@ -11,11 +11,18 @@ const fraction = z.number().finite().min(0).max(1);
 const sheetPaper = z.object({ type: z.literal("sheet"), sheet: z.string().regex(/^sht_[a-f0-9]{16}$/), file: z.string().regex(/^[a-f0-9]{64}$/), page: z.number().int().min(0).max(100000), box: z.tuple([fraction, fraction, fraction, fraction]).refine(b => b[2] > b[0] && b[3] > b[1], "Choose a nonempty part of the sheet."), w: z.number().int().positive().max(30000), h: z.number().int().positive().max(30000), number: z.string().max(200).optional(), title: z.string().max(500).optional(), revision: z.string().max(200).optional() }).strict();
 const source = z.enum(["typed", "said", "worked", "suggested"]);
 const measurement = z.object({ mm: pos, source }).strict();
-const base = { id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/), by: z.enum(["owner", "bot"]), ink: z.enum(["dark", "red"]).optional(), name: z.string().max(100).optional(), changedBy: z.literal("bot").optional() };
+const ink = z.enum(["dark", "red", "blue", "green", "grey"]);
+const style = z.enum(["solid", "dashed"]);
+const weight = z.union([z.literal(1), z.literal(2), z.literal(3)]);
+const fill = z.enum(["none", "timber", "hatch", "tint"]);
+const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+// Every thing may say how it is drawn. A drawing saved before these were added simply has none of them.
+const base = { id, by: z.enum(["owner", "bot"]), ink: ink.optional(), name: z.string().max(100).optional(), changedBy: z.literal("bot").optional(), style: style.optional(), weight: weight.optional() };
 const thing = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("stroke"), points: z.array(pt).min(1).max(6000) }).strict(),
-  z.object({ ...base, type: z.literal("line"), a: pt, b: pt, style: z.enum(["solid", "dashed"]).optional(), weight: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(), length: measurement.optional() }).strict(),
-  z.object({ ...base, type: z.literal("rect"), x: n, y: n, w: pos, h: pos, fill: z.enum(["none", "timber", "hatch"]).optional(), width: measurement.optional(), height: measurement.optional(), rotation: n.optional() }).strict(),
+  z.object({ ...base, type: z.literal("line"), a: pt, b: pt, length: measurement.optional() }).strict(),
+  z.object({ ...base, type: z.literal("rect"), x: n, y: n, w: pos, h: pos, fill: fill.optional(), width: measurement.optional(), height: measurement.optional(), rotation: n.optional() }).strict(),
+  z.object({ ...base, type: z.literal("poly"), points: z.array(pt).min(2).max(500), closed: z.boolean().optional(), fill: fill.optional() }).strict(),
   z.object({ ...base, type: z.literal("dim"), a: pt, b: pt, offset: n, text: z.string().max(200).optional(), measurement }).strict(),
   z.object({ ...base, type: z.literal("label"), at: pt, text: z.string().min(1).max(200), leader: pt.optional() }).strict(),
   z.object({ ...base, type: z.literal("angle"), at: pt, from_deg: n, to_deg: n, text: z.string().max(200).optional(), source: source.optional() }).strict(),
@@ -23,11 +30,15 @@ const thing = z.discriminatedUnion("type", [
 ]);
 export const PAD_CHANGES = z.array(z.discriminatedUnion("op", [
   z.object({ op: z.literal("add"), thing }).strict(),
-  z.object({ op: z.literal("length"), id: base.id, mm: pos, source: z.enum(["said", "suggested"]), side: z.enum(["width", "height", "depth", "centres"]).optional() }).strict(),
-  z.object({ op: z.literal("move"), id: base.id, dx: n, dy: n }).strict(),
-  z.object({ op: z.literal("turn"), id: base.id, degrees: z.number().finite().min(-360).max(360) }).strict(),
-  z.object({ op: z.literal("note"), id: base.id, text: z.string().min(1).max(200) }).strict(),
-  z.object({ op: z.literal("remove"), id: base.id }).strict(),
+  z.object({ op: z.literal("set"), id, ink: ink.optional(), style: style.optional(), weight: weight.optional(), fill: fill.optional(), name: z.string().max(100).optional(), text: z.string().max(200).optional(),
+    a: pt.optional(), b: pt.optional(), points: z.array(pt).min(1).max(6000).optional(), closed: z.boolean().optional(), x: n.optional(), y: n.optional(), w: pos.optional(), h: pos.optional(), rotation: n.optional(),
+    at: pt.optional(), leader: pt.nullable().optional(), offset: n.optional(), side: z.enum(["left", "right"]).optional(), from_deg: n.optional(), to_deg: n.optional(), hand: z.enum(["left", "right"]).optional() }).strict(),
+  z.object({ op: z.literal("length"), id, mm: pos, source: z.enum(["said", "suggested"]), side: z.enum(["width", "height", "depth", "centres"]).optional() }).strict(),
+  z.object({ op: z.literal("move"), id, dx: n, dy: n }).strict(),
+  z.object({ op: z.literal("turn"), id, degrees: z.number().finite().min(-360).max(360) }).strict(),
+  z.object({ op: z.literal("note"), id, text: z.string().min(1).max(200) }).strict(),
+  z.object({ op: z.literal("remove"), id: id.optional(), ids: z.array(id).min(1).max(MAX_DRAWING_THINGS).optional(), all: z.literal("bot").optional() }).strict(),
+  z.object({ op: z.literal("replace"), things: z.array(thing).max(MAX_DRAWING_THINGS), his_ink: z.enum(["keep", "remove"]).optional(), owner_asked: z.boolean().optional() }).strict(),
   z.object({ op: z.literal("tidy") }).strict(),
 ])).min(1).max(100);
 export function readPadChanges(input: unknown): PadChange[] {
@@ -66,7 +77,7 @@ export function readDrawing(input: unknown): Drawing {
 }
 
 export function readPadReport(input: unknown): PadReport {
-  const r = z.object({ session: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/), revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), drawing: z.unknown(), selected: z.string().optional(), newest: z.string().optional(), receipts: z.array(z.object({ request: base.id, revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), error: z.string().max(1000).optional() }).strict()).max(16).optional() }).strict().parse(input);
+  const r = z.object({ session: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/), revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), drawing: z.unknown(), selected: z.string().optional(), newest: z.string().optional(), receipts: z.array(z.object({ request: id, revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), error: z.string().max(1000).optional() }).strict()).max(16).optional() }).strict().parse(input);
   const drawing = readDrawing(r.drawing);
   if (r.selected && !drawing.things.some(t => t.id === r.selected) || r.newest !== drawing.things.at(-1)?.id) throw new Error("The selected or newest thing is not in this drawing.");
   if (r.receipts?.some(receipt => receipt.revision > r.revision)) throw new Error("A change receipt cannot be newer than the drawing.");

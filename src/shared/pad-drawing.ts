@@ -2,12 +2,19 @@ import type { Pt, SketchShape } from "./protocol.js";
 
 export type SizeSource = "typed" | "said" | "worked" | "suggested";
 export type Measure = { mm: number; source: SizeSource };
-type Made = { id: string; by: "owner" | "bot"; ink?: "dark" | "red"; name?: string; changedBy?: "bot" };
+/** The inks a thing can be drawn in. A bot's thing with no ink named is drawn blue, as it always was. */
+export const INKS = ["dark", "red", "blue", "green", "grey"] as const;
+export type Ink = (typeof INKS)[number];
+/** How a rectangle or a closed outline is filled. "timber" is the older name for a light wash. */
+export type PadFill = NonNullable<Extract<SketchShape, { type: "rect" }>["fill"]> | "tint";
+type Made = { id: string; by: "owner" | "bot"; ink?: Ink; name?: string; changedBy?: "bot"; style?: "solid" | "dashed"; weight?: 1 | 2 | 3 };
 export type Piece = { type: "piece"; piece: "door" | "window" | "opening" | "post" | "run"; at: Pt; rotation: number; width: number; depth: number; hand: "left" | "right"; count: number; centres: number; sized?: boolean; by?: "owner" | "bot"; sizeSources?: Partial<Record<"width" | "depth" | "centres", SizeSource>> };
 export type DrawingThing = Made & (
   | { type: "stroke"; points: Pt[] }
   | (Extract<SketchShape, { type: "line" }> & { length?: Measure })
-  | (Extract<SketchShape, { type: "rect" }> & { width?: Measure; height?: Measure; rotation?: number })
+  | (Omit<Extract<SketchShape, { type: "rect" }>, "fill"> & { fill?: PadFill; width?: Measure; height?: Measure; rotation?: number })
+  /** Straight segments through the points, in order: never smoothed. Closed joins the last point to the first. */
+  | { type: "poly"; points: Pt[]; closed?: boolean; fill?: PadFill }
   | (Extract<SketchShape, { type: "dim" }> & { measurement: Measure })
   | Extract<SketchShape, { type: "label" }>
   | (Extract<SketchShape, { type: "angle" }> & { source?: SizeSource })
@@ -47,7 +54,7 @@ export function piecePaths(p: Piece, scale?: number): Pt[][] {
 /** The short label written beside a piece on the paper. The bot gets the fuller words below. */
 export const pieceLabel = (p: Piece) => {
   const n = (v: number) => String(Math.round(v * 10) / 10);
-  const v = (key: "width" | "depth" | "centres") => `${pieceSource(p, key) === "worked" ? "≈ " : ""}${n(p[key])}${pieceSource(p, key) === "suggested" ? " suggested" : ""}`;
+  const v = (key: "width" | "depth" | "centres") => pieceSource(p, key) === "worked" ? `≈ ${n(p[key])}` : pieceSource(p, key) === "suggested" ? `(${n(p[key])})` : n(p[key]);
   return p.piece === "run" ? `${p.count} at ${v("centres")} centres` : p.piece === "post" ? `${v("width")} × ${v("depth")}` : `${p.piece[0].toUpperCase()}${p.piece.slice(1)} ${v("width")}`;
 };
 export const pieceSource = (p: Piece, key: "width" | "depth" | "centres") => p.sizeSources?.[key] ?? (p.sized && p.by !== "bot" ? "typed" : "suggested");
@@ -60,6 +67,93 @@ export function parseLength(words: string): number | null {
   return n > 0 && n <= 200_000 ? n : null;
 }
 
+/**
+ * How things keep their places when a size is given.
+ *
+ * On blank paper a first real length sets the paper scale: so many millimetres to one unit of the paper. A thing whose
+ * stated size disagrees with the scale is redrawn to its size. Done one thing at a time, each about its own start or
+ * corner, that pulled apart things which had been placed to meet: a bot drew an opening 1200 wide with two leaves of
+ * 600 side by side in it, the paper already had another scale, each rectangle shrank towards its own corner, and the
+ * second leaf was left standing outside the opening. So things placed together are now moved together: one change of
+ * size for the whole group, about the paper's own zero point, and only what still disagrees after that is redrawn
+ * alone.
+ */
+const SAME_SCALE = 0.005; // sizes within half a percent of each other are drawn to the same scale
+const sameScale = (a: number, b: number) => Math.abs(a / b - 1) <= SAME_SCALE;
+type Claim = { k: number; real: boolean };
+/** The scales a thing's own stated sizes imply: millimetres for one unit of the paper. */
+function claims(t: DrawingThing): Claim[] {
+  const out: Claim[] = [];
+  const add = (m: Measure | undefined, units: number) => { if (m && m.source !== "worked" && units > 0) out.push({ k: m.mm / units, real: m.source !== "suggested" }); };
+  if (t.type === "line") add(t.length, distance(t.a, t.b));
+  if (t.type === "rect") { add(t.width, t.w); add(t.height, t.h); }
+  if (t.type === "dim") add(t.measurement, distance(t.a, t.b));
+  return out;
+}
+/** The scale most of these sizes agree on. Equal support goes to the scale preferred, else to the first given. */
+function commonScale(list: Claim[], prefer?: number): number {
+  let best = list[0].k, most = 0;
+  for (const c of list) {
+    const count = list.filter(o => sameScale(o.k, c.k)).length, preferred = prefer !== undefined && sameScale(c.k, prefer);
+    if (count > most || count === most && preferred && !sameScale(best, prefer!)) { best = preferred ? prefer! : c.k; most = count; }
+  }
+  return best;
+}
+/** Make a thing bigger or smaller about the paper's zero point, with everything that places it. */
+export function scaleThing(t: DrawingThing, f: number) {
+  const p = (q: Pt): Pt => [q[0] * f, q[1] * f];
+  if (t.type === "stroke" || t.type === "poly") t.points = t.points.map(p);
+  else if (t.type === "line") { t.a = p(t.a); t.b = p(t.b); }
+  else if (t.type === "dim") { t.a = p(t.a); t.b = p(t.b); t.offset *= f; }
+  else if (t.type === "rect") { t.x *= f; t.y *= f; t.w *= f; t.h *= f; }
+  else { t.at = p(t.at); if (t.type === "label" && t.leader) t.leader = p(t.leader); }
+}
+/** Move a group drawn to one scale onto the paper's scale, as one. Things sized to some other scale stay put. */
+function moveTogether(d: Drawing, group: DrawingThing[], sized: Claim[]): number | undefined {
+  if (!d.scale || !sized.length) return undefined;
+  const k = commonScale(sized, d.scale);
+  if (sameScale(k, d.scale)) return undefined;
+  const f = k / d.scale;
+  for (const t of group) { const own = claims(t); if (!own.length || own.some(c => sameScale(c.k, k))) scaleThing(t, f); }
+  return f;
+}
+/** A thing whose stated size still disagrees with how long it is drawn is redrawn from its own start or corner. */
+function fitOwn(d: Drawing, t: DrawingThing, only?: SizeSource) {
+  if (!d.scale) return;
+  if (t.type === "line" && t.length && t.length.source !== "worked" && (!only || t.length.source === only)) {
+    const len = distance(t.a, t.b), want = t.length.mm / d.scale;
+    if (len && !sameScale(len, want)) t.b = [t.a[0] + (t.b[0] - t.a[0]) * want / len, t.a[1] + (t.b[1] - t.a[1]) * want / len];
+  }
+  if (t.type === "rect") for (const [side, key] of [["width", "w"], ["height", "h"]] as const) {
+    const m = t[side];
+    if (m && m.source !== "worked" && (!only || m.source === only) && !sameScale(t[key], m.mm / d.scale)) t[key] = m.mm / d.scale;
+  }
+}
+/** Sizes proposed before a scale was known take their place when the first measurement supplies it. */
+function fitSuggestions(d: Drawing, skip?: Set<string>) {
+  if (d.paper.type !== "blank" || !d.scale) return;
+  const older = d.things.filter(t => !skip?.has(t.id));
+  // What a bot drew goes as one group, so its things still meet where it put them.
+  const bots = older.filter(t => t.by === "bot");
+  moveTogether(d, bots, bots.flatMap(t => t.type === "line" || t.type === "rect" ? claims(t).filter(c => !c.real) : []));
+  for (const t of older) fitOwn(d, t, "suggested");
+}
+/**
+ * Things a bot has just put on the paper, or redrawn, settle onto it together (see the note above). Returns the one
+ * change of size that was applied to them, if any, so the bot can be told its drawing was moved to the paper's scale.
+ */
+export function settlePlaced(d: Drawing, ids: Set<string>): number | undefined {
+  if (d.paper.type !== "blank" || !ids.size) return undefined;
+  const placed = d.things.filter(t => ids.has(t.id));
+  const sized = placed.flatMap(t => t.type === "line" || t.type === "rect" ? claims(t) : []);
+  const real = sized.filter(c => c.real);
+  const first = !d.scale && real.length > 0;
+  if (first) d.scale = commonScale(real);
+  const factor = moveTogether(d, placed, sized);
+  for (const t of placed) fitOwn(d, t);
+  if (first) fitSuggestions(d, ids);
+  return factor;
+}
 /** A first real length sets paper scale. Later lengths keep the start and direction. */
 export function setLineLength(d: Drawing, line: Extract<DrawingThing, { type: "line" }>, mm: number, source: "typed" | "said" | "suggested" = "typed") {
   const len = distance(line.a, line.b);
@@ -71,29 +165,22 @@ export function setLineLength(d: Drawing, line: Extract<DrawingThing, { type: "l
       line.b = [line.a[0] + (line.b[0] - line.a[0]) * k, line.a[1] + (line.b[1] - line.a[1]) * k]; }
   }
   line.length = { mm, source };
-  if (firstScale) fitSuggestions(d);
+  if (firstScale) fitSuggestions(d, new Set([line.id]));
   refreshLengths(d);
 }
-/** Sizes proposed before a scale was known take their place when the first measurement supplies it. */
-function fitSuggestions(d: Drawing) {
-  if (d.paper.type === "blank" && d.scale) {
-    for (const t of d.things) {
-      if (t.type === "line" && t.length?.source === "suggested") {
-        const len = distance(t.a, t.b);
-        if (len) { const k = t.length.mm / d.scale / len; t.b = [t.a[0] + (t.b[0] - t.a[0]) * k, t.a[1] + (t.b[1] - t.a[1]) * k]; }
-      }
-      if (t.type === "rect") { if (t.width?.source === "suggested") t.w = t.width.mm / d.scale; if (t.height?.source === "suggested") t.h = t.height.mm / d.scale; }
-    }
-  }
-}
+/**
+ * Lengths worked out from the paper scale follow the ink. Only the owner's own lines and rectangles get one: a shape a
+ * bot drew carries the sizes the bot stated and no others, so the paper is not covered in numbers nobody asked for.
+ * A page with nothing left on it has no scale left either.
+ */
 export function refreshLengths(d: Drawing) {
+  if (!d.things.length) delete d.scale;
+  const scaled = d.paper.type === "blank" && !!d.scale;
   for (const t of d.things) {
-    if (t.type === "dim" && t.measurement.source === "worked" && d.paper.type === "blank" && d.scale) t.measurement.mm = distance(t.a, t.b) * d.scale;
-    if (t.type === "line" && (!t.length || t.length.source === "worked")) {
-      t.length = d.paper.type === "blank" && d.scale ? { mm: distance(t.a, t.b) * d.scale, source: t.length?.source === "worked" || t.by === "owner" ? "worked" : "suggested" } : undefined;
-    }
+    if (t.type === "dim" && t.measurement.source === "worked" && scaled) t.measurement.mm = distance(t.a, t.b) * d.scale!;
+    if (t.type === "line" && (t.length ? t.length.source === "worked" : t.by === "owner")) t.length = scaled ? { mm: distance(t.a, t.b) * d.scale!, source: "worked" } : undefined;
     if (t.type === "rect") for (const [key, size] of [["width", t.w], ["height", t.h]] as const) {
-      if (!t[key] || t[key]?.source === "worked") t[key] = d.paper.type === "blank" && d.scale ? { mm: size * d.scale, source: t[key]?.source === "worked" || t.by === "owner" ? "worked" : "suggested" } : undefined;
+      if (t[key] ? t[key]!.source === "worked" : t.by === "owner") t[key] = scaled ? { mm: size * d.scale!, source: "worked" } : undefined;
     }
   }
 }
@@ -111,7 +198,7 @@ export function setRectLength(d: Drawing, r: Extract<DrawingThing, { type: "rect
     if (d.scale) r[key] = mm / d.scale;
   }
   r[side] = { mm, source };
-  if (firstScale) fitSuggestions(d);
+  if (firstScale) fitSuggestions(d, new Set([r.id]));
   refreshLengths(d);
 }
 
@@ -144,8 +231,25 @@ export const sourceWords = (source: SizeSource) => source === "typed" ? "measure
 export const measureWords = (m: Measure) => `${m.source === "worked" ? Math.round(m.mm * 10) / 10 : m.mm} mm (${sourceWords(m.source)})`;
 export const angleSource = (t: Extract<DrawingThing, { type: "angle" }>): SizeSource => t.source ?? (t.by === "bot" ? "suggested" : t.text ? "typed" : "worked");
 export const angleWords = (t: Extract<DrawingThing, { type: "angle" }>) => `${t.text?.replace(/\s*\(typed\)$/, "").replace(/\s+/g, " ") ?? `${Math.round(((t.to_deg - t.from_deg) % 360 + 360) % 360)} degrees`} (${sourceWords(angleSource(t))})`;
-/** On the paper a typed size is the bare number in millimetres; a worked out one always carries "≈". */
-export const measureShort = (m: Measure) => m.source === "worked" ? `≈ ${Math.round(m.mm)}` : `${m.mm}${m.source === "suggested" ? " suggested" : ""}`;
+/** A size the owner gave: typed on the pad, or said and written down for him. Anything else is not a measurement. */
+export const isGiven = (source: SizeSource) => source === "typed" || source === "said";
+/**
+ * On the paper a size the owner gave is the bare number in millimetres. A size he did not give never looks like one:
+ * a suggestion sits in brackets, the way a drafter marks a size that is for reference only, and a worked out size
+ * carries "≈". The words a bot reads (measureWords) always name the source in full.
+ */
+export const measureShort = (m: Measure) => m.source === "worked" ? `≈ ${Math.round(m.mm)}` : m.source === "suggested" ? `(${m.mm})` : `${m.mm}`;
+/** The angle as written on the paper, by the same rule as a size. */
+export const angleShort = (t: Extract<DrawingThing, { type: "angle" }>) => {
+  const source = angleSource(t), text = t.text?.replace(/\s*\(typed\)$/, "") ??`${Math.round(((t.to_deg - t.from_deg) % 360 + 360) % 360)}°`;
+  return source === "worked" ? `≈ ${text}` : source === "suggested" ? `(${text})` : text;
+};
+/** Which kinds of size that he did not give are written on the paper, for the one line of key at the pad's edge. */
+export function quietSizes(d: Drawing): { suggested: boolean; worked: boolean } {
+  const sources: SizeSource[] = d.things.flatMap((t): (SizeSource | undefined)[] => t.type === "line" ? [t.length?.source] : t.type === "rect" ? [t.width?.source, t.height?.source] : t.type === "dim" ? [t.measurement.source] : t.type === "angle" ? [angleSource(t)]
+    : t.type === "piece" ? (t.piece === "run" ? ["centres"] as const : t.piece === "post" ? ["width", "depth"] as const : ["width"] as const).map(key => pieceSource(t, key)) : []).filter((s): s is SizeSource => !!s);
+  return { suggested: sources.includes("suggested"), worked: sources.includes("worked") };
+}
 export function drawingWords(d: Drawing): string {
   const sizes = d.things.flatMap(t => t.type === "line" ? [t.length] : t.type === "dim" ? [t.measurement] : t.type === "rect" ? [t.width, t.height] : t.type === "piece" ? ["width", "depth", ...(t.piece === "run" ? ["centres"] : [])].map(key => ({ mm: t[key as "width" | "depth" | "centres"], source: pieceSource(t, key as "width" | "depth" | "centres") })) : []);
   const typed = sizes.some(m => m?.source === "typed" || m?.source === "said");

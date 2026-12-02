@@ -21,3 +21,14 @@ export async function savedDrawings(file?: string, offset = 0): Promise<unknown>
   if (!r.ok) throw new Error("The saved drawing couldn't be opened.");
   return r.json();
 }
+/** One picture of the pad a bot asked to see, back to the gateway that is waiting for it. Nothing is kept here. */
+export async function postPadPicture(picture: Blob, o: { req: string; n: number; of: number; kind: "screen" | "whole"; session: string; revision: number }) {
+  const q = new URLSearchParams({ req: o.req, n: String(o.n), of: String(o.of), kind: o.kind, session: o.session, revision: String(o.revision) });
+  const r = await fetch(`/api/v2/pad/picture?${q}`, { method: "POST", headers: { "Content-Type": picture.type || "image/png" }, body: picture });
+  if (!r.ok) throw new Error("The picture couldn't be sent.");
+}
+/** The Show button: his screen as a picture, for the bot he is working with. The gateway holds it only until the bot has it. */
+export async function postShown(picture: Blob) {
+  const r = await fetch("/api/v2/pad/shown", { method: "POST", headers: { "Content-Type": picture.type || "image/png" }, body: picture });
+  if (!r.ok) throw new Error("The picture couldn't be sent.");
+}

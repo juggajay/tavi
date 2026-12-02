@@ -889,8 +889,10 @@ $("composer").addEventListener("submit", (e) => {
 let padIsOpen = false;
 let onPadChange: typeof import("../shared/pad").changeOpenPad | undefined;
 let padReport: import("../../../src/shared/pad-drawing").PadReport | undefined;
+/** A reply that arrives while the pad covers the conversation is shown on the pad as well. */
+let padHears: ((text: string) => void) | undefined;
 async function openSketchPad(o: { prompt?: string; over?: { file: string; src: string; w: number; h: number }; drawing?: import("../../../src/shared/pad-drawing").Drawing } = {}) {
-  const { openPad, changeOpenPad } = await import("../shared/pad"); onPadChange = changeOpenPad;
+  const { openPad, changeOpenPad, sayOnPad } = await import("../shared/pad"); onPadChange = changeOpenPad; padHears = sayOnPad;
   openPad({
     ...o,
     onState: (open) => ((padIsOpen = open), reportScreen()),
@@ -901,6 +903,14 @@ async function openSketchPad(o: { prompt?: string; over?: { file: string; src: s
       lines.set(tempId--, { id: tempId + 1, role: "user", channel: "typed", text: v, at: new Date().toISOString(), job_id: null, started_by: "you", items: [], trace: null });
       renderThread(true);
       gw.send({ type: "typed", text: v, request_id: `d-${Date.now().toString(36)}`, files: [file] });
+    },
+    bot: () => (state.name && state.name !== "Tavi" ? state.name : undefined),
+    onShown: () => {
+      if (voice.on) return; // on a call the gateway tells the voice, and the picture goes with his next words
+      const v = "Here is the pad as I see it.";
+      lines.set(tempId--, { id: tempId + 1, role: "user", channel: "typed", text: v, at: new Date().toISOString(), job_id: null, started_by: "you", items: [], trace: null });
+      renderThread(true);
+      gw.send({ type: "typed", text: v, request_id: `d-${Date.now().toString(36)}` });
     },
   });
 }
@@ -990,6 +1000,7 @@ gw.on("*", (m: ServerMessage) => {
     case "line":
       if (m.role === "user" || m.role === "assistant" || m.role === "guest") {
         if (m.role === "user") for (const [id, l] of lines) if (id < 0 && l.text === m.text) lines.delete(id);
+        if (m.role === "assistant" && padIsOpen) padHears?.(m.text);
         lines.set(m.id, { id: m.id, role: m.role, channel: m.channel, text: m.text, at: m.at, job_id: m.job_id, started_by: m.channel === "proactive" ? "assistant" : "you", items: (m.job_id && jobItems.get(m.job_id)) || [], trace: null });
         const bottom = atBottom();
         renderThread(bottom);
@@ -1024,7 +1035,7 @@ gw.on("*", (m: ServerMessage) => {
     case "surface":
       // one place for every screen command (the sketch pad's had its own case, which hid all the others from Stage 8)
       if (m.cmd === "pad") void openSketchPad(m);
-      else if (m.cmd === "pad_change") onPadChange?.(m);
+      else if (m.cmd === "pad_change" || m.cmd === "pad_picture") onPadChange?.(m);
       else if (m.cmd === "clear") closePane();
       else if (m.cmd === "model" && pane.item?.kind === "model") void (pane.viewer as ModelView | null)?.handle(m);
       else if ((m.cmd === "model_pictures" || m.cmd === "model_save") && pane.item?.id === m.item_id) void (pane.viewer as ModelView | null)?.handle(m);

@@ -8,6 +8,8 @@ import type { TeamPhone } from "../shared/team/phone";
 let team: TeamPhone | undefined;
 export const teamActive = () => !!team?.selected;
 export const teamBot = () => team?.selected;
+/** The chosen bot's name, for a button that names it (the sketch pad's Show). */
+export const teamBotName = () => team?.selectedName;
 export const teamMore = () => { if (!team?.selected) return false; team.more(); return true; };
 /** Open the chosen bot's conversation. False when the team is not on. */
 export const teamChat = () => { if (!team?.selected) return false; team.chat(); return true; };

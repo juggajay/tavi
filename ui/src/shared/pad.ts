@@ -1,9 +1,9 @@
 import "./pad.css";
-import { blankDrawing, distance, refreshLengths, parseLength, setLineLength, setRectLength, snapPoint, measureWords, measureShort, newPiece, pieceSource, angleFromPoints, sheetPadUrl, type Measure, type Piece, type Drawing, type DrawingThing } from "../../../src/shared/pad-drawing";
+import { blankDrawing, distance, refreshLengths, parseLength, setLineLength, setRectLength, snapPoint, measureWords, measureShort, newPiece, pieceSource, angleFromPoints, sheetPadUrl, quietSizes, isGiven, type Measure, type Piece, type Drawing, type DrawingThing } from "../../../src/shared/pad-drawing";
 import type { Pt } from "../../../src/shared/protocol";
-import { drawingBounds, hitThing, paintDrawing, screenPoint, shiftThing, points, type View } from "./pad-paint";
+import { drawingBounds, hitThing, paintDrawing, paintTags, screenPoint, shiftThing, points, type View, type TagFace } from "./pad-paint";
 import { clearDraft, keepDraft, loadDraft, savedDrawings, type Draft } from "./pad-save";
-import { postDrawing } from "./pad-save";
+import { postDrawing, postPadPicture, postShown } from "./pad-save";
 import { readDrawing } from "../../../src/store/pad-drawing";
 import { changeDrawing, canFollowGesture } from "../../../src/shared/pad-changes";
 import { tidyDrawing } from "../../../src/shared/pad-tidy";
@@ -18,14 +18,27 @@ export type PadOpts = {
   onSent?: (file: string) => void;
   onClose?: () => void; onState?: (open: boolean) => void;
   onReport?: (report: PadReport | undefined) => void;
+  /** The name of the bot he is working with, when the app knows it: the Show button says "Show Pebble". */
+  bot?: () => string | undefined;
+  /** Send a picture of the pad as it is on this screen to the bot. Left out, it goes to the gateway to hold for the bot. */
+  onShow?: (picture: Blob) => Promise<void>;
+  /** The picture has gone. Off a call the app sends his short line with it; on a call the voice is told by the gateway. */
+  onShown?: () => void;
 };
+type PadCommand = Extract<SurfaceCommand, { cmd: "pad_change" | "pad_picture" }>;
 type Tool = "pen" | "select" | "erase" | "line" | "rect" | "dim" | "note" | "mark" | "angle" | "piece";
+type PadTag = TagFace & { thing: string; side?: "width" | "height"; measure?: Measure; bot: boolean };
+/** How long a picture of the pad for a bot is on its long side, in pixels. */
+const PICTURE_SIDE = 1400;
 const copy = <T>(v: T): T => structuredClone(v);
 const drawingKey = (v: Drawing | undefined) => JSON.stringify(v, (_, value) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
 const button = (a: string, label: string, face = label) => `<button type="button" data-a="${a}" aria-label="${label}">${face}</button>`;
 let current: Pad | null = null;
 export const padOpen = () => !!current;
-export function changeOpenPad(c: Extract<SurfaceCommand, { cmd: "pad_change" }>) { current?.receive(c); }
+/** A bot's change to the open pad, or its request for a picture of the pad as this screen is drawing it. */
+export function changeOpenPad(c: PadCommand) { if (c.cmd === "pad_picture") void current?.sendPictures(c.req); else current?.receive(c); }
+/** Show a reply on the open pad for a while: it covers the conversation, and he may be waiting on the bot. */
+export function sayOnPad(text: string) { current?.hear(text); }
 export function openPad(o: PadOpts) { if (current) return current; if (o.drawing) o = { ...o, drawing: readDrawing(o.drawing) }; return current = new Pad(o); }
 export async function openPadReady(o: PadOpts) {
   if (current) return current;
@@ -87,24 +100,29 @@ class Pad {
   private sheetAllowed = false;
   private backgroundLoad = 0;
   private receipts: NonNullable<PadReport["receipts"]> = [];
+  private who = false;
+  private showing: "" | "sending" | "sent" | "failed" = "";
+  private showTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private o: PadOpts) {
     this.drawing = copy(o.drawing ?? (o.over ? { version: 1, paper: { type: "photo", file: o.over.file, w: o.over.w, h: o.over.h }, things: [] } : blankDrawing()));
     const r = this.root; r.className = `pad${this.drawing.paper.type === "photo" ? " over" : ""}`;
     r.setAttribute("role", "dialog"); r.setAttribute("aria-label", "Sketch pad");
-    r.innerHTML = `<canvas class="pad-c" aria-label="Draw here"></canvas><p class="pad-q"></p><p class="pad-status">Pen · draw with one finger</p><p class="pad-msg" role="status" hidden></p><div class="pad-tools" hidden></div><div class="pad-selection" hidden>${button("edit", "Edit")}${button("delete", "Delete")}</div><div class="pad-ask" hidden><p>Keep this drawing for later?</p><div>${button("keep", "Keep drawing")}${button("save-close", "Keep and close")}${button("toss", "Throw away")}</div></div><nav class="pad-bar">${button("close", "Close", "×")}${button("undo", "Undo", "↶")}${button("redo", "Redo", "↷")}${button("ink", "Ink: dark. Tap for red", "●")}${button("tools", "Tools", "＋")}${button("send", "Send", "↑")}</nav>`;
+    r.innerHTML = `<canvas class="pad-c" aria-label="Draw here"></canvas><p class="pad-q"></p><p class="pad-msg" role="status" hidden></p><i class="pad-top" aria-hidden="true"></i><div class="pad-tools" hidden></div><div class="pad-selection" hidden>${button("edit", "Edit")}${button("delete", "Delete")}</div><div class="pad-ask" hidden><p>Keep this drawing for later?</p><div>${button("keep", "Keep drawing")}${button("save-close", "Keep and close")}${button("toss", "Throw away")}</div></div><p class="pad-key" hidden></p><div class="pad-strip"><p class="pad-status">Pen · draw with one finger</p><p class="pad-who" hidden></p><button type="button" class="pad-show" data-a="show"></button></div><nav class="pad-bar">${button("close", "Close", "×")}${button("undo", "Undo", "↶")}${button("redo", "Redo", "↷")}${button("ink", "Ink: dark. Tap for red", "●")}${button("tools", "Tools", "＋")}${button("send", "Send", "↑")}</nav>`;
     r.querySelector(".pad-q")!.textContent = o.prompt ?? "";
     r.querySelector(".pad-tools")!.innerHTML = `${button("pen", "Pen")}${button("line", "Line")}${button("rect", "Rectangle")}${button("dim", "Dimension")}${button("note", "Note")}${button("mark", "Numbered mark")}${button("angle", "Angle")}${button("select", "Select")}${button("erase", "Eraser")}${button("snap", "Free drawing")}${button("next-length", "Next line length")}${button("grid", "Grid: 100 mm")}${button("fit", "Fit everything")}${button("clear", "Clear")}`;
     r.querySelector(".pad-tools")!.insertAdjacentHTML("beforeend", button("saved", "Sent drawings"));
     r.querySelector(".pad-tools")!.insertAdjacentHTML("beforeend", button("next-rect", "Next rectangle sizes"));
     r.querySelector(".pad-tools")!.insertAdjacentHTML("beforeend", button("tidy", "Tidy"));
+    r.querySelector(".pad-tools")!.insertAdjacentHTML("beforeend", button("who", "Whose is whose"));
+    this.showFace();
     for (const [kind, name] of [["door", "Door"], ["window", "Window"], ["opening", "Opening"], ["post", "Post or stud"], ["run", "Run of members"]]) r.querySelector(".pad-tools")!.insertAdjacentHTML("beforeend", button(`piece-${kind}`, name));
     const tray = r.querySelector<HTMLElement>(".pad-tools")!, list = document.createElement("div"); list.className = "pad-tool-list";
     list.append(...tray.children); tray.append(list);
     const tabs = document.createElement("nav"); tabs.className = "pad-tool-tabs"; tabs.setAttribute("aria-label", "Tool groups");
     for (const [key, label] of [["draw", "Draw"], ["measure", "Measure"], ["pieces", "Pieces"], ["more", "More"]]) tabs.insertAdjacentHTML("beforeend", button(`group-${key}`, label));
     tray.prepend(tabs);
-    for (const b of list.querySelectorAll<HTMLElement>("button")) { const a = b.dataset.a!; b.dataset.group = a.startsWith("piece-") ? "pieces" : ["pen", "select", "erase", "note", "mark"].includes(a) ? "draw" : ["fit", "clear", "saved", "tidy"].includes(a) ? "more" : "measure"; b.hidden = b.dataset.group !== "draw"; }
+    for (const b of list.querySelectorAll<HTMLElement>("button")) { const a = b.dataset.a!; b.dataset.group = a.startsWith("piece-") ? "pieces" : ["pen", "select", "erase", "note", "mark"].includes(a) ? "draw" : ["fit", "clear", "saved", "tidy", "who"].includes(a) ? "more" : "measure"; b.hidden = b.dataset.group !== "draw"; }
     tabs.querySelector("button")!.setAttribute("aria-pressed", "true");
     r.insertAdjacentHTML("beforeend", `<div class="pad-resume pad-ask" hidden><p>Carry on with your drawing?</p><span>Your unfinished drawing is kept on this device.</span><div>${button("restore", "Carry on")}${button("fresh", "Start fresh")}</div></div><div class="pad-saved" hidden><h2>Sent drawings</h2><p>Open a card to change it. Sending makes a new version.</p><div class="pad-cards"></div>${button("saved-close", "Back to drawing")}</div>`);
     r.insertAdjacentHTML("beforeend", `<div class="pad-tags"></div><canvas class="pad-loupe" width="240" height="240" aria-label="Close-up of the point" hidden></canvas><p class="pad-snap" role="status" hidden></p><form class="pad-editor" hidden><label></label><input maxlength="200" autocomplete="off"><p class="pad-error" role="status"></p><div>${button("cancel-edit", "Cancel")}<button type="submit">Keep</button></div></form>`);
@@ -160,47 +178,98 @@ class Pad {
   private fit() {
     const w = this.canvas.clientWidth || 390, h = this.canvas.clientHeight || 700, b = drawingBounds(this.drawing);
     const x0 = b.x0 - 70, x1 = b.x1 + 70, y0 = b.y0 - 100, y1 = b.y1 + 100;
-    const s = Math.min(w / (x1 - x0), h / (y1 - y0));
-    this.view = { s, x: w / 2 - (x0 + x1) / 2 * s, y: h / 2 + (y0 + y1) / 2 * s }; this.draw();
+    // A drawing in millimetres is big in paper units, so a margin in paper units alone leaves almost none on the
+    // screen: keep room at the edges for the numbers that stand outside the outermost dimension lines.
+    // The top of the paper is where a notice or the bot's question is written: a fitted drawing keeps clear of it.
+    const top = (this.root.querySelector<HTMLElement>(".pad-top")?.offsetHeight ?? 0) + 56, room = this.drawing.things.length ? Math.min((w - 76) / Math.max(1, b.x1 - b.x0), (h - top - 72) / Math.max(1, b.y1 - b.y0)) : Infinity;
+    const s = Math.min(w / (x1 - x0), (h - top) / (y1 - y0), room);
+    this.view = { s, x: w / 2 - (x0 + x1) / 2 * s, y: (top + h - 24) / 2 + (y0 + y1) / 2 * s }; this.draw();
   }
   private zoom(f: number, p: Pt) { const q = this.paper(p), s = Math.max(.005, Math.min(30, this.view.s * f)); this.view = { s, x: p[0] - q[0] * s, y: p[1] + q[1] * s }; }
+  /** The paper under the ink: white, or the photo or plan sheet at its place in this view. */
+  private paintPaper(c: CanvasRenderingContext2D, view: View, w: number, h: number) {
+    c.fillStyle = "#fff"; c.fillRect(0, 0, w, h);
+    if (this.drawing.paper.type !== "blank") { c.fillStyle = "#e5e8e4"; c.fillRect(0, 0, w, h); const p = this.drawing.paper; if (this.photo?.complete && this.photo.naturalWidth) c.drawImage(this.photo, view.x, view.y - p.h * view.s, p.w * view.s, p.h * view.s); }
+    if (this.grid && this.drawing.paper.type === "blank" && this.drawing.scale) {
+      const step = 100 / this.drawing.scale * view.s;
+      if (step > 8) { c.strokeStyle = "#e1e6df"; c.lineWidth = .7; c.beginPath(); for (let x = (view.x % step + step) % step; x < w; x += step) { c.moveTo(x, 0); c.lineTo(x, h); } for (let y = (view.y % step + step) % step; y < h; y += step) { c.moveTo(0, y); c.lineTo(w, y); } c.stroke(); }
+    }
+  }
+  /**
+   * The length tags for a view of the drawing. Each is a small tag beside its line or side: the bare number when the
+   * owner gave it, in brackets when it is a suggestion, with "≈" when worked out. To keep the paper clear:
+   * a line with no length only offers "Set length" while it is selected, or is his own newest thing; a side that a
+   * dimension already measures shows no tag of its own unless the thing is selected; and the same number is not
+   * written twice in one spot (two rectangles sharing an edge). picture: a still for a bot, with no offers to tap.
+   */
+  private tagList(view: View, w: number, h: number, picture = false): PadTag[] {
+    const out: PadTag[] = [], newest = this.drawing.things.at(-1)?.id;
+    const dims = this.drawing.things.filter((t): t is Extract<DrawingThing, { type: "dim" }> => t.type === "dim");
+    const measured = (a: Pt, b: Pt, size?: Measure) => {
+      const len = distance(a, b) || 1, near = Math.max(3 / view.s, len * .01), ux = (b[0] - a[0]) / len, uy = (b[1] - a[1]) / len;
+      const along = (p: Pt) => (p[0] - a[0]) * ux + (p[1] - a[1]) * uy;
+      return dims.some(m => {
+        if (distance(m.a, a) <= near && distance(m.b, b) <= near || distance(m.a, b) <= near && distance(m.b, a) <= near) return true;
+        // A dimension standing further off that spans the same stretch and gives the same number covers this side too.
+        if (!size || isGiven(m.measurement.source) !== isGiven(size.source) || Math.abs(m.measurement.mm / size.mm - 1) > .005 || Math.abs((m.b[0] - m.a[0]) * uy - (m.b[1] - m.a[1]) * ux) > near) return false;
+        const p = along(m.a), q = along(m.b);
+        return Math.abs(p) <= near && Math.abs(q - len) <= near || Math.abs(q) <= near && Math.abs(p - len) <= near;
+      });
+    };
+    for (const t of this.drawing.things) {
+      const chosen = t.id === this.selected && !picture;
+      const tag = (p: Pt, m: Measure | undefined, ask: string, side: "width" | "height" | undefined, shift: Pt, covered: boolean) => {
+        if (!m && !chosen && (picture || t.id !== newest || t.by === "bot")) return;
+        if (m && covered && !chosen) return;
+        const q = screenPoint(p, view); if (q[0] < 0 || q[0] > w || q[1] < 0 || q[1] > h) return;
+        const text = m ? measureShort(m) : ask, half = Math.min(w / 2 - 4, text.length * 4.2 + 14);
+        const x = Math.max(half, Math.min(w - half, q[0] + shift[0])), y = Math.max(24, Math.min(h - 24, q[1] + shift[1]));
+        if (m && !chosen && out.some(o => o.text === text && Math.hypot(o.x - x, o.y - y) < 30)) return;
+        out.push({ x, y, text, kind: !m ? "ask" : isGiven(m.source) ? "given" : "quiet", thing: t.id, side, measure: m, bot: t.by === "bot" || t.changedBy === "bot" });
+      };
+      if (t.type === "line") {
+        // Beside the middle of the line, on the side that is up on the screen.
+        const a = screenPoint(t.a, view), b = screenPoint(t.b, view); let r = Math.atan2(b[1] - a[1], b[0] - a[0]); if (r > Math.PI / 2) r -= Math.PI; if (r < -Math.PI / 2) r += Math.PI;
+        tag([(t.a[0] + t.b[0]) / 2, (t.a[1] + t.b[1]) / 2], t.length, "Set length", undefined, [Math.sin(r) * 18 + (Math.abs(Math.sin(r)) > .7 ? Math.sign(Math.sin(r) || 1) * 14 : 0), -Math.cos(r) * 18], measured(t.a, t.b, t.length));
+      }
+      if (t.type === "rect") {
+        const p = points(t);
+        tag([(p[2][0] + p[3][0]) / 2, (p[2][1] + p[3][1]) / 2], t.width, "Set width", "width", [0, -18], measured(p[0], p[1], t.width) || measured(p[3], p[2], t.width));
+        tag([(p[1][0] + p[2][0]) / 2, (p[1][1] + p[2][1]) / 2], t.height, "Set height", "height", [34, 0], measured(p[1], p[2], t.height) || measured(p[0], p[3], t.height));
+      }
+    }
+    return out;
+  }
   private draw() {
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight; if (!w || !h) return;
     const k = devicePixelRatio || 1;
     if (this.canvas.width !== Math.round(w * k)) this.canvas.width = Math.round(w * k);
     if (this.canvas.height !== Math.round(h * k)) this.canvas.height = Math.round(h * k);
-    const c = this.ctx; c.setTransform(k, 0, 0, k, 0, 0); c.fillStyle = "#fff"; c.fillRect(0, 0, w, h);
-    if (this.drawing.paper.type !== "blank") { c.fillStyle = "#e5e8e4"; c.fillRect(0, 0, w, h); const p = this.drawing.paper; if (this.photo?.complete && this.photo.naturalWidth) c.drawImage(this.photo, this.view.x, this.view.y - p.h * this.view.s, p.w * this.view.s, p.h * this.view.s); }
-    if (this.grid && this.drawing.paper.type === "blank" && this.drawing.scale) {
-      const step = 100 / this.drawing.scale * this.view.s;
-      if (step > 8) { c.strokeStyle = "#e1e6df"; c.lineWidth = .7; c.beginPath(); for (let x = (this.view.x % step + step) % step; x < w; x += step) { c.moveTo(x, 0); c.lineTo(x, h); } for (let y = (this.view.y % step + step) % step; y < h; y += step) { c.moveTo(0, y); c.lineTo(w, y); } c.stroke(); }
-    }
+    const c = this.ctx; c.setTransform(k, 0, 0, k, 0, 0); this.paintPaper(c, this.view, w, h);
     const things = this.live ? [...this.drawing.things, this.live.type === "stroke" ? { ...this.live, points: [...this.live.points, ...this.predicted] } : this.live] : this.drawing.things;
-    paintDrawing(c, { ...this.drawing, things }, this.view, this.selected, false, this.live?.id);
+    paintDrawing(c, { ...this.drawing, things }, this.view, this.selected, false, this.live?.id, this.who);
+    // The tags are painted on the paper with everything else, so a picture of the canvas is the whole of what he sees.
+    // Each also has a button over it, 44 high for a finger, that carries its full words for a screen reader.
+    const faces = this.tagList(this.view, w, h); paintTags(c, faces);
     this.root.dataset.zoom = String(this.view.s); this.root.dataset.strokes = String(this.drawing.things.length);
     this.root.dataset.view = `${this.view.x},${this.view.y}`;
-    this.root.querySelector<HTMLElement>(".pad-selection")!.hidden = !this.selected;
+    const chosen = this.drawing.things.find(t => t.id === this.selected);
+    this.root.querySelector<HTMLElement>(".pad-selection")!.hidden = !chosen;
+    // Ink no longer says who drew a thing (a bot draws in whatever ink it is asked for), so the selection says it.
+    // It takes the place of the tool's line beside Show, so it covers none of the drawing.
+    const whose = this.root.querySelector<HTMLElement>(".pad-who")!; whose.textContent = !chosen ? "" : chosen.by === "bot" ? "A bot drew this" : chosen.changedBy === "bot" ? "You drew this · a bot changed it" : "You drew this";
+    whose.hidden = !chosen; this.root.querySelector<HTMLElement>(".pad-status")!.hidden = !!chosen;
     const tags = this.root.querySelector<HTMLElement>(".pad-tags")!; tags.replaceChildren();
-    // Each length is a small tag beside its line: the bare number when typed, "≈" and lighter when worked out. A
-    // line with no length yet only offers "Set length" while it is the newest thing or the selected one, so a page
-    // of rough lines stays clean. The button is 44 high for a finger; only the small tag inside it is drawn.
-    const newest = this.drawing.things.at(-1)?.id;
-    for (const t of this.drawing.things) {
-      const tag = (p: Pt, m: Measure | undefined, ask: string, side?: "width" | "height", shift: Pt = [0, 0]) => {
-        if (!m && t.id !== newest && t.id !== this.selected) return;
-        const q = screenPoint(p, this.view); if (q[0] < 0 || q[0] > w || q[1] < 0 || q[1] > h) return;
-        const label = m ? measureShort(m) : ask;
-        const b = document.createElement("button"); b.type = "button"; b.className = `pad-tag${m?.source === "worked" ? " worked" : m?.source === "suggested" ? " suggested" : ""}${t.by === "bot" || t.changedBy === "bot" ? " bot" : ""}${m ? "" : " ask"}`; b.setAttribute("aria-label", `Change ${side ?? "line length"}: ${m ? measureWords(m) : ask}`);
-        const face = document.createElement("span"); face.textContent = label; b.append(face);
-        const half = Math.min(w / 2 - 4, label.length * 4.2 + 14); b.style.left = `${Math.max(half, Math.min(w - half, q[0] + shift[0]))}px`; b.style.top = `${Math.max(24, Math.min(h - 24, q[1] + shift[1]))}px`; b.onclick = () => this.editThing(t.id, side); tags.append(b);
-      };
-      if (t.type === "line") {
-        // Beside the middle of the line, on the side that is up on the screen.
-        const a = screenPoint(t.a, this.view), b = screenPoint(t.b, this.view); let r = Math.atan2(b[1] - a[1], b[0] - a[0]); if (r > Math.PI / 2) r -= Math.PI; if (r < -Math.PI / 2) r += Math.PI;
-        tag([(t.a[0] + t.b[0]) / 2, (t.a[1] + t.b[1]) / 2], t.length, "Set length", undefined, [Math.sin(r) * 18 + (Math.abs(Math.sin(r)) > .7 ? Math.sign(Math.sin(r) || 1) * 14 : 0), -Math.cos(r) * 18]);
-      }
-      if (t.type === "rect") { const p = points(t); tag([(p[2][0] + p[3][0]) / 2, (p[2][1] + p[3][1]) / 2], t.width, "Set width", "width", [0, -18]); tag([(p[1][0] + p[2][0]) / 2, (p[1][1] + p[2][1]) / 2], t.height, "Set height", "height", [34, 0]); }
+    for (const face of faces) {
+      const m = face.measure, b = document.createElement("button"); b.type = "button";
+      b.className = `pad-tag${m?.source === "worked" ? " worked" : m?.source === "suggested" ? " suggested" : ""}${face.bot ? " bot" : ""}${m ? "" : " ask"}`; b.setAttribute("aria-label", `Change ${face.side ?? "line length"}: ${m ? measureWords(m) : face.text}`);
+      const words = document.createElement("span"); words.textContent = face.text; b.append(words);
+      b.style.left = `${face.x}px`; b.style.top = `${face.y}px`; b.onclick = () => this.editThing(face.thing, face.side); tags.append(b);
     }
+    // One short line of key, only while the paper has a size he did not give or the "whose is whose" band is on.
+    const quiet = quietSizes(this.drawing), key = this.root.querySelector<HTMLElement>(".pad-key")!;
+    const parts = [quiet.suggested ? "<i>(600)</i> suggested, not measured" : "", quiet.worked ? "<i>≈ 600</i> worked out" : "", this.who ? "<b></b> drawn by a bot" : ""].filter(Boolean);
+    const words = parts.join("<span> · </span>"); if (key.dataset.key !== words) { key.dataset.key = words; key.innerHTML = words; key.hidden = !words; }
     const snap = this.root.querySelector<HTMLElement>(".pad-snap")!; snap.textContent = this.snapLabel; snap.hidden = !this.snapLabel;
     const loupe = this.root.querySelector<HTMLCanvasElement>(".pad-loupe")!; loupe.hidden = !this.magnify;
     if (this.magnify) {
@@ -210,6 +279,7 @@ class Pad {
   }
   private snap(a: Pt, p: Pt, off: boolean) { const s = snapPoint(a, p, this.drawing.things.filter(t => t.id !== this.selected), 12 / this.view.s, this.snapOff || off); this.snapLabel = s.label; return s.point; }
   private down(e: PointerEvent) {
+    if (this.passing) { this.passing = false; clearTimeout(this.messageTimer); this.say(""); }
     if (this.sending || this.draftOffer || this.editDone || this.tidyBefore || this.root.querySelector(".pad-piece-editor") || e.button > 1) return;
     if (this.drawing.paper.type === "sheet" && (!this.sheetAllowed || !this.photo?.complete || !this.photo.naturalWidth)) return;
     if (this.drawing.things.length >= 300 && !["select", "erase"].includes(this.tool)) { this.say("This drawing has 300 things. Erase a few, or send it and start another."); return; }
@@ -324,6 +394,77 @@ class Pad {
     };
     if (immediate) send(); else this.reportTimer = setTimeout(send, 200);
   }
+  /** The words on the Show button: the bot's name where the app knows it. */
+  private showName() { return this.o.bot?.()?.trim().slice(0, 24) || "the bot"; }
+  private showFace() {
+    const b = this.root.querySelector<HTMLButtonElement>(".pad-show")!, name = this.showName();
+    b.textContent = this.showing === "sending" ? "Showing…" : this.showing === "sent" ? `Shown to ${name}` : this.showing === "failed" ? "Not shown. Try again" : `Show ${name}`;
+    b.dataset.state = this.showing; this.root.dataset.show = this.showing;
+    b.setAttribute("aria-label", this.showing ? b.textContent : `Show ${name} the pad as it is on your screen`);
+  }
+  /**
+   * One tap sends what is on this screen now, as a picture, to the bot he is working with. The pad stays open: showing
+   * is not sending. The picture is his screen, so it is handed over and not kept on this device.
+   */
+  private async show() {
+    if (this.showing === "sending" || this.closed) return;
+    clearTimeout(this.showTimer); this.showing = "sending"; this.showFace();
+    const name = this.showName();
+    try {
+      const picture = await this.screenPicture();
+      await (this.o.onShow ? this.o.onShow(picture) : postShown(picture));
+      if (this.closed) return;
+      this.showing = "sent"; this.say(""); this.o.onShown?.();
+    } catch {
+      if (this.closed) return;
+      this.showing = "failed"; this.say(`Couldn't show it to ${name}. Check the connection, then tap Show again.`);
+    }
+    this.showFace(); this.showTimer = setTimeout(() => { this.showing = ""; this.showFace(); }, this.showing === "sent" ? 2600 : 5000);
+  }
+  /** A canvas as a picture file: line work on white keeps its edges as PNG; a photo or sheet underneath goes as JPEG. */
+  private toPicture(canvas: HTMLCanvasElement) {
+    return new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error("The picture couldn't be made.")), this.drawing.paper.type === "blank" ? "image/png" : "image/jpeg", .85));
+  }
+  /** His screen now: the pad's own canvas, at his zoom and position, made no bigger than a bot needs. */
+  private screenPicture() {
+    this.draw();
+    const from = this.canvas, k = Math.min(1, PICTURE_SIDE / Math.max(from.width, from.height, 1));
+    const canvas = document.createElement("canvas"); canvas.width = Math.max(1, Math.round(from.width * k)); canvas.height = Math.max(1, Math.round(from.height * k));
+    const c = canvas.getContext("2d")!; c.imageSmoothingQuality = "high"; c.drawImage(from, 0, 0, canvas.width, canvas.height);
+    return this.toPicture(canvas);
+  }
+  /** Whether any of the drawing, or of the photo or sheet under it, is off his screen at this zoom. */
+  private partOffScreen() {
+    if (this.drawing.paper.type === "blank" && !this.drawing.things.length) return false;
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight, b = drawingBounds(this.drawing);
+    const a = screenPoint([b.x0, b.y1], this.view), z = screenPoint([b.x1, b.y0], this.view);
+    return a[0] < -3 || a[1] < -3 || z[0] > w + 3 || z[1] > h + 3;
+  }
+  /** The whole drawing, painted the same way, with a dashed frame round the part that is on his screen. */
+  private wholePicture() {
+    const b = drawingBounds(this.drawing), wide = Math.max(1, b.x1 - b.x0), tall = Math.max(1, b.y1 - b.y0), edge = 56, side = PICTURE_SIDE / 2;
+    const s = (side - edge * 2) / Math.max(wide, tall), w = Math.round(wide * s + edge * 2), h = Math.round(tall * s + edge * 2);
+    const view: View = { s, x: edge - b.x0 * s, y: h - edge + b.y0 * s };
+    const canvas = document.createElement("canvas"); canvas.width = w * 2; canvas.height = h * 2;
+    const c = canvas.getContext("2d")!; c.setTransform(2, 0, 0, 2, 0, 0); this.paintPaper(c, view, w, h);
+    paintDrawing(c, this.drawing, view, undefined, false, undefined, this.who); paintTags(c, this.tagList(view, w, h, true));
+    const a = screenPoint(this.paper([0, 0]), view), z = screenPoint(this.paper([this.canvas.clientWidth, this.canvas.clientHeight]), view);
+    c.setLineDash([9, 6]); c.lineWidth = 2; c.strokeStyle = "#df671c"; c.strokeRect(a[0], a[1], z[0] - a[0], z[1] - a[1]); c.setLineDash([]);
+    return this.toPicture(canvas);
+  }
+  /**
+   * A bot asked to see the pad. It gets this screen as it is being painted, and, when part of the drawing is off the
+   * screen, the whole drawing as well. Nothing is kept here; a failure is left for the bot's tool to time out on.
+   */
+  async sendPictures(req: string) {
+    if (this.closed) return;
+    try {
+      const whole = this.partOffScreen();
+      const pictures: { kind: "screen" | "whole"; blob: Blob }[] = [{ kind: "screen", blob: await this.screenPicture() }];
+      if (whole) pictures.push({ kind: "whole", blob: await this.wholePicture() });
+      await Promise.all(pictures.map((p, n) => postPadPicture(p.blob, { req, n, of: pictures.length, kind: p.kind, session: this.session, revision: this.revision })));
+    } catch { /* The bot is told the picture could not be had. */ }
+  }
   receive(command: Extract<SurfaceCommand, { cmd: "pad_change" }>) {
     if (this.drawing.paper.type === "sheet" && !this.sheetAllowed) { this.finishChange(command, "The sheet is still opening or waiting for you to accept its revision. Read the pad again after that."); return; }
     if (command.session !== this.session || command.revision !== this.revision || this.draftOffer || this.sending || this.tidyBefore || this.pending.length) { this.finishChange(command, "The pad has changed or an edit is waiting. Read it again."); return; }
@@ -349,9 +490,12 @@ class Pad {
       if (this.selected && !this.drawing.things.some(t => t.id === this.selected)) this.selected = undefined;
       this.commit(before, true);
       this.redo = future;
+      // A bot's first drawing on an empty page is brought into view, as is any change it asks to be fitted. Otherwise
+      // his view stays where he put it.
+      if (changed && (command.fit || !before.things.length)) this.fit();
       this.finishChange(command);
       if (changed && command.changes.some(c => c.op === "tidy")) this.offerTidy(before);
-      this.say(command.message); clearTimeout(this.messageTimer); this.messageTimer = setTimeout(() => this.say(""), 4000);
+      this.pass(command.message, 4000);
       if (!matchMedia("(prefers-reduced-motion: reduce)").matches) this.canvas.animate([{ opacity: .65 }, { opacity: 1 }], { duration: 220, easing: "ease-out" });
     } catch (error) { this.finishChange(command, error instanceof Error ? error.message : "That change couldn't be made."); }
   }
@@ -402,10 +546,19 @@ class Pad {
     else if (a === "save-close") { if (this.save()) this.close(); }
     else if (a === "toss") { clearDraft(); this.close(); }
     else if (a === "send") void this.send();
+    else if (a === "show") { if (this.draftOffer) return; tray.hidden = true; void this.show(); }
+    else if (a === "who") { this.who = !this.who; tray.hidden = true; const b = this.root.querySelector<HTMLElement>('[data-a="who"]')!; b.setAttribute("aria-pressed", String(this.who)); if (this.who && !this.drawing.things.some(t => t.by === "bot")) this.say("Nothing here was drawn by a bot."); }
     if (a === "undo" && this.tidyBefore) { this.tidyBefore = undefined; this.root.querySelector<HTMLElement>(".pad-tidy")!.hidden = true; this.drain(); }
     this.draw(); this.report(); this.drain();
   }
-  private say(t: string) { const m = this.root.querySelector<HTMLElement>(".pad-msg")!; m.textContent = t; m.hidden = !t; }
+  hear(text: string) {
+    const words = text.replace(/\s+/g, " ").trim(); if (!words || this.closed) return;
+    this.pass(words.length > 240 ? `${words.slice(0, 237)}…` : words, Math.min(16000, 5000 + words.length * 45));
+  }
+  /** A line that passes by itself (what the bot did or said): it goes after a while, or when he touches the paper. */
+  private pass(t: string, ms: number) { this.say(t); clearTimeout(this.messageTimer); this.passing = true; this.messageTimer = setTimeout(() => { this.passing = false; this.say(""); }, ms); }
+  private passing = false;
+  private say(t: string) { this.passing = false; const m = this.root.querySelector<HTMLElement>(".pad-msg")!; m.textContent = t; m.hidden = !t; }
   private async showSaved(offset = 0) {
     if (this.drawing.things.length) { this.say("Send this drawing or start fresh before opening a sent drawing."); return; }
     const panel = this.root.querySelector<HTMLElement>(".pad-saved")!, cards = panel.querySelector<HTMLElement>(".pad-cards")!;
@@ -505,5 +658,5 @@ class Pad {
     catch { this.failed = true; if (!this.closed) this.save(); else if (drawingKey(loadDraft()?.drawing) === sentDrawing) keepDraft(this.drawing, true); this.say("Couldn't send it. Tap Send to try again."); }
     finally { this.sending = false; this.root.classList.remove("sending"); }
   }
-  close() { if (this.closed) return; this.closed = true; clearTimeout(this.reportTimer); clearTimeout(this.messageTimer); this.pending = []; this.o.onReport?.(undefined); this.ro.disconnect(); window.removeEventListener("keydown", this.key); window.removeEventListener("keyup", this.key); document.removeEventListener("visibilitychange", this.saveOnLeave); window.removeEventListener("pagehide", this.saveOnLeave); this.root.remove(); if (current === this) current = null; this.o.onState?.(false); this.o.onClose?.(); }
+  close() { if (this.closed) return; this.closed = true; clearTimeout(this.reportTimer); clearTimeout(this.messageTimer); clearTimeout(this.showTimer); this.pending = []; this.o.onReport?.(undefined); this.ro.disconnect(); window.removeEventListener("keydown", this.key); window.removeEventListener("keyup", this.key); document.removeEventListener("visibilitychange", this.saveOnLeave); window.removeEventListener("pagehide", this.saveOnLeave); this.root.remove(); if (current === this) current = null; this.o.onState?.(false); this.o.onClose?.(); }
 }

@@ -4,7 +4,7 @@
 // long-press sheet. Framework-free on purpose: one screen of gestures and animation, and a small bundle.
 import "../shared/base.css";
 import "./phone.css";
-import { startTeam, teamSend, teamBusy, teamPreviewApproval, teamVoice, teamActive, teamMore, teamBot, teamChat } from "./team-link";
+import { startTeam, teamSend, teamBusy, teamPreviewApproval, teamVoice, teamActive, teamMore, teamBot, teamBotName, teamChat } from "./team-link";
 import { Animator } from "../shared/pebble/pebble";
 import * as Palette from "../shared/palette";
 import { createGateway } from "../shared/gateway";
@@ -866,6 +866,7 @@ function onSurface(cmd: SurfaceCommand) {
     case "pad":
       return void openSketchPad(cmd);
     case "pad_change":
+    case "pad_picture":
       onPadChange?.(cmd);
       return;
     case "clear":
@@ -1086,6 +1087,7 @@ function onBrain(m: ServerBrain & { fast?: boolean }) {
     picks.end(m.request_id ?? m.job_id);
     voice.brainDone();
     shots.clearSent(); // the answer came: the photo thumbnails have done their job
+    if (padIsOpen && m.spoken && !teamActive()) padHears?.(m.spoken);
     if (m.source === "typed") void speak(m.spoken ?? "", { aloud: true });
     else if (!voice.on) void speak(m.spoken ?? "");
   } else {
@@ -1133,10 +1135,14 @@ $("camBtn").addEventListener("click", () => camIn.click());
 /* ---------- the sketch pad (Stage 8.5): asked for, or a sent photo tapped; loaded only when first opened ---------- */
 let padIsOpen: import("../../../src/shared/pad-drawing").PadReport | undefined;
 let onPadChange: typeof import("../shared/pad").changeOpenPad | undefined;
+/** A reply that arrives while the pad covers the screen is shown on the pad as well (he tapped Show and is waiting). */
+let padHears: ((text: string) => void) | undefined;
+/** The assistant's own name, for the pad's Show button when there is no team of bots. */
+let assistantName = "";
 async function openSketchPad(o: { prompt?: string; over?: { file: string; src: string; w: number; h: number }; drawing?: import("../../../src/shared/pad-drawing").Drawing } = {}) {
   picks.clear();
   closeTyper();
-  const { openPadReady: openPad, changeOpenPad } = await import("../shared/pad"); onPadChange = changeOpenPad;
+  const { openPadReady: openPad, changeOpenPad, sayOnPad } = await import("../shared/pad"); onPadChange = changeOpenPad; padHears = sayOnPad;
   let padRoot: HTMLElement | undefined;
   let tap: { x: number; y: number; selected?: string; many: boolean } | undefined;
   const padPointers = new Set<number>();
@@ -1163,6 +1169,15 @@ async function openSketchPad(o: { prompt?: string; over?: { file: string; src: s
       setSub("Sketch sent.", "you");
       anim.set("thinking");
       teamSend(gw, { type: "typed", text: "Here's my sketch.", request_id: `r-${Date.now().toString(36)}`, files: [file] });
+    },
+    bot: () => teamBotName() || assistantName || undefined,
+    onShown: () => {
+      // Show: on a call the gateway tells the voice and the picture goes with his next words. Off a call his short
+      // line starts the turn. Either way the pad stays open.
+      if (voice.on || callForTest) return;
+      ++token;
+      anim.set("thinking");
+      teamSend(gw, { type: "typed", text: "Here is the pad as I see it.", request_id: `r-${Date.now().toString(36)}` });
     },
   });
   padRoot = pad?.root;
@@ -1330,6 +1345,7 @@ gw.on("*", (m: ServerMessage) => {
   }
   switch (m.type) {
     case "hello":
+      assistantName = ("name" in m && m.name) || "";
       updater.check("build" in m ? m.build : null); // a newer build live: reload when it's safe (13.4)
       voiceReady = !!m.voiceReady || (testing && (window as unknown as { __lhVoiceReadyForTest?: boolean }).__lhVoiceReadyForTest === true);
       if (talkFlag) void talkFromLink();
@@ -1410,7 +1426,7 @@ function greeting() {
 
 setTimeout(() => anim.attention(1), 500);
 void pins.loadKept(); // the row at once, from what's kept on the phone; the gateway's list follows when it connects
-startTeam(gw, anim, voice, item => openSet([item]), approvals, text => { stopLocal(); line(text, "", true); }, text => void speak(text, { aloud: true, owned: true }), text => void sendTyped(text), { pick: () => camIn.click(), count: () => shots.count });
+startTeam(gw, anim, voice, item => openSet([item]), approvals, text => { stopLocal(); line(text, "", true); if (padIsOpen) padHears?.(text); }, text => { void speak(text, { aloud: true, owned: true }); if (padIsOpen) padHears?.(text); }, text => void sendTyped(text), { pick: () => camIn.click(), count: () => shots.count });
 
 /* dev only: a handle for tests */
 if (import.meta.env.DEV || new URLSearchParams(location.search).has("test")) {

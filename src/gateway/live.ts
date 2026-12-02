@@ -45,6 +45,11 @@ export const PHOTO_VOICE_LINE =
 /** A sketch arrived from the pad mid-call (Stage 8.5): it goes to the backend now, with what you were talking about. */
 export const SKETCH_VOICE_LINE =
   "The user just sent a sketch from the sketch pad to explain what you were talking about. You can't see it; the backend can. Generate <|SpawnThinking|> now so the backend looks at it, and don't describe it yourself.";
+/** He tapped Show on the pad mid-call: the backend has his screen as a picture, and gets it with his next words. */
+export const PAD_SHOWN_VOICE_LINE =
+  "The user just tapped Show on the sketch pad, so the backend now has a picture of the pad exactly as it is on their screen. You can't see it; the backend can. Don't describe the drawing or guess at it yourself. Whatever they say next about the drawing: generate <|SpawnThinking|> so the backend looks at that picture.";
+/** What the voice is told when a picture arrives mid-call, by kind. */
+export const pictureVoiceLine = (kind: "photo" | "sketch" | "pad") => kind === "sketch" ? SKETCH_VOICE_LINE : kind === "pad" ? PAD_SHOWN_VOICE_LINE : PHOTO_VOICE_LINE;
 export const SITDOWN_OVER_LINE = "The getting-to-know-you sit-down is over: go back to the delegation policy in your instructions (small talk you can answer yourself again).";
 
 /**

@@ -24,7 +24,7 @@ for (const source of ["typed", "said", "worked", "suggested"] as const) {
   assert.equal(readDrawing(next).things[0].type, "line");
   const words = drawingWords(next);
   assert.match(words, new RegExp(source === "typed" ? "measured" : source === "said" ? "said" : source === "worked" ? "worked out" : "suggest"));
-  assert.equal(measureShort({ mm: 2400, source }), source === "worked" ? "≈ 2400" : source === "suggested" ? "2400 suggested" : "2400");
+  assert.equal(measureShort({ mm: 2400, source }), source === "worked" ? "≈ 2400" : source === "suggested" ? "(2400)" : "2400");
 }
 assert.throws(() => readDrawing({ ...d, paper: { type: "photo", file: "doc_0000000000000000", w: 100, h: 100 }, scale: undefined, things: [{ ...d.things[0], length: { mm: 2400, source: "worked" } }] }));
 const report = readPadReport({ session: "pad-one", revision: 4, drawing: d, selected: "wall", newest: "wall" });

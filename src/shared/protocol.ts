@@ -306,7 +306,10 @@ export type SurfaceCommand =
   | { cmd: "open"; item_id: string }
   /** Open the sketch pad (Stage 8.5): blank, or over a photo they sent; prompt is the assistant's question, shown small. */
   | { cmd: "pad"; prompt?: string; over?: { file: string; src: string; w: number; h: number }; drawing?: Drawing }
-  | { cmd: "pad_change"; session: string; revision: number; changes: PadChange[]; message: string; request?: string }
+  /** A bot's change to the open pad. fit: afterwards bring the whole drawing into his view. */
+  | { cmd: "pad_change"; session: string; revision: number; changes: PadChange[]; message: string; request?: string; fit?: boolean }
+  /** Paint the open pad as this screen shows it and post the picture to /api/v2/pad/picture (read_pad, change_pad). */
+  | { cmd: "pad_picture"; req: string }
   /** A 3D model on screen (Stage 9.3, from the fast path): pull apart, sizes, look from a side, turn round, reset. */
   | { cmd: "model"; op: ModelOp; side?: ModelSide }
   /** Draw these views of a model and post them to /api/v2/model/<item>/pictures (look_at_model). */

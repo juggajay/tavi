@@ -19,6 +19,7 @@ import type { Item } from "../shared/protocol.js";
 import { addFolder, ensureManagedFolder, folderFiles, folderProblem, folderSummaries, getDoc, getFolder, kindOf, MODELS_DIR, readOneFile, recentPictures, registerMadeFile, removeFolder, scanFolder, setFolder } from "../files/library.js";
 import { getItem } from "../store/items.js";
 import { deliverPicture, deliverSaved, saveWaiting, isModelUploadFormat } from "./modelLink.js";
+import { deliverPadPicture, keepShown, padPictureKind, MAX_PAD_PICTURE_BYTES } from "./padLink.js";
 import { DRAWINGS_DIR, processQueue, scanForNew } from "../drawings/library.js";
 import { scanShelf, shelfSummary } from "../reference/library.js";
 import { listShortcuts, pairShortcut, unpairShortcut } from "./shortcut.js";
@@ -256,6 +257,34 @@ export async function handleModelPicture(req: IncomingMessage, res: ServerRespon
   if (!isPng(body)) return h.send(res, 400, { error: "That isn't a picture." });
   const ok = deliverPicture(url.searchParams.get("req") ?? "", itemId, Number(url.searchParams.get("n")), url.searchParams.get("view") ?? "", body);
   return h.send(res, ok ? 200 : 410, ok ? { ok: true } : { error: "Nobody's waiting for that picture any more." });
+}
+
+/** POST /api/v2/pad/picture?req=…&n=…&of=…&kind=…&session=…&revision=… (phone or PC): the pad as that screen is drawing it. */
+export async function handlePadPicture(req: IncomingMessage, res: ServerResponse, url: URL, h: Pick<H, "send">) {
+  let body: Buffer;
+  try {
+    body = await readAll(req, MAX_PAD_PICTURE_BYTES);
+  } catch (e) {
+    return h.send(res, 400, { error: e instanceof Error ? e.message : String(e) });
+  }
+  if (!padPictureKind(body)) return h.send(res, 400, { error: "That isn't a picture." });
+  const q = url.searchParams;
+  const ok = deliverPadPicture(q.get("req") ?? "", { n: Number(q.get("n")), of: Number(q.get("of")), kind: q.get("kind") ?? "", session: q.get("session") ?? "", revision: Number(q.get("revision")) }, body);
+  return h.send(res, ok ? 200 : 410, ok ? { ok: true } : { error: "Nobody's waiting for that picture any more." });
+}
+
+/** POST /api/v2/pad/shown (phone or PC): he tapped Show. The picture waits in memory for the bot's next turn; nothing is written. */
+export async function handlePadShown(req: IncomingMessage, res: ServerResponse, h: Pick<H, "send">) {
+  let body: Buffer;
+  try {
+    body = await readAll(req, MAX_PAD_PICTURE_BYTES);
+  } catch (e) {
+    return h.send(res, 400, { error: e instanceof Error ? e.message : String(e) });
+  }
+  if (!keepShown(body)) return h.send(res, 400, { error: "That isn't a picture." });
+  audit("user", "pad.shown", null, { size: body.length });
+  bus.emit("picture", { kind: "pad" });
+  return h.send(res, 200, { ok: true });
 }
 
 /* ---------------- conversation ---------------- */

@@ -7,6 +7,7 @@ import { bus } from "../events.js";
 import type { Item, ScreenPick, SurfaceCommand } from "../shared/protocol.js";
 import { drawingWords, measureWords } from "../shared/pad-drawing.js";
 import { readPadReport } from "../store/pad-drawing.js";
+import { shownWaiting } from "./padLink.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -57,7 +58,10 @@ export function describeScreen(clientId: string | null): string | null {
     const selected = r?.drawing.things.find(t => t.id === r.selected);
     const text = selected ? selected.type === "label" ? selected.text : selected.name ?? (drawingWords({ ...r!.drawing, things: [selected] }).split("\n").slice(1).join("; ") || selected.type) : "";
     const picked = selected ? describePick({ item_id: "pad", kind: "pad", text, where: `sketch pad, ${selected.type} ${selected.id}` }) : "";
-    return `On screen now: the sketch pad is open${r ? ` with ${r.drawing.things.length} things; revision ${r.revision}${newest ? `; newest is ${newest.type} ${newest.id}${size ? `, ${measureWords(size)}` : ""}` : ""}. Use read_pad to draw together.` : "; they're drawing something to show you. It arrives as their sketch when they tap Send."}${picked}`;
+    // He tapped Show: he wants the pad looked at as it is on his screen before anything is said about it.
+    const shown = shownWaiting();
+    const look = shown ? ` He tapped Show ${Math.max(0, Math.round((Date.now() - shown.at) / 1000))} seconds ago, to show you the pad as it is on his screen: look at the picture before you answer (it is with his message when one is attached; read_pad gives it too).` : "";
+    return `On screen now: the sketch pad is open${r ? ` with ${r.drawing.things.length} things; revision ${r.revision}${newest ? `; newest is ${newest.type} ${newest.id}${size ? `, ${measureWords(size)}` : ""}` : ""}. Use read_pad to draw together.` : "; they're drawing something to show you. It arrives as their sketch when they tap Send."}${picked}${look}`;
   }
   if (!item) return null;
   if (item.kind === "model" && screen?.model) return `On screen now: ${describeItem(item)}${screen.model.apart ? ", pulled apart" : ""}${screen.model.sizes ? ", sizes showing" : ""}`;

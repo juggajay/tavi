@@ -13,5 +13,6 @@ const door = newPiece("door", [0, 0]); door.hand = "right"; assert.equal(piecePa
 const run = newPiece("run", [0, 0]); assert.equal(piecePaths(run, 1).length, 12); assert.match(pieceWords(run), /6 at 450 mm \(bot suggestion, not measured\) centres/);
 assert.throws(() => readDrawing({ ...blankDrawing(), things: [{ ...run, count: 1000 }] }));
 assert.throws(() => readDrawing({ ...blankDrawing(), things: [{ ...run, width: 1 }] }));
-assert.equal(pieceLabel(run), "6 at 450 suggested centres"); assert.equal(pieceLabel(door), "Door 820 suggested"); assert.equal(pieceLabel(newPiece("post", [0, 0])), "90 suggested × 45 suggested");
+// A size nobody gave is written in brackets, never as a bare number and never with a word beside it.
+assert.equal(pieceLabel(run), "6 at (450) centres"); assert.equal(pieceLabel(door), "Door (820)"); assert.equal(pieceLabel(newPiece("post", [0, 0])), "(90) × (45)");
 console.log("Each piece's sizes, paths, rotation and run count passed.");

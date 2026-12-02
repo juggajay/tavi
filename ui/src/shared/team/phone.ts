@@ -633,7 +633,7 @@ export function createTeamPhone(h: Hooks) {
   document.addEventListener("phone-feedback", event => { const text = (event as CustomEvent<string>).detail; if (/^(Morning\.|Afternoon\.|Evening\.|Tap me and say hello\.|Go ahead\.|Muted\. Tap to talk\.)/.test(text)) return; if (mode) error(text); else { show("A message", "feedback"); error(text); } });
   document.addEventListener("visibilitychange", () => { if (document.hidden && mode === "screen") close(); });
   const api = {
-    get selected() { return selected; }, get busy() { return !panel.hidden; },
+    get selected() { return selected; }, get selectedName() { return bot()?.name; }, get busy() { return !panel.hidden; },
     previewTyped(message: ClientMessage) {
       if (!fixture || message.type !== "typed") return false;
       const seq = Math.max(0, ...(rows.get(selected) ?? []).map(r => r.seq)) + 1;

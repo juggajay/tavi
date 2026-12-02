@@ -22,7 +22,8 @@ import { listShortcuts } from "../gateway/shortcut.js";
 import { fileAccess, itemAccess, mayUseItem } from "../hq/ownership.js";
 import { pageTools } from "./pageTools.js";
 import { DRAWING, PAD_CHANGES, readDrawing } from "../store/pad-drawing.js";
-import { changeDrawing, padList, type PadChange } from "../shared/pad-changes.js";
+import { changeDrawing, changeDrawingNoted, padList, type PadChange } from "../shared/pad-changes.js";
+import { askPadPictures, forgetShown, PAD_PICTURE_WAIT_MS } from "../gateway/padLink.js";
 import type { Drawing } from "../shared/pad-drawing.js";
 import { checkSheetPaper, sheetForPad } from "../store/pad-sheet.js";
 
@@ -190,33 +191,77 @@ export async function readPad(turn: TurnInfo, file?: string) {
   } catch (e) { return { error: e instanceof Error ? e.message : "That drawing couldn't be read." }; }
 }
 
-export function changePad(turn: TurnInfo, a: { session: string; revision: number; changes: PadChange[] }) {
+type PadChangeArgs = { session: string; revision: number; changes: PadChange[]; fit?: boolean };
+export function changePad(turn: TurnInfo, a: PadChangeArgs) {
   const clientId = turn.origin && "client" in turn.origin ? turn.origin.id : null;
   const r = clientId ? clientById(clientId)?.screen?.pad_drawing : undefined;
   if (!clientId || !r) return { error: "There is no drawing reported by the open pad on this screen.", revision: r?.revision ?? null };
   if (r.session !== a.session || r.revision !== a.revision) return { error: "The drawing has changed. Read the pad again.", revision: r.revision };
   try {
-    changeDrawing(r.drawing, a.changes);
+    const { notes } = changeDrawingNoted(r.drawing, a.changes);
     const length = a.changes.length === 1 && a.changes[0].op === "length" ? a.changes[0] : undefined;
-    const message = length ? `The bot set that size to ${length.mm}${length.source === "suggested" ? " as a suggestion" : " as you said"}.` : a.changes.some(c => c.op === "tidy") ? "The bot tidied the drawing." : `The bot made ${a.changes.length === 1 ? "one change" : `${a.changes.length} changes`}.`;
+    const message = length ? `The bot set that size to ${length.mm}${length.source === "suggested" ? " as a suggestion" : " as you said"}.` : a.changes.some(c => c.op === "tidy") ? "The bot tidied the drawing." : a.changes.some(c => c.op === "replace") ? "The bot redrew the drawing." : `The bot made ${a.changes.length === 1 ? "one change" : `${a.changes.length} changes`}.`;
     const request = crypto.randomUUID();
-    bus.emit("surface", { client_id: clientId, cmd: { cmd: "pad_change", ...a, message, request } });
-    return { sent: true, request, revision: r.revision, note: "The device checks again and waits for any stroke or edit to finish." };
+    bus.emit("surface", { client_id: clientId, cmd: { cmd: "pad_change", session: a.session, revision: a.revision, changes: a.changes, message, request, ...(a.fit ? { fit: true } : {}) } });
+    return { sent: true, request, revision: r.revision, notes: notes.length ? notes : undefined, note: "The device checks again and waits for any stroke or edit to finish." };
   } catch (e) { return { error: e instanceof Error ? e.message : "Please check the changes.", revision: r.revision }; }
 }
 
-export async function confirmedPadChange(turn: TurnInfo, a: { session: string; revision: number; changes: PadChange[] }) {
+export async function confirmedPadChange(turn: TurnInfo, a: PadChangeArgs) {
   const result = changePad(turn, a); if (!result.sent) return result;
+  const notes = result.notes ? { notes: result.notes } : {};
   const clientId = turn.origin && "client" in turn.origin ? turn.origin.id : null;
   for (let i = 0; i < 120; i++) {
     const r = clientId ? clientById(clientId)?.screen?.pad_drawing : undefined;
     if (!r || r.session !== a.session) return { error: "The pad closed or the connection dropped before the change was confirmed. Read it again before retrying.", revision: r?.revision ?? null };
     const receipt = r.receipts?.find(receipt => receipt.request === result.request);
-    if (receipt) return receipt.error ? { error: receipt.error, revision: r.revision } : { changed: true, revision: r.revision };
+    if (receipt) return receipt.error ? { error: receipt.error, revision: r.revision } : { changed: true, revision: r.revision, ...notes };
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   const r = clientId ? clientById(clientId)?.screen?.pad_drawing : undefined;
   return { sent: true, waiting: "The device has not confirmed this change yet; a stroke or edit may still be in progress. Read the pad before retrying.", revision: r?.revision ?? null };
+}
+
+/* ---------- seeing the pad: the picture the device paints, beside the list ---------- */
+
+type Seen = { words: string; images: { type: "image"; data: string; mimeType: string }[] };
+const HOW_TO_READ = "Numbers in brackets or after ≈ are not measurements the owner gave; the list names each size's source in full.";
+/**
+ * The pad as the owner's screen is drawing it now, from the device itself, for a tool result. The pictures are his
+ * screen: they go into that one result and nowhere else. A device that stays silent costs the picture, never the read.
+ */
+export async function seePad(clientId: string, wait = PAD_PICTURE_WAIT_MS): Promise<Seen & { revision?: number }> {
+  const got = await askPadPictures(clientId, wait);
+  if (!got) return { words: `The picture of the pad could not be had this time: the device did not answer within ${Math.round(wait / 1000)} seconds. The list is what the device last reported; say so if he asks what you can see.`, images: [] };
+  // The list comes from the device's reports, which trail a change by a moment: give the report time to catch up.
+  for (let i = 0; i < 16 && (clientById(clientId)?.screen?.pad_drawing?.revision ?? Infinity) < got.revision; i++) await new Promise(resolve => setTimeout(resolve, 50));
+  const images = got.pictures.map(p => ({ type: "image" as const, data: p.data.toString("base64"), mimeType: p.mime }));
+  const two = got.pictures.length > 1;
+  const words = two
+    ? `Two pictures follow. The first is the pad exactly as the owner's screen is drawing it now: he is zoomed in, so part of the drawing is off his screen. The second is the whole drawing, with a dashed orange frame round the part that is on his screen. ${HOW_TO_READ}`
+    : `The picture that follows is the pad exactly as the owner's screen is drawing it now, at his zoom and position. All of the drawing is on his screen. ${HOW_TO_READ}`;
+  forgetShown(); // he is being looked at now: a picture he showed earlier is out of date
+  return { words, images, revision: got.revision };
+}
+const padClient = (turn: TurnInfo) => { const id = turn.origin && "client" in turn.origin ? turn.origin.id : null; return id && clientById(id)?.screen?.pad_drawing ? id : null; };
+// The list is written close: a drawing can hold hundreds of things, and the pictures beside it cost enough already.
+const withPictures = (data: object, seen: Seen | null) => ({ content: [{ type: "text" as const, text: JSON.stringify(seen ? { picture: seen.words, ...data } : data) }, ...(seen?.images ?? [])] });
+
+/** read_pad as a bot gets it: the list, and the picture of the live pad. */
+export async function readPadSeen(turn: TurnInfo, file?: string, wait?: number) {
+  const clientId = file ? null : padClient(turn);
+  // Look first, then read the list, so the list is never older than the picture.
+  const seen = clientId ? await seePad(clientId, wait) : null;
+  const data = await readPad(turn, file);
+  const behind = seen?.revision !== undefined && "revision" in data && data.revision !== seen.revision ? { picture_note: `The picture is of revision ${seen.revision} and this list is revision ${data.revision}: he is drawing. Read again before changing anything.` } : {};
+  return withPictures({ ...data, ...behind }, seen);
+}
+
+/** change_pad as a bot gets it: what happened, and the pad as his screen shows it afterwards. */
+export async function changePadSeen(turn: TurnInfo, a: PadChangeArgs, wait?: number) {
+  const result = await confirmedPadChange(turn, a);
+  const clientId = "changed" in result && result.changed ? padClient(turn) : null;
+  return withPictures(result, clientId ? await seePad(clientId, wait) : null);
 }
 
 /** Bring something shown earlier back up. One clear match: shown. Several: their titles, so the model can ask. */
@@ -302,6 +347,18 @@ export async function pointAt(turn: TurnInfo, text: string) {
   if (clientId) bus.emit("surface", { client_id: clientId, cmd: { cmd: "focus", box: view, mark: marks[0] } });
   return { item: it, marks: marks.length };
 }
+
+const CHANGE_PAD_WORDS =
+  "Change the open sketch pad, against read_pad's session and revision, as one Undo step for the owner. All the changes in one call pass, or none is made. " +
+  "The result carries a picture of the pad as his screen shows it after the change: look at it before you tell him it is done, and put right whatever is not as you meant. " +
+  "Changes: add {thing}. set {id, ...} changes a thing where it stands: ink (dark, red, blue, green, grey), style (solid, dashed), weight (1 light, 2, 3 heavy), name, and by kind a line's a and b; a rectangle's x, y, w, h, rotation and fill (none, tint, hatch); an outline's points, closed and fill; a dimension's a, b, offset and side (left or right of a to b); a note's text, at and leader; an angle's at, from_deg and to_deg; a piece's at, rotation and hand. " +
+  "length {id, mm, source, side?} gives a size. move {id, dx, dy}. turn {id, degrees}. note {id, text}. remove {id}, or {ids: [...]}, or {all: \"bot\"} for everything a bot drew. " +
+  "replace {things: [...]} starts the drawing again in one step and keeps what the owner drew himself; send his_ink: \"remove\" with owner_asked: true only when he has said his own drawing can go. tidy straightens rough ink and offers him Keep or Put it back. " +
+  "Things: line {a, b, length?}; rect {x, y, w, h, width?, height?, fill?}; poly {points, closed?, fill?}, straight from point to point (use it for any straight outline, tick or arrow; a stroke of yours is drawn point to point as well, so a curve needs many points); dim {a, b, offset, measurement}; label {at, text, leader?}; angle; piece. Each needs its own id and by: \"bot\", and may take ink, style and weight. Points are [x, y] with y up. " +
+  "Draw a dimension with dim, never with loose lines: the pad draws its extension lines, end marks and number the way a drafter does. offset is how far the dimension line stands from the measured points, positive to the left of a to b; put a second row further out. " +
+  "Sizes: source said only for a measurement the owner gave you; anything else is suggested, and is written in brackets on the paper so it never looks measured. Keep labels few: one dimension for each size that matters, no number written twice, short notes. " +
+  "Draw things that belong together to one scale (one paper unit to the millimetre is simplest). If the paper already has another scale, what you drew is moved onto it as one piece and the result says so. " +
+  "Choose the thing he means: the selected one, else the newest, else one he described unmistakably; ask if unsure. If the pad cannot do what he asks, say so plainly and offer the nearest thing it can do.";
 
 const rowArg = z.object({
   cells: z.array(z.string()).min(1).max(12).describe("The row's cells, in column order"),
@@ -427,15 +484,17 @@ export const showTools = (ctx: TurnCtx) =>
     ),
     tool(
       "read_pad",
-      "Read the live pad on this turn's screen, or a sent drawing by file id. Gives revision, session, selection, newest, positions, sizes and their sources. Read before changing. Stroke points are summarised.",
+      "See and read the live sketch pad on this turn's screen. You get a picture of the pad exactly as the owner's screen is drawing it now, at his zoom and position (and a second picture of the whole drawing when he is zoomed in), and a list: session, revision, what is selected and newest, every thing with its id, position, ink and sizes with their sources. " +
+        "LOOK AT THE PICTURE before you say anything about how the drawing looks: it is what he sees, and it settles any doubt. Never tell him his screen is drawing it wrong; if the picture is not what you meant, your change was wrong, so fix it. " +
+        "If the result says the picture could not be had, say you could not see it this time and go by the list. file: a sent drawing by file id (a list only, no live picture). Read before changing. Finger strokes are summed up, not listed point by point.",
       { file: z.string().optional() },
-      async ({ file }) => json(await readPad(ctx.turn, file)),
+      async ({ file }) => readPadSeen(ctx.turn, file),
     ),
     tool(
       "change_pad",
-      "Change the open pad against read_pad's session and revision, as one Undo step. All changes must pass. Use source said only for a measurement the owner gave; otherwise suggested. Target selected, else newest, else an unambiguous described thing; ask if unsure. Tidy is done on the device and offers Keep or Put it back. Read again after the device has applied a change.",
-      { session: z.string().max(64), revision: z.number().int().min(0), changes: PAD_CHANGES },
-      async (a) => json(await confirmedPadChange(ctx.turn, a as { session: string; revision: number; changes: PadChange[] })),
+      CHANGE_PAD_WORDS,
+      { session: z.string().max(64), revision: z.number().int().min(0), changes: PAD_CHANGES, fit: z.boolean().optional().describe("Also bring the whole drawing into his view afterwards. Use it when what you drew is off his screen.") },
+      async (a) => changePadSeen(ctx.turn, a as { session: string; revision: number; changes: PadChange[]; fit?: boolean }),
     ),
     tool(
       "show_again",

@@ -8,7 +8,7 @@ import { readFile, mkdir, writeFile, rename } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
-import { createLiveSession, PHOTO_VOICE_LINE, Sideband, SITDOWN_OVER_LINE, SITDOWN_VOICE_LINE, SKETCH_VOICE_LINE, type LiveEvent } from "./live.js";
+import { createLiveSession, pictureVoiceLine, Sideband, SITDOWN_OVER_LINE, SITDOWN_VOICE_LINE, type LiveEvent } from "./live.js";
 import { VoiceCall, type Answer, type HandOver } from "./voiceCall.js";
 import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
@@ -42,7 +42,7 @@ import { fileImage } from "../brain/fileTools.js";
 import { ownerPageTurn, savePage } from "../brain/pageTools.js";
 import { fileMeta } from "../hq/ownership.js";
 import { docPart } from "../files/library.js";
-import { handleModelPicture, handleModelUpload, handlePictureUpload, handleV2, recentPadWords } from "./api-v2.js";
+import { handleModelPicture, handleModelUpload, handlePadPicture, handlePadShown, handlePictureUpload, handleV2, recentPadWords } from "./api-v2.js";
 import { handleShortcut, saveAttachment, shortcutRequest, type ShortcutTurn } from "./shortcut.js";
 import { handleShopRoute } from "../drawings/shop.js";
 import { checkedPad, checkedPick, describeScreen, sheetPickWords } from "./surface.js";
@@ -1077,6 +1077,10 @@ const server = createServer(async (req, res) => {
     // pictures of a model the assistant asked to look at (Stage 9.3), from whichever app has it on screen
     const modelPics = /^\/api\/v2\/model\/(itm_[\w]{1,40})\/pictures$/.exec(url.pathname);
     if (modelPics && req.method === "POST") return void (await handleModelPicture(req, res, url, modelPics[1], { send }));
+    // the sketch pad as the owner's screen is drawing it: a picture a bot asked to see, or one he sent with Show.
+    // Held in memory for the bot and never kept (padLink.ts).
+    if (req.method === "POST" && url.pathname === "/api/v2/pad/picture") return void (await handlePadPicture(req, res, url, { send }));
+    if (req.method === "POST" && url.pathname === "/api/v2/pad/shown") return void (await handlePadShown(req, res, { send }));
     // whether this phone can place a model in the room (Stage 38): the phone's own yes or no, for an app that is open
     if (req.method === "POST" && url.pathname === "/api/v2/workshop-device" && !isLocal(req)) return void (await handleV2(req, res, url, { send, readBody, sameOrigin }));
     if (url.pathname.startsWith("/api/v2/")) {
@@ -1619,10 +1623,11 @@ server.listen(PORT, HOST, () => {
     if (status === "in_progress") live.sideband.send({ type: "session.instructions.append", delegation_id: null, content: SITDOWN_VOICE_LINE });
     else if (was === "in_progress") live.sideband.send({ type: "session.instructions.append", delegation_id: null, content: SITDOWN_OVER_LINE });
   });
-  // A photo or sketch arrived mid-call (Stage 8.4, 8.5): the voice never looks at it or comments on it itself.
+  // A photo or sketch arrived mid-call (Stage 8.4, 8.5), or he tapped Show on the pad: the voice never looks at it or
+  // comments on it itself.
   bus.on("picture", ({ kind }) => {
     if (!live.sideband) return;
-    live.sideband.send({ type: "session.instructions.append", delegation_id: null, content: kind === "sketch" ? SKETCH_VOICE_LINE : PHOTO_VOICE_LINE });
+    live.sideband.send({ type: "session.instructions.append", delegation_id: null, content: pictureVoiceLine(kind) });
   });
   startDrawingWatcher();
   startCacheJanitor();
