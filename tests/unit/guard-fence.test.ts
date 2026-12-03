@@ -108,4 +108,65 @@ assert(processCalls.findIndex((c) => c.name === "stopBrowser") < processCalls.fi
 assert(processCalls.some((c) => c.name === "fence"));
 assert.equal(second.fenceState("bot-test-1").applied, false);
 await second.close();
+
+// Gates let a test hold one step of the Linux work open while something else happens.
+function gated() {
+  const held = new Map<string, { wait: Promise<void>; open: () => void; reached: Promise<void>; arrive: () => void }>();
+  const hold = (script: string) => { let open!: () => void, arrive!: () => void; const wait = new Promise<void>((r) => { open = r; }), reached = new Promise<void>((r) => { arrive = r; }); held.set(script, { wait, open, reached, arrive }); return held.get(script)!; };
+  const spawned: string[] = [];
+  let stopGate: Promise<void> | undefined;
+  const gatedRunner: Runner = {
+    async run(_user, script) { const gate = held.get(script); if (gate) { held.delete(script); gate.arrive(); await gate.wait; } return { code: 0, out: script === scripts.probe ? "ok safe\n" : "", err: "" }; },
+    spawn(_user, script) { spawned.push(Object.entries(scripts).find(([, value]) => value === script)?.[0] ?? "unknown"); return { pid: 1, write() {}, kill() {}, exited: new Promise(() => {}) }; },
+    async terminate() { await stopGate; }, async spaceState() { return "stopped"; },
+  };
+  return { hold, spawned, runner: gatedRunner, holdStop: () => { let open!: () => void; stopGate = new Promise<void>((r) => { open = r; }); return open; } };
+}
+{
+  // Stopping Tavi part-way through a check cuts the check off. A check that was cut off has not failed, so the switch
+  // must stay as the owner left it. (It used to wall itself, and only the owner can reopen it.)
+  const g = gated();
+  const third = new Guard(g.runner, { data: path.join(TEST_DIR, "cut-off") });
+  await third.init();
+  const check = g.hold(scripts.screenProbe);
+  const adding = third.setPorts("bot-test-1", ports(1)); adding.catch(() => {});
+  await check.reached;
+  const releaseStop = g.holdStop();
+  const stopping = third.stopSpace();
+  check.open();
+  for (let n = 0; n < 5; n++) await new Promise<void>((r) => setImmediate(r));
+  releaseStop();   // the cut-off check finishes shutting the space down itself before it reports
+  await assert.rejects(adding, /stopped before they finished/);
+  assert.equal(third.saved.level, "open", "a check cut off by a stop does not wall the bots");
+  assert.equal(third.fenceState("bot-test-1").applied, false, "and the checks are not counted as passed");
+  await stopping;
+  assert.equal(third.saved.level, "open");
+  // The next start runs every check again, and a check that really fails still walls the bots.
+  await third.setPorts("bot-test-1", ports(1));
+  assert.equal(third.fenceState("bot-test-1").applied, true);
+  await third.close();
+}
+{
+  // One bot's start no longer loses to another bot's checks. Adding any computer takes the answer to "are the checks
+  // between bots in place?" away while it runs; a start that asked just then was refused. Now it waits and asks after.
+  const g = gated();
+  const fourth = new Guard(g.runner, { data: path.join(TEST_DIR, "waits"), secrets: { get: () => "password", put() {} } });
+  await fourth.init();
+  await fourth.setPorts("bot-test-1", ports(1));
+  const ownCheck = g.hold(scripts.probe);                       // the start's own lock-down check, held open
+  const start = fourth.startProcess("bot-test-1", "screen");
+  await ownCheck.reached;
+  const othersCheck = g.hold(scripts.screenProbe);              // meanwhile another bot's computer is being added
+  const adding = fourth.setPorts("bot-test-2", ports(2));
+  await othersCheck.reached;
+  assert.equal(fourth.fenceState("bot-test-1").applied, false, "the answer is away while the other bot is added");
+  ownCheck.open();                                              // the start's own check finishes during it
+  for (let n = 0; n < 25; n++) await new Promise<void>((r) => setImmediate(r));
+  assert.deepEqual(g.spawned, [], "the start waits; it is neither refused nor let through early");
+  othersCheck.open();
+  await adding; await start;
+  assert.deepEqual(g.spawned, ["screen"]);
+  assert.equal(fourth.saved.level, "open");
+  await fourth.close();
+}
 console.log("guard fences: ok");

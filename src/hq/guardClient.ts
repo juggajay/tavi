@@ -75,6 +75,7 @@ export class GuardClient {
     if (changed) for (const listener of this.listeners) listener({ event: "level", data: { level: "walled" } });
   }
   private async call<T>(method: string, route: string, body?: unknown, timeoutMs = this.timeoutMs): Promise<T> {
+    let refused = false;
     try {
       if (this.closed) throw new Error();
       const response = await fetch(`${this.baseUrl}${route}`, {
@@ -84,6 +85,9 @@ export class GuardClient {
       if (!response.ok) {
         const shown = route.split("?")[0].replace(/\/\.(?=[^/]*$)/, "/%2E");
         console.warn(`The safety switch refused ${shown} (${response.status}).`);
+        // A working switch that says no to one request (409) still holds the level. Ask it, below, instead of
+        // assuming the worst: one refused start used to stop every bot and start them all again, over and over.
+        refused = response.status === 409 && route !== "/state";
         throw new Error();
       }
       const text = await response.text();
@@ -97,6 +101,13 @@ export class GuardClient {
       }
       return result as T;
     } catch {
+      if (refused) {
+        // The level is whatever the switch says it is. If it cannot say, state() has already treated it as walled.
+        let level: SafetyLevel | undefined;
+        try { level = (await this.state()).level; } catch { /* treated as walled */ }
+        if (level === "open") throw new Error("The safety switch refused that request. It is still open.");
+        throw new Error("The safety switch could not complete that request. The bots are treated as walled off.");
+      }
       this.unavailable();
       throw new Error("The safety switch could not complete that request. The bots are treated as walled off.");
     }

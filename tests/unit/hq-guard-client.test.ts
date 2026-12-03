@@ -14,6 +14,7 @@ let level: SafetyLevel = "open";
 let unavailable = false;
 let slow = false;
 let quiet = false;
+let refuse = false;
 let subscriptions = 0;
 const streams = new Set<ServerResponse>();
 const requests: { route: string; method: string; body: Record<string, unknown>; auth: string }[] = [];
@@ -40,6 +41,7 @@ const server = createServer(async (req, res) => {
     res.end('event: line\ndata: {"text":"Open the sign-in page"}\n\nevent: ended\ndata: {"code":0}\n\n'); return;
   }
   res.setHeader("Content-Type", "application/json");
+  if (refuse && req.url !== "/state") { res.writeHead(409); res.end('{"error":"The checks between bots must pass first."}'); return; }
   if (req.url === "/state") res.end(JSON.stringify({ level, bots: [], ready: true }));
   else if (req.url === "/level") { level = body.level as SafetyLevel; res.end("{}"); }
   else if (req.url === "/trip") { level = "walled"; res.end("{}"); }
@@ -63,6 +65,23 @@ try {
   assert.equal(client.level(), "walled"); assert.equal(client.guardDown(), true);
   await client.state();
   assert.equal(client.level(), "open"); assert.equal(client.guardDown(), false);
+  {
+    // A working switch that says no to one request still holds the level. The app asks it rather than assuming the
+    // worst: one refused start used to stop every bot and start them all again, over and over.
+    const told: GuardEvent[] = [], stopTelling = client.events((e) => told.push(e));
+    refuse = true;
+    await assert.rejects(() => client.startProcess("bot-test", "screen"), /refused that request. It is still open/);
+    assert.equal(client.level(), "open"); assert.equal(client.guardDown(), false);
+    assert.equal(told.some((e) => (e.data as { level?: string }).level === "walled"), false, "a refusal is not a walled switch");
+    assert.equal(requests.at(-1)?.route, "/state", "the level was read back from the switch");
+    // When the switch really has closed, the refusal is followed by the true level.
+    level = "walled";
+    await assert.rejects(() => client.startProcess("bot-test", "screen"), /treated as walled off/);
+    assert.equal(client.level(), "walled"); assert.equal(client.guardDown(), false);
+    assert.ok(told.some((e) => (e.data as { level?: string }).level === "walled"));
+    level = "open"; refuse = false; stopTelling(); await client.state();
+    assert.equal(client.level(), "open");
+  }
   assert.equal((await client.makeBot("test")).home, "/srv/lh/team/profiles/test");
   await client.writeBotFile("test", "config.yaml", "settings");
   await client.writeBotFile("test", ".env", "private test settings");

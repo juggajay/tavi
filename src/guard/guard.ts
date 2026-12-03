@@ -242,8 +242,13 @@ export class Guard extends EventEmitter {
     } finally { this.stopping = false; this.armUntil(); }
   }
   async startSpace() { this.assertOpen(); return this.probe(); }
+  /** True when a stop, a shutdown or a change of level arrived after `version` was read. A check that was cut off
+   *  this way has not failed, and must not wall the bots: stopping Tavi during a check used to do exactly that, and
+   *  only the owner can reopen the switch. The next start runs every check again before any bot runs. */
+  private cutOff(version: number) { return this.closing || this.stopping || version !== this.version; }
   async probe() {
     this.assertOpen(); this.ready = false;
+    const began = this.version;
     try {
       await this.checked("root", scripts.boot);
       await this.checked("root", scripts.route, ["open"]);
@@ -251,7 +256,7 @@ export class Guard extends EventEmitter {
       await this.checked("root", scripts.make, ["bot-probe"]);
       if (this.fenceManaged) await this.applyFence();
     } catch (error) {
-      if (this.saved.level !== "open") throw error;
+      if (this.saved.level !== "open" || this.cutOff(began)) throw error;
       this.probeResult = { ok: false, at: this.iso(), failed: ["The Linux space could not complete its start checks."] };
       this.audit("probe", "guard", "The start checks failed."); this.announce("probe", this.probeResult);
       await this.changeLevel({ level: "walled", by: "guard", reason: "The Linux space could not complete its start checks." }, "local");
@@ -398,6 +403,7 @@ export class Guard extends EventEmitter {
     const port = screenPorts(user, value);
     const work = this.fenceQueue.then(async () => {
       this.assertOpen();
+      const began = this.version;
       const previous = this.ports.get(port.user);
       if (previous && JSON.stringify(previous) !== JSON.stringify(port)) throw new GuardError(409, "A bot's screen numbers stay fixed.");
       if ([...this.ports.values()].some((b) => b.user !== port.user && b.display === port.display)) throw new GuardError(409, "That screen number already belongs to another bot.");
@@ -410,6 +416,7 @@ export class Guard extends EventEmitter {
         await this.probe();
       } catch {
         this.fenced = false;
+        if (this.saved.level === "open" && this.cutOff(began)) throw new GuardError(409, "The checks between bots were stopped before they finished.");
         if (this.saved.level === "open") await this.changeLevel({ level: "walled", by: "guard", reason: "The checks between bots failed." }, "local");
         throw new GuardError(409, "The checks between bots failed. The bots are walled off.");
       }
@@ -421,17 +428,30 @@ export class Guard extends EventEmitter {
     if (typeof user !== "string" || !/^bot-[a-z0-9][a-z0-9-]{0,24}$/.test(user)) throw new GuardError(400, "Choose a bot's computer.");
     const work = this.fenceQueue.then(async () => {
       this.assertOpen();
+      const began = this.version;
       if (!this.ports.has(user)) return;
       await this.stopProcess(user, "screen");
       this.fenced = false; this.ports.delete(user);
       this.store.save("screen-ports.json", [...this.ports.values()]);
       try { await this.probe(); }
       catch {
+        if (this.saved.level === "open" && this.cutOff(began)) throw new GuardError(409, "The checks between bots were stopped before they finished.");
         if (this.saved.level === "open") await this.changeLevel({ level: "walled", reason: "The checks between bots failed.", by: "guard" }, "local");
         throw new GuardError(409, "The checks between bots failed. The bots are walled off.");
       }
     });
     this.fenceQueue = work.catch(() => {}); return work;
+  }
+  /** Adding any bot's computer, and every start's own check, takes the answer to "are the checks between bots in
+   *  place?" away for the seconds it runs. A start that asked during another's seconds was refused, the app took the
+   *  refusal for a walled switch, and the starts then kept knocking each other over. So a start waits for whatever is
+   *  running to finish and then asks. Nothing is skipped: a check that failed still leaves the answer at no. */
+  private async fenceSettled() {
+    for (let turn = 0; turn < 20; turn++) {
+      const adding = this.fenceQueue, applying = this.fenceApplyQueue;
+      await adding; await applying;
+      if (adding === this.fenceQueue && applying === this.fenceApplyQueue) return;
+    }
   }
   private async applyFence() {
     const work = this.fenceApplyQueue.then(async () => {
@@ -500,6 +520,7 @@ export class Guard extends EventEmitter {
     try {
       // Recheck every start: WSL may have been stopped and restarted outside the guard.
       await this.probe(); this.assertOpen(version);
+      if (kind !== "gateway") { await this.fenceSettled(); this.assertOpen(version); }
       if (kind === "browser" && !this.processes.get(`${user}-screen`)?.handle) throw new GuardError(409, "Start the screen before its browser.");
       if ((this.processVersions.get(key) ?? 0) !== processVersion) throw new GuardError(409, "That process was stopped while it was starting.");
       const proc: Proc = { user: user as string, kind: kind as string, state: "stopped", pid: null, startedAt: null, restarts: 0, lines: previous?.lines ?? [], wanted: true };
