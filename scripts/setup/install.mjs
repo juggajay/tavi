@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, openSync, closeSync } from 'node:fs';
 import path from 'node:path';
 import { checkFacts, printChecks } from './checks.mjs';
-import { boxFiles, boxHash, transferScript, installBase, engineScript, installScreens, checkBox } from './box.mjs';
+import { boxFiles, boxHash, transferScript, installBase, engineScript, installScreens, installLookups, checkBox } from './box.mjs';
 import { checkDataFolder } from '../v3-dev.mjs';
 
 export function readState(folder) {
@@ -117,6 +117,9 @@ export async function install(root, config, options, ops, print) {
     const engineHash = installer ? createHash('sha256').update(installer).digest('hex') : state.done.engine;
     await step('engine', 'Install the pinned engine and its browser tools.', engineHash, () => ops.linux(engineScript(installer)));
     await step('screens', 'Install the bot computers and their programs.', box, () => ops.linux(installScreens));
+    // Tavi works without the look-up tools, so a download that fails today does not stop setup. The next run tries again.
+    try { await step('lookups', 'Install the look-up tools for Reddit and YouTube at their fixed versions.', box, () => ops.linux(installLookups)); }
+    catch { delete state.failure; save(); print('NOTE: The look-up tools were not installed this time. Everything else works. Run the same setup command again later to add them.'); }
     // These are always run, including on a repair. A record of an earlier pass is not a new pass.
     delete state.done.checks;
     await step('checks', `Restart only ${config.run.distro} and check the walls, screens and pinned engine.`, box, async () => {

@@ -206,6 +206,10 @@ Any time later: "get to know me better", "what do you know about me?" and "forge
   saved as a single file.
 - **Files.** Point it at folders you choose and it can find and read what is in them. Drawings,
   sketches, calculators and 3D models are there as tools if your work uses them.
+- **What people are saying.** A bot with its own computer can gather recent Reddit threads and
+  YouTube videos on a subject and give you the picture with links ("what are people saying about
+  …?"), and can read what is said in a YouTube video you point it at. A gathering takes a minute or
+  two. No account is signed in and no cookies are read.
 
 ## The parts and how they fit
 
@@ -315,6 +319,10 @@ steps with made-up information, never your logs or data folder.
   and signed in. Without one, a bot can still read a page whose address it knows.
 - Mail, calendar and file-storage tools depend on connections you set up with the provider; a
   tool being listed does not mean it is connected.
+- Reading Reddit and YouTube uses free open programs (yt-dlp, Deno and the last30days engine) that
+  setup fetches at fixed versions. The sites have not approved automatic reading, and they change
+  their defences often: Reddit's part is partial at the best of times and any of it can stop
+  working until those programs are updated. X (Twitter) is not covered.
 - Reference books and standards are not supplied. The reference shelf reads documents you put
   there yourself.
 - 3D rendering needs Blender installed separately.

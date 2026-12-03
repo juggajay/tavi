@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Find YouTube videos and read what is said in one. No account, no cookies, nothing downloaded but captions."""
+import json, os, re, subprocess, sys, tempfile, pathlib
+
+YTDLP = ["/usr/local/bin/yt-dlp", "--ignore-config", "--no-cookies-from-browser", "--no-warnings", "--no-playlist", "--socket-timeout", "20"]
+ENV = {"HOME": os.environ.get("HOME", "/tmp"), "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
+USAGE = 'lookup-video search "words" [how many, 1 to 15]\nlookup-video words VIDEO_ADDRESS\n'
+
+
+def run(args, seconds):
+    return subprocess.run(YTDLP + args, env=ENV, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=seconds)
+
+
+def search(words, count):
+    done = run(["--flat-playlist", "--dump-json", f"ytsearch{count}:{words}"], 90)
+    rows = []
+    for line in done.stdout.splitlines():
+        try: v = json.loads(line)
+        except ValueError: continue
+        if not re.fullmatch(r"[\w-]{11}", str(v.get("id", ""))): continue
+        rows.append({"title": v.get("title"), "channel": v.get("channel") or v.get("uploader"), "views": v.get("view_count"),
+                     "length_seconds": v.get("duration"), "url": "https://www.youtube.com/watch?v=" + v["id"]})
+    if not rows:
+        sys.exit("YouTube gave no results this time. " + done.stderr.strip()[-300:])
+    print(json.dumps({"results": rows}, ensure_ascii=False, indent=1))
+
+
+def video_id(address):
+    found = re.fullmatch(r"(?:https?://)?(?:www\.|m\.)?(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\.be/)([\w-]{11})(?:[?&#].*)?", address.strip())
+    if not found: sys.exit("Give a YouTube video address.")
+    return found.group(1)
+
+
+def words(address):
+    url = "https://www.youtube.com/watch?v=" + video_id(address)
+    with tempfile.TemporaryDirectory() as folder:
+        done = run(["--skip-download", "--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en", "--sub-format", "vtt",
+                    "--print", "before_dl:%(title)s\t%(channel)s\t%(upload_date)s\t%(duration)s", "-o", folder + "/%(id)s", "--", url], 150)
+        files = sorted(pathlib.Path(folder).glob("*.vtt"))
+        if not files:
+            sys.exit("No captions could be read for this video. " + done.stderr.strip()[-300:])
+        lines, last = [], ""
+        for raw in files[0].read_text(encoding="utf-8", errors="replace").splitlines():
+            if "-->" in raw or not raw.strip() or raw.startswith(("WEBVTT", "Kind:", "Language:", "NOTE")): continue
+            text = re.sub(r"<[^>]+>", "", raw).replace("&amp;", "&").replace("&gt;", ">").replace("&lt;", "<").replace("&nbsp;", " ").strip()
+            if text and text != last: lines.append(text); last = text
+    facts = (done.stdout.strip().splitlines() or [""])[0].split("\t") + ["", "", "", ""]
+    said = " ".join(lines)
+    cut = len(said) > 60000
+    print(json.dumps({"title": facts[0], "channel": facts[1], "uploaded": facts[2], "length_seconds": facts[3], "url": url,
+                      "words": said[:60000], "cut": cut}, ensure_ascii=False, indent=1))
+
+
+def main(argv):
+    try:
+        if len(argv) in (2, 3) and argv[0] == "search" and 2 <= len(argv[1]) <= 200:
+            count = int(argv[2]) if len(argv) == 3 else 8
+            if not 1 <= count <= 15: raise ValueError
+            return search(argv[1], count)
+        if len(argv) == 2 and argv[0] == "words":
+            return words(argv[1])
+    except ValueError:
+        pass
+    except subprocess.TimeoutExpired:
+        sys.exit("YouTube took too long to answer. Try again later.")
+    sys.stderr.write(USAGE); sys.exit(2)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

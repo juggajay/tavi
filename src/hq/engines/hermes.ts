@@ -51,6 +51,9 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
     "platform_toolsets:", bot.computer ? "  api_server: [todo, skills, web, terminal, file, browser, vision]" : "  api_server: [todo, skills]",
     ...(bot.computer ? ["terminal:", '  backend: "ssh"', '  ssh_host: "127.0.0.1"', `  ssh_user: ${q(bot.box.user!)}`, "  ssh_port: 2222",
       `  ssh_key: ${q(`/srv/lh/team/keys/${bot.id}`)}`, `  cwd: ${q(`/home/${bot.box.user}/work`)}`, "browser:", `  cdp_url: ${q(`http://127.0.0.1:${bot.box.cdpPort}`)}`] : []),
+    // The look-up sheet (box/lookups) lives where both the engine and a bot's own terminal can read it. A space
+    // without the look-up tools has no such folder, and the engine then skips it.
+    ...(bot.computer ? ["skills:", '  external_dirs: ["/opt/lh/skills"]'] : []),
     "tools:", "  tool_search:", '    enabled: "off"',
     "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "approvals:", "  mode: manual", `  timeout: ${getSettings()["engine.route"] === "sessions" ? 180 : 20}`,
     "memory:", "  memory_enabled: false", "  user_profile_enabled: false", "curator:", "  enabled: false",

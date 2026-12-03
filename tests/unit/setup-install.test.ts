@@ -36,7 +36,7 @@ function fixture() {
     npm: async (dir: string, args: string[]) => { call(`npm ${dir} ${args.join(' ')}`); }, python: async () => { call('python'); },
     createSpace: async () => { call('create'); facts.spaces.push({ name: 'tavi-test', version: 2, id: 'test-id' }); },
     adoptSpace: async () => { call('adopt'); },
-    linux: async (script: string) => { scripts.push(script); call(script.includes('TAVI_FILES') ? 'transfer' : script.includes('install-hermes.sh /') ? 'engine' : script.includes('screen/apps.sh') ? 'screens' : script.includes('runuser -u bot-probe') ? 'checks' : 'base'); return 'ok    a made-up check'; },
+    linux: async (script: string) => { scripts.push(script); call(script.includes('TAVI_FILES') ? 'transfer' : script.includes('install-hermes.sh /') ? 'engine' : script.includes('screen/apps.sh') ? 'screens' : script.includes('install-lookups.sh') ? 'lookups' : script.includes('runuser -u bot-probe') ? 'checks' : 'base'); return 'ok    a made-up check'; },
     terminateSpace: async () => { call('terminate'); }, permissions: async () => { call('permissions'); },
     desktop: async () => { call('desktop'); }, autostart: async () => { call('autostart'); }, start: async () => { call('start'); },
     waitLive: async () => { call('live'); return { rows: [{ ok: true, line: 'The app and engines answer.' }] }; },
@@ -89,16 +89,27 @@ for (const failed of ['npm  ci --no-audit --no-fund', 'npm ui ci --no-audit --no
   } else {
     assert.equal(await install(f.root, f.config, options, f.ops, f.print), 0);
     assert.deepEqual(f.calls, ['inspect', 'stop', 'npm  ci --no-audit --no-fund', 'npm ui ci --no-audit --no-fund', 'npm desktop ci --no-audit --no-fund',
-      'npm ui run build', 'npm  run check', 'python', 'create', 'inspect', 'terminate', 'transfer', 'base', 'terminate', 'engine', 'screens', 'terminate', 'checks', 'permissions', 'desktop', 'autostart', 'start', 'live', 'phone']);
+      'npm ui run build', 'npm  run check', 'python', 'create', 'inspect', 'terminate', 'transfer', 'base', 'terminate', 'engine', 'screens', 'lookups', 'terminate', 'checks', 'permissions', 'desktop', 'autostart', 'start', 'live', 'phone']);
     assert.equal(JSON.parse(readFileSync(path.join(f.folder, 'run.json'), 'utf8')).mode, 'real');
     f.calls.length = 0;
     await install(f.root, f.config, {}, f.ops, f.print);
     assert.deepEqual(f.calls, ['inspect', 'stop', 'terminate', 'terminate', 'checks', 'autostart', 'start', 'live', 'phone']);
     writeFileSync(path.join(f.root, 'box/setup.sh'), '#!/bin/bash\necho "Updated"\n');
     f.calls.length = 0; await install(f.root, f.config, {}, f.ops, f.print);
-    assert.ok(f.calls.includes('transfer') && f.calls.includes('base') && f.calls.includes('screens'));
+    assert.ok(f.calls.includes('transfer') && f.calls.includes('base') && f.calls.includes('screens') && f.calls.includes('lookups'));
     assert.equal(f.calls.includes('engine'), false);
   }
+}
+{
+  // The look-up tools are an extra. A download that fails does not stop setup, and the next run tries again.
+  const f = fixture(); f.fail('lookups');
+  assert.equal(await install(f.root, f.config, options, f.ops, f.print), 0);
+  assert.ok(f.output.some((line: string) => /look-up tools were not installed/.test(line)));
+  assert.equal(readState(f.folder).done.lookups, undefined); assert.equal(readState(f.folder).failure, undefined);
+  assert.ok(f.calls.includes('checks') && f.calls.includes('live'));
+  f.calls.length = 0; f.fail('');
+  assert.equal(await install(f.root, f.config, {}, f.ops, f.print), 0);
+  assert.ok(f.calls.includes('lookups')); assert.ok(readState(f.folder).done.lookups);
 }
 const adopt = fixture(); adopt.facts.spaces.push({ name: 'tavi-test', version: 2, id: 'old-id' }, { name: 'another-space', version: 2, id: 'other-id' });
 await install(adopt.root, adopt.config, { ...options, adopt: true }, adopt.ops, adopt.print);

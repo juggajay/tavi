@@ -4,6 +4,7 @@ These dates describe capabilities in the source. They are not a claim that every
 
 ## 3 December 2026
 
+- Ask a bot that has its own computer what people are saying about something. It gathers recent Reddit threads with their comments and YouTube videos with what was said in them, and gives you the picture with links, in a minute or two. It can also read a YouTube video you point it at, or find videos on a subject. No account is signed in and no cookies are read. Reddit's part is partial, and X (Twitter) is not covered.
 - Draw with a bot while you talk: say a length, ask for a door, change a note or remove the last thing. Bot changes use blue ink and take one Undo step; spoken and typed measurements stay apart from worked out sizes and labelled suggestions. Tidy cleans simple rough lines and boxes on this device, with Keep and Put it back. Draw on the part of a plan sheet you are viewing, send it and open its marks again; an older revision warns before drawing starts.
 
 ## 1 December 2026

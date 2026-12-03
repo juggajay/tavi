@@ -1,0 +1,54 @@
+#!/bin/bash
+# What people have been saying lately about a subject, gathered from public places.
+# This is the one door to the last30days engine: it always runs with cookie reading, sign-ins,
+# outside reasoning models, self-installing parts and saved settings switched off.
+set -euo pipefail
+ENGINE=/opt/lh/lookups/last30days/scripts/last30days.py
+ALLOWED=" reddit youtube hackernews github polymarket web "
+usage() {
+  cat >&2 <<'TEXT'
+lookup "public words about the subject" [--subreddits name,name] [--sources reddit,youtube] [--days 30] [--quick|--deep]
+  subreddits: name two to four likely ones; Reddit finds far more with them
+  sources:    reddit youtube hackernews github polymarket web   (default: reddit,youtube)
+  days:       1 to 90 (default 30)
+  Takes one to five minutes. Prints the evidence it found, with links.
+TEXT
+}
+topic=""; sources="reddit,youtube"; days=30; depth=(); subs=()
+while (($#)); do
+  case "$1" in
+    --sources) sources="${2:-}"; shift 2 || { usage; exit 2; } ;;
+    --days) days="${2:-}"; shift 2 || { usage; exit 2; } ;;
+    --subreddits) subs=(--subreddits "${2:-}"); shift 2 || { usage; exit 2; } ;;
+    --quick|--deep) depth=("$1"); shift ;;
+    -h|--help) usage; exit 0 ;;
+    -*) usage; exit 2 ;;
+    *) topic="${topic:+$topic }$1"; shift ;;
+  esac
+done
+[ -n "$topic" ] && [ "${#topic}" -le 200 ] || { usage; exit 2; }
+[[ "$days" =~ ^[0-9]{1,2}$ ]] && ((days >= 1 && days <= 90)) || { usage; exit 2; }
+[[ "$sources" =~ ^[a-z]+(,[a-z]+)*$ ]] || { usage; exit 2; }
+for source in ${sources//,/ }; do [[ "$ALLOWED" == *" $source "* ]] || { echo "Not a source here: $source" >&2; usage; exit 2; }; done
+if ((${#subs[@]})); then [[ "${subs[1]}" =~ ^[A-Za-z0-9_]{2,40}(,[A-Za-z0-9_]{2,40}){0,9}$ ]] || { usage; exit 2; }; fi
+[ -f "$ENGINE" ] || { echo "The look-up tools are not installed in this space." >&2; exit 3; }
+cd "${HOME:?}"
+notes="$(mktemp)"; trap 'rm -f -- "$notes"' EXIT
+
+# A clean set of settings: nothing the caller has set reaches the engine.
+settings=(
+  HOME="$HOME" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1
+  LAST30DAYS_CONFIG_DIR= LAST30DAYS_ENGINE=python LAST30DAYS_REASONING_PROVIDER=local LAST30DAYS_ALLOW_ENGINE_PLAN=1
+  FROM_BROWSER=off BROWSER_CONSENT=false AGENTCOOKIE=off LAST30DAYS_TRUSTPILOT_NO_BROWSER=1
+)
+# The engine ends its output with rules for laying out a report. Those are for its own sheet, not ours.
+status=0
+env -i "${settings[@]}" python3 -s -E "$ENGINE" "$topic" --research-only --no-browser-cookies \
+    --search="$sources" --days "$days" --emit=compact "${depth[@]}" "${subs[@]}" 2> "$notes" \
+  | sed -e '/^# END OF last30days CANONICAL OUTPUT/,$d' -e '/last30days · /d' -e 's/^# last30days v[^:]*: /# What was found: /' \
+  || status=$?
+
+# What each source did, without the engine's offers of keys and sign-ups.
+grep -E '^\[[A-Za-z ]+\] |Research complete' "$notes" \
+  | grep -v -i -E 'api_key|cookie|sign in|signup|doctor|planner|resolve' | tr -d '\033' | sed -e 's/\[[0-9;]*m//g' | tail -n 25 >&2 || true
+exit "$status"

@@ -80,6 +80,9 @@ The package lock files record the exact versions and licence labels. Packages ar
 | Component | Licence or terms |
 |---|---|
 | Hermes Agent, pinned by box/install-hermes.sh | Separate upstream program; retain its upstream licence and notices with its installation. It is not copied into this source release. |
+| yt-dlp, pinned by box/install-lookups.sh | The Unlicense. Fetched from its own release page at setup and checked against a fixed sum. It is not copied into this source release. |
+| Deno, pinned by box/install-lookups.sh | MIT. Fetched from its own release page at setup and checked against a fixed sum. It is not copied into this source release. |
+| last30days research engine (mvanhorn/last30days-skill), one fixed commit, pinned by box/install-lookups.sh | MIT, Copyright (c) 2026 Matt Van Horn. Only its scripts folder is fetched at setup, with its LICENSE file kept beside it. It is not copied into this source release. It includes a vendored search client under MIT, Copyright (c) 2025 Peter Steinberger, which Tavi does not use. |
 | Claude Agent SDK | Provider terms; lock file says SEE LICENSE IN README.md. Not covered by the Tavi MIT licence. |
 | Playwright and its MCP server | Apache-2.0 |
 | TypeScript | Apache-2.0 |

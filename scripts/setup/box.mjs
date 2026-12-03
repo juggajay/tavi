@@ -59,6 +59,12 @@ bash screen/apps.sh
 bash /opt/lh/make-team.sh
 bash /opt/lh/make-bot.sh bot-probe
 `;
+// The look-up tools (what people are saying on Reddit and YouTube) come from the internet at fixed versions,
+// each checked against a fixed sum inside the script.
+export const installLookups = `set -euo pipefail
+cd /opt/tavi-setup/box
+bash install-lookups.sh
+`;
 // The space runs its own start-up scripts when it starts. Wait for them to finish instead of running a second copy
 // beside them: two at once rewrite the walls over each other and a check can catch a gap (found on a real PC).
 export const waitBoot = `for attempt in $(seq 1 240); do
