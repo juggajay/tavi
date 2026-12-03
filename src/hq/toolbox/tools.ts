@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { connectionTools } from "../../connections/tools.js";
 import { waysTools } from "./ways.js";
 import { routeTools } from "../engines/route-tool.js";
@@ -80,4 +81,21 @@ export function argumentSchema(shape: z.ZodRawShape | z.ZodObject): z.ZodObject 
 export function describeTool(tool: ToolboxTool) {
   const { $schema: _schema, ...inputSchema } = z.toJSONSchema(argumentSchema(tool.inputSchema));
   return { name: tool.name, description: tool.description, inputSchema };
+}
+
+const marks = new Map<string, string>();
+/**
+ * One short word for everything a bot is told about its tools: their names, descriptions and options. The engine
+ * fixes a conversation's tools when the conversation begins, so a bot went on being shown a tool's old options after
+ * the tool had changed (it was told a search had no dates when it had). A conversation is kept to the word it began
+ * with (see engines/sessions.ts), so changed tools start a fresh one that carries the recent words over.
+ */
+export function toolsMark(servers: readonly string[], bot?: string): string {
+  const names = [...new Set(servers)].sort(), key = names.join(",") + "|" + (bot ?? "");
+  let mark = marks.get(key);
+  if (!mark) {
+    const told = names.map((server) => [server, listedTools(server, bot).map(describeTool)]);
+    marks.set(key, (mark = createHash("sha256").update(JSON.stringify(told)).digest("hex").slice(0, 10)));
+  }
+  return mark;
 }

@@ -274,7 +274,7 @@ Job cards, trials, bounded hand-overs, questions, engine settings and optional f
 
 ## web
 
-Public search and page reads after privacy and address checks, travel times, and X search with the user’s own key and daily allowance.
+Public search and page reads after privacy and address checks, travel times, and X search, post and account reads with the user’s own key and daily allowance.
 
 | Tool | Definition |
 |---|---|
@@ -282,6 +282,8 @@ Public search and page reads after privacy and address checks, travel times, and
 | `read` | [src/hq/toolbox/web.ts](../src/hq/toolbox/web.ts) |
 | `travel_time` | [src/brain/travelTools.ts](../src/brain/travelTools.ts) |
 | `search_x` | [src/hq/toolbox/x.ts](../src/hq/toolbox/x.ts) |
+| `read_x_post` | [src/hq/toolbox/x.ts](../src/hq/toolbox/x.ts) |
+| `x_account_posts` | [src/hq/toolbox/x.ts](../src/hq/toolbox/x.ts) |
 | `x_search_settings` | [src/hq/toolbox/x.ts](../src/hq/toolbox/x.ts) |
 
 ## home

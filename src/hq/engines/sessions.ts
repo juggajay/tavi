@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { db } from "../../store/db.js";
 import { botTurn } from "../toolbox/turns.js";
+import { ALL_SERVERS, toolsMark } from "../toolbox/tools.js";
 import type { Bot, TurnInput } from "../contract.js";
 
 type Record = { session: string; carried: number; model: string };
 const temporary = new Map<string, Record>();
+/** What a conversation is tied to besides its model. Tests change it to stand for changed tools. */
+export const sessionMarks = { tools: (bot: Bot): string => { try { return toolsMark(bot.servers === "all" ? ALL_SERVERS : bot.servers); } catch { return ""; } } };
 export class Sessions {
   private lane: "chat" | "work";
   private test: boolean;
@@ -16,9 +19,10 @@ export class Sessions {
   read(): Record | undefined {
     return this.test ? temporary.get(this.key) : db.prepare("SELECT session, carried, model FROM engine_sessions WHERE bot=? AND lane=? AND conversation=?").get(this.bot.id, this.lane, this.input.conversation) as Record | undefined;
   }
-  /** The model this turn will run on, as one word. A session is only reused for the model it began with. */
-  get model() { return this.input.choice.provider + "/" + this.input.choice.model; }
-  /** The record for this turn: none when there is none yet, or when the model has changed since it began. */
+  /** The model this turn will run on and the tools the bot is told about, as one word. A session is only reused for
+   *  the model and the tools it began with: the engine fixes both when a session begins. */
+  get model() { const tools = sessionMarks.tools(this.bot); return this.input.choice.provider + "/" + this.input.choice.model + (tools ? "#" + tools : ""); }
+  /** The record for this turn: none when there is none yet, or when the model or the tools have changed since it began. */
   current(): Record | undefined { const r = this.read(); return r && r.model === this.model ? r : undefined; }
   fresh(): Record { return { session: randomUUID(), carried: 0, model: this.model }; }
   save(record: Record) {

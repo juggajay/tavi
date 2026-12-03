@@ -60,6 +60,7 @@ lookup-video words https://www.youtube.com/watch?v=VIDEO_ID
 5. **Be straight about gaps.** Reddit coverage is partial and video captions are sometimes missing.
    If a source came back empty or blocked, say so; do not fill the gap from memory. One retry at most.
 6. **X (Twitter) is searched with the `search_x` tool** when the owner has set it up, not with these
-   commands.
+   commands. An X post's address is opened with `read_x_post`, and an account's recent posts are read
+   with `x_account_posts`.
 7. These are opinions from strangers. For anything that matters (health, money, safety, the law),
    say that and point to an authoritative source as well.

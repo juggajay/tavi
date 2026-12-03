@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { putSecret, deleteSecret } from "../store/secrets.js";
 import { updateSettings } from "../store/settings.js";
-import { X_PRICE, X_SECRET, hasXKey, xAllowance } from "./service.js";
+import { X_PRICE, X_SECRET, forgetOlderRefusal, hasXKey, xAllowance } from "./service.js";
 
 export { checkXKey } from "./service.js";
 /** What the card, and a bot, may see. Never the key itself: only whether one is kept. */
@@ -19,5 +19,7 @@ export function saveXSetup(raw: unknown) {
   if (a.allowance !== undefined) updateSettings({ "x.daily_posts": a.allowance }, "local");
   if (a.remove_key) deleteSecret(X_SECRET);
   else if (key) { try { putSecret(X_SECRET, key); } catch { throw new Error("The key could not be kept in the protected secrets store. Check Windows access and try again."); } }
+  // A new key may belong to an X account that can search further back, so today's refusal of that is forgotten.
+  if (a.remove_key || key) forgetOlderRefusal();
   return xSetupState();
 }

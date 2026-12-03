@@ -6,7 +6,7 @@ import { soulFor, standingFor } from "./standing.js";
 import { BOT_ID, PORTS, type Bot, type Engine, type EngineChoice, type EngineEvent, type TurnInput } from "../contract.js";
 import { EngineParser } from "./parser.js";
 import { SessionParser } from "./session-parser.js";
-import { Sessions } from "./sessions.js";
+import { Sessions, sessionMarks } from "./sessions.js";
 import { engineQuestion } from "./approvals.js";
 import { audit } from "../../store/log.js";
 import { getSettings } from "../../store/settings.js";
@@ -355,6 +355,8 @@ export class HermesEngine implements Engine {
     const abort = () => { if (!this.allowed()) void question?.safety(); stop(); question?.close("The turn was stopped."); controller.abort(); };
     signal.addEventListener("abort", abort, { once: true });
     const off = this.guard.events?.(() => { if (!this.allowed()) { void question?.safety(); abort(); } });
+    // Summing up the bot's tools takes a moment the first time. Do it before the clock for the engine's first word starts.
+    sessionMarks.tools(bot);
     const timer = setTimeout(() => controller.abort(), this.options.firstByteMs ?? 30000);
     try {
       if (signal.aborted || !this.allowed()) return stopped();

@@ -319,13 +319,13 @@ try {
   {
     // The engine is stopped for a restart and the switch then refuses its start. Nothing else would try again, and
     // every bot stayed off until the app was restarted (found on the real system). It now tries again by itself.
-    const retrying = new HermesEngine({ ...options, retryMs: 30 });
+    const retrying = new HermesEngine({ ...options, retryMs: 500 });   // long enough that the check just below always comes first
     assert.equal((await retrying.ensure(bot)).ok, true);
     const before = starts(); refuseStarts = 1;
     const first = await retrying.restart(bot);
     assert.equal(first.ok, false); assert.equal(starts(), before + 1);
     assert.equal((await retrying.ready(bot)).ok, false, "still waiting for its restart");
-    for (let n = 0; n < 200 && !(await retrying.ready(bot)).ok; n++) await new Promise((resolve) => setTimeout(resolve, 10));
+    for (let n = 0; n < 500 && !(await retrying.ready(bot)).ok; n++) await new Promise((resolve) => setTimeout(resolve, 10));
     assert.equal((await retrying.ready(bot)).ok, true, "the engine came back without anyone asking");
     assert.equal(starts(), before + 2);
   }

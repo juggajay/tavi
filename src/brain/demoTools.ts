@@ -167,6 +167,8 @@ export const TOOL_LABELS: Record<string, string> = {
   search: "Searching the web",
   read: "Reading a web page",
   search_x: "Searching X",
+  read_x_post: "Reading a post on X",
+  x_account_posts: "Reading an account's posts on X",
   x_search_settings: "Opening the X settings",
   look_now: "Going to look for something useful",
   finds_settings: "Changing how much it looks",

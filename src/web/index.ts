@@ -6,6 +6,7 @@ import { guardClient } from "../hq/guardClient.js";
 import { checkAddress, type Resolve } from "./addresses.js";
 import { privateWords, privacyReason, type PrivateWords } from "./privacy.js";
 import { claudeBackend, codexBackend, parseAnswer, type Backend, type Request, type Answer, type Page } from "./backends.js";
+import { X_PAGE, xPost } from "../x/address.js";
 
 export type WebOptions = {
   backends?: { codex: Backend; claude: Backend }; first?: () => "codex" | "claude";
@@ -26,6 +27,9 @@ export function createWeb(o: WebOptions = {}) {
     if (busy.has(ctx)) throw new Error("Wait for the current look-up to finish before starting another.");
     const count = counts.get(ctx) ?? 0;
     if (count >= 20) throw new Error("This turn has used twenty look-ups. Give what you have and ask for a fresh turn if more is needed.");
+    // A post on X cannot be read here; X's own service can, through read_x_post, which makes its own privacy check.
+    // Said before this reader's privacy check, which takes a post's long number for a phone number. Nothing is sent.
+    if (r.kind === "read" && xPost(r.url)) throw new Error(X_PAGE);
     const known = (o.known ?? privateWords)();
     const reason = r.kind === "search" ? privacyReason(`${r.query} ${r.recent ?? ""}`, known)
       : privacyReason(r.url, known, "address") ?? (r.about ? privacyReason(r.about, known) : null);

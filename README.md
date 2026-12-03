@@ -215,7 +215,9 @@ Any time later: "get to know me better", "what do you know about me?" and "forge
   two. No account is signed in and no cookies are read.
 - **Searching X.** Type your own X key into File and travel settings on the PC, and a bot can search
   the last seven days of X ("what is being said on X about …?") and give you the posts with their
-  links. A daily allowance of posts read keeps X's charges in hand.
+  links, open a post from its link with the post it quotes or replies to, read one account's recent
+  posts, and search further back than a week if your X account allows it. A daily allowance of posts
+  read keeps X's charges in hand.
 
 ## The parts and how they fit
 
@@ -329,8 +331,9 @@ steps with made-up information, never your logs or data folder.
   setup fetches at fixed versions. The sites have not approved automatic reading, and they change
   their defences often: Reddit's part is partial at the best of times and any of it can stop
   working until those programs are updated. X (Twitter) is not read this way.
-- X search needs your own paid X developer key, and X charges for every post read. It has not
-  been tried against the real X service.
+- X search needs your own paid X developer key, and X charges for every post read and for account
+  details. Searching further back than seven days works only if X allows it for your account. It has
+  not been tried against the real X service.
 - Reference books and standards are not supplied. The reference shelf reads documents you put
   there yourself.
 - 3D rendering needs Blender installed separately.

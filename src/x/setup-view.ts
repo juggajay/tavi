@@ -21,7 +21,7 @@ export function xSettingsForm(payload: FileSetupPayload, signal: AbortSignal) {
   const check = action("Check the key"); check.type = "button";
   form.append(cost, today, save, check, status);
   let price = 0;
-  const showCost = () => { const n = Number(allowance.value); cost.textContent = price && n > 0 ? `At most about US$${(n * price).toFixed(2)} a day, at X's listed price of about US$${price} for each post read. X sets the price and may change it.` : ""; };
+  const showCost = () => { const n = Number(allowance.value); cost.textContent = price && n > 0 ? `About US$${(n * price).toFixed(2)} a day at most for posts, at X's listed price of about US$${price} for each post read. X may also charge for account details, about twice a post each. X sets the prices and may change them: the usage page in X's developer console is the true figure.` : ""; };
   const show = (s: XState) => {
     if (closed) return;
     price = s.price_each; allowance.value = String(s.allowance); showCost();

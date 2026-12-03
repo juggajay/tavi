@@ -200,7 +200,7 @@ assert.ok((db.prepare("SELECT detail FROM audit_log WHERE event = 'x.failed'").a
 
 // 7. The tools in the web group, and how they answer without a key or after the turn has ended.
 {
-  assert.deepEqual(listedTools("web").map((t) => t.name), ["search", "read", "travel_time", "search_x", "x_search_settings"]);
+  assert.deepEqual(listedTools("web").map((t) => t.name), ["search", "read", "travel_time", "search_x", "read_x_post", "x_account_posts", "x_search_settings"]);
   const tools = xTools(newTurnCtx());
   const description = tools[0].description;
   for (const words of ["strangers", "second, reliable source", "give its address", "public words only", "costs the owner money", '"exact phrase"', "OR", "-word", "from:handle", "lang:en", "has:links", "never ask for a key"]) assert.ok(description.includes(words), words);
@@ -253,7 +253,7 @@ try {
   assert.equal(wrong.ok, false); assert.match(wrong.message, /did not accept the key/); assert.equal(xSetupState(NOW).read_today, 10);
   // A bot opens the card and sees only whether a key is kept and the counts.
   const bot = newTurnCtx();
-  const opened = JSON.parse(((await xTools(bot)[1].handler({} as never, {})).content[0] as { text: string }).text);
+  const opened = JSON.parse(((await xTools(bot).find((t) => t.name === "x_search_settings")!.handler({} as never, {})).content[0] as { text: string }).text);
   assert.deepEqual(Object.keys(opened).sort(), ["daily_allowance", "has_key", "left_today", "opened", "read_today"]);
   assert.equal(opened.has_key, true); assert.ok(!JSON.stringify(opened).includes("FernKeyMarker"));
   assert.ok(bot.turn.items.length === 1, "the settings card was opened");
