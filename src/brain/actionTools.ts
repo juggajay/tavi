@@ -62,7 +62,7 @@ export const actionTools = (ctx: TurnCtx) =>
       },
       async ({ task, sites, summary }) => {
         try {
-          const r = startBrowserJob({ task, sites, summary });
+          const r = startBrowserJob({ task, sites, summary, ...(ctx.bot ? { bot: ctx.bot } : {}) });
           return json({
             started: r.id,
             using: r.mode,

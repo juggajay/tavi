@@ -19,6 +19,8 @@
 .item-viewer .m3-btn--go:active { background: var(--accent-pressed); }
 .item-viewer .m3-btn--go svg { width: 16px; height: 16px; }
 .item-viewer .m3-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+/* previewed from Files: its own strip has Work on it, the one way in there */
+.item-viewer:has(> .file-actions .pact-in [data-pa="work"]) .m3-btn--go { display: none; }
 
 /* ---------- the window laid out as the space ---------- */
 .app.is-space { --strip-w: 330px; }
@@ -26,7 +28,9 @@
 .app.is-space.is-strip-folded { --strip-w: 64px; }
 .app.is-space > .sidebar { display: none; }
 .app.is-space > .item-viewer { order: 1; flex: 1 1 0; width: auto; min-width: 0; position: relative; border-left: 0; background: var(--bg); animation: space-in 240ms var(--ease-out); }
-.app.is-space > .item-viewer > header, .app.is-space > .item-viewer > footer { display: none; }
+.app.is-space > .item-viewer > header, .app.is-space > .item-viewer > footer, .app.is-space > .item-viewer > .file-actions { display: none; }
+/* opened from another page (Files): that page waits behind the strip, just as it was, for Back to Tavi */
+.app.is-space > .work-area > :not(.chat) { display: none; }
 .app.is-space > .work-area { order: 2; flex: 0 0 var(--strip-w); width: var(--strip-w); border-left: 1px solid var(--line); background: var(--bg); transition: flex-basis 200ms var(--ease-out), width 200ms var(--ease-out); animation: space-strip-in 240ms var(--ease-out); }
 .app.is-space .m3-bar, .app.is-space .m3-foot, .app.is-space .m3-offer { display: none; }
 .app.is-space .m3-gl { cursor: default; }

@@ -17,6 +17,7 @@ import { setPdf, type Logo } from "./pdf.js";
 import { partDxf, readDxf, setDxf } from "../shared/drawing/dxf.js";
 import { FrameError, type FrameWall, makeFrameSet } from "../shared/drawing/frames.js";
 import { checkFrameSet, plainFailures } from "../shared/drawing/frame-checks.js";
+import { type Check, ChecksFailed, ISSUE_CHECKS, checkSet, issueFailures } from "../shared/drawing/checks.js";
 import { drawingNumber, jobCode, nextRevision } from "../shared/drawing/numbering.js";
 import { getSettings } from "../store/settings.js";
 import { type Drawing, type DrawingRev, getDrawing, getRevision, nextNumberIn, revisionsOf, saveRevision, stamp } from "../store/shopdrawings.js";
@@ -140,6 +141,11 @@ export async function makeRevision(a: MakeArgs): Promise<Made> {
   if (a.frames?.length) {
     const failed = checkFrameSet(set, { pdf, dxf: readDxf(dxf) }).filter((c) => !c.ok);
     if (failed.length) throw new FrameError(`The drawings didn't pass their own checks, so nothing was issued: ${plainFailures(failed)}.`);
+  } else {
+    // a piece's set too, for its numbers (a wrong size must not reach a maker): chains, where sizes start, the schedule
+    // and the joint details against the model
+    const failed = checkSet(set, {}, ISSUE_CHECKS).filter((c) => !c.ok);
+    if (failed.length) throw new ChecksFailed(`The shop drawings weren't issued, because a check on their sizes failed: ${issueFailures(failed)}. Nothing was kept; this is a fault in the drawing code to report, not something to fix in the model.`);
   }
   const id = prev?.id ?? `sd_${randomBytes(4).toString("hex")}`;
   const dir = path.join(SHOP_DIR, safeName(number));
@@ -183,6 +189,60 @@ export async function makeRevision(a: MakeArgs): Promise<Made> {
   // the PDF is findable with the file tools like anything else the app made (not on a test turn: that writes the database)
   if (a.persist) await registerMadeFile(pdfPath, { drawing: id, rev, title: a.title }).catch(() => undefined);
   return { drawing, rev: r, set, files: { pdf: pdfPath, dxf: dxfPath, parts } };
+}
+
+export type PreviewArgs = Omit<MakeArgs, "persist" | "text" | "status" | "modelItem"> & { sheets?: number[]; width?: number; test?: boolean };
+export type Preview = { set: DrawingSet; failed: Check[]; refused: string | null; pictures: { sheet: number; png: Buffer }[] };
+
+/**
+ * A set drawn just as it would be issued, but not issued: no number taken, no revision, nothing kept but the pictures
+ * in the drawings' picture cache (tidied like any other), so a change can be tried and looked at before it's made.
+ * Every check is run; refused: why issuing it would be refused (the checks an issue must pass), else null. The
+ * drawing's own number and revisions show in its title block when it's a drawing already made; its new row says
+ * PREVIEW, NOT ISSUED.
+ */
+export async function previewSet(a: PreviewArgs): Promise<Preview> {
+  const prev = a.drawing ?? null;
+  const history = prev ? revisionsOf(prev.id) : [];
+  // (the title block as it would be issued: his company and logo on it, so the sheets lay out the same)
+  const co = companyDetails(!!a.test);
+  const date = drawingDate();
+  const inp = {
+    model: a.model,
+    title: a.title,
+    number: prev?.number ?? "PREVIEW",
+    revision: "–",
+    status: prev?.status ?? ("PRELIMINARY" as ShopDrawingStatus),
+    revisions: [...history.map((r) => ({ rev: r.rev, date: r.date, text: r.text, by: r.input.by ?? "LH" })), { rev: "–", date, text: "Preview, not issued", by: co.drawn }],
+    project: a.project,
+    client: a.client,
+    ...(co.name ? { company: co.name } : {}),
+    ...(co.line ? { companyLine: co.line } : {}),
+    drawn: co.drawn,
+    date,
+    ...(a.finish ? { finish: a.finish } : {}),
+    ...(a.notes?.length ? { notes: a.notes } : {}),
+    ...(a.materials && Object.keys(a.materials).length ? { materials: a.materials } : {}),
+    ...(a.views?.length ? { views: a.views } : {}),
+    additions: a.additions ?? history.at(-1)?.input.additions ?? [],
+    logo: !!co.logo,
+  };
+  const set = a.frames?.length ? makeFrameSet({ ...inp, frames: a.frames }) : makeSet(inp);
+  const pdf = setPdf(set.sheets, { title: `Preview ${a.title}`, subject: `Shop drawing preview, ${a.project}` }, co.logo ? { ...co.logo, at: set.logoAt } : undefined);
+  const files = { pdf, dxf: readDxf(setDxf(set)) };
+  const failed = (a.frames?.length ? checkFrameSet(set, files) : checkSet(set, files)).filter((c) => !c.ok);
+  const blocking = a.frames?.length ? failed : failed.filter((c) => ISSUE_CHECKS.includes(c.id));
+  const refused = blocking.length ? (a.frames?.length ? plainFailures(blocking) : issueFailures(blocking)) : null;
+  const pictures: Preview["pictures"] = [];
+  const want = (a.sheets ?? [1, 2, 3, 4]).filter((n) => n >= 1 && n <= set.sheets.length);
+  if (want.length) {
+    const dir = path.join(CACHE, `preview-${randomBytes(4).toString("hex")}`);
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, "set.pdf");
+    await writeFile(file, pdf);
+    for (const n of want) pictures.push({ sheet: n, png: await readFile(await renderOnce(path.join(dir, `s${n}.png`), file, n - 1, [0, 0, 1, 1], a.width ?? 2048)) });
+  }
+  return { set, failed, refused, pictures };
 }
 
 /** The item payload for a revision. */

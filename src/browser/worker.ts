@@ -25,7 +25,8 @@ import { takeoverHooks } from "./gate.js";
 const MCP_CLI = fileURLToPath(new URL("../../node_modules/@playwright/mcp/cli.js", import.meta.url));
 /** Dev and tests only: a scripted stand-in for the browser job's model (fake.ts). Never outside dev. */
 const FAKE_BROWSER = process.env.LH_FAKE_BROWSER === "1" && process.env.LH_DEV === "1";
-const JOBS_DIR = path.join(DATA_DIR, "browser", "jobs");
+/** Each job's own folder: its settings, its notes and what it downloaded (data/browser/jobs/<job id>/). */
+export const JOBS_DIR = path.join(DATA_DIR, "browser", "jobs");
 export const SHOTS_DIR = path.join(DATA_DIR, "browser", "shots");
 mkdirSync(JOBS_DIR, { recursive: true });
 mkdirSync(SHOTS_DIR, { recursive: true });
@@ -94,9 +95,10 @@ export const browserQueue = () => ({ running: running?.summary ?? null, waiting:
 
 /**
  * Start a browser job in the background. sites: the user's saved sites the job needs (uses their logins); omit for
- * any public site in a fresh browser with no logins. The result arrives as a notification.
+ * any public site in a fresh browser with no logins. bot: the team bot that asked, kept with the job so only that bot
+ * can steer it, stop it or take what it downloaded. The result arrives as a notification.
  */
-export function startBrowserJob(j: { task: string; sites?: string[]; summary: string }, opts: { onDone?: (r: BrowserResult) => void } = {}) {
+export function startBrowserJob(j: { task: string; sites?: string[]; summary: string; bot?: string }, opts: { onDone?: (r: BrowserResult) => void } = {}) {
   if (!devAllows("BROWSER")) throw new Error("Browser jobs are off in dev (set LH_DEV_BROWSER=1 to allow them).");
   const saved = listSites().map((s) => s.origin);
   const sites = j.sites?.length ? j.sites.map((s) => new URL(/^https?:\/\//.test(s) ? s : `https://${s}`).origin) : null;
@@ -105,6 +107,7 @@ export function startBrowserJob(j: { task: string; sites?: string[]; summary: st
     throw new Error(`${notSaved.map((s) => new URL(s).hostname).join(", ")} isn't one of the user's saved sites. They can add it (and log in) in Tavi Setup → Connections → Websites; or run without sites for a fresh browser with no logins.`);
   }
   const job: BrowserJob = { id: createJob("browser", "browser", j.summary), task: j.task, sites, summary: j.summary };
+  if (j.bot) db.prepare("UPDATE jobs SET summary = ? WHERE id = ?").run(JSON.stringify({ bot: j.bot }), job.id);
   queue.push(job);
   audit("brain", "browser.queued", job.id, { summary: j.summary, sites });
   void pump(opts.onDone);

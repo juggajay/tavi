@@ -46,6 +46,7 @@ import { wireFinds } from "./finds/wiring.js";
 import { installWebLevel } from "../web/index.js";
 import { createQuietTurns } from "./turns/quiet.js";
 import { updateState } from "../updates/check.js";
+import { installBringIn } from "../drawings/bringIn.js";
 
 export const publicBot = ({ box: _box, ...bot }: Bot) => bot;
 export type HqCall = { type: "hq_call"; bot: string };
@@ -152,6 +153,7 @@ export class Hq extends EventEmitter {
   private offFinds?: () => Promise<void>;
   private offWatches?: () => Promise<void>;
   private offWeb?: () => void;
+  private offBringIn?: () => void;
   private booted = false;
   private spaceReady?: Promise<void>;
   private setups = new Map<string, Promise<void>>();
@@ -354,6 +356,12 @@ export class Hq extends EventEmitter {
   }
   async start() {
     seedTeam();
+    // Drawings a bot brought in and the owner had not answered before a restart are removed now (drawings/bringIn.ts).
+    // A result that arrives after the bot's request has ended goes into its conversation as a short line.
+    this.offBringIn = installBringIn({
+      post: (bot, text) => { if (!this.closed) this.turns.post(bot, { kind: "notice", tone: "info", text }); },
+      level: () => this.closed || this.stopped ? "killed" : this.guard.level(),
+    });
     await this.guard.state().then((s) => { this.state = s; }).catch(() => undefined);
     const host = this.options.toolboxHost === undefined ? wslHostAddress() : this.options.toolboxHost;
     if (host) {
@@ -932,7 +940,7 @@ export class Hq extends EventEmitter {
     this.offHome();
     this.offWays();
     this.offLogins();
-    this.closed = true; this.offGuard(); this.offTeam?.(); this.offProactive?.();
+    this.closed = true; this.offGuard(); this.offTeam?.(); this.offProactive?.(); this.offBringIn?.();
     await connectionsService().close();
     await this.emergencyStop();
     this.offWeb?.();

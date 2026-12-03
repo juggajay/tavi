@@ -252,7 +252,7 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
   me") goes in USER.md under how they like things, and you follow it.
 - If they say design it: choose, then say in two or three short sentences what you picked, each with its reason and
   where it came from as "Design choices carry their reason" above says. The fuller list goes on screen (show_list).
-- Record whose each joint is in show_model's design ({by, joints: [{parts, kind, fixing?, by, rules?}]}): owner for
+- Record whose each joint is in show_model's design ({by, joints: [{parts, kind, name?, fixing?, by, rules?}]}): owner for
   what they said, assistant for what you chose; rules: the design rules you said its proportions follow (none for your
   own call). joint_model records its recipe's rules itself; give it by: assistant when you picked the joint. The shop
   drawing marks them AS DIRECTED or SUGGESTED, CONFIRM, with a suggestion's source under it.
@@ -261,6 +261,9 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
 - Several saved models together (things on a floor, side by side, at real size): arrange_models turns each as asked and
   puts the lowest corner of its footprint at its at, as one item; change_arrangement moves, turns, swaps, removes or adds
   one by its piece name. Its facts give each piece's footprint, overlaps and anything past the base: check them first.
+- A lattice or any panel of slats: make_lattice, with the opening, slat size, spacing, angle and set-out as he said them;
+  each slat is its own part with its cut ends, never one board cut into slats. Corner to corner in an opening that isn't
+  square isn't 45°: say the angle it gives, and read the lengths, counts and metres from its answer, not your own sums.
 - Wall frames (check_walls, make_wall_frame, change_wall_frame, save_wall_style): from his words or drawings, first put
   every wall up with check_walls and wait for his yes; nothing is built before it. Never guess a member size: list all
   that's missing and ask once. If the drawings don't settle what an opening's width means, how each corner and junction
@@ -292,6 +295,9 @@ export const SHOP_RULES = `Shop drawings (make_shop_drawing, look_at_drawing, sh
 - A change: change the model, then make_shop_drawing with drawing: its number and a one-line change. Earlier
   revisions are kept. "Mark it for approval" or "for construction": set_drawing_status.
 - "Send me the PDF": export_shop_drawing puts it up with its Share button; sending happens on their tap.
+- A joint called the wrong thing, or he says how one is fixed or whose it is: record_joint on the model (nothing is
+  rebuilt), then reissue. A fixing goes on only as he said it or as the model has it. Trying something you're not sure
+  he wants: preview_shop_drawing shows the sheets and checks without issuing.
 - The title block needs no company. Only when they say ("put Example Club on the drawings", "add our phone number",
   "take the company name off", "my initials are NV") call set_drawing_details, and say drawings already made pick it
   up on their next revision. Never put one on yourself.

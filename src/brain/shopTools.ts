@@ -5,11 +5,11 @@
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { DEV } from "../dev.js";
-import { createItem, findItems, getItem, publishItem, touchItem } from "../store/items.js";
+import { createItem, findItems, getItem, publishItem, touchItem, updateItem } from "../store/items.js";
 import { WALL_RECIPE } from "../store/model.js";
 import { FrameError, type FrameWall } from "../shared/drawing/frames.js";
 import { type Drawing, allDrawings, drawingByNumber, getDrawing, getRevision, revisionsOf, setRevisionItem } from "../store/shopdrawings.js";
-import { companyDetails, fileNameFor, makeRevision, payloadFor, readLogo, setTestDetails, sheetPicture } from "../drawings/shop.js";
+import { companyDetails, fileNameFor, makeRevision, payloadFor, previewSet, readLogo, setTestDetails, sheetPicture } from "../drawings/shop.js";
 import { updateSettings } from "../store/settings.js";
 import { screenOf } from "./showTools.js";
 import { testSafe, type TurnCtx, type TurnInfo } from "./turn.js";
@@ -17,9 +17,11 @@ import type { Item, ModelPayload, ShopDrawingStatus } from "../shared/protocol.j
 import { clientById } from "../gateway/clients.js";
 import { buildModel } from "../shared/model3d/build.js";
 import { analyseParts, labelOf } from "../shared/drawing/parts.js";
-import { findAllJoints } from "../shared/drawing/joints.js";
+import { applyDesign, findAllJoints, recordFor } from "../shared/drawing/joints.js";
 import { type ExtraView, jointBetween } from "../shared/drawing/details.js";
-import { type DrawingSet, makeSet } from "../shared/drawing/sheets.js";
+import { type DrawingSet, NOT_DRAWN, makeSet } from "../shared/drawing/sheets.js";
+import { LayoutError } from "../shared/drawing/blocks.js";
+import { ChecksFailed } from "../shared/drawing/checks.js";
 import { AddedError, addedText, type Added, type FeatureRef } from "../shared/drawing/added.js";
 import type { Side } from "../shared/drawing/dims.js";
 import { randomUUID } from "node:crypto";
@@ -30,6 +32,13 @@ import { askOnePiece } from "../workshop/arrange.js";
 
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
 const err = (message: string) => json({ error: message });
+
+/**
+ * Why a drawing couldn't be made, in a sentence the assistant can pass on: a frame set that failed its own checks, a
+ * piece's set whose sizes failed theirs, or a set that won't go on A3 (naming what and why). Anything else is a fault,
+ * thrown on for the toolbox to log.
+ */
+export const plainRefusal = (e: unknown): string | null => (e instanceof FrameError || e instanceof LayoutError || e instanceof ChecksFailed ? e.message : null);
 type DrawingItem = Extract<Item, { kind: "shopdrawing" }>;
 
 /** The item for a revision: its own if it still exists, else made again from what's kept. */
@@ -211,7 +220,8 @@ export async function makeShopDrawing(turn: TurnInfo, a: MakeArgs) {
       persist: turn.persist,
     });
   } catch (e) {
-    if (e instanceof FrameError) return { error: e.message };
+    const refusal = plainRefusal(e);
+    if (refusal) return { error: refusal };
     throw e;
   }
   const it = itemFor(turn, made.drawing, made.rev.rev);
@@ -226,13 +236,24 @@ export async function makeShopDrawing(turn: TurnInfo, a: MakeArgs) {
     "fixings not shown unless they're parts of the model",
     ...(model.payload.note ? [`the model's note: ${model.payload.note}`] : []),
   ];
+  // parts with no part view of their own: bought fixings, and any too big to draw alone (the schedule says which)
+  const notDrawn = made.set.notDrawn ?? [];
+  const named = (ns: number[]) => {
+    const xs = ns.map((n) => `${n} (${made.set.marks.find((m) => m.mark === n)?.label.toLowerCase() ?? "part"})`);
+    return xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : (xs[0] ?? "");
+  };
+  const fixings = notDrawn.filter((u) => u.note === NOT_DRAWN.fixing).map((u) => u.mark);
+  const tooBig = notDrawn.filter((u) => u.note === NOT_DRAWN.big).map((u) => u.mark);
   return {
     shown: it.id,
     number: made.drawing.number,
     revision: made.rev.rev,
     status: made.drawing.status,
     sheets: made.set.sheets.map((s) => s.meta.title.replace(/^.* – /, "")),
-    drew: `${made.set.sheets.length} sheets: a general arrangement${ga ? ` at 1:${ga.scale}` : ""}, ${made.set.marks.length} part views${sections.length ? `, ${sections.length === 1 ? "a section" : `${sections.length} sections`} through the joints (${sections.join(", ")})` : ""}, the parts schedule`,
+    drew: `${made.set.sheets.length} sheets: a general arrangement${ga ? ` at 1:${ga.scale}` : ""}, ${made.set.marks.length - notDrawn.length} part views${sections.length ? `, ${sections.length === 1 ? "a section" : `${sections.length} sections`} through the joints (${sections.join(", ")})` : ""}, the parts schedule`,
+    // (left out of the answer when there are none: JSON drops what's undefined)
+    fixings: fixings.length ? `Part${fixings.length > 1 ? "s" : ""} ${named(fixings)} ${fixings.length > 1 ? "are bought fixings" : "is a bought fixing"}: in the parts schedule with ${fixings.length > 1 ? "their sizes" : "its size"} and in the joint details, with no part view of ${fixings.length > 1 ? "their" : "its"} own.` : undefined,
+    not_drawn_alone: tooBig.length ? `Part${tooBig.length > 1 ? "s" : ""} ${named(tooBig)} ${tooBig.length > 1 ? "are" : "is"} too big to draw on a sheet of ${tooBig.length > 1 ? "their" : "its"} own at any scale, so ${tooBig.length > 1 ? "they are" : "it is"} drawn in the general arrangement only, and the parts schedule says so. Tell them that.` : undefined,
     assumed,
     files: { pdf: fileNameFor(made.drawing, made.rev.rev, "pdf"), dxf: fileNameFor(made.drawing, made.rev.rev, "dxf"), parts: made.files.parts.length, folder: "models/shop-drawings in the folder the app manages" },
     say: "It's on their screen. Look at the sheets (look_at_drawing) before you call it done, and fix what you can. Then say in a sentence or two what you drew and what you assumed. Never say it's checked, certified or structurally adequate; 'checked' stays empty until they say they've checked it.",
@@ -298,7 +319,8 @@ export async function setDrawingStatus(turn: TurnInfo, a: { drawing?: string; st
     drawing: d,
     persist: turn.persist,
   }).catch((e) => {
-    if (e instanceof FrameError) return { error: e.message as string };
+    const refusal = plainRefusal(e);
+    if (refusal) return { error: refusal };
     throw e;
   });
   if ("error" in made) return made;
@@ -523,7 +545,12 @@ export async function addDrawingView(turn: TurnInfo, a: ViewArgs) {
     },
     drawing: d,
     persist: turn.persist,
+  }).catch((e) => {
+    const refusal = plainRefusal(e);
+    if (refusal) return { error: refusal };
+    throw e;
   });
+  if ("error" in made) return made;
   const x = made.set.extras.find((e) => e.id === id);
   if (!x || !x.sheet) return { error: "That view couldn't be drawn from this model." };
   const it = itemFor(turn, made.drawing, made.rev.rev, true, x.sheet);
@@ -548,7 +575,14 @@ export async function removeDrawingView(turn: TurnInfo, a: { drawing?: string; v
   const views = [...(last.input.views ?? [])];
   if (!views.length) return { error: `${d.number} has no added views; its standard sheets stay.` };
   // what each is called on the drawing now
-  const set = makeSet({ model: last.model, title: last.input.title, number: d.number, revision: last.rev, status: last.status, revisions: [{ rev: last.rev, date: last.date, text: last.text, by: "LH" }], project: d.project, client: d.client, drawn: "LH", date: last.date, views });
+  let set: DrawingSet;
+  try {
+    set = makeSet({ model: last.model, title: last.input.title, number: d.number, revision: last.rev, status: last.status, revisions: [{ rev: last.rev, date: last.date, text: last.text, by: "LH" }], project: d.project, client: d.client, drawn: "LH", date: last.date, views });
+  } catch (e) {
+    const refusal = plainRefusal(e);
+    if (refusal) return { error: refusal };
+    throw e;
+  }
   const labels = views.map((v) => set.extras.find((x) => x.id === v.id)?.label ?? "");
   const w = a.view.trim().toLowerCase();
   let at = /\b(last|latest|that one|the one you just added)\b/.test(w) ? views.length - 1 : labels.findIndex((l) => l && (l.toLowerCase() === w || new RegExp(`\\b${w.replace(/[^a-z0-9 ]/g, "").replace(/^(section|detail|3d view) /, "")}\\b`).test(l.toLowerCase())));
@@ -569,9 +603,169 @@ export async function removeDrawingView(turn: TurnInfo, a: { drawing?: string; v
     text: /drawn larger$/.test(label) ? label.replace(/drawn larger$/, "back to its size") : `${label} taken off`,
     drawing: d,
     persist: turn.persist,
+  }).catch((e) => {
+    const refusal = plainRefusal(e);
+    if (refusal) return { error: refusal };
+    throw e;
   });
+  if ("error" in made) return made;
   const it = itemFor(turn, made.drawing, made.rev.rev);
   return { shown: it.id, number: made.drawing.number, revision: made.rev.rev, removed: label, note: made.rev.text, say: "Say in one sentence what was taken off." };
+}
+
+/** The model a tool means: the one named, the one a drawing named was drawn from, or the one on their screen (or the one the drawing on their screen was drawn from). */
+function modelMeant(turn: TurnInfo, model?: string, drawing?: string): { item: ModelItem; d: Drawing | null } | { error: string } {
+  let d: Drawing | null = null;
+  if (drawing) {
+    const r = drawingFor(turn, drawing, true);
+    if ("error" in r) return r;
+    d = r;
+  }
+  let id = model ?? d?.model_item ?? undefined;
+  if (!id) {
+    const on = screenOf(turn).itemId;
+    const it = on ? getItem(on) : null;
+    if (it?.kind === "model") id = it.id;
+    else if (it?.kind === "shopdrawing") {
+      d = getDrawing(it.payload.drawing_id);
+      id = d?.model_item ?? undefined;
+    }
+  }
+  const item = id ? getItem(id) : null;
+  if (!item || item.kind !== "model") return { error: "Say which model (its item id) or the drawing made from it; there isn't one on their screen." };
+  const refusal = itemAccess(turn, item);
+  if (refusal) return { error: refusal };
+  if (!d) d = allDrawings().find((x) => x.model_item === item.id && mayUseDrawing(turn, x)) ?? null;
+  return { item, d };
+}
+
+export type JointRecordArgs = { model?: string; drawing?: string; detail?: string; parts?: string[]; name?: string; kind?: string; fixing?: string; by: "owner" | "assistant" };
+
+/**
+ * Record how one joint of a model goes together, on the model as it is (nothing rebuilt): what it's called, a few words
+ * on what it is, how it's fixed as he said it, and whose choice it was. Found by its detail letter on a drawing of the
+ * model, or by the two parts that meet. Every drawing made from the model after says it that way (the joint schedule,
+ * the detail's title, its fixing). Returns what the drawing will now say, worked out the way the drawing works it out.
+ */
+export function recordJoint(turn: TurnInfo, a: JointRecordArgs) {
+  const m = modelMeant(turn, a.model, a.drawing);
+  if ("error" in m) return { error: m.error };
+  const { item, d } = m;
+  if (item.payload.arrangement) return { error: askOnePiece(item, "Joints are recorded on one model at a time") };
+  const model = item.payload;
+  const J = jointsOf(model);
+  // the same joint, on the model as it is now: the type joining parts of these names
+  const sameOn = (hn: string, gn: string) => J.joints.types.find((x) => x.insts.some((j) => model.parts[j.host].name === hn && j.guests.some((g) => model.parts[g].name === gn)));
+  let t: (typeof J.joints.types)[number] | undefined;
+  if (a.detail) {
+    const letter = a.detail.trim().replace(/^detail\s+/i, "").toUpperCase();
+    if (!d) return { error: "A detail letter needs the drawing it's on; there's no drawing of this model yet. Name the two parts that meet instead." };
+    // the letters as that drawing has them (drawn from the model it was last issued from)
+    const last = revisionsOf(d.id).at(-1);
+    const was = last?.model ?? model;
+    const L = last ? jointsOf(was) : J;
+    const lt = L.joints.types.find((x) => x.letter === letter);
+    if (!lt) return { error: `There's no detail ${letter} on ${d.number}. Its details are ${L.joints.types.flatMap((x) => (x.letter ? [x.letter] : [])).join(", ")}.` };
+    t = sameOn(was.parts[lt.insts[0].host].name, was.parts[lt.insts[0].guests[0]].name);
+    if (!t) return { error: `Detail ${letter}'s joint (${lt.title.toLowerCase()}) isn't in the model any more.` };
+  } else {
+    const ws = a.parts ?? [];
+    if (ws.length < 2) return { error: "Say which joint: its detail letter on the drawing, or the two parts that meet." };
+    const found: string[][] = [];
+    for (const w of ws.slice(0, 2)) {
+      const r = resolveParts(model, w);
+      if ("ask" in r) return { ask: `Which ${w}: ${r.ask.join(" or ")}?`, candidates: r.ask, say: "Ask which they mean, naming these; don't guess." };
+      if ("none" in r) return { error: `There's no ${w} in this model. Its parts are: ${r.none.map((x) => x.toLowerCase()).join(", ")}.` };
+      found.push(r.names);
+    }
+    const idx = (ns: string[]) => model.parts.flatMap((p, i) => (ns.includes(p.name) ? [i] : []));
+    const jb = jointBetween(J.joints, idx(found[0]), idx(found[1]));
+    if (!jb) return { error: `The ${ws[0]} and the ${ws[1]} don't meet anywhere in this model.` };
+    t = jb.type;
+  }
+  const inst = t.insts[0];
+  const host = model.parts[inst.host],
+    guest = model.parts[inst.guests[0]];
+  const old = recordFor(t, model.design, model, J.parts);
+  const name = (a.name ?? old?.name)?.trim().slice(0, 40) || undefined;
+  // (a new name with no words of its own: the old words were about the old name, so they go)
+  const kind = (a.kind?.trim() || (a.name ? a.name.trim() : old?.kind) || t.name.toLowerCase()).slice(0, 60);
+  const fixing = a.fixing === undefined ? old?.fixing : a.fixing.trim().slice(0, 60) || undefined;
+  const others = (model.design?.joints ?? []).filter((x) => x !== old);
+  // by the parts' names; by their ids where the names alone would also be another joint's record
+  const make = (parts: string[]) => ({ parts, kind, ...(name ? { name } : {}), ...(fixing ? { fixing } : {}), by: a.by, ...(old?.rules?.length ? { rules: old.rules } : {}) });
+  let rec = make([guest.name, host.name]);
+  const takes = (r: typeof rec) => J.joints.types.filter((x) => recordFor(x, { by: a.by, joints: [r] }, model, J.parts) === r);
+  if (takes(rec).some((x) => x !== t)) rec = make([guest.id, host.id]);
+  if (others.length >= 30) return { error: "This model already has 30 joints recorded, the most it keeps. Change the model to record more." };
+  const design = { by: !model.design || model.design.by === a.by ? a.by : ("mixed" as const), joints: [rec, ...others] };
+  const payload = { ...model, design };
+  // what the drawing will now say, worked out as the drawing works it out
+  const J2 = jointsOf(payload);
+  applyDesign(J2.joints, design, payload, J2.parts);
+  const t2 = J2.joints.types.find((x) => x.insts.some((j) => payload.parts[j.host].name === host.name && j.guests.some((g) => payload.parts[g].name === guest.name)));
+  if (!t2 || recordFor(t2, design, payload, J2.parts) !== rec) return { error: "That joint couldn't be told apart from another one in this model, so nothing was recorded." };
+  updateItem(item.id, { payload: { design } });
+  return {
+    recorded: rec,
+    model: item.id,
+    joint: `${t2.name}${t2.words ? ` (${t2.words.toLowerCase()})` : ""} between the ${guest.name.toLowerCase()} and the ${host.name.toLowerCase()}`,
+    drawing_will_say: { name: t2.name, fixing: t2.fixNote === "FIXING TBC" ? "TO BE CONFIRMED" : t2.fixNote, joint_by: t2.by === "owner" ? "as directed (his)" : "suggested, confirm (the drawing's)" },
+    say: `Recorded on the model; nothing was rebuilt. Drawings show it from their next issue${d ? `: preview_shop_drawing to see ${d.number} with it, make_shop_drawing with drawing: ${d.number} and a one-line change to issue it` : ""}.`,
+  };
+}
+
+export type PreviewArgs = MakeArgs & { sheets?: number[] };
+
+/**
+ * A shop drawing as it would come out, not issued (no number taken, no revision, nothing kept but pictures to look at):
+ * its sheets as pictures and every check's result, so a change can be tried first. For a drawing already made: its
+ * number and revisions, with a row saying it's a preview.
+ */
+export async function previewShopDrawing(turn: TurnInfo, a: PreviewArgs) {
+  const m = modelMeant(turn, a.model, a.drawing);
+  if ("error" in m) return { error: m.error };
+  const { item, d } = m;
+  const frameLike = item.payload.made_by?.recipe === WALL_RECIPE || !!item.payload.arrangement;
+  let frames: FrameWall[] = [];
+  if (frameLike) {
+    const fw = frameWallsOf(item, turn);
+    if ("error" in fw) return { error: fw.error };
+    frames = fw.walls;
+  }
+  if (item.payload.arrangement && !frames.length) return { error: askOnePiece(item, "Shop drawings work on one model at a time") };
+  const last = d ? revisionsOf(d.id).at(-1) : null;
+  const materials = a.materials && Object.keys(a.materials).length ? a.materials : last?.input.materials;
+  let p: Awaited<ReturnType<typeof previewSet>>;
+  try {
+    p = await previewSet({
+      model: item.payload,
+      title: (a.title ?? d?.title ?? item.title).slice(0, 80),
+      project: (a.project ?? d?.project ?? "").trim() || "TBC",
+      client: (a.client ?? d?.client ?? "").trim() || "TBC",
+      finish: a.finish ?? last?.input.finish,
+      ...(materials ? { materials } : {}),
+      notes: a.notes ?? last?.input.notes,
+      ...(last?.input.views?.length && !frames.length ? { views: last.input.views } : {}),
+      ...(frames.length ? { frames } : {}),
+      ...(d ? { drawing: d } : {}),
+      sheets: a.sheets ?? [1, 2, 3, 4],
+      test: !turn.persist,
+    });
+  } catch (e) {
+    const refusal = plainRefusal(e);
+    if (refusal) return { error: refusal };
+    throw e;
+  }
+  const n = p.set.sheets.length;
+  return {
+    preview_of: d ? `${d.number}, now at revision ${d.rev}` : "a drawing not made yet",
+    sheets: p.set.sheets.map((s, i) => `${i + 1}: ${s.meta.title.replace(/^.* – /, "")} (${s.meta.views.filter((v) => v.title).map((v) => `${v.id} ${v.title.toLowerCase()}`).join(", ")})`),
+    checks: p.failed.length ? p.failed.map((c) => `${c.id}: ${c.why.slice(0, 3).join("; ")}`) : "Every check passed.",
+    would_issue: p.refused ? `No: make_shop_drawing would refuse it, because ${p.refused}.` : "Yes.",
+    note: `Nothing was issued or kept and no revision was used; ${d ? `${d.number} is still at ${d.rev}` : "no drawing number was taken"}. These are ${p.pictures.length} of its ${n} sheets; ask for others with sheets.`,
+    pictures: p.pictures,
+  };
 }
 
 const STATUS = ["PRELIMINARY", "FOR APPROVAL", "FOR CONSTRUCTION"] as const;
@@ -594,6 +788,8 @@ async function changeAdded(turn: TurnInfo, a: { drawing?: string; sheet: number 
     return { shown: it.id, number: d.number, revision: made.rev.rev, sheet: a.sheet, id: changed.id, note: changed.text };
   } catch (e) {
     if (e instanceof AddedError) return { error: e.message, ...(e.choices ? { choices: e.choices } : {}) };
+    const refusal = plainRefusal(e);
+    if (refusal) return { error: refusal };
     throw e;
   }
 }
@@ -710,6 +906,56 @@ export const shopTools = (ctx: TurnCtx) =>
         },
       ),
       tool(
+        "preview_shop_drawing",
+        "See what a shop drawing would come out as, without issuing it: its sheets as pictures (A3, as they'd print) and " +
+          "every check's result, with no revision made and nothing kept. Use it when you're trying something (a change to the " +
+          "model, a joint you've just named, a different material) and aren't sure it's what he wants yet; issue it with " +
+          "make_shop_drawing once it is. model: its item id (default the one on their screen); drawing: the number of a drawing " +
+          "already made from it, to preview its next issue; sheets: which to see, from 1 (default the first four).",
+        {
+          model: z.string().optional(),
+          drawing: z.string().optional(),
+          title: z.string().max(80).optional(),
+          project: z.string().max(80).optional(),
+          client: z.string().max(80).optional(),
+          finish: z.string().max(80).optional(),
+          materials: z.record(z.string().max(40), z.string().max(48)).optional(),
+          notes: z.array(z.string().max(160)).max(5).optional(),
+          // (four pictures at most: a tool result carries four)
+          sheets: z.array(z.number().int().min(1).max(40)).min(1).max(4).optional(),
+        },
+        async (a) => {
+          const r = await previewShopDrawing(ctx.turn, a);
+          if ("error" in r) return err(r.error!);
+          const { pictures, ...said } = r;
+          return { content: [{ type: "text" as const, text: JSON.stringify(said, null, 2) }, ...pictures.map((p) => ({ type: "image" as const, data: p.png.toString("base64"), mimeType: "image/png" }))] };
+        },
+      ),
+      tool(
+        "record_joint",
+        "Record how one joint of a model goes together, on the model as it is, without rebuilding it: name (what it's " +
+          "called, e.g. 'corner half lap'), kind (a few words on what it is, e.g. 'each half 15 deep'), fixing (how it's held, " +
+          "only as he said it, e.g. 'glued' or '2 M12 rods'; leave it out when nobody has said, and the drawing says 'to be " +
+          "confirmed') and by (owner: he chose it; assistant: you did). Say which joint by detail (its letter on the drawing) " +
+          "with drawing, or by parts (the two parts that meet). Every drawing made from the model after uses it: the joint " +
+          "schedule, the detail's title, its fixing. Use it when a drawing calls a joint the wrong thing, or he tells you how " +
+          "one is fixed or whose it is; then preview or reissue the drawing.",
+        {
+          model: z.string().optional(),
+          drawing: z.string().optional(),
+          detail: z.string().max(12).optional(),
+          parts: z.array(z.string().max(60)).length(2).optional(),
+          name: z.string().max(40).optional(),
+          kind: z.string().max(60).optional(),
+          fixing: z.string().max(60).optional(),
+          by: z.enum(["owner", "assistant"]),
+        },
+        async (a) => {
+          const r = recordJoint(ctx.turn, a);
+          return "error" in r && r.error ? err(r.error) : json(r);
+        },
+      ),
+      tool(
         "set_drawing_status",
         "Mark a shop drawing PRELIMINARY, FOR APPROVAL or FOR CONSTRUCTION, when they ask. It makes the next revision (the first " +
           "issue for approval is revision A) with the status on every sheet, and keeps the earlier ones. No drawing: the one on " +
@@ -780,7 +1026,8 @@ export const shopTools = (ctx: TurnCtx) =>
     ],
     // Showing only reads. Making and issuing write files: on a test turn only in dev (the dev data folder), and never the database.
     // Setting the details on a test turn keeps them for that run only, never the settings.
-    ["show_shop_drawing", "look_at_drawing", "set_drawing_details", ...(DEV ? ["make_shop_drawing", "set_drawing_status", "export_shop_drawing", "add_drawing_view", "remove_drawing_view"] : [])],
+    // (a preview keeps nothing but pictures to look at, as look_at_drawing does)
+    ["show_shop_drawing", "look_at_drawing", "preview_shop_drawing", "set_drawing_details", ...(DEV ? ["make_shop_drawing", "set_drawing_status", "export_shop_drawing", "add_drawing_view", "remove_drawing_view", "record_joint"] : [])],
   );
 
 export const makeShopServer = (ctx: TurnCtx) => createSdkMcpServer({ name: "shop", version: "0.1.0", alwaysLoad: true, tools: shopTools(ctx) });

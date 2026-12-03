@@ -14,12 +14,13 @@ import { type Box3, type V3, apply, dot, emptyBox, grow, invert } from "../model
 import { solidPolys } from "../model3d/solids.js";
 import { ISO, VIEWS, type ViewDir, type ViewLines, drawSection, drawView, partEdges, prepare, viewFrom } from "./hlr.js";
 import { type Feature, type Mark, type PartInfo, analyseParts } from "./parts.js";
-import { type JointInst, type JointSet, type JointType, applyDesign, findAllJoints } from "./joints.js";
+import { type JointInst, type JointSet, type JointType, applyDesign, boughtFixing, findAllJoints } from "./joints.js";
+import { type SlatFamily, endCuts, panelView, slatFamilies, slatSchedule, stripsOf } from "./slats.js";
 import { scheduleLabel } from "../model3d/designRules.js";
 import { type ExtraView, type JointDetail, type MarkerPlan, FROM, detailPages, detailedFeatures, hatchStyles, jointBetween, jointMarkers, jointSchedule, jointVariants, partsNamed, planJointDetails, planMarkers, planOne } from "./details.js";
-import { type DimSpec, type Extent, Occupied, bestSide, leaderNote, placeDim } from "./dims.js";
+import { type DimSpec, type Extent, Occupied, bestSide, cornerAt, footAt, leaderNote, placeDim } from "./dims.js";
 import { type Box, DASH, type DimMeta, type P2, type Prim, type Sheet, type SheetMeta, TH, type Text, type ViewMeta, W, mm, segHitsBox, textBox, textWidth, wrap } from "./prims.js";
-import { type Break, type HatchStyle, type Placement, SCALES, balloon, breakSymbol, drawLines, hatchFor, hatchLines, projectionSymbol, scaleBar, sectionMarker, text, toPage, viewTitle } from "./render.js";
+import { type Break, type HatchStyle, type Placement, BIG_SCALE, SCALES, balloon, balloonText, breakSymbol, drawLines, hatchFor, hatchLines, projectionSymbol, scaleBar, sectionMarker, text, toPage, viewTitle } from "./render.js";
 
 export type Status = "PRELIMINARY" | "FOR APPROVAL" | "FOR CONSTRUCTION";
 export type Revision = { rev: string; date: string; text: string; by: string };
@@ -51,8 +52,15 @@ export type SetInput = {
   logo?: boolean;
 };
 
-/** extras: each view he asked for, what it's called on the drawing ("Section D-D", "Detail F") and the sheet it's on. */
-export type DrawingSet = { model: ModelPayload; sheets: Sheet[]; parts: PartInfo[]; marks: Mark[]; built: BuiltModel; ms: number; logoAt: [number, number, number, number]; joints: JointSet; details: JointDetail[]; extras: { id: string; label: string; sheet: number }[]; frames?: import("./frames.js").FrameInfo };
+/**
+ * extras: each view he asked for, what it's called on the drawing ("Section D-D", "Detail F") and the sheet it's on.
+ * notDrawn: the part numbers with no part view of their own, and the note their schedule row carries (a bought fixing;
+ * a part too big to draw on its own).
+ */
+export type DrawingSet = { model: ModelPayload; sheets: Sheet[]; parts: PartInfo[]; marks: Mark[]; built: BuiltModel; ms: number; logoAt: [number, number, number, number]; joints: JointSet; details: JointDetail[]; extras: { id: string; label: string; sheet: number }[]; notDrawn?: { mark: number; note: string }[]; frames?: import("./frames.js").FrameInfo };
+
+/** A schedule row's note for a part with no part view (12.10, the fixings rule and the fallback). */
+export const NOT_DRAWN = { fixing: "BOUGHT FIXING, NOT DRAWN SEPARATELY", big: "DRAWN IN THE GENERAL ARRANGEMENT ONLY" } as const;
 
 /* ---------------- the page ---------------- */
 
@@ -60,8 +68,8 @@ export const FRAME: Box = [20, 10, 410, 287];
 export const COL_X = 318; // the right-hand column
 export const AREA: Box = [26, 24, COL_X - 6, 281]; // where views go (the strip below holds the scale bar)
 
-/** Section letters skip I, O and Q. */
-const LETTERS = "ABCDEFGHJKLMNPRSTUVWXYZ".split("");
+/** Section letters skip I, O and Q, and G (the general arrangement's views are G1 to G4). */
+const LETTERS = "ABCDEFHJKLMNPRSTUVWXYZ".split("");
 
 export const MATERIAL: Record<ModelMaterial, string> = { pine: "PINE", hardwood: "HARDWOOD", oak: "OAK", walnut: "WALNUT", ply: "PLYWOOD", mdf: "MDF", steel: "STEEL", concrete: "CONCRETE", plain: "TBC" };
 
@@ -92,7 +100,7 @@ export function materialOf(materials: Record<string, string> | undefined, p: { l
 /** Boards with no grain to show: melamine and laminate faced, MDF and particleboard (a veneered one has grain). */
 const grainless = (spec: string) => /MELAMINE|LAMINATE|\bMDF\b|PARTICLE|HMR|LAMINEX|FORMICA/.test(spec) && !/VENEER/.test(spec);
 
-import { type Block, type ViewBuild, Space, addPrims, blockH, blockW, clipLines, dimRoom, emptyBlock, gapHatch, growBox, key, merge, moveBlock, mvBox, paperSize, placeLeaders, placeView, primBox, r1, reserve, titleUnder } from "./blocks.js";
+import { type Block, type ViewBuild, LayoutError, Space, addPrims, blockH, blockW, clipLines, dimRoom, emptyBlock, gapHatch, growBox, key, merge, moveBlock, mvBox, paperSize, placeLeaders, placeView, primBox, r1, reserve, titleUnder } from "./blocks.js";
 
 /* ---------------- what the parts are ---------------- */
 
@@ -227,6 +235,14 @@ type Ctx = {
   markerOn?: Map<string, GAName>;
   spec: (p: PartInfo) => string;
   code: Map<string, string>;
+  /** Part numbers with no part view of their own, and why (NOT_DRAWN): said in the schedule's notes. */
+  notDrawn: Map<number, string>;
+  /** The model's faces and edges, ready to draw from any side: worked out once for the arrangement's views. */
+  prep?: ReturnType<typeof prepare>;
+  /** Families of alike slats, each its own part (a lattice): one panel view, a typical slat, a slat schedule. */
+  families: SlatFamily[];
+  /** A word for a part's schedule row beyond its work (a panel's slats that aren't separate parts). */
+  partNotes: Map<number, string>;
 };
 /** Linework doesn't depend on the scale: worked out once per view. */
 const cached = (ctx: Ctx, key: string, make: () => ViewLines) => ctx.cache.get(key) ?? (ctx.cache.set(key, make()), ctx.cache.get(key)!);
@@ -281,7 +297,9 @@ type GAName = "front" | "top" | "side";
 /** The arrangement's sizes: overall length, height and depth once each, and set-out chains from a datum. */
 function gaDims(ctx: Ctx, have: Record<GAName, ViewLines | undefined>, all: GAName[], scale = 1): Record<GAName, DimSpec[]> {
   const b = ctx.bbox;
-  const live = ctx.parts.filter((p) => ctx.built.parts[p.index].polys.length);
+  // (a lattice's slats set nothing out: their ends are wherever the angle puts them, and the frame's members are the chain)
+  const slat = new Set(ctx.families.flatMap((f) => f.parts));
+  const live = ctx.parts.filter((p) => ctx.built.parts[p.index].polys.length && !slat.has(p.index));
   const pb = (p: PartInfo) => ctx.built.parts[p.index].bbox;
   const ups = live.filter(upright);
   const across = live.filter((p) => !upright(p));
@@ -414,7 +432,6 @@ function markersFor(ctx: Ctx, view: GAName, dir: ViewDir, pl: Placement, taken: 
 
 /** Some of front, plan above it and side to its right, in projection, at one scale. */
 function orthoBlock(ctx: Ctx, scale: number, which: GAName[], taken: Set<string>, all: GAName[] = which): Block {
-  let prep: ReturnType<typeof prepare> | null = null;
   // the arrangement's views are G1 to G3 (and the 3D view G4): numbers are part numbers, letters are sections
   const ids: Record<GAName, string> = { front: "G1", top: "G2", side: "G3" };
   const dirs: Record<GAName, ViewDir> = { front: VIEWS.front, top: VIEWS.top, side: VIEWS.right };
@@ -436,7 +453,7 @@ function orthoBlock(ctx: Ctx, scale: number, which: GAName[], taken: Set<string>
   const sig = (w: GAName) => [...mplan.entries()].filter(([, p]) => p.view === w).map(([l, p]) => `${l}${p.inst.index}`).join(",");
   for (const w of which) {
     const je = jointEdge(w);
-    lines[w] = cached(ctx, `ga-${w}-${sig(w)}`, () => drawView((prep ??= prepare(ctx.built)), dirs[w], { hidden: true, keepHidden: (p, a, b) => ctx.keepHidden(p, a, b) || je(p, a, b), sparseHidden: true, jointEdge: je }));
+    lines[w] = cached(ctx, `ga-${w}-${sig(w)}`, () => drawView((ctx.prep ??= prepare(ctx.built)), dirs[w], { hidden: true, keepHidden: (p, a, b) => ctx.keepHidden(p, a, b) || je(p, a, b), sparseHidden: true, jointEdge: je }));
   }
   const dims = gaDims(ctx, lines, all, scale);
   ctx.markerOn = markerViews(ctx, which, scale, dirs);
@@ -455,7 +472,7 @@ function orthoBlock(ctx: Ctx, scale: number, which: GAName[], taken: Set<string>
       if (again) return [...r.prims, ...jprims];
       const lw = lines[w]!;
       const vbox: Box = [pl.ox + lw.min[0] * pl.k, pl.oy + lw.min[1] * pl.k, pl.ox + lw.max[0] * pl.k, pl.oy + lw.max[1] * pl.k];
-      const j = jointMarkers(ctx, ctx.jds, mplan, w, dirs[w], pl, o, taken, vbox);
+      const j = jointMarkers(ctx, ctx.jds, mplan, w, dirs[w], pl, o, taken, vbox, undefined, [...new Set((dims[w] ?? []).filter((d) => d.overall).map((d) => d.side))]);
       jspots = j.spots;
       jprims = j.prims;
       return [...r.prims, ...j.prims];
@@ -518,7 +535,7 @@ type Sub = { id: string; title: string; parts: Set<number>; qty: number };
 function subAssemblies(ctx: Ctx): Sub[] {
   const live = ctx.parts.filter((p) => ctx.built.parts[p.index].polys.length).map((p) => p.index);
   const all: Sub = { id: "G4", title: "EXPLODED VIEW", parts: new Set(live), qty: 1 };
-  if (ctx.marks.length <= 8) return [all];
+  if (balloonGroups(ctx).length <= 8) return [all];
   const parent = new Map<number, number>(live.map((i) => [i, i]));
   const find = (i: number): number => (parent.get(i) === i ? i : (parent.set(i, find(parent.get(i)!)), parent.get(i)!));
   for (const j of ctx.joints.insts) for (const p of j.parts.slice(1)) parent.set(find(p), find(j.parts[0]));
@@ -550,6 +567,28 @@ function subAssemblies(ctx: Ctx): Sub[] {
   return out;
 }
 
+/**
+ * What a pulled-apart view numbers, one balloon each: each part number, but a family of alike slats once (its numbers'
+ * run, "7-38"); and bought fixings only while that's eight balloons or fewer (past that they're numbered on their joints'
+ * details, where they're called up, and the arrangement keeps to the parts that are made).
+ */
+function balloonGroups(ctx: Ctx): { marks: number[]; text: string }[] {
+  const fam = new Map<number, SlatFamily>();
+  for (const f of ctx.families) for (const m of f.marks) fam.set(m, f);
+  const made: { marks: number[]; text: string }[] = [],
+    fixings: { marks: number[]; text: string }[] = [];
+  const seen = new Set<SlatFamily>();
+  for (const mk of ctx.marks) {
+    const f = fam.get(mk.mark);
+    if (f) {
+      if (!seen.has(f)) (seen.add(f), made.push({ marks: f.marks, text: groupId(f.marks.map((m) => ctx.marks[m - 1])) }));
+      continue;
+    }
+    (ctx.notDrawn.get(mk.mark) === NOT_DRAWN.fixing ? fixings : made).push({ marks: [mk.mark], text: String(mk.mark) });
+  }
+  return (made.length + fixings.length <= 8 ? [...made, ...fixings] : made).sort((a, b) => a.marks[0] - b.marks[0]);
+}
+
 /** The pulled-apart 3D view with a balloon for each part number (one each), leaders out to tidy rows. */
 function isoBlock(ctx: Ctx, scale: number, ringSides: "all" | "tb" | "lr" = "all", spread = 1, pad = 9, sub?: Sub): Block {
   const sb = sub ?? (ctx.subs ??= subAssemblies(ctx))[0];
@@ -566,11 +605,11 @@ function isoBlock(ctx: Ctx, scale: number, ringSides: "all" | "tb" | "lr" = "all
   const pl: Placement = { ox: vm.ox, oy: vm.oy, k: vm.k, view: sb.id };
   // an anchor for each part number: on the instance nearest the outside of the view (a short leader, 12.10), the middle
   // of its longest visible edge, among the instances seen at least half as well as the best-seen one
-  const anchors: { mark: number; at: P2 }[] = [];
+  const anchors: { mark: number; at: P2; marks: number[]; text: string }[] = [];
   const out = (q: P2) => Math.min(q[0] - vm.box[0], vm.box[2] - q[0], q[1] - vm.box[1], vm.box[3] - q[1]);
-  for (const mk of ctx.marks) {
+  for (const g of balloonGroups(ctx)) {
     const seen: { len: number; at: P2 }[] = [];
-    for (const pi of mk.parts.filter((i) => sb.parts.has(i))) {
+    for (const pi of g.marks.flatMap((m) => ctx.marks[m - 1].parts).filter((i) => sb.parts.has(i))) {
       let best: { len: number; at: P2 } | null = null;
       for (const c of lines.chains) {
         if (c.part !== pi || c.kind !== "visible") continue;
@@ -587,12 +626,12 @@ function isoBlock(ctx: Ctx, scale: number, ringSides: "all" | "tb" | "lr" = "all
     if (!seen.length) continue;
     const top = Math.max(...seen.map((x) => x.len));
     const pick = seen.filter((x) => x.len >= top * 0.5).sort((a, c) => out(a.at) - out(c.at))[0];
-    anchors.push({ mark: mk.mark, at: pick.at });
+    anchors.push({ mark: g.marks[0], at: pick.at, marks: g.marks, text: g.text });
   }
   // balloons in rows on the nearest side of a frame round the view, spaced 9 apart, so the leaders don't cross
   const box = vm.box;
   const ring: Box = [box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad];
-  const sides: Record<string, { mark: number; at: P2; pos: number }[]> = { l: [], r: [], t: [], b: [] };
+  const sides: Record<string, { mark: number; at: P2; pos: number; marks: number[]; text: string }[]> = { l: [], r: [], t: [], b: [] };
   const cx = (box[0] + box[2]) / 2,
     cy = (box[1] + box[3]) / 2;
   for (const a of anchors) {
@@ -623,8 +662,12 @@ function isoBlock(ctx: Ctx, scale: number, ringSides: "all" | "tb" | "lr" = "all
       const c: P2 = spot(it);
       const d = Math.hypot(c[0] - it.at[0], c[1] - it.at[1]) || 1;
       const e: P2 = [c[0] - ((c[0] - it.at[0]) / d) * 3.6, c[1] - ((c[1] - it.at[1]) / d) * 3.6];
-      addPrims(b, [{ t: "line", a: it.at, b: e, w: W.thin, layer: "BALLOONS", view: sb.id }, { t: "circle", c: it.at, r: 0.6, w: 0, fill: true, layer: "BALLOONS", view: sb.id }, ...balloon(c, it.mark, sb.id)]);
-      b.balloons.push({ mark: it.mark, at: c, view: sb.id });
+      const bl = it.marks.length > 1 ? balloonText(c, it.text, sb.id) : balloon(c, it.mark, sb.id);
+      const rr = it.marks.length > 1 ? (bl[0] as { r: number }).r : 3.6;
+      const e2: P2 = [c[0] - ((c[0] - it.at[0]) / d) * rr, c[1] - ((c[1] - it.at[1]) / d) * rr];
+      addPrims(b, [{ t: "line", a: it.at, b: it.marks.length > 1 ? e2 : e, w: W.thin, layer: "BALLOONS", view: sb.id }, { t: "circle", c: it.at, r: 0.6, w: 0, fill: true, layer: "BALLOONS", view: sb.id }, ...bl]);
+      // (a family's balloon stands for each of its numbers)
+      for (const m of it.marks) b.balloons.push({ mark: m, at: c, view: sb.id });
     }
   }
   titleUnder(b, vm, sb.id, sb.title, scale, "NOT DIMENSIONED");
@@ -635,11 +678,21 @@ function isoBlock(ctx: Ctx, scale: number, ringSides: "all" | "tb" | "lr" = "all
 function scheduleBlock(ctx: Ctx, maxW: number): Block {
   const b = emptyBlock();
   const head = ["NO.", "PART", "QTY", "MATERIAL", "THK", "WIDTH", "LENGTH", "NOTES"];
-  const rows = ctx.marks.map((mk) => {
+  // (a family of alike slats is one row: its part numbers, how many in all, their section; each length is in the slat
+  // schedule)
+  const inFamily = new Map<number, SlatFamily>();
+  for (const f of ctx.families) for (const m of f.marks) inFamily.set(m, f);
+  const rows = ctx.marks.flatMap((mk) => {
     const p = mk.first;
     const spec = ctx.spec(p);
     const code = ctx.code.get(spec);
-    return [String(mk.mark), mk.label, String(mk.qty), code ?? spec, p.round ? `Ø${mm(p.T)}` : mm(p.T), p.round ? "–" : mm(p.W), mm(p.L), workNote(p, ctx) || "–"];
+    const fam = inFamily.get(mk.mark);
+    if (fam) {
+      if (fam.marks[0] !== mk.mark) return [];
+      return [[groupId(fam.marks.map((m) => ctx.marks[m - 1])), fam.label.toUpperCase(), String(fam.parts.length), code ?? spec, mm(p.T), mm(p.W), "VARIES", "LENGTHS AND END CUTS IN THE SLAT SCHEDULE"]];
+    }
+    const note = [workNote(p, ctx), ctx.partNotes.get(mk.mark) ?? "", ctx.notDrawn.get(mk.mark) ?? ""].filter(Boolean).join(", ");
+    return [[String(mk.mark), mk.label, String(mk.qty), code ?? spec, p.round ? `Ø${mm(p.T)}` : mm(p.T), p.round ? "–" : mm(p.W), mm(p.L), note || "–"]];
   });
   const h = TH.note;
   const widths = head.map((hd, i) => Math.max(textWidth(hd, h, true), ...rows.map((r) => textWidth(r[i], h, i === 0))) + 3);
@@ -683,7 +736,7 @@ function scheduleBlock(ctx: Ctx, maxW: number): Block {
 
 /** One part's views at a scale: for its part numbers (several when they're the same part under different names), with
  *  its material's code and which way the grain runs on its face (0 along, 2 across), if it shows. */
-type PartPlan = { mk: Mark; group: Mark[]; scale: number; views: ViewBuild[]; tag?: string; grain?: 0 | 2 };
+type PartPlan = { mk: Mark; group: Mark[]; scale: number; views: ViewBuild[]; tag?: string; grain?: 0 | 2; titleW?: number; extra?: string };
 
 /** "BOTTOM, SHELF & TOP" */
 const andList = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} & ${xs[xs.length - 1]}` : (xs[0] ?? ""));
@@ -699,12 +752,14 @@ const kindName = (k: WorkKind) => ({ mortise: "MORTISE", slot: "SLOT", tenon: "T
 /** The plan for one part's views at a scale, or null if it won't go across the sheet even broken. */
 function partPlan(ctx: Ctx, mk: Mark, scale: number, maxW: number, group: Mark[] = [mk]): PartPlan | null {
   const p = mk.first;
-  const pe = partEdges(p.polys, p.index);
   const k = 1 / scale;
   const frame = `part${mk.mark}`;
-  const face = drawView([pe], VIEWS.front, { hidden: true });
-  const edge = drawView([pe], VIEWS.top, { hidden: true });
-  const end = drawView([pe], VIEWS.right, { hidden: true });
+  // (the linework is the same at every scale it's tried at: worked out once)
+  let pe: ReturnType<typeof partEdges> | null = null;
+  const look = (name: string, dir: ViewDir) => cached(ctx, `part${p.index}-${name}`, () => drawView([(pe ??= partEdges(p.polys, p.index))], dir, { hidden: true }));
+  const face = look("face", VIEWS.front);
+  const edge = look("edge", VIEWS.top);
+  const end = look("end", VIEWS.right);
   const hasEnds = p.features.some((f) => f.kind === "tenon" || f.kind === "slot" || f.kind === "end") || p.round;
   // the features in a joint detail (19.2): their sizes across the part are on the detail; along it they set the part out,
   // shown here in brackets where the detail gives them, and the view points to the detail
@@ -741,7 +796,9 @@ function partPlan(ctx: Ctx, mk: Mark, scale: number, maxW: number, group: Mark[]
   const faceDims: DimSpec[] = [];
   const xChain = withRefs(ctx, p, chainSpec(frame, "x", p.L, xsFace, "below", 0, faceFeetX), jf);
   if (xChain) faceDims.push(xChain);
-  faceDims.push({ side: "below", stations: [0, p.L], keys: [key(frame, "x", 0, p.L)], overall: true, total: p.L, tier: xChain ? 1 : 0 });
+  // (an end cut at an angle, a lattice slat's, has no edge square across it: its length runs from its tips)
+  const tip = (x: number) => footAt(face, "below", x) ?? cornerAt(face, "below", x) ?? undefined;
+  faceDims.push({ side: "below", stations: [0, p.L], keys: [key(frame, "x", 0, p.L)], overall: true, total: p.L, tier: xChain ? 1 : 0, feet: [tip(0), tip(p.L)] });
   // across the width: the sides of features not in a detail; hole centres not set out on one
   const zs = p.features.filter((f) => !f.hole && own(f)).flatMap((f) => stationsOf(f, 2));
   const zChain = chainSpec(frame, "z", p.W, zs, "left", 0);
@@ -787,7 +844,8 @@ function partPlan(ctx: Ctx, mk: Mark, scale: number, maxW: number, group: Mark[]
   }
   if (p.round) leaders.push({ at: [p.L * 0.3, p.W], s: `Ø${mm(p.W)}` });
   const qty = group.reduce((t, m) => t + m.qty, 0);
-  const faceV: ViewBuild = { id: `p${mk.mark}`, lines: face, min: face.min, max: face.max, scale, dims: faceDims, kind: "part", title: `${andList(group.map((m) => m.label))}, ${qty} REQ'D`, mark: mk.mark, ...(group.length > 1 ? { marks: group.map((m) => m.mark) } : {}), leaders };
+  const title = `${andList(group.map((m) => m.label))}, ${qty} REQ'D`;
+  const faceV: ViewBuild = { id: `p${mk.mark}`, lines: face, min: face.min, max: face.max, scale, dims: faceDims, kind: "part", title, mark: mk.mark, ...(group.length > 1 ? { marks: group.map((m) => m.mark) } : {}), leaders };
   // a long plain member is broken rather than shrunk
   const endW = hasEnds ? p.T * k + 22 : 0;
   const room = maxW - dimRoom(faceV).left - dimRoom(faceV).right - endW - 6;
@@ -808,7 +866,17 @@ function partPlan(ctx: Ctx, mk: Mark, scale: number, maxW: number, group: Mark[]
   const spec = ctx.spec(p);
   const tag = ctx.code.get(spec);
   const grain = p.grain === 0 || p.grain === 2 ? (p.grain as 0 | 2) : undefined;
-  return { mk, group, scale, views, ...(tag ? { tag } : {}), ...(grain !== undefined && !grainless(spec) ? { grain } : {}) };
+  // The title on one line, unless that's wider than the sheet: the same part under several long names (screws each
+  // named for the joint it holds made a title wider than the sheet, so no scale could fit it and the set failed). Then
+  // it runs onto more lines, as wide as the part's views or half the sheet, whichever is wider. (bubble: the title's
+  // bubble, its gap and a millimetre either side)
+  const bubble = 14;
+  const titleW = textWidth(title, TH.head, true) + bubble > maxW ? Math.max(40, Math.min(maxW - bubble, Math.max(maxW / 2, paperSize(faceV)[0] + endW))) : undefined;
+  // a lattice's typical slat: its end cuts under its title (the slat schedule has every slat's)
+  const typical = ctx.families.some((f) => f.typical === mk.mark);
+  const ec = typical ? endCuts(p) : null;
+  const extra = ec ? `TYPICAL SLAT, ENDS CUT ${ec[0] === ec[1] ? `${ec[0]} BOTH ENDS` : `${ec[0]} AND ${ec[1]}`} OFF SQUARE` : undefined;
+  return { mk, group, scale, views, ...(tag ? { tag } : {}), ...(grain !== undefined && !grainless(spec) ? { grain } : {}), ...(titleW ? { titleW } : {}), ...(extra ? { extra } : {}) };
 }
 
 /** A free spot for a w × h box inside a view's linework box (a part's face), searched from the middle out. */
@@ -882,7 +950,7 @@ function partBlock(plan: PartPlan): Block {
     b.legend.add(`mat:${plan.tag}`);
   }
   placeLeaders(b, occ);
-  titleUnder(b, fm, groupId(plan.group), face.title, plan.scale);
+  titleUnder(b, fm, groupId(plan.group), face.title, plan.scale, undefined, plan.extra, plan.titleW);
   // no room on the face: the tag beside the title
   if (plan.tag && !tagAt) {
     const tt = b.prims.filter((q): q is Text => q.t === "text" && q.view === fm.id && q.role === "title");
@@ -900,8 +968,8 @@ function estimatedScale(p: PartInfo) {
   return 50;
 }
 
-/** A part's views at one scale, across the sheet (the overrun taken out of the break if it's long), else null. */
-function partAt(ctx: Ctx, group: Mark[], scale: number, maxW: number): Block | null {
+/** A part's views at one scale, on the sheet (the overrun taken out of the break if it's long), else null. */
+function partAt(ctx: Ctx, group: Mark[], scale: number, maxW: number, maxH: number): Block | null {
   const mk = group[0],
     p = mk.first;
   let shrink = 0;
@@ -909,7 +977,7 @@ function partAt(ctx: Ctx, group: Mark[], scale: number, maxW: number): Block | n
     const plan = partPlan(ctx, mk, scale, maxW - shrink, group);
     if (!plan) return null;
     const b = partBlock(plan);
-    if (blockW(b) <= maxW + 1e-6) return b;
+    if (blockW(b) <= maxW + 1e-6) return blockH(b) <= maxH + 1e-6 ? b : null;
     if (!plan.views[0].brk && p.L < 4 * p.W) return null;
     shrink += blockW(b) - maxW + 2;
   }
@@ -919,36 +987,52 @@ function partAt(ctx: Ctx, group: Mark[], scale: number, maxW: number): Block | n
 /**
  * A part's views at the scales it can be drawn at, smallest first, and which is its own: the largest at which a
  * member's face is no more than 40 high (broken if long), a panel within 170 × 110, a plain part within 120 × 45. Up to
- * two larger scales are there for a sheet with room (12.10), one smaller for a plain part on a full one.
+ * two larger scales are there for a sheet with room (12.10), one smaller for a plain part on a full one. Too big for
+ * that at 1:50 (a big plain sheet, a whole deck or lattice panel): the largest scale with it within 170 × 110, else at
+ * 1:100 if it goes on the sheet. Null if it can't be drawn on a sheet of its own at all: the set draws it in the
+ * general arrangement only and says so in the schedule, rather than failing.
  */
-function partVariants(ctx: Ctx, group: Mark[], maxW: number, maxH: number): { blocks: Block[]; base: number } {
+function partVariants(ctx: Ctx, group: Mark[], maxW: number, maxH: number): { blocks: Block[]; base: number } | null {
   const p = group[0].first;
   const linear = p.L >= 4 * p.W;
-  const plain = !p.features.length;
+  // (a panel of slats cut as one part is a panel, not a plain member, however few cuts it shows: drawn large enough that
+  // its slats don't fill in)
+  const plain = !p.features.length && !stripsOf(p) && !ctx.families.some((f) => f.typical === group[0].mark);
+  const all = [...SCALES, BIG_SCALE] as number[];
   const scales = SCALES.filter((s) => s >= 2) as number[];
-  let base = -1;
+  const within = (scale: number, w: number, l: number) => p.W / scale <= w && p.L / scale <= l;
+  let baseScale = -1;
   let baseBlock: Block | null = null;
-  for (const [i, scale] of scales.entries()) {
+  for (const scale of scales) {
     const k = 1 / scale;
     if (plain ? p.L * k > 120 || p.W * k > 45 : linear ? p.W * k > 40 : p.W * k > 110 || p.L * k > 170) continue;
-    baseBlock = partAt(ctx, group, scale, maxW);
+    baseBlock = partAt(ctx, group, scale, maxW, maxH);
     if (baseBlock) {
-      base = i;
+      baseScale = scale;
       break;
     }
   }
-  if (!baseBlock) throw new Error(`part ${group[0].mark} won't fit`);
-  const all = SCALES as readonly number[];
-  const at = all.indexOf(scales[base]);
+  if (!baseBlock)
+    for (const scale of [...scales, BIG_SCALE]) {
+      if (scale !== BIG_SCALE && !within(scale, 110, 170)) continue;
+      baseBlock = partAt(ctx, group, scale, maxW, maxH);
+      if (baseBlock) {
+        baseScale = scale;
+        break;
+      }
+    }
+  if (!baseBlock) return null;
+  const at = all.indexOf(baseScale);
   const out: Block[] = [];
-  if (plain && at + 1 < all.length) {
-    const b = partAt(ctx, group, all[at + 1], maxW);
+  // (one smaller for a plain part, never past 1:50: 1:100 is only for what won't go at 1:50)
+  if (plain && at + 1 < SCALES.length) {
+    const b = partAt(ctx, group, all[at + 1], maxW, maxH);
     if (b) out.push(b);
   }
   const own = out.length;
   out.push(baseBlock);
   for (let j = at - 1; j >= Math.max(0, at - 2); j--) {
-    const b = partAt(ctx, group, all[j], maxW);
+    const b = partAt(ctx, group, all[j], maxW, maxH);
     if (!b || blockH(b) > maxH * 0.8) break;
     out.push(b);
   }
@@ -997,7 +1081,7 @@ export function grainArrow(a: P2, b: P2, view?: string): Prim[] {
   ];
 }
 
-export function column(sheet: { notes: string[]; legend: string[]; abbrev: string[]; materials: [string, string][]; grain: boolean }, inp: SetInput, sheetNo: number, of: number, subtitle: string, scaleText: string): { prims: Prim[]; logoAt: [number, number, number, number] } {
+export function column(sheet: { notes: string[]; legend: string[]; abbrev: string[]; materials: [string, string][]; grain: boolean }, inp: SetInput, sheetNo: number, of: number, subtitle: string, scaleText: string): { prims: Prim[]; logoAt: [number, number, number, number]; fits: boolean } {
   const x0 = COL_X,
     x1 = FRAME[2],
     pad = 3,
@@ -1109,64 +1193,103 @@ export function column(sheet: { notes: string[]; legend: string[]; abbrev: strin
   for (let i = 1; i < 4; i++) out.push(L([rc[i], hy], [rc[i], ca1]));
   out.push(L([x0, rTop + 1.5], [x1, rTop + 1.5], W.visible));
   // --- notes, numbered, from the top; then the legend ---
-  // (Stage 21: when they'd run into the revisions below, the lines close up and the abbreviations share one line, so
-  // nothing is drawn over anything; seen when a set's notes ran long)
-  const noteLines = sheet.notes.reduce((n, x) => n + wrap(x, TH.note, width - 6).length, 0);
-  const legendH = sheet.legend.length || sheet.abbrev.length || sheet.materials.length || sheet.grain
-    ? 11 + 6.5 * (sheet.legend.length + (sheet.grain ? 1 : 0)) + (sheet.materials.length ? 7.2 + sheet.materials.reduce((n, [, m]) => n + 3 + 3.6 * Math.max(1, wrap(m, TH.note, width - 16).length), 0) : 0) + 3.9 * sheet.abbrev.length
-    : 0;
-  const room = FRAME[3] - 4 - (rTop + 3);
-  const tight = 7.5 + noteLines * 3.9 + sheet.notes.length * 0.9 + legendH > room;
-  const lineH = tight ? 3.4 : 3.9,
-    gapH = tight ? 0.5 : 0.9,
-    swatchH = tight ? 5.6 : 6.5;
-  const abbrev = tight && sheet.abbrev.length > 1 ? [sheet.abbrev.join("   ")] : sheet.abbrev;
-  let y = FRAME[3] - 4;
-  out.push(T([tx, y], "NOTES", TH.head, { base: "top", bold: true }));
-  y -= 7.5;
-  sheet.notes.forEach((n, i) => {
-    wrap(n, TH.note, width - 6).forEach((l, k) => {
-      if (k === 0) out.push(T([tx, y], `${i + 1}.`, TH.note, { base: "top" }));
-      out.push(T([tx + 6, y], l, TH.note, { base: "top" }));
-      y -= lineH;
-    });
-    y -= gapH;
-  });
-  if (sheet.legend.length || sheet.abbrev.length || sheet.materials.length || sheet.grain) {
-    y -= 1.5;
-    out.push(L([x0, y + 2], [x1, y + 2]));
-    y -= 2;
-    out.push(T([tx, y], "LEGEND", TH.head, { base: "top", bold: true }));
+  // Laid out, then measured: if it would run into the revisions below, again closer (Stage 21: lines closed up, the
+  // abbreviations on one line), and again with the legend's swatches two to a row, until it fits; a long materials list
+  // on a parts schedule sheet ran into the REVISIONS heading when the room was only estimated. Still too long: the one
+  // that runs over least, and fits false (the sheet then puts the materials in its drawing space)
+  const floor = rTop + 3;
+  const lay = (level: 0 | 1 | 2): { prims: Prim[]; y: number } => {
+    const o: Prim[] = [];
+    const lineH = level ? 3.4 : 3.9,
+      gapH = level ? 0.5 : 0.9,
+      swatchH = level ? 5.6 : 6.5;
+    const abbrev = level && sheet.abbrev.length > 1 ? [sheet.abbrev.join("   ")] : sheet.abbrev;
+    // (at the closest, the swatches two to a row: each half the column; the materials keep the column's width, as their
+    // words would wrap onto more lines in half of it)
+    const cols = level === 2 ? 2 : 1;
+    const colW = (width - (cols - 1) * 3) / cols;
+    let y = FRAME[3] - 4;
+    o.push(T([tx, y], "NOTES", TH.head, { base: "top", bold: true }));
     y -= 7.5;
-    for (const k of sheet.legend) {
-      const sw: Box = [tx, y - 4.5, tx + 12, y];
-      out.push({ t: "poly", pts: [[sw[0], sw[1]], [sw[2], sw[1]], [sw[2], sw[3]], [sw[0], sw[3]]], closed: true, w: W.thin, layer: "TITLE" });
-      for (const [a, b] of hatchLines([[[sw[0], sw[1]], [sw[2], sw[1]], [sw[2], sw[3]], [sw[0], sw[3]]]], LEGEND_STYLE[k])) out.push({ t: "line", a, b, w: W.thin, layer: "TITLE" });
-      out.push(T([tx + 15, y - 2.25], LEGEND_LABEL[k], TH.note, { base: "middle" }));
-      y -= swatchH;
-    }
-    if (sheet.grain) {
-      out.push(...grainArrow([tx, y - 2.25], [tx + 12, y - 2.25]).map((q) => ({ ...q, layer: "TITLE" as const })));
-      out.push(T([tx + 15, y - 2.25], "GRAIN DIRECTION", TH.note, { base: "middle" }));
-      y -= swatchH;
-    }
-    if (sheet.materials.length) {
-      y -= 1;
-      out.push(T([tx, y], "MATERIALS", TH.note, { base: "top", bold: true }));
-      y -= 5.2;
-      for (const [c, m] of sheet.materials) {
-        out.push(...materialTag([tx + 6, y - 2.25], c).map((q) => ({ ...q, layer: "TITLE" as const })));
-        wrap(m, TH.note, width - 16).forEach((l, i) => out.push(T([tx + 15, y - 2.25 - i * 3.6], l, TH.note, { base: "middle" })));
-        y -= 3 + 3.6 * Math.max(1, wrap(m, TH.note, width - 16).length);
+    sheet.notes.forEach((n, i) => {
+      wrap(n, TH.note, width - 6).forEach((l, k) => {
+        if (k === 0) o.push(T([tx, y], `${i + 1}.`, TH.note, { base: "top" }));
+        o.push(T([tx + 6, y], l, TH.note, { base: "top" }));
+        y -= lineH;
+      });
+      y -= gapH;
+    });
+    if (sheet.legend.length || sheet.abbrev.length || sheet.materials.length || sheet.grain) {
+      y -= 1.5;
+      o.push(L([x0, y + 2], [x1, y + 2]));
+      y -= 2;
+      o.push(T([tx, y], "LEGEND", TH.head, { base: "top", bold: true }));
+      y -= 7.5;
+      // the swatches (and the grain arrow), cols to a row
+      const items: ((cx: number, cy: number) => void)[] = [
+        ...sheet.legend.map((k) => (cx: number, cy: number) => {
+          const sw: Box = [cx, cy - 4.5, cx + 12, cy];
+          o.push({ t: "poly", pts: [[sw[0], sw[1]], [sw[2], sw[1]], [sw[2], sw[3]], [sw[0], sw[3]]], closed: true, w: W.thin, layer: "TITLE" });
+          for (const [a, b] of hatchLines([[[sw[0], sw[1]], [sw[2], sw[1]], [sw[2], sw[3]], [sw[0], sw[3]]]], LEGEND_STYLE[k])) o.push({ t: "line", a, b, w: W.thin, layer: "TITLE" });
+          // (a label too long for half the column goes onto two lines)
+          wrap(LEGEND_LABEL[k], TH.note, colW - 15).forEach((l, i, all) => o.push(T([cx + 15, cy - 2.25 + (all.length > 1 ? 1.7 - i * 3.4 : 0)], l, TH.note, { base: "middle" })));
+        }),
+        ...(sheet.grain
+          ? [
+              (cx: number, cy: number) => {
+                o.push(...grainArrow([cx, cy - 2.25], [cx + 12, cy - 2.25]).map((q) => ({ ...q, layer: "TITLE" as const })));
+                o.push(T([cx + 15, cy - 2.25], "GRAIN DIRECTION", TH.note, { base: "middle" }));
+              },
+            ]
+          : []),
+      ];
+      for (let i = 0; i < items.length; i += cols) {
+        for (let c = 0; c < cols && i + c < items.length; c++) items[i + c](tx + c * (colW + 3), y);
+        y -= swatchH;
       }
-      y -= 1;
+      if (sheet.materials.length) {
+        y -= 1;
+        o.push(T([tx, y], "MATERIALS", TH.note, { base: "top", bold: true }));
+        y -= 5.2;
+        for (const [code, m] of sheet.materials) {
+          const ls = wrap(m, TH.note, width - 16);
+          o.push(...materialTag([tx + 6, y - 2.25], code).map((q) => ({ ...q, layer: "TITLE" as const })));
+          ls.forEach((l, k) => o.push(T([tx + 15, y - 2.25 - k * 3.6], l, TH.note, { base: "middle" })));
+          y -= (level ? 2.4 : 3) + 3.6 * Math.max(1, ls.length);
+        }
+        y -= 1;
+      }
+      for (const a of abbrev) {
+        for (const l of wrap(a, TH.note, width)) {
+          o.push(T([tx, y], l, TH.note, { base: "top" }));
+          y -= lineH;
+        }
+      }
     }
-    for (const a of abbrev) {
-      out.push(T([tx, y], a, TH.note, { base: "top" }));
-      y -= lineH;
-    }
+    return { prims: o, y };
+  };
+  const tries = ([0, 1, 2] as const).map((lv) => lay(lv));
+  const laid = tries.find((r) => r.y >= floor) ?? tries.reduce((a, b) => (b.y > a.y ? b : a));
+  out.push(...laid.prims);
+  return { prims: out, logoAt, fits: laid.y >= floor };
+}
+
+/**
+ * A sheet's materials key in its drawing space, for when the title column has no room for it (a long list of long
+ * names beside the parts schedule): "MATERIALS", then each code's tag and its words, as the column sets them out.
+ */
+function materialsKey(mats: [string, string][], width: number): { prims: Prim[]; box: Box } {
+  const out: Prim[] = [];
+  let y = 0;
+  out.push(text([0, y], "MATERIALS", TH.head, { base: "top", bold: true, role: "block" }));
+  y -= 7;
+  for (const [code, m] of mats) {
+    const ls = wrap(m, TH.note, width - 16);
+    out.push(...materialTag([6, y - 2.25], code));
+    ls.forEach((l, k) => out.push(text([15, y - 2.25 - k * 3.6], l, TH.note, { base: "middle", role: "block" })));
+    y -= 3 + 3.6 * Math.max(1, ls.length);
   }
-  return { prims: out, logoAt };
+  return { prims: out, box: [0, y, width, 0] };
 }
 
 /* ---------------- the set ---------------- */
@@ -1236,8 +1359,8 @@ function coverPage(ctx: Ctx, inp: SetInput, index: { sheet: string; title: strin
   blocks.push({ b: ib, x: ix, y: iy });
   space.fillBlock(moveBlock(ib, ix, iy), 4);
   // the piece assembled, the largest standard scale with room
-  for (const sc of SCALES) {
-    const lines = cached(ctx, "iso-0", () => drawView(prepare(ctx.built), ISO, { hidden: false }));
+  for (const sc of [...SCALES, BIG_SCALE]) {
+    const lines = cached(ctx, "iso-0", () => drawView((ctx.prep ??= prepare(ctx.built)), ISO, { hidden: false }));
     const v: ViewBuild = { id: "3D", lines, min: lines.min, max: lines.max, scale: sc, dims: [], kind: "iso", title: "ASSEMBLED VIEW" };
     const b = placeView(v, 0, 0, new Occupied());
     titleUnder(b, b.views[0], "3D", "ASSEMBLED VIEW", sc, "NOT DIMENSIONED");
@@ -1307,6 +1430,11 @@ function planExtras(ctx: Ctx, views: ExtraView[]): { list: { id: string; label: 
     for (const sc of SCALES) {
       const b = make(sc);
       if (b && blockW(b) <= areaW && blockH(b) <= areaH * 0.8) vs.push({ s: sc, b });
+    }
+    // (1:100 only when it won't go at 1:50)
+    if (!vs.length) {
+      const b = make(BIG_SCALE);
+      if (b && blockW(b) <= areaW && blockH(b) <= areaH * 0.8) vs.push({ s: BIG_SCALE, b });
     }
     if (!vs.length) return null;
     // its own: the largest that takes no more than half the sheet each way
@@ -1453,7 +1581,7 @@ export function gaHiddenLengths(set: DrawingSet): { now: number; before: number;
 function jointBy(t: JointType) {
   if (t.by === "owner") return "AS DIRECTED";
   const named = (t.rules ?? []).map(scheduleLabel).filter((x): x is string => !!x);
-  const bolted = t.insts.some((j) => j.fixings.some((f) => f.kind === "bolt"));
+  const bolted = t.insts.some((j) => j.fixings.some((f) => f.kind === "bolt" || f.kind === "rod"));
   const basis = named.length ? [...named.slice(0, 2), ...(bolted ? ["BOLTS BY RULE OF THUMB"] : [])] : ["DRAFTER'S JUDGEMENT"];
   return ["SUGGESTED, CONFIRM", ...basis].join("\n");
 }
@@ -1474,7 +1602,7 @@ export function makeSet(inp: SetInput): DrawingSet {
   const spec = (p: PartInfo) => materialOf(inp.materials, p);
   const specs = [...new Set(marks.map((mk) => spec(mk.first)))];
   const code = new Map<string, string>(specs.length > 1 ? specs.map((x, i) => [x, `M${i + 1}`]) : []);
-  const ctx: Ctx = { m: inp.model, built, parts, marks, joints, bbox, details: [], jds: [], jfeats: new Map(), jkeys: new Set(), keepHidden: stockEdges(inp.model, built), cache: new Map(), spec, code };
+  const ctx: Ctx = { m: inp.model, built, parts, marks, joints, bbox, details: [], jds: [], jfeats: new Map(), jkeys: new Set(), keepHidden: stockEdges(inp.model, built), cache: new Map(), spec, code, notDrawn: new Map(), families: [], partNotes: new Map() };
   ctx.jds = planJointDetails(ctx);
   ctx.jfeats = detailedFeatures(ctx, ctx.jds);
   for (const jd of ctx.jds) jd.keys.forEach((k) => ctx.jkeys.add(k));
@@ -1485,12 +1613,51 @@ export function makeSet(inp: SetInput): DrawingSet {
   const pages: Page[] = [];
   const later: { b: Block; kind: "part" | "detail" | "ga"; sub?: string }[] = [];
 
+  // --- each different part's views (the same part under different names drawn once), worked out first so the schedule
+  //     can say which have none: a bought fixing (a bolt, a screw: its size is in the schedule and on the joint's
+  //     detail), or a part that can't go on a sheet of its own at any scale (drawn in the arrangement only). A part
+  //     never stops the set being made. ---
+  const partItems: { blocks: Block[]; base: number }[] = [];
+  // alike slats that are separate parts (a lattice from the lattice maker): one view of the panel, one typical slat, a
+  // slat schedule; a panel cut into slats as one part: named, and its schedule row says its slats aren't parts
+  ctx.families = slatFamilies(parts, marks, built, (i) => boughtFixing(parts[i], inp.model.parts[i].name));
+  const familyOf = new Map<number, SlatFamily>();
+  for (const f of ctx.families) for (const m of f.marks) familyOf.set(m, f);
+  for (const mk of marks) {
+    const st = familyOf.has(mk.mark) ? null : stripsOf(mk.first);
+    if (st) ctx.partNotes.set(mk.mark, `${st.count} SLATS ${mm(st.width)} WIDE AT ${mm(st.spacing)} CRS, ${mm(st.angle)}° TO ITS LENGTH; ONE PART IN THE MODEL, SO SLAT LENGTHS AREN'T LISTED`);
+  }
+  for (const [fi, f] of ctx.families.entries()) {
+    const pv = panelView(built, parts, f, `S${fi + 1}`, `${f.label}, ${f.layers.length === 2 ? "TWO LAYERS" : "ONE LAYER"}`, areaW, areaH * 0.9, [5, 10, 20, 50, BIG_SCALE]);
+    if (pv) partItems.push({ blocks: [pv], base: 0 });
+    partItems.push({ blocks: [slatSchedule(parts, marks, f, areaW)], base: 0 });
+  }
+  {
+    const groups = new Map<string, Mark[]>();
+    for (const mk of marks) {
+      const k = `${mk.shape}|${spec(mk.first)}`;
+      groups.set(k, [...(groups.get(k) ?? []), mk]);
+    }
+    for (const g of groups.values()) {
+      // (a slat in a family has no view of its own, but its family's typical slat)
+      if (g.some((mk) => familyOf.has(mk.mark) && familyOf.get(mk.mark)!.typical !== mk.mark)) continue;
+      if (g.every((mk) => mk.parts.every((i) => boughtFixing(parts[i], inp.model.parts[i].name)))) {
+        for (const mk of g) ctx.notDrawn.set(mk.mark, NOT_DRAWN.fixing);
+        continue;
+      }
+      const v = partVariants(ctx, g, areaW, areaH);
+      if (v) partItems.push(v);
+      else for (const mk of g) ctx.notDrawn.set(mk.mark, NOT_DRAWN.big);
+    }
+  }
+
   // --- the general arrangement: three ways, the one with the largest scale for the front and plan wins ---
-  const sched = scheduleBlock(ctx, 165);
-  // a long parts list gets a sheet of its own after the arrangement (plan 12.3.1)
-  const schedOnGA = blockH(sched) <= areaH * 0.45;
+  let sched = scheduleBlock(ctx, 165);
+  // a long parts list gets a sheet of its own after the arrangement (plan 12.3.1), as wide as the sheet (its notes wrap
+  // less, so it isn't taller than the sheet)
+  let schedOnGA = blockH(sched) <= areaH * 0.45;
+  if (!schedOnGA) sched = scheduleBlock(ctx, areaW - 4);
   type Try = { scale: number; rank: number; page: Page; extra: Block[] };
-  let best: Try | null = null;
   // the plan alone leads only for something mostly seen from above (a pergola, a deck); else the front leads
   const sz = [bbox.max[0] - bbox.min[0], bbox.max[1] - bbox.min[1], bbox.max[2] - bbox.min[2]];
   const planLed = sz[0] * sz[1] > 1.15 * sz[0] * sz[2];
@@ -1500,84 +1667,102 @@ export function makeSet(inp: SetInput): DrawingSet {
     { rank: 2, first: ["front", "side"], rest: [["top"]] },
     ...(planLed ? [{ rank: 3, first: ["top"] as GAName[], rest: [["front", "side"], ["front"], ["side"]] as GAName[][] }] : []),
   ];
-  for (const scale of SCALES) {
-    if (best && SCALES.indexOf(scale as (typeof SCALES)[number]) > best.rank + 1) break;
-    for (const arr of arrangements) {
-      const taken = new Set<string>();
-      ctx.gaFirst = arr.first;
-      const ortho = orthoBlock(ctx, scale, arr.first, taken, [...arr.first, ...arr.rest.flat()]);
-      if (blockW(ortho) > areaW || blockH(ortho) + 0 > areaH) continue;
-      const at: P2 = [AREA[0] - ortho.box[0], AREA[1] - ortho.box[1]];
-      const ob = moveBlock(ortho, at[0], at[1]);
-      // the schedule mustn't sit on the views
-      const hit = (a: Box, b: Box) => a[0] < b[2] + 4 && b[0] < a[2] + 4 && a[1] < b[3] + 4 && b[1] < a[3] + 4;
-      // the schedule top right, as the template has it; top left only if that's what lets the 3D view on this sheet
-      let schedAt: P2 | null = null;
-      let iso: { b: Block; x: number; y: number } | null = null;
-      for (const corner of schedOnGA ? (["tr", "tl"] as const) : (["tr"] as const)) {
-        const sAt: P2 = corner === "tr" ? [AREA[2] - blockW(sched) - sched.box[0], AREA[3] - sched.box[3]] : [AREA[0] - sched.box[0], AREA[3] - sched.box[3]];
-        const sb = moveBlock(sched, sAt[0], sAt[1]);
-        if (schedOnGA && (ob.views.some((v) => hit(v.box, sb.box)) || ob.prims.some((p) => hit(primBox(p), sb.box)))) continue;
-        const space = new Space(AREA);
-        space.fillBlock(ob);
-        if (schedOnGA) space.fillBlock(sb);
-        if (!schedAt) schedAt = sAt;
-        // the 3D view: the largest standard scale, no larger than the views', that has room; else it goes with the rest
-        // (at most four times smaller than the arrangement's: a thumbnail is no use, it goes on a later sheet instead)
-        // (one standard scale larger than the views' when there's room: a sparse sheet gets a bigger 3D view, 12.10)
-        const up = SCALES.filter((x) => x < scale).slice(-1);
-        for (const s of [...up, ...SCALES.filter((x) => x >= scale && x <= 4 * scale)]) {
-          for (const [ring, spread, pad] of [["all", 1, 9], ["tb", 1, 9], ["lr", 1, 9], ["all", 0.55, 9], ["tb", 0.55, 9], ["lr", 0.55, 9], ["tb", 0.55, 6], ["lr", 0.55, 6]] as const) {
-            const ib = isoBlock(ctx, s, ring, spread, pad);
-            const spot = space.find(blockW(ib) + 3, blockH(ib) + 3, "tr");
-            if (spot) {
-              iso = { b: ib, x: spot[0] + 1.5 - ib.box[0], y: spot[1] + 1.5 - ib.box[1] };
-              break;
+  // (1:100 only when nothing goes at 1:50: a deck, a long screen)
+  const gaScales = [...SCALES, BIG_SCALE] as number[];
+  const search = (): Try | null => {
+    let best: Try | null = null;
+    for (const scale of gaScales) {
+      if (best && (scale === BIG_SCALE || gaScales.indexOf(scale) > best.rank + 1)) break;
+      const isoScales = scale === BIG_SCALE ? gaScales : (SCALES as readonly number[]);
+      for (const arr of arrangements) {
+        const taken = new Set<string>();
+        ctx.gaFirst = arr.first;
+        const ortho = orthoBlock(ctx, scale, arr.first, taken, [...arr.first, ...arr.rest.flat()]);
+        if (blockW(ortho) > areaW || blockH(ortho) + 0 > areaH) continue;
+        const at: P2 = [AREA[0] - ortho.box[0], AREA[1] - ortho.box[1]];
+        const ob = moveBlock(ortho, at[0], at[1]);
+        // the schedule mustn't sit on the views
+        const hit = (a: Box, b: Box) => a[0] < b[2] + 4 && b[0] < a[2] + 4 && a[1] < b[3] + 4 && b[1] < a[3] + 4;
+        // the schedule top right, as the template has it; top left only if that's what lets the 3D view on this sheet
+        let schedAt: P2 | null = null;
+        let iso: { b: Block; x: number; y: number } | null = null;
+        for (const corner of schedOnGA ? (["tr", "tl"] as const) : (["tr"] as const)) {
+          const sAt: P2 = corner === "tr" ? [AREA[2] - blockW(sched) - sched.box[0], AREA[3] - sched.box[3]] : [AREA[0] - sched.box[0], AREA[3] - sched.box[3]];
+          const sb = moveBlock(sched, sAt[0], sAt[1]);
+          if (schedOnGA && (ob.views.some((v) => hit(v.box, sb.box)) || ob.prims.some((p) => hit(primBox(p), sb.box)))) continue;
+          const space = new Space(AREA);
+          space.fillBlock(ob);
+          if (schedOnGA) space.fillBlock(sb);
+          if (!schedAt) schedAt = sAt;
+          // the 3D view: the largest standard scale, no larger than the views', that has room; else it goes with the rest
+          // (at most four times smaller than the arrangement's: a thumbnail is no use, it goes on a later sheet instead)
+          // (one standard scale larger than the views' when there's room: a sparse sheet gets a bigger 3D view, 12.10)
+          const up = SCALES.filter((x) => x < scale).slice(-1);
+          for (const s of [...up, ...isoScales.filter((x) => x >= scale && x <= 4 * scale)]) {
+            for (const [ring, spread, pad] of [["all", 1, 9], ["tb", 1, 9], ["lr", 1, 9], ["all", 0.55, 9], ["tb", 0.55, 9], ["lr", 0.55, 9], ["tb", 0.55, 6], ["lr", 0.55, 6]] as const) {
+              const ib = isoBlock(ctx, s, ring, spread, pad);
+              const spot = space.find(blockW(ib) + 3, blockH(ib) + 3, "tr");
+              if (spot) {
+                iso = { b: ib, x: spot[0] + 1.5 - ib.box[0], y: spot[1] + 1.5 - ib.box[1] };
+                break;
+              }
             }
+            if (iso || (s >= scale && s >= 2 * scale + 1)) break;
           }
-          if (iso || (s >= scale && s >= 2 * scale + 1)) break;
-        }
-        if (iso) {
-          schedAt = sAt;
-          break;
-        }
-      }
-      if (!schedAt) continue;
-      let isoLater: Block | null = null;
-      if (!iso) {
-        for (const s of SCALES.filter((x) => x >= scale)) {
-          const ib = isoBlock(ctx, s, "all");
-          if (blockW(ib) <= areaW && blockH(ib) <= areaH * 0.7) {
-            isoLater = ib;
+          if (iso) {
+            schedAt = sAt;
             break;
           }
         }
-        if (!isoLater) continue;
-      }
-      // what didn't go on the first sheet, each a block at the same scale (front and side together if they fit)
-      const extra: Block[] = [];
-      let ok = true;
-      for (const group of arr.rest) {
-        if (group.some((g) => extra.some((e) => e.views.some((v) => v.title.startsWith(g === "front" ? "FRONT" : g === "side" ? "SIDE" : "PLAN"))))) continue;
-        const trial = new Set(taken);
-        const eb = orthoBlock(ctx, scale, group, trial, [...arr.first, ...arr.rest.flat()]);
-        if (blockW(eb) > areaW || blockH(eb) > areaH) {
-          if (group.length === 1) ok = false;
-          continue;
+        if (!schedAt) continue;
+        let isoLater: Block | null = null;
+        if (!iso) {
+          for (const s of isoScales.filter((x) => x >= scale)) {
+            const ib = isoBlock(ctx, s, "all");
+            if (blockW(ib) <= areaW && blockH(ib) <= areaH * 0.7) {
+              isoLater = ib;
+              break;
+            }
+          }
+          if (!isoLater) continue;
         }
-        extra.push(eb);
-        trial.forEach((l) => taken.add(l));
+        // what didn't go on the first sheet, each a block at the same scale (front and side together if they fit)
+        const extra: Block[] = [];
+        let ok = true;
+        for (const group of arr.rest) {
+          if (group.some((g) => extra.some((e) => e.views.some((v) => v.title.startsWith(g === "front" ? "FRONT" : g === "side" ? "SIDE" : "PLAN"))))) continue;
+          const trial = new Set(taken);
+          const eb = orthoBlock(ctx, scale, group, trial, [...arr.first, ...arr.rest.flat()]);
+          if (blockW(eb) > areaW || blockH(eb) > areaH) {
+            if (group.length === 1) ok = false;
+            continue;
+          }
+          extra.push(eb);
+          trial.forEach((l) => taken.add(l));
+        }
+        if (!ok) continue;
+        if (isoLater) extra.push(isoLater);
+        // lower is better: a step down in scale costs 1, each view pushed off the arrangement sheet 0.6
+        // (a plan pushed off it costs twice: the plan carries the overall sizes, 12.10)
+        const rank = gaScales.indexOf(scale) + extra.reduce((t, e) => t + (e.views.some((v) => v.title === "PLAN") ? 1.2 : 0.6), 0) + 0.05 * arr.rank;
+        const tryIt: Try = { scale, rank, page: { blocks: [{ b: ortho, x: at[0], y: at[1] }, ...(schedOnGA ? [{ b: sched, x: schedAt[0], y: schedAt[1] }] : []), ...(iso ? [iso] : [])], subtitle: "GENERAL ARRANGEMENT" }, extra };
+        if (!best || rank < best.rank) best = tryIt;
       }
-      if (!ok) continue;
-      if (isoLater) extra.push(isoLater);
-      // lower is better: a step down in scale costs 1, each view pushed off the arrangement sheet 0.6
-      // (a plan pushed off it costs twice: the plan carries the overall sizes, 12.10)
-      const rank = SCALES.indexOf(scale as (typeof SCALES)[number]) + extra.reduce((t, e) => t + (e.views.some((v) => v.title === "PLAN") ? 1.2 : 0.6), 0) + 0.05 * arr.rank;
-      const tryIt: Try = { scale, rank, page: { blocks: [{ b: ortho, x: at[0], y: at[1] }, ...(schedOnGA ? [{ b: sched, x: schedAt[0], y: schedAt[1] }] : []), ...(iso ? [iso] : [])], subtitle: "GENERAL ARRANGEMENT" }, extra };
-      if (!best || rank < best.rank) best = tryIt;
     }
+    return best;
+  };
+  let best = search();
+  // a lattice drawn so small on the arrangement that its slats run together (their centres under 1.5 mm apart on the
+  // sheet), because the parts schedule took the room beside it: the schedule on a sheet of its own instead, when that
+  // lets the arrangement go a scale larger
+  if (schedOnGA && best && ctx.families.some((fm) => fm.layers.some((l) => l.spacing / best!.scale < 1.5))) {
+    const was = { best, sched, first: ctx.gaFirst };
+    schedOnGA = false;
+    sched = scheduleBlock(ctx, areaW - 4);
+    best = search();
+    if (!best || best.scale >= was.best.scale) ((schedOnGA = true), (sched = was.sched), (best = was.best), (ctx.gaFirst = was.first));
   }
-  if (!best) throw new Error("the general arrangement won't fit on A3");
+  if (!best) throw new LayoutError(`The shop drawings can't be made: the whole piece is ${sz.map((v) => Math.round(v)).join(" x ")} mm, too big for its general arrangement to fit on an A3 sheet even at 1:${BIG_SCALE}.`);
   pages.push(best.page);
   // --- the rest: a long schedule, views off the arrangement, part views (the same part under different names drawn
   //     once), the details; each at a few scales, so a sheet can be filled at the largest that fits (12.10) ---
@@ -1589,20 +1774,15 @@ export function makeSet(inp: SetInput): DrawingSet {
   for (const x of extras.blocks) items.push({ variants: x.variants, cur: x.base, kind: "ga", order: items.length });
   // the other sub-assemblies' pulled-apart views (19.4), each at the scales it fits, on the sheets after
   for (const sb of (ctx.subs ??= subAssemblies(ctx)).slice(1)) {
-    const vs = [...SCALES].reverse().map((sc) => isoBlock(ctx, sc, "all", 1, 9, sb)).filter((b) => blockW(b) <= areaW && blockH(b) <= areaH * 0.8);
+    const goes = (b: Block) => blockW(b) <= areaW && blockH(b) <= areaH * 0.8;
+    let vs = [...SCALES].reverse().map((sc) => isoBlock(ctx, sc, "all", 1, 9, sb)).filter(goes);
+    // (1:100 only when it won't go at 1:50)
+    if (!vs.length) vs = [isoBlock(ctx, BIG_SCALE, "all", 1, 9, sb)].filter(goes);
     if (!vs.length) continue;
     const own = vs.map((b, i) => ({ b, i })).filter((x) => blockW(x.b) <= areaW * 0.6 && blockH(x.b) <= areaH * 0.55).pop()?.i ?? 0;
     items.push({ variants: vs, cur: own, kind: "ga", order: items.length });
   }
-  const groups = new Map<string, Mark[]>();
-  for (const mk of marks) {
-    const k = `${mk.shape}|${spec(mk.first)}`;
-    groups.set(k, [...(groups.get(k) ?? []), mk]);
-  }
-  for (const g of groups.values()) {
-    const v = partVariants(ctx, g, areaW, areaH);
-    items.push({ variants: v.blocks, cur: v.base, kind: "part", order: items.length });
-  }
+  for (const v of partItems) items.push({ variants: v.blocks, cur: v.base, kind: "part", order: items.length });
   const blk = (i: number) => items[i].variants[items[i].cur];
   const titledIn = (b: Block) => b.views.filter((v) => v.title).length;
   const titledOf = (pg: number[]) => pg.reduce((t, i) => t + titledIn(blk(i)), 0);
@@ -1858,12 +2038,13 @@ export function makeSet(inp: SetInput): DrawingSet {
     const area = new Map<number, number>();
     for (const v of meta.views) if (v.kind !== "iso") area.set(v.scale, (area.get(v.scale) ?? 0) + (v.box[2] - v.box[0]) * (v.box[3] - v.box[1]));
     const main = [...area.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? scales[0] ?? 1;
-    meta.scaleText = scales.length === 1 ? `1:${scales[0]}` : "AS SHOWN";
+    // (a sheet of tables only, the joint schedule on its own: no scale to claim, and no scale bar)
+    meta.scaleText = !scales.length ? "N/A" : scales.length === 1 ? `1:${scales[0]}` : "AS SHOWN";
     const onSched = pg.blocks.some((bl) => bl.b === sched);
-    if (onSched) meta.schedule = marks.map((mk) => ({ mark: mk.mark, qty: mk.qty, T: mk.first.T, W: mk.first.W, L: mk.first.L, material: spec(mk.first) }));
+    if (onSched) meta.schedule = marks.map((mk) => ({ mark: mk.mark, qty: mk.qty, T: mk.first.T, W: mk.first.W, L: mk.first.L, material: spec(mk.first), ...(ctx.notDrawn.has(mk.mark) ? { note: ctx.notDrawn.get(mk.mark) } : {}) }));
     if (jsched && pg.blocks.some((bl) => bl.b === jsched)) meta.jointSchedule = joints.types.map((t) => ({ detail: t.letter, places: t.insts.length, kind: t.kind }));
     prims.push({ t: "poly", pts: [[FRAME[0], FRAME[1]], [FRAME[2], FRAME[1]], [FRAME[2], FRAME[3]], [FRAME[0], FRAME[3]]], closed: true, w: W.border, layer: "BORDER" });
-    prims.push(...scaleBar([AREA[0], FRAME[1] + 4], main));
+    if (scales.length) prims.push(...scaleBar([AREA[0], FRAME[1] + 4], main));
     // one rule for the grain where it covers every part: a general note (the arrows show it on each part too)
     const grained = marks.filter((mk) => mk.first.grain !== null && !grainless(spec(mk.first)));
     const notes = [...STANDING(inp), ...(grained.length && grained.every((mk) => mk.first.grain === 0) ? ["GRAIN TO RUN ALONG THE LENGTH OF EACH PART UNLESS SHOWN."] : []), ...(suggested ? [`JOINTS MARKED SUGGESTED, CONFIRM ARE THE DRAFTER'S SUGGESTION AND ARE TO BE CONFIRMED BY THE BUILDER.${sourced ? " A BOOK NAMED UNDER ONE IS FOR ITS PROPORTIONS, NOT ITS STRENGTH." : ""}`] : []), ...(inp.notes ?? []).map((n) => n.toUpperCase())];
@@ -1878,7 +2059,25 @@ export function makeSet(inp: SetInput): DrawingSet {
     const used = new Set([...legend].filter((k) => k.startsWith("mat:")).map((k) => k.slice(4)));
     const mats = [...code.entries()].filter(([, c]) => onSched || used.has(c)).map(([m, c]) => [c, m] as [string, string]);
     const hatches = [...legend].filter((k) => k in LEGEND_LABEL);
-    const col = column({ notes, legend: hatches, abbrev, materials: mats, grain: legend.has("grain") }, inp, i + 1, of, pg.subtitle, meta.scaleText);
+    let col = column({ notes, legend: hatches, abbrev, materials: mats, grain: legend.has("grain") }, inp, i + 1, of, pg.subtitle, meta.scaleText);
+    // no room in the column for the materials: their key goes in the drawing space where it's free (bottom right first),
+    // and the column keeps the rest
+    if (!col.fits && mats.length) {
+      const key = materialsKey(mats, 120);
+      const space = new Space(AREA);
+      for (const v of meta.views) space.fill(v.box, 4);
+      for (const p of prims) if (!(p.t === "line" && p.layer === "HATCH") && p.layer !== "BORDER") space.fill(primBox(p), 3);
+      const kw = key.box[2] - key.box[0],
+        kh = key.box[3] - key.box[1];
+      const spot = space.find(kw + 6, kh + 6, "br");
+      if (spot) {
+        const dx = spot[0] + 3 - key.box[0],
+          dy = spot[1] + 3 - key.box[1];
+        prims.push(...moveBlock({ ...emptyBlock(), prims: key.prims }, dx, dy).prims);
+        meta.blocks.push([key.box[0] + dx, key.box[1] + dy, key.box[2] + dx, key.box[3] + dy]);
+        col = column({ notes, legend: hatches, abbrev, materials: [], grain: legend.has("grain") }, inp, i + 1, of, pg.subtitle, meta.scaleText);
+      }
+    }
     logoAt = col.logoAt;
     prims.push(...col.prims);
     meta.notes = notes;
@@ -1889,7 +2088,7 @@ export function makeSet(inp: SetInput): DrawingSet {
   // where each view he asked for ended up
   const sheetOf = (pred: (v: ViewMeta) => boolean) => sheets.find((sh) => sh.meta.views.some(pred))?.meta.sheet ?? 0;
   const out = extras.list.map((x) => ({ id: x.id, label: x.label, sheet: sheetOf((v) => v.id === x.viewId || (!!x.group && v.group === x.group)) }));
-  const set = { model: inp.model, sheets, parts, marks, built, ms, logoAt, joints, details: ctx.jds, extras: out };
+  const set = { model: inp.model, sheets, parts, marks, built, ms, logoAt, joints, details: ctx.jds, extras: out, notDrawn: [...ctx.notDrawn].map(([mark, note]) => ({ mark, note })) };
   if (inp.additions) applyAdded(set, inp.additions);
   return set;
 }

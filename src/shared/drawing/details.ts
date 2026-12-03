@@ -20,7 +20,7 @@ import { type ViewDir, type ViewLines, drawSection, drawView, partEdges, viewFro
 import type { Mark, PartInfo } from "./parts.js";
 import { AXIS, type JointInst, type JointSet, type JointType, axisOf, boxCentre3, boxInter3, drawAxis, jointAndList, roundFixing, toModelBox } from "./joints.js";
 import { type DimSpec, Occupied, type Side, bestSide, cornerAt, footAt, leaderNote } from "./dims.js";
-import { type Block, type ViewBuild, addPrims, blockH, blockW, clipLines, emptyBlock, growBox, key, merge, moveBlock, mvBox, placeView, primBox, r1 } from "./blocks.js";
+import { type Block, type ViewBuild, LayoutError, addPrims, blockH, blockW, clipLines, emptyBlock, growBox, key, merge, moveBlock, mvBox, placeView, primBox, r1 } from "./blocks.js";
 import { type Box, DASH, type P2, type Prim, TH, type Text, W, textBox, textWidth, wrap } from "./prims.js";
 import { type HatchStyle, type Placement, balloon, clipPoly, hatchFor, text, toPage } from "./render.js";
 
@@ -157,6 +157,17 @@ export function planOne(ctx: DCtx, t: JointType, inst: JointInst, letter: string
     });
     if (into) drawn.add(p.index);
   }
+  // a panel held in a frame: the other half of the frame and the panel's other layers there too, whole across the frame,
+  // so the one section shows how it's held (both halves, their rebates, the layers, any gap)
+  if (inst.panel !== undefined) {
+    for (const j of t.insts) for (const pi of j.parts) if (boxInter3(bb(pi), win)) drawn.add(pi);
+    for (const pi of drawn)
+      for (let i = 0; i < 3; i++)
+        if (ext(bb(pi), i) <= 130) {
+          win.min[i] = Math.min(win.min[i], bb(pi).min[i] - 8);
+          win.max[i] = Math.max(win.max[i], bb(pi).max[i] + 8);
+        }
+  }
   // the sections: through the middle, across the cut's longest way (a tenon's width, a housing's length), so its depth
   // and thickness show; at right angles when the joint's shape changes that way
   const meas = inst.hostCut ?? inst.contact;
@@ -201,7 +212,7 @@ export function planOne(ctx: DCtx, t: JointType, inst: JointInst, letter: string
   const stopped = !!inst.hostCut && ext(inst.hostCut, c1) < ext(bb(inst.host), c1) - 0.05 && inst.kind !== "butt";
   const lapStopped = inst.kind === "halving" && ext(inst.contact, c1) < ext(bb(guest), c1) - 0.05;
   // (a scarf: across it through a bolt, the key or the plates, when it has them)
-  const second = inst.kind === "scarf" ? inst.fixings.length > 0 : tenonShoulders || inst.haunched || stopped || lapStopped;
+  const second = inst.panel !== undefined ? false : inst.kind === "scarf" ? inst.fixings.length > 0 : tenonShoulders || inst.haunched || stopped || lapStopped;
   if (opts.normal === undefined && di >= 0 && inst.kind !== "butt" && second) mk(c2, "second", "SECTION AT RIGHT ANGLES");
   // pulled apart: the guest out along d, a fixing out along its own axis towards the viewer
   const cam = camFor(di >= 0 ? inst.d : [0, 0, 1]);
@@ -304,7 +315,8 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
   const lines = sectionLines(ctx, jd, v);
   const clip = sectionClip(ctx, jd, v, lines, 0);
   const clipped = clipLines(lines, clip);
-  const members = inst.parts.filter((i) => !inst.fixings.some((f) => f.part === i));
+  // (a panel held in a frame is set out across everything its section shows: both halves, every layer)
+  const members = (inst.panel !== undefined ? [...jd.drawn] : inst.parts).filter((i) => !inst.fixings.some((f) => f.part === i));
   const inWin = (s: number, a: number) => s >= jd.window.min[a] - 0.01 && s <= jd.window.max[a] + 0.01;
   const di = axisOf(inst.d);
   const host = inst.host,
@@ -319,9 +331,12 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
   const ft = (side: Side, s: number) => footAt(clipped, side, s) ?? (corners ? cornerAt(clipped, side, s) : null);
   // where along a part the joint is (its drawing frame's length), for the keys of sizes across the part
   const posOf = (pi: number) => Math.round(apply(P[pi].modelToDraw, boxCentre3(inst.contact))[0]);
-  const keyOf = (pi: number, a: number, s0: number, s1: number) => {
+  const keyOf = (pi: number, a: number, s0: number, s1: number): string | null => {
     const p = P[pi];
     const b = axisFor(p, a);
+    // (a part lying at an angle to the way measured, a lattice turned 45°: none of its own sizes runs this way, so the
+    // size is the joint's, not the part's; keyed in its frame it claimed a length the part doesn't have)
+    if (b < 0) return null;
     const pt = (s: number) => {
       const q: V3 = [...boxCentre3(ctx.built.parts[pi].bbox)] as V3;
       q[a] = s;
@@ -389,7 +404,7 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
       const A = ok[i],
         B = ok[i + 1];
       const both = [...A.owners].filter((p) => B.owners.has(p));
-      const ks = a === scarfL ? [] : both.map((pi) => keyOf(pi, a, A.s, B.s));
+      const ks = a === scarfL ? [] : both.map((pi) => keyOf(pi, a, A.s, B.s)).filter((k): k is string => k !== null);
       const k = ks[0] ?? key(`joint${jd.letter}`, `${v.id}${AXN[a]}`, A.s, B.s);
       if (a === scarfL) ks.push(k);
       keys.push(k);
@@ -420,7 +435,7 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
   ] as const) {
     const a = axisOf(dir);
     if (a < 0) continue;
-    if (a === di && guest !== undefined) {
+    if (a === di && guest !== undefined && inst.panel === undefined) {
       // along the way it goes in: the guest from where it enters, and the host's cut from the same face
       const entry = inst.d[di] > 0 ? hb.max[di] : hb.min[di];
       const len = inst.sizes.len ?? 0;
@@ -485,7 +500,9 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
     const at = fixIn.length ? boxCentre3(ctx.built.parts[fixIn[0].part].bbox) : boxCentre3(inst.contact);
     const p2: P2 = [dot(at, vd.right), dot(at, vd.up)];
     // (each fixing on its own line: "2 / FOLDING WEDGES" over "2 / M12 BOLTS")
-    v.feetFix = { at: p2, s: inst.fixNote.split(" + ").join("\n") };
+    // (a fixing nobody has said isn't called up here: the joint schedule says once that it's to be confirmed)
+    const said = inst.fixNote.replace(/,?\s*FIXING TBC$/, "");
+    if (said) v.feetFix = { at: p2, s: said.split(" + ").join("\n") };
   }
 
   /** The side whose extension lines are shorter for these stations (fixed, so the host's chain can take the other). */
@@ -497,10 +514,10 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
   }
 }
 
-/** The part's drawing axis that runs along a model axis. */
+/** The part's drawing axis that runs along a model axis; -1 when none does (the part lies at an angle to it). */
 function axisFor(p: PartInfo, a: number): number {
   for (let b = 0; b < 3; b++) if (Math.abs(p.modelToDraw.r[b * 3 + a]) > 0.99) return b;
-  return 0;
+  return -1;
 }
 
 /* ---------------- drawing a detail ---------------- */
@@ -552,16 +569,19 @@ function breakLines(lines: ViewLines, pl: Placement, clip: Box, view: string): P
   const seen = new Set<string>();
   for (const h of lines.hatches)
     for (const l of h.loops) {
-      const poly = clipPoly(
-        l.map((p) => toPage(pl, p)),
-        clip,
-      );
+      const page = l.map((p) => toPage(pl, p));
+      const poly = clipPoly(page, clip);
+      // (only where the part goes on past the crop: a part's own end lying on the crop's edge, as at the corner of the
+      // whole piece, is its end, drawn as it is, not broken)
+      const xs = page.map((p) => p[0]),
+        ys = page.map((p) => p[1]);
+      const past = [Math.min(...xs) < clip[0] - 0.01, Math.min(...ys) < clip[1] - 0.01, Math.max(...xs) > clip[2] + 0.01, Math.max(...ys) > clip[3] + 0.01];
       for (let i = 0; i < poly.length; i++) {
         const a = poly[i],
           b = poly[(i + 1) % poly.length];
         const sa = onSide(a),
           sb = onSide(b);
-        const side = sa.find((x) => sb.includes(x));
+        const side = sa.find((x) => sb.includes(x) && past[x]);
         if (side === undefined) continue;
         const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
         if (len < 0.5) continue;
@@ -832,7 +852,7 @@ export function jointGroup(ctx: DCtx, jd: JointDetail, scale: number, maxW: numb
       tp.push({ t: "line", a: [tx, ty - 1.3], b: [tx + textWidth(l, TH.head, true), ty - 1.3], w: W.visible, layer: "SYMBOLS", view: jd.letter });
       if (i + 1 < lines.length) ty -= TH.head + 2.2;
     });
-    const sub = jd.sub ?? `${t.name}, ${places} ${places === 1 ? "PLACE" : "PLACES"}${places > 1 ? " (TYP)" : ""}`;
+    const sub = jd.sub ?? `${t.name}${t.words ? ` (${t.words})` : ""}, ${places} ${places === 1 ? "PLACE" : "PLACES"}${places > 1 ? " (TYP)" : ""}`;
     for (const l of wrap(sub, TH.note, Math.max(60, blockW(g) - 16))) {
       ty -= TH.note + 2.4;
       tp.push(text([tx, ty], l, TH.note, { role: "title", view: jd.letter }));
@@ -890,7 +910,10 @@ export function jointVariants(ctx: DCtx, jd: JointDetail, areaW: number, areaH: 
     if (alt && blockW(alt) * blockH(alt) > blockW(b) * blockH(b) * 1.15) fits.push({ s, b: alt, alt: true });
     fits.push({ s, b });
   }
-  if (!fits.length) throw new Error(`detail ${jd.letter} won't fit`);
+  if (!fits.length) {
+    const between = [jd.inst.host, ...jd.inst.guests].map((i) => ctx.parts[i]?.label.toLowerCase()).filter(Boolean);
+    throw new LayoutError(`The shop drawings can't be made: joint detail ${jd.letter} (${(jd.title ?? jd.type.title).toLowerCase()}${between.length ? `, ${between.join(" and ")}` : ""}) is too big to fit on an A3 sheet even at 1:${SCALES_DETAIL[SCALES_DETAIL.length - 1]}.`);
+  }
   const h = (f: { b: Block }) => blockH(f.b);
   // its smallest size (on paper, 5 mm at least is comfortable to read: Stage 12's line for a detail)
   const segs = jd.views.flatMap((v) =>
@@ -932,7 +955,20 @@ export function jointSchedule(ctx: DCtx, maxW: number, extraCol?: { head: string
   const types = ctx.joints.types;
   const label = (n: number) => `${n} ${ctx.marks[n - 1]?.label ?? ""}`.trim();
   const head = ["DETAIL", "JOINT", "BETWEEN", "PLACES", "KEY SIZES", "FIXING", ...(extraCol ? [extraCol.head] : [])];
-  const rows = types.map((t) => [t.letter ?? "–", t.name, jointAndList([...new Set([...t.guestMarks, ...t.hostMarks, ...t.fixMarks])].sort((x, y) => x - y).map(label)), String(t.insts.length), t.butt ? (t.insts[0].faces ?? "–") : t.sizesText || "–", t.fixNote, ...(extraCol ? [extraCol.cells.get(t.index) ?? ""] : [])]);
+  // (a run of part numbers under one name, a lattice's slats, once: "6-29 SLAT 30 X 10")
+  // (the name without the letter each length of a slat may have: "SLAT 30 X 10 A" to "F" are all slats)
+  const base = (n: number) => (ctx.marks[n - 1]?.label ?? "").replace(/ [A-Z]$/, "");
+  const between = (ns: number[]) => {
+    const out: string[] = [];
+    for (let i = 0; i < ns.length; ) {
+      let j = i;
+      while (j + 1 < ns.length && ns[j + 1] === ns[j] + 1 && base(ns[j + 1]) === base(ns[i])) j++;
+      out.push(j - i >= 2 ? `${ns[i]}-${ns[j]} ${base(ns[i])}`.trim() : ns.slice(i, j + 1).map(label).join(", "));
+      i = j + 1;
+    }
+    return jointAndList(out.flatMap((x) => x.split(", ")));
+  };
+  const rows = types.map((t) => [t.letter ?? "–", t.name, between([...new Set([...t.guestMarks, ...t.hostMarks, ...t.fixMarks])].sort((x, y) => x - y)), String(t.insts.length), t.butt ? (t.insts[0].faces ?? "–") : t.sizesText || "–", t.fixNote === "FIXING TBC" ? "TO BE CONFIRMED" : t.fixNote.replace(/FIXING TBC$/, "FIXING TO BE CONFIRMED"), ...(extraCol ? [extraCol.cells.get(t.index) ?? ""] : [])]);
   const h = TH.note;
   const fixed = [16, 14];
   // (a cell may hold lines of its own, "\n" between: JOINT BY's SUGGESTED, CONFIRM and where it came from)
@@ -971,7 +1007,12 @@ export function jointSchedule(ctx: DCtx, maxW: number, extraCol?: { head: string
     if (ri + 1 < rows.length) prims.push({ t: "line", a: [0, y], b: [total, y], w: W.thin, layer: "TABLES" });
   });
   for (let i = 1; i < cols.length - 1; i++) prims.push({ t: "line", a: [cols[i], -titleH], b: [cols[i], -H], w: W.thin, layer: "TABLES" });
-  if (ctx.joints.buttsInScheduleOnly) prims.push(text([0, -H - 2], "PLAIN BUTT JOINTS (NO DETAIL LETTER) ARE LISTED HERE ONLY: MORE THAN SIX KINDS. FIXING TBC.", h, { base: "top", layer: "NOTES", role: "note" }));
+  // said once here, not on each detail: a fixing nobody has given
+  const notes = [
+    ...(ctx.joints.buttsInScheduleOnly ? ["PLAIN BUTT JOINTS (NO DETAIL LETTER) ARE LISTED HERE ONLY: MORE THAN SIX KINDS."] : []),
+    ...(ctx.joints.buttsInScheduleOnly || types.some((t) => /FIXING TBC$/.test(t.fixNote)) ? ["FIXING TO BE CONFIRMED: NOTHING IN THE MODEL OR FROM THE OWNER SAYS HOW IT IS FIXED, SO NONE IS SHOWN."] : []),
+  ];
+  notes.forEach((n, i) => prims.push(text([0, -H - 2 - i * 4.2], n, h, { base: "top", layer: "NOTES", role: "note" })));
   addPrims(b, prims);
   return b;
 }
@@ -1012,6 +1053,7 @@ export function detailPages(area: Box, schedule: Block | null, items: { blocks: 
   const schedH = schedule ? blockH(schedule) + 8 : 0;
   // sheets: as many details as fit, in order
   const sheets: number[][] = [];
+  let scheduleAlone = false;
   let cur: number[] = [];
   for (let i = 0; i < items.length; i++) {
     const top = sheets.length === 0 ? schedH : 0;
@@ -1032,7 +1074,16 @@ export function detailPages(area: Box, schedule: Block | null, items: { blocks: 
       if (cur.length) sheets.push(cur);
       cur = [i];
       // a detail too big for a sheet with the schedule on it: down a scale
+      const own = items[i].cur;
       while (!layout(cur, sheets.length === 0 ? schedH : 0) && items[i].cur > 0) items[i].cur--;
+      // still too big under the schedule (a joint as big as a whole panel): the schedule has the first sheet to itself and
+      // the detail goes on the next, as it would without the schedule, rather than running off the bottom of the sheet
+      if (sheets.length === 0 && schedH && !layout(cur, schedH)) {
+        sheets.push([]);
+        scheduleAlone = true;
+        items[i].cur = own;
+        while (!layout(cur, 0) && items[i].cur > 0) items[i].cur--;
+      }
     }
   }
   if (cur.length || !sheets.length) sheets.push(cur);
@@ -1094,7 +1145,7 @@ export function detailPages(area: Box, schedule: Block | null, items: { blocks: 
       }
       y -= rowH[ri] + (rows.length > 1 ? Math.max(gapY, (free - gap * 0.6 * 2) / Math.max(1, rows.length - 1)) : 0);
     });
-    return { blocks, subtitle: si === 0 && schedule ? "JOINT SCHEDULE AND JOINT DETAILS" : "JOINT DETAILS" };
+    return { blocks, subtitle: si === 0 && schedule ? (scheduleAlone ? "JOINT SCHEDULE" : "JOINT SCHEDULE AND JOINT DETAILS") : "JOINT DETAILS" };
   });
 }
 
@@ -1133,7 +1184,7 @@ export function planMarkers(ctx: DCtx, details: JointDetail[], which: { name: GA
 }
 
 /** The markers on one view: a circle round the joint, a leader out to the detail bubble, TYP beside it if there are more. */
-export function jointMarkers(ctx: DCtx, details: JointDetail[], plan: MarkerPlan, view: GAName, dir: ViewDir, pl: Placement, occ: Occupied, taken: Set<string>, vbox: Box, again?: string[]): { prims: Prim[]; letters: string[]; spots: { letter: string; at: P2; r: number }[] } {
+export function jointMarkers(ctx: DCtx, details: JointDetail[], plan: MarkerPlan, view: GAName, dir: ViewDir, pl: Placement, occ: Occupied, taken: Set<string>, vbox: Box, again?: string[], overallSides: string[] = []): { prims: Prim[]; letters: string[]; spots: { letter: string; at: P2; r: number }[] } {
   const prims: Prim[] = [];
   const letters: string[] = [];
   const spots: { letter: string; at: P2; r: number }[] = [];
@@ -1173,6 +1224,15 @@ export function jointMarkers(ctx: DCtx, details: JointDetail[], plan: MarkerPlan
         const right = Math.cos(a) >= 0;
         const tt = typ ? text([right ? bc[0] + R + 1.2 : bc[0] - R - 1.2, bc[1]], "TYP", TH.note, { anchor: right ? "start" : "end", base: "middle", layer: "SYMBOLS", role: "label", view: pl.view }) : null;
         if (!occ.free(bb) || (tt && !occ.free(textBox(tt)))) continue;
+        // (not where the view's overall sizes will run, on the sides it has them: off the ends of the view above or below
+        // it, and off its top and bottom beside it; a bubble there had the overall's extension line or its dimension line
+        // through it)
+        const all = [bb, ...(tt ? [textBox(tt)] : [])];
+        const across = (x: number) => all.some((q) => q[0] < x + 1.5 && x - 1.5 < q[2]);
+        const along = (y: number) => all.some((q) => q[1] < y + 1.5 && y - 1.5 < q[3]);
+        const on = (side: string) => overallSides.includes(side);
+        if (((bb[1] > vbox[3] && on("above")) || (bb[3] < vbox[1] && on("below"))) && (across(vbox[0]) || across(vbox[2]))) continue;
+        if (((bb[0] > vbox[2] && on("right")) || (bb[2] < vbox[0] && on("left"))) && (along(vbox[1]) || along(vbox[3]))) continue;
         const from: P2 = [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)];
         const to: P2 = [bc[0] - R * Math.cos(a), bc[1] - R * Math.sin(a)];
         if (occ.texts.some((x) => segHits(from, to, x))) continue;

@@ -313,14 +313,18 @@ export function registerOperation(operation: string, op: RegisteredOperation) {
   operations.set(operation, op);
 }
 
-/** Ask the owner to approve a registered operation with this exact grant. */
-export function requestOperationApproval(operation: string, grant: Record<string, unknown>, opts: { jobId?: string } = {}): ApprovalView {
+/**
+ * Ask the owner to approve a registered operation with this exact grant. waitMs: how long it waits for him, when an
+ * operation needs longer than the usual 15 minutes (a held drawing waits 30); never more than an hour.
+ */
+export function requestOperationApproval(operation: string, grant: Record<string, unknown>, opts: { jobId?: string; waitMs?: number } = {}): ApprovalView {
   const op = operations.get(operation);
   if (!op) throw new Error(`no operation ${operation}`);
   const full = { ...grant, operation, version: 1 };
   const id = newId("appr");
   const nonce = randomBytes(16).toString("hex");
-  const expires = new Date(Date.now() + APPROVAL_TTL_MS).toISOString();
+  const wait = opts.waitMs !== undefined && Number.isFinite(opts.waitMs) && opts.waitMs > 0 ? Math.min(opts.waitMs, 60 * 60_000) : APPROVAL_TTL_MS;
+  const expires = new Date(Date.now() + wait).toISOString();
   db.prepare(
     "INSERT INTO approvals (id, nonce, operation, draft_id, account, grant_json, grant_hash, status, expires_at, job_id, created_at) VALUES (?, ?, ?, NULL, ?, ?, ?, 'pending', ?, ?, ?)",
   ).run(id, nonce, operation, op.account, stableJson(full), sha256(stableJson(full)), expires, opts.jobId ?? null, nowIso());

@@ -97,7 +97,7 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
       shown.current = null; setModel3d(null);
       const open = document.createElement("button");
       open.type = "button"; open.className = "m3-btn m3-btn--go"; open.innerHTML = `${EXPAND}<span>Open project space</span>`;
-      open.onclick = () => set({ space: true, page: "chat" });
+      open.onclick = () => set({ space: true });
       const make = () => {
         view = modelView(el, item.id, item.payload, { source: item.source, title: item.title, ...(!kept && place?.camera ? { camera: place.camera } : {}), onView, actions: [open],
           onState: () => { const m = shown.current; if (m) (setModelState({ apart: m.apartOn, sizes: m.sizesOn }), report.current()); },

@@ -168,6 +168,7 @@ export function describeItem(item: Item): string {
       const p = item.payload, arr = p.arrangement;
       if (arr) return `an arrangement of ${count(arr.pieces.length)} saved models (${arr.pieces.map((x) => x.name).join(", ")})${arr.base ? ` on a ${Math.round(arr.base.size[0])} × ${Math.round(arr.base.size[1])} base` : ""}: ${item.title}, ${count(p.parts.length)} parts [item ${item.id}]`;
       // a wall frame keeps its whole description; the screen line names it, and change_wall_frame reads the rest
+      if (p.made_by?.recipe === "lattice") return `a lattice: ${item.title}, ${count(p.parts.length)} slats, ${p.note ?? ""} (made by make_lattice; change it with make_lattice and item) [item ${item.id}]`;
       if (p.made_by?.recipe === "wall_frame") return `a wall frame: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_wall_frame; change it with change_wall_frame) [item ${item.id}]`;
       const made = p.made_by ? `, made by the ${p.made_by.recipe} recipe with ${JSON.stringify(p.made_by.params)}` : "";
       return `a 3D model: ${item.title}, ${count(p.parts.length)} ${p.parts.length === 1 ? "part" : "parts"}${made} [item ${item.id}]`;

@@ -209,6 +209,7 @@ export const modelTools = (ctx: TurnCtx) =>
                   z.object({
                     parts: z.array(z.string().max(40)).min(1).max(4),
                     kind: z.string().max(60),
+                    name: z.string().max(40).optional().describe("What the joint is called, as he calls it ('corner half lap'); the drawing uses it"),
                     fixing: z.string().max(60).optional(),
                     by: z.enum(["owner", "assistant"]),
                     rules: z.array(z.enum(JOINT_RULE_IDS)).max(4).optional().describe("The design rules (design_rules ids) this joint's proportions follow; leave it out when they're your own call"),
@@ -294,7 +295,7 @@ export const modelTools = (ctx: TurnCtx) =>
       ),
     ],
     // Showing and looking only read. Saving and rendering write files: on a test turn only in dev (the dev data folder).
-    ["list_joints", "joint_model", "show_model", "look_at_model", "assembly_view", "room_view", "arrange_models", "change_arrangement", "check_walls", "make_wall_frame", "change_wall_frame", "wall_styles", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
+    ["list_joints", "joint_model", "show_model", "look_at_model", "assembly_view", "room_view", "arrange_models", "change_arrangement", "check_walls", "make_wall_frame", "change_wall_frame", "wall_styles", "make_lattice", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
   );
 
 /** Rendering, and the proposal page (Stage 9.6b): background jobs in Blender, added to the model tools. */

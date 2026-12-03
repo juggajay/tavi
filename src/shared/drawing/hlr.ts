@@ -248,39 +248,134 @@ function silhouettes(pe: PartEdges, f: V3): { a: V3; b: V3 }[] {
 
 /* ---------------- 3: project, split, test, merge, chain ---------------- */
 
-type Seg = { a: P2; b: P2; da: number; db: number; part: number; cut: boolean; circ?: number; ghost?: boolean; noHidden?: boolean; jo?: boolean };
+type Seg = { a: P2; b: P2; da: number; db: number; part: number; cut: boolean; circ?: number; ghost?: boolean };
 type Tri = { a: P2; b: P2; c: P2; da: number; db: number; dc: number; part: number; minx: number; miny: number; maxx: number; maxy: number };
 
-class Grid<T extends { minx: number; miny: number; maxx: number; maxy: number }> {
+/** How far outside a face a point may be and still count as behind it (mm, across each edge): see occluded. */
+const OCC_E = 1e-5;
+
+/**
+ * The cells a straight line from a to b passes through, grown by pad each way: for each column of cells it crosses,
+ * the lowest and highest y it reaches there (a point's cell is found with Math.floor, as in Grid). Generous by a hair
+ * for rounding, never short.
+ */
+function lineColumns(a: P2, b: P2, pad: number, x0: number, size: number, visit: (i: number, ylo: number, yhi: number) => void) {
+  const xa = Math.min(a[0], b[0]),
+    xb = Math.max(a[0], b[0]);
+  const ya = Math.min(a[1], b[1]) - pad,
+    yb = Math.max(a[1], b[1]) + pad;
+  const i0 = Math.floor((xa - pad - x0) / size),
+    i1 = Math.floor((xb + pad - x0) / size);
+  const dx = b[0] - a[0];
+  if (i0 === i1 || dx === 0) {
+    for (let i = i0; i <= i1; i++) visit(i, ya, yb);
+    return;
+  }
+  const slope = (b[1] - a[1]) / dx;
+  const slack = 1e-9 * (Math.abs(a[1]) + Math.abs(b[1]) + Math.abs(slope) * (Math.abs(a[0]) + Math.abs(b[0]) + size) + 1);
+  for (let i = i0; i <= i1; i++) {
+    const lo = Math.max(x0 + i * size - pad, xa),
+      hi = Math.min(x0 + (i + 1) * size + pad, xb);
+    const y1 = a[1] + (lo - a[0]) * slope,
+      y2 = a[1] + (hi - a[0]) * slope;
+    visit(i, Math.max(ya, Math.min(y1, y2) - pad - slack), Math.min(yb, Math.max(y1, y2) + pad + slack));
+  }
+}
+
+/**
+ * Lines and faces by where they are on the paper, in square cells, so each piece of line is only tested against what's
+ * near it. Each is listed in the cells it really covers, not every cell of its bounding box: a long slanted line (a
+ * lattice's slats at 45° across a whole panel) has a box covering most of the view, and listing it there made every
+ * look-up scan nearly everything (a set with two big lattice panels took minutes, nearly all of it here).
+ */
+class Grid<T> {
   private cells = new Map<number, T[]>();
   constructor(
     private x0: number,
     private y0: number,
     private size: number,
   ) {}
-  private range(t: { minx: number; miny: number; maxx: number; maxy: number }) {
-    const s = this.size;
-    return [Math.floor((t.minx - this.x0) / s), Math.floor((t.miny - this.y0) / s), Math.floor((t.maxx - this.x0) / s), Math.floor((t.maxy - this.y0) / s)];
+  private row = (y: number) => Math.floor((y - this.y0) / this.size);
+  private put(t: T, i: number, j0: number, j1: number) {
+    for (let j = j0; j <= j1; j++) {
+      const k = i * 100003 + j;
+      const l = this.cells.get(k);
+      if (l) l.push(t);
+      else this.cells.set(k, [t]);
+    }
   }
-  add(t: T) {
-    const [i0, j0, i1, j1] = this.range(t);
-    for (let i = i0; i <= i1; i++)
-      for (let j = j0; j <= j1; j++) {
-        const k = i * 100003 + j;
-        const l = this.cells.get(k);
-        if (l) l.push(t);
-        else this.cells.set(k, [t]);
-      }
+  /** A line from a to b, grown by pad. */
+  addLine(t: T, a: P2, b: P2, pad: number) {
+    lineColumns(a, b, pad, this.x0, this.size, (i, ylo, yhi) => this.put(t, i, this.row(ylo), this.row(yhi)));
   }
-  near(b: { minx: number; miny: number; maxx: number; maxy: number }): Set<T> {
+  /** What's listed in the cells a line from a to b, grown by pad, passes through. */
+  nearLine(a: P2, b: P2, pad: number): Set<T> {
     const out = new Set<T>();
-    const [i0, j0, i1, j1] = this.range(b);
-    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) for (const t of this.cells.get(i * 100003 + j) ?? []) out.add(t);
+    lineColumns(a, b, pad, this.x0, this.size, (i, ylo, yhi) => {
+      for (let j = this.row(ylo), j1 = this.row(yhi); j <= j1; j++) for (const t of this.cells.get(i * 100003 + j) ?? []) out.add(t);
+    });
     return out;
+  }
+  /**
+   * A face (a triangle), grown by pad, within the cells of its own bounding box: for each column, its edges' lowest and
+   * highest y there (a convex face is widest across a column at its edges).
+   */
+  addTri(t: T, pts: [P2, P2, P2], box: { minx: number; miny: number; maxx: number; maxy: number }, pad: number) {
+    const s = this.size;
+    const I0 = Math.floor((box.minx - this.x0) / s),
+      I1 = Math.floor((box.maxx - this.x0) / s);
+    const J0 = this.row(box.miny),
+      J1 = this.row(box.maxy);
+    if (I0 === I1 || J0 === J1) {
+      for (let i = I0; i <= I1; i++) this.put(t, i, J0, J1);
+      return;
+    }
+    // (every column of the box is crossed by an edge, the face's top and bottom there among them)
+    const n = I1 - I0 + 1;
+    const lo = new Array<number>(n).fill(Infinity),
+      hi = new Array<number>(n).fill(-Infinity);
+    for (let e = 0; e < 3; e++)
+      lineColumns(pts[e], pts[(e + 1) % 3], pad, this.x0, s, (i, ylo, yhi) => {
+        if (i < I0 || i > I1) return;
+        if (ylo < lo[i - I0]) lo[i - I0] = ylo;
+        if (yhi > hi[i - I0]) hi[i - I0] = yhi;
+      });
+    for (let i = I0; i <= I1; i++) {
+      const a = lo[i - I0],
+        b = hi[i - I0];
+      if (a <= b) this.put(t, i, Math.max(J0, this.row(a)), Math.min(J1, this.row(b)));
+      else this.put(t, i, J0, J1);
+    }
+  }
+  /** What's listed in the cell a point is in. */
+  at(p: P2): readonly T[] {
+    return this.cells.get(Math.floor((p[0] - this.x0) / this.size) * 100003 + this.row(p[1])) ?? [];
   }
 }
 
-const segBox = (s: { a: P2; b: P2 }, pad = 0) => ({ minx: Math.min(s.a[0], s.b[0]) - pad, miny: Math.min(s.a[1], s.b[1]) - pad, maxx: Math.max(s.a[0], s.b[0]) + pad, maxy: Math.max(s.a[1], s.b[1]) + pad });
+/**
+ * How far a face's corners reach when it's grown by OCC_E across each edge (occluded's margin): OCC_E over the sine of
+ * half its sharpest angle (a sliver's sharp corner reaches further). At most cap.
+ */
+function cornerReach(a: P2, b: P2, c: P2, cap: number): number {
+  let least = 1;
+  for (const [p, q, r] of [
+    [a, b, c],
+    [b, c, a],
+    [c, a, b],
+  ] as const) {
+    const ux = q[0] - p[0],
+      uy = q[1] - p[1],
+      vx = r[0] - p[0],
+      vy = r[1] - p[1];
+    const lu = Math.hypot(ux, uy),
+      lv = Math.hypot(vx, vy);
+    if (!(lu > 0 && lv > 0)) return cap;
+    const sinHalf = Math.sqrt(Math.max(0, (1 - (ux * vx + uy * vy) / (lu * lv)) / 2));
+    if (sinHalf < least) least = sinHalf;
+  }
+  return least > 0 ? Math.min(cap, (OCC_E / least) * 1.01 + 1e-9) : cap;
+}
 
 /** Where along s (0..1) each other segment crosses or touches it. */
 function splitParams(s: Seg, others: Iterable<Seg>, eps: number): number[] {
@@ -314,7 +409,7 @@ function splitParams(s: Seg, others: Iterable<Seg>, eps: number): number[] {
 
 /** Whether point p (with depth d) is behind any face: inside a triangle (edges included) that is nearer by more than tol. */
 function occluded(p: P2, d: number, tris: Iterable<Tri>, tol: number): boolean {
-  const e = 1e-5;
+  const e = OCC_E;
   for (const t of tris) {
     if (p[0] < t.minx - e || p[0] > t.maxx + e || p[1] < t.miny - e || p[1] > t.maxy + e) continue;
     const v0x = t.b[0] - t.a[0],
@@ -369,13 +464,20 @@ export function prepare(built: BuiltModel, shift?: Map<number, V3>): Prepared {
   return { built, parts: built.parts.map((p, i) => partEdges(shift?.has(i) ? moved(p.polys, shift.get(i)!) : p.polys, i)) };
 }
 
-/** Draws the prepared parts as seen along v. Cut edges (on a section plane) come back as kind "cut". */
-export function drawView(prep: Prepared | PartEdges[], v: ViewDir, opts: ViewOpts & { plane?: { n: V3; w: number } } = {}): ViewLines {
-  const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
-  const parts = Array.isArray(prep) ? prep : prep.parts;
+/**
+ * A view's edges split where they cross each other, and each piece tested for whether something is in front of it: the
+ * costly part of drawing a view, and the same whichever edges may show hidden or are a joint's outline. So it's kept
+ * with the prepared model, per side it's seen from: an arrangement is tried at several scales and layouts, each with
+ * its joint outlines marked on different views, and drew the whole model again each time (a set with many joints: some
+ * twenty times).
+ */
+type Tested = { segs: { s: Seg; e: { a: V3; b: V3 }; pieces: { a: P2; b: P2; hid: boolean }[] }[]; circles: { c: P2; r: number }[]; min: P2; max: P2 };
+const testedViews = new WeakMap<Prepared, Map<string, Tested | null>>();
+
+function splitAndTest(parts: PartEdges[], v: ViewDir, opts: { only?: Set<number>; plane?: { n: V3; w: number } }): Tested | null {
   const P = (p: V3): P2 => [dot(p, v.right), dot(p, v.up)];
   const D = (p: V3) => dot(p, v.f);
-  const segs: Seg[] = [];
+  const segs: { s: Seg; e: { a: V3; b: V3 }; pieces: { a: P2; b: P2; hid: boolean }[] }[] = [];
   const tris: Tri[] = [];
   const circles: { c: P2; r: number }[] = [];
   const onPlane = (p: V3) => !!opts.plane && Math.abs(dot(p, opts.plane.n) - opts.plane.w) < 1e-6;
@@ -393,11 +495,11 @@ export function drawView(prep: Prepared | PartEdges[], v: ViewDir, opts: ViewOpt
     // a part not drawn still splits the lines it hides (its outline is where they go out of sight)
     const all: { a: V3; b: V3; cyl?: number }[] = [...pe.edges, ...silhouettes(pe, v.f)];
     for (const e of all) {
-      const s: Seg = { a: P(e.a), b: P(e.b), da: D(e.a), db: D(e.b), part: pe.part, cut: onPlane(e.a) && onPlane(e.b), ...(show ? {} : { ghost: true }), ...(opts.keepHidden && !opts.keepHidden(pe.part, e.a, e.b) ? { noHidden: true } : {}), ...(opts.jointEdge?.(pe.part, e.a, e.b) ? { jo: true } : {}) };
+      const s: Seg = { a: P(e.a), b: P(e.b), da: D(e.a), db: D(e.b), part: pe.part, cut: onPlane(e.a) && onPlane(e.b), ...(show ? {} : { ghost: true }) };
       const ci = e.cyl !== undefined ? circOf[e.cyl] : -1;
       if (ci >= 0) s.circ = ci;
       if (Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) < 1e-7) continue; // seen end on
-      segs.push(s);
+      segs.push({ s, e, pieces: [] });
     }
     for (const p of pe.polys) {
       const q = p.v.map(P),
@@ -418,23 +520,21 @@ export function drawView(prep: Prepared | PartEdges[], v: ViewDir, opts: ViewOpt
       }
     }
   }
-  if (!Number.isFinite(minx)) return { chains: [], arcs: [], hatches: [], min: [0, 0], max: [0, 0], ms: 0 };
+  if (!Number.isFinite(minx)) return null;
   const span = Math.max(maxx - minx, maxy - miny, 1);
   const cell = Math.max(span / Math.max(8, Math.sqrt(segs.length + tris.length) * 1.5), 1e-3);
   const eps = 1e-6 * span + 1e-7;
-  const sg = new Grid<Seg & ReturnType<typeof segBox>>(minx, miny, cell);
-  const boxed = segs.map((s) => Object.assign(s, segBox(s, eps)));
-  for (const s of boxed) sg.add(s);
+  // (lines are listed and looked up grown by twice the tolerance a crossing is found within: none is missed)
+  const sg = new Grid<Seg>(minx, miny, cell);
+  for (const { s } of segs) sg.addLine(s, s.a, s.b, 2 * eps);
   const tg = new Grid<Tri>(minx, miny, cell);
-  for (const t of tris) tg.add(t);
+  for (const t of tris) tg.addTri(t, [t.a, t.b, t.c], t, cornerReach(t.a, t.b, t.c, span));
   const tol = 1e-3;
 
   // split and test
-  type Piece = { a: P2; b: P2; kind: LineKind; part: number; circ?: number; jo?: boolean };
-  const pieces: Piece[] = [];
-  for (const s of boxed) {
+  for (const { s, pieces } of segs) {
     if (s.ghost) continue;
-    const ts = splitParams(s, sg.near(s), eps)
+    const ts = splitParams(s, sg.nearLine(s.a, s.b, 2 * eps), eps)
       .filter((t) => t > 1e-9 && t < 1 - 1e-9)
       .sort((x, y) => x - y);
     const cuts = [0, ...ts, 1];
@@ -447,9 +547,39 @@ export function drawView(prep: Prepared | PartEdges[], v: ViewDir, opts: ViewOpt
       const um = (u0 + u1) / 2;
       const m: P2 = [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2];
       const dm = s.da + (s.db - s.da) * um;
-      const hid = occluded(m, dm, tg.near({ minx: m[0], miny: m[1], maxx: m[0], maxy: m[1] }), tol);
-      if (hid && (opts.hidden === false || s.noHidden)) continue;
-      pieces.push({ a: pa, b: pb, kind: hid ? "hidden" : s.cut ? "cut" : "visible", part: s.part, ...(s.circ !== undefined ? { circ: s.circ } : {}), ...(s.jo ? { jo: true } : {}) });
+      pieces.push({ a: pa, b: pb, hid: occluded(m, dm, tg.at(m), tol) });
+    }
+  }
+  return { segs, circles, min: [minx, miny], max: [maxx, maxy] };
+}
+
+/** Draws the prepared parts as seen along v. Cut edges (on a section plane) come back as kind "cut". */
+export function drawView(prep: Prepared | PartEdges[], v: ViewDir, opts: ViewOpts & { plane?: { n: V3; w: number } } = {}): ViewLines {
+  const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+  let T: Tested | null;
+  if (Array.isArray(prep) || opts.only || opts.plane) T = splitAndTest(Array.isArray(prep) ? prep : prep.parts, v, opts);
+  else {
+    const kept = testedViews.get(prep) ?? new Map<string, Tested | null>();
+    testedViews.set(prep, kept);
+    const key = [...v.f, ...v.right, ...v.up].join(",");
+    if (!kept.has(key)) kept.set(key, splitAndTest(prep.parts, v, {}));
+    T = kept.get(key)!;
+  }
+  if (!T) return { chains: [], arcs: [], hatches: [], min: [0, 0], max: [0, 0], ms: 0 };
+  const { circles } = T;
+  const [minx, miny] = T.min,
+    [maxx, maxy] = T.max;
+
+  // the pieces this view keeps: a hidden piece only where its edge may show hidden
+  type Piece = { a: P2; b: P2; kind: LineKind; part: number; circ?: number; jo?: boolean };
+  const pieces: Piece[] = [];
+  for (const { s, e, pieces: ps } of T.segs) {
+    if (!ps.length) continue;
+    const noHidden = !!opts.keepHidden && !opts.keepHidden(s.part, e.a, e.b);
+    const jo = !!opts.jointEdge?.(s.part, e.a, e.b);
+    for (const q of ps) {
+      if (q.hid && (opts.hidden === false || noHidden)) continue;
+      pieces.push({ a: q.a, b: q.b, kind: q.hid ? "hidden" : s.cut ? "cut" : "visible", part: s.part, ...(s.circ !== undefined ? { circ: s.circ } : {}), ...(jo ? { jo: true } : {}) });
     }
   }
 

@@ -40,6 +40,24 @@ export async function pyCrop(pdf: string, page: number, box: number[], outPng: s
   return JSON.parse(stdout) as { path: string; width: number; height: number; dpi: number };
 }
 
+export type PdfCheck = { pages: number } | { error: "unreadable" | "locked" | "empty" };
+
+/**
+ * Is this file a PDF the reader can use (a drawing a bot brought in, before the owner is asked)? It is opened in a
+ * process of its own that ends straight after, so nothing keeps the file open and a file that upsets the reader cannot
+ * upset the render workers. Only its structure is read: nothing is drawn, extracted or run.
+ */
+export async function pdfCheck(file: string): Promise<PdfCheck> {
+  try {
+    const { stdout } = await execFileP(PY, ["-I", ENGINE, "check", file], { windowsHide: true, timeout: 60_000, maxBuffer: 64 * 1024 });
+    const r = JSON.parse(stdout.trim().split(/\r?\n/).at(-1) ?? "{}") as { pages?: unknown; error?: unknown };
+    if (typeof r.pages === "number" && Number.isSafeInteger(r.pages) && r.pages > 0) return { pages: r.pages };
+    return { error: r.error === "locked" || r.error === "empty" ? r.error : "unreadable" };
+  } catch {
+    return { error: "unreadable" };
+  }
+}
+
 /* ---------------- long-lived render workers (engine.py serve) ---------------- */
 // Sheet pages and zoom tiles need many small renders; starting Python for each would be far too slow. Two workers
 // stay running; a request goes to the one with the fewest waiting. A worker that dies or hangs is replaced and the

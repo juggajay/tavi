@@ -126,6 +126,8 @@ export class Occupied {
   free(b: Box, ignore: [P2, P2][] = []) {
     if (this.texts.some((t) => boxesHit(t, b, 0.2))) return false;
     for (const l of this.lines) {
+      // (a line wholly to one side of the box can't cross it: most of a busy sheet's lines, skipped cheaply)
+      if ((l[0][0] < b[0] && l[1][0] < b[0]) || (l[0][0] > b[2] && l[1][0] > b[2]) || (l[0][1] < b[1] && l[1][1] < b[1]) || (l[0][1] > b[3] && l[1][1] > b[3])) continue;
       if (ignore.includes(l)) continue;
       if (segHitsBox(l[0], l[1], b)) return false;
     }
@@ -174,14 +176,17 @@ export function placeDim(spec: DimSpec, lines: ViewLines, pl: Placement, ext: Ex
     const a0 = P(pairs[0].s, 0),
       a1 = P(pairs[pairs.length - 1].s, 0);
     segs.push(hor ? [[a0[0], at], [a1[0], at]] : [[at, a0[1]], [at, a1[1]]]);
-    return !occ.texts.some((b) => segs.some(([a, c]) => segHitsBox(a, c, b)));
+    return occ.texts.filter((b) => segs.some(([a, c]) => segHitsBox(a, c, b))).length;
   };
   let tier = spec.tier ?? 0;
-  for (let t = tier; t <= tier + 3; t++)
-    if (clearAt(t)) {
-      tier = t;
-      break;
-    }
+  // (further out still past a row of joint markers: up to six steps; none clear, the one through the fewest words, as
+  // a marker's letter an extension line can't avoid needn't put the dimension line through the bubbles too)
+  let fewest = Infinity;
+  for (let t = tier, t0 = tier; t <= t0 + 6; t++) {
+    const n = clearAt(t);
+    if (n < fewest) ((fewest = n), (tier = t));
+    if (!n) break;
+  }
   const lineAt = lineFor(tier);
   const prims: Prim[] = [];
   const metas: DimMeta[] = [];

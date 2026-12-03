@@ -21,7 +21,10 @@ export function LegacyPages({ preview }: { preview: (value: Preview | null) => v
     if (!pageFor[page]) return;
     let cancelled = false;
     const go = (name: string) => set({ page: ({ memory: "brain", activity: "new", conversation: "chat" } as Record<string, string>)[name] ?? name });
-    const nav: FilesNav = { openItem: item => { set({ viewer: item }); preview(null); }, go, preview, closePreview: () => preview(null), tell: item => { set({ viewer: item, page: "chat" }); }, openBrowser: () => { reportError(new Error("Choose a bot with a computer, then press Open beside its screen.")); } };
+    const nav: FilesNav = { openItem: item => { set({ viewer: item }); preview(null); }, go, preview, closePreview: () => preview(null), tell: item => { set({ viewer: item, page: "chat" }); }, openBrowser: () => { reportError(new Error("Choose a bot with a computer, then press Open beside its screen.")); },
+      // straight into the project space on this page, so Back to Tavi comes back to Files; a model other than the one
+      // previewed (a file's own model) takes the pane's place
+      work: item => { if (useStore.getState().viewer?.id !== item.id) { preview(null); document.dispatchEvent(new CustomEvent("lh-preview-closed")); } set({ viewer: item, space: true }); } };
     void Promise.all([import("../../desktop/pages"), import("../../desktop/core")]).then(async ([pages, core]) => {
       if (cancelled) return;
       const target = pageFor[page]; core.state.page = target;

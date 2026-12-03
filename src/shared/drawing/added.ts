@@ -98,6 +98,8 @@ const failures = (set: DrawingSet) => checkSet(set).flatMap((c) => c.why.map((wh
 
 /** Place every kept addition, refusing a change before any file or revision is written. */
 export function applyAdded(set: DrawingSet, additions: Added[]): void {
+  // (nothing added: the sheet checks the baseline needs are seconds of work on a big set, for nothing)
+  if (!additions.length) return;
   const baseline = new Set(failures(set));
   const seen = new Set<string>();
   const measures = new Set<string>();

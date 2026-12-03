@@ -4,6 +4,7 @@ import { isIP, type AddressInfo } from "node:net";
 import { ALL_SERVERS, describeTool, listedTools } from "./tools.js";
 import { runTool, type SafetyLevel } from "./calls.js";
 import type { TurnLane } from "./lanes.js";
+import { bringInAddress, receiveBringIn } from "./bringIn.js";
 
 export type ToolboxOptions = {
   host: string;
@@ -76,12 +77,15 @@ async function answer(value: unknown, botId: string, server: string, o: ToolboxO
 }
 
 async function handle(req: IncomingMessage, res: ServerResponse, o: ToolboxOptions) {
+  const pathname = (req.url ?? "").split("?")[0];
+  // A drawing a bot was given a one-time address for (bringIn.ts). Served only on this listener, never on the app's port.
+  if (pathname.startsWith("/bring-in/")) return receiveBringIn(req, res, pathname, o);
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
     send(res, 405);
     return;
   }
-  const match = /^\/mcp\/([^/]+)\/([^/]+)$/.exec((req.url ?? "").split("?")[0]);
+  const match = /^\/mcp\/([^/]+)\/([^/]+)$/.exec(pathname);
   if (!match) return send(res, 404);
   let botId: string;
   let server: string;
@@ -139,11 +143,13 @@ export async function startToolbox(o: ToolboxOptions) {
     });
   });
   const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://${o.host}:${port}`;
+  const closeAddresses = bringInAddress(baseUrl);
   return {
     server,
     host: o.host,
     port,
-    baseUrl: `http://${o.host}:${port}`,
-    close: () => new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve())),
+    baseUrl,
+    close: () => { closeAddresses(); return new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve())); },
   };
 }

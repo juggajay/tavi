@@ -8,7 +8,7 @@ import type { ModelDesign, ModelPayload } from "../protocol.js";
 import type { BuiltModel } from "../model3d/build.js";
 import { type Box3, type V3, apply, cross, dot, emptyBox, grow, invert, norm } from "../model3d/math.js";
 import type { Poly } from "../model3d/csg.js";
-import type { Feature, Mark, PartInfo } from "./parts.js";
+import { type Feature, type Mark, type PartInfo, labelOf } from "./parts.js";
 import { JOINT_RULE_IDS } from "../model3d/designRules.js";
 
 export type JointKind =
@@ -36,7 +36,7 @@ export type JointKind =
  * A fixing part (a bolt, a peg, a dowel, a screw; and what holds a splice together, Stage 19.8: a key, a folding wedge,
  * a fishplate): its kind, diameter (or thickness) and length; w, its width; steel, a steel one.
  */
-export type Fixing = { part: number; mark: number; kind: "bolt" | "screw" | "dowel" | "peg" | "nail" | "pin" | "key" | "wedge" | "plate"; d: number; len: number; w?: number; steel?: boolean };
+export type Fixing = { part: number; mark: number; kind: "bolt" | "rod" | "screw" | "dowel" | "peg" | "nail" | "pin" | "key" | "wedge" | "plate"; d: number; len: number; w?: number; steel?: boolean; threaded?: boolean };
 /** The round ones (a section can go through them along their length). */
 export const roundFixing = (f: Fixing) => f.kind !== "key" && f.kind !== "wedge" && f.kind !== "plate";
 
@@ -75,6 +75,9 @@ export type JointInst = {
   hostRuns: boolean[];
   /** The joint type it belongs to (index into JointSet.types). */
   type: number;
+  /** A panel (a lattice, a board, its slats) held in a frame member's rebate or clamped between two: its unit (see
+   *  panelUnits). All the places one panel is held are one joint type. */
+  panel?: number;
 };
 
 export type JointType = {
@@ -97,6 +100,10 @@ export type JointType = {
   by?: "owner" | "assistant";
   /** The design rules its proportions follow (20.2, from the record), as far as its sizes bear them out. */
   rules?: string[];
+  /** What the record says it is, in its own words (a short description, under its name on the detail). */
+  words?: string;
+  /** A panel held in rebates (see JointInst.panel). */
+  panel?: boolean;
 };
 
 export type JointSet = { insts: JointInst[]; types: JointType[]; buttsInScheduleOnly: boolean };
@@ -275,7 +282,9 @@ export function contactOf(a: Poly[], b: Poly[]): Contact | null {
 /** A fixing: round and small (a bolt, a dowel, a peg), or steel, or named as one. */
 function fixingOf(p: PartInfo, name: string): Fixing["kind"] | null {
   const n = name.toLowerCase();
-  if (/\bbolts?\b|coach|\bnuts?\b|washer|threaded rod/.test(n)) return "bolt";
+  // (a rod is a rod, threaded or not: called by its own name, never a bolt; a bolt has a head, a rod has nuts at both ends)
+  if (/\brods?\b/.test(n) && !/\bbolts?\b/.test(n)) return "rod";
+  if (/\bbolts?\b|coach|\bnuts?\b|washer/.test(n)) return "bolt";
   if (/\bscrews?\b/.test(n)) return "screw";
   if (/\bnails?\b|brad/.test(n)) return "nail";
   if (/\bpegs?\b|\bpins?\b|treenail|trenail/.test(n)) return "peg";
@@ -287,6 +296,27 @@ function fixingOf(p: PartInfo, name: string): Fixing["kind"] | null {
   if (p.material === "steel" && Math.max(p.T, p.W) <= 30 && p.L <= 400) return "pin";
   return null;
 }
+/**
+ * A fixing that's bought rather than made, with no cuts of its own: a bolt (with its nut and washers, threaded rod, plain
+ * round steel up to 30 across), a screw or a nail. The parts schedule and the joint details say what it is and its size;
+ * it gets no part view of its own. Dowels, pegs, keys, wedges, plates and pins are made, and are drawn.
+ */
+export function boughtFixing(p: PartInfo, name: string): boolean {
+  const k = fixingOf(p, name);
+  return (k === "bolt" || k === "rod" || k === "screw" || k === "nail") && !p.features.length;
+}
+
+/** A panel: thin and broad (a lattice layer, a board, a sheet), its thickness a small part of both its other sizes. */
+export const panelLike = (p: PartInfo) => p.T <= 40 && p.T * 8 <= Math.min(p.L, p.W);
+/** One cut at the part's end, from one face, through its width: half of a corner half lap (on its own it reads as a
+ *  tenon's cheek). */
+function lapAtEnd(p: PartInfo, fs: number[]) {
+  const cuts = fs.map((i) => p.features[i]).filter((f) => !f.hole);
+  if (cuts.length !== 1) return false;
+  const f = cuts[0];
+  return f.lo[0] !== f.hi[0] && f.lo[2] && f.hi[2] && f.lo[1] !== f.hi[1];
+}
+
 /** Parts that hang or slide (doors, lids, drawers): where they close against the carcass is not a joint. */
 const hung = (p: PartInfo) => /\b(DOOR|LID|FLAP)S?\b/.test(p.label.toUpperCase());
 const drawer = (p: PartInfo) => /\bDRAWER\b/.test(p.label.toUpperCase());
@@ -358,8 +388,10 @@ export function findAllJoints(m: ModelPayload, built: BuiltModel, parts: PartInf
   const fix = new Map<number, Fixing>();
   for (const p of live) {
     const k = fixingOf(p, m.parts[p.index].name);
-    if (k) fix.set(p.index, { part: p.index, mark: p.mark, kind: k, d: Math.min(p.T, p.W), len: p.L, w: Math.max(p.T, p.W), ...(p.material === "steel" ? { steel: true } : {}) });
+    if (k) fix.set(p.index, { part: p.index, mark: p.mark, kind: k, d: Math.min(p.T, p.W), len: p.L, w: Math.max(p.T, p.W), ...(p.material === "steel" ? { steel: true } : {}), ...(k === "rod" && /thread/i.test(m.parts[p.index].name) ? { threaded: true } : {}) });
   }
+  // panels and alike slats (a lattice's layers): where one unit's parts lie on each other, that's the panel, not a joint
+  const unit = panelUnits(live.filter((p) => !fix.has(p.index)), built);
   // every pair whose faces lie on each other, or that are let into each other
   type Pair = { a: number; b: number; c: Contact | null; overlap: Box3 | null };
   const pairs: Pair[] = [];
@@ -367,6 +399,7 @@ export function findAllJoints(m: ModelPayload, built: BuiltModel, parts: PartInf
     for (let j = i + 1; j < live.length; j++) {
       const A = live[i],
         B = live[j];
+      if (unit.has(A.index) && unit.get(A.index) === unit.get(B.index)) continue;
       const ba = built.parts[A.index].bbox,
         bb = built.parts[B.index].bbox;
       if (!boxInter(grown(ba, 0.02), bb)) continue;
@@ -409,9 +442,119 @@ export function findAllJoints(m: ModelPayload, built: BuiltModel, parts: PartInf
     const on = touching(f).find((x) => isFix(x) && drafts.some((d) => d.fixings.includes(x)));
     if (on !== undefined) drafts.find((d) => d.fixings.includes(on))!.fixings.push(f);
   }
-  const insts: JointInst[] = drafts.map((d, i) => describe(m, built, parts, d.a, d.b, d.fixings.map((f) => fix.get(f)!), get, i));
+  const all: JointInst[] = drafts.map((d, i) => describe(m, built, parts, d.a, d.b, d.fixings.map((f) => fix.get(f)!), get, i));
+  // a panel held in a frame (a lattice in rebates, clamped between two halves): each place a member holds it is one
+  // place of one joint, the panel held in rebates, not a joint per slat and per member
+  const insts: JointInst[] = [];
+  const held = new Map<string, JointInst>();
+  for (const [i, j] of all.entries()) {
+    const d = drafts[i];
+    const ua = unit.get(d.a),
+      ub = unit.get(d.b);
+    if ((ua === undefined) === (ub === undefined) || j.fixings.length) {
+      insts.push(j);
+      continue;
+    }
+    const u = (ua ?? ub)!,
+      member = ua === undefined ? d.a : d.b;
+    if (!(j.kind === "rebate" || sandwiched(u, member))) {
+      insts.push(j);
+      continue;
+    }
+    // (as the panel's joint, the member is the host and the panel goes in)
+    const pan = member === d.a ? d.b : d.a;
+    const k = `${u}|${member}`;
+    const was = held.get(k);
+    if (!was) {
+      const one: JointInst = { ...j, host: member, guests: [pan], parts: [member, pan], panel: u, kind: "rebate", feats: new Map([[member, j.feats.get(member) ?? []], [pan, []]]) };
+      held.set(k, one);
+      insts.push(one);
+      continue;
+    }
+    was.guests.push(pan);
+    was.parts.push(pan);
+    was.feats.set(pan, []);
+    was.contact = boxUnion(was.contact, j.contact);
+    was.region = boxUnion(was.region, j.region);
+  }
+  insts.forEach((j, i) => (j.index = i));
   const types = groupTypes(insts, parts, marks);
   return { insts, types: types.types, buttsInScheduleOnly: types.buttsOnly };
+
+  /** The member touches the panel's broad face, and another member touches its other face there: it's clamped between. */
+  function sandwiched(u: number, member: number) {
+    const ps = [...unit.entries()].filter(([, x]) => x === u).map(([i]) => i);
+    const t = axisOf(drawAxis(parts[ps[0]], 1));
+    if (t < 0) return false;
+    const ub = ps.reduce<Box3 | null>((b, i) => boxUnion(b, built.parts[i].bbox), null)!;
+    const mb = built.parts[member].bbox;
+    const side = (b: Box3) => (Math.abs(b.max[t] - ub.min[t]) < 0.05 ? -1 : Math.abs(b.min[t] - ub.max[t]) < 0.05 ? 1 : 0);
+    const s = side(mb);
+    if (!s) return false;
+    const across = [0, 1, 2].filter((i) => i !== t);
+    return live.some((q) => {
+      if (unit.has(q.index) || q.index === member || isFix(q.index)) return false;
+      const qb = built.parts[q.index].bbox;
+      return side(qb) === -s && across.every((i) => Math.min(qb.max[i], mb.max[i]) - Math.max(qb.min[i], mb.min[i]) > 1);
+    });
+  }
+}
+
+/**
+ * Panels and families of alike slats, each one unit (part index to its unit): a thin broad part (a lattice layer, a
+ * board) is one; six or more alike slats (one section and material, lying parallel in one plane) are one; and units
+ * lying on each other (a lattice's two layers) are one panel. Where parts of one unit meet, that's no joint.
+ */
+export function panelUnits(live: PartInfo[], built: BuiltModel): Map<number, number> {
+  const unit = new Map<number, number>();
+  let n = 0;
+  const thick = (p: PartInfo) => axisOf(drawAxis(p, 1));
+  for (const p of live) if (panelLike(p) && thick(p) >= 0) unit.set(p.index, n++);
+  const fam = new Map<string, PartInfo[]>();
+  for (const p of live) {
+    if (unit.has(p.index)) continue;
+    const t = thick(p);
+    // (short pieces too, a lattice's corners: the family is judged by its long ones below)
+    if (t < 0 || p.T > 40 || p.W > 150) continue;
+    const bb = built.parts[p.index].bbox;
+    // (and called the same, before any letter: a rail, a stretcher and a shelf of one section side by side are three
+    // parts, not slats)
+    const k = `${p.material}|${r1(p.T)}|${r1(p.W)}|${t}|${r1(bb.min[t])}|${labelOf(p.name)}`;
+    fam.set(k, [...(fam.get(k) ?? []), p]);
+  }
+  for (const ps of fam.values()) {
+    const along = drawAxis(ps[0], 0);
+    if (ps.filter((p) => p.L >= 4 * p.W).length < 6 || ps.some((p) => Math.abs(dot(drawAxis(p, 0), along)) < 0.9999)) continue;
+    // (slats with gaps between them: boards laid edge to edge, a top or a run of shelves, are boards, each its own)
+    const t = thick(ps[0]);
+    const across = norm(cross(along, [t === 0 ? 1 : 0, t === 1 ? 1 : 0, t === 2 ? 1 : 0]));
+    const at = ps.map((p) => { const bb = built.parts[p.index].bbox; return dot([(bb.min[0] + bb.max[0]) / 2, (bb.min[1] + bb.max[1]) / 2, (bb.min[2] + bb.max[2]) / 2], across); }).sort((x, y) => x - y);
+    const steps = at.slice(1).map((x, k) => x - at[k]).filter((d) => d > 0.5).sort((x, y) => x - y);
+    if (!steps.length || steps[Math.floor(steps.length / 2)] <= ps[0].W + 0.5) continue;
+    for (const p of ps) unit.set(p.index, n);
+    n++;
+  }
+  // units lying on each other: their boxes meet across their thickness and overlap in the other two ways
+  const boxOf = new Map<number, { b: Box3; t: number }>();
+  for (const [i, u] of unit) {
+    const was = boxOf.get(u);
+    boxOf.set(u, { b: boxUnion(was?.b ?? null, built.parts[i].bbox), t: thick(live.find((p) => p.index === i)!) });
+  }
+  const parent = new Map<number, number>([...boxOf.keys()].map((u) => [u, u]));
+  const find = (u: number): number => (parent.get(u) === u ? u : find(parent.get(u)!));
+  const us = [...boxOf.entries()];
+  for (let i = 0; i < us.length; i++)
+    for (let j = i + 1; j < us.length; j++) {
+      const [ua, A] = us[i],
+        [ub, B] = us[j];
+      if (A.t !== B.t) continue;
+      const t = A.t;
+      const meet = Math.abs(A.b.max[t] - B.b.min[t]) < 0.05 || Math.abs(B.b.max[t] - A.b.min[t]) < 0.05;
+      const over = [0, 1, 2].filter((k) => k !== t).every((k) => Math.min(A.b.max[k], B.b.max[k]) - Math.max(A.b.min[k], B.b.min[k]) > 1);
+      if (meet && over) parent.set(find(ua), find(ub));
+    }
+  for (const [i, u] of unit) unit.set(i, find(u));
+  return unit;
 }
 
 /** A joint between a and b (with these fixings): which is the host, its kind, its sizes, how it's held. */
@@ -534,12 +677,16 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
   // a part's whole end let into a recess (no tenon on it): a stopped housing
   else if ((hk.includes("mortise") || hk.includes("pocket")) && !gk.length) kind = "housing";
   else if (hk.includes("groove") && !gk.length) kind = "groove";
-  else if (hk.includes("rebate") && !gk.length) kind = "rebate";
+  // a panel's edge in a rebate (a lattice layer, a board): a rebate, whatever its own cuts are (they're not joinery)
+  else if (hk.includes("rebate") && (!gk.length || panelLike(G))) kind = "rebate";
+  // two members crossing at a corner, each with one cut from one face at its end: a corner half lap (each cut reads
+  // as half a tenon on its own, and the pair came out as "tenons")
+  else if (lapAtEnd(H, hf) && lapAtEnd(G, gf) && Math.abs(dot(drawAxis(H, 0), drawAxis(G, 0))) < 0.1) kind = "halving";
   // a part's end let into a cut across another (a shelf into a square post) is housed, whatever that cut is called
   else if (hk.includes("notch") && !gk.length && di >= 0 && Math.abs(dot(drawAxis(G, 0), d)) > 0.99) kind = "housing";
   else if (hk.includes("notch") && !gk.length) kind = hostPrism ? "birdsmouth" : "notch";
   else if (hk.length && gk.length && recv(hk) && recv(gk)) kind = "halving";
-  else if (!hk.length && !gk.length) kind = fixings.some((f) => f.kind === "bolt") ? "bolted" : fixings.some((f) => f.kind === "screw" || f.kind === "nail") ? "screwed" : fixings.some((f) => f.kind === "dowel") ? "dowelled" : holesLineUp(H, G, hf, gf) ? "bolted" : "butt";
+  else if (!hk.length && !gk.length) kind = fixings.some((f) => f.kind === "bolt" || f.kind === "rod") ? "bolted" : fixings.some((f) => f.kind === "screw" || f.kind === "nail") ? "screwed" : fixings.some((f) => f.kind === "dowel") ? "dowelled" : holesLineUp(H, G, hf, gf) ? "bolted" : "butt";
   else kind = "unnamed";
   // the sizes, from the cuts
   const sizes: Record<string, number> = {};
@@ -632,10 +779,15 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
     if (fixings.some((f) => f.kind === "key")) name += ", KEYED";
     if (fixings.some((f) => f.kind === "wedge")) name += ", WEDGED";
     if (fixings.some((f) => f.kind === "bolt")) name += ", BOLTED";
+    else if (fixings.some((f) => f.kind === "rod")) name += ", WITH RODS";
   } else {
     if (kind === "mortise and tenon") name = `${haunched ? "HAUNCHED " : ""}${through ? "THROUGH " : ""}MORTISE AND TENON`;
+    if (kind === "halving" && lapAtEnd(H, hf) && lapAtEnd(G, gf)) name = "CORNER HALF LAP";
+    if (kind === "rebate" && panelLike(G) && gk.length) name = "PANEL IN REBATE";
+    if (kind === "bolted" && !fixings.some((f) => f.kind === "bolt") && fixings.some((f) => f.kind === "rod")) name = fixings.some((f) => f.threaded) ? "HELD WITH THREADED RODS" : "HELD WITH RODS";
     if (fixings.some((f) => f.kind === "peg")) name += ", PEGGED";
     else if (fixings.some((f) => f.kind === "bolt") && kind !== "bolted") name += ", BOLTED";
+    else if (fixings.some((f) => f.kind === "rod") && kind !== "bolted") name += ", WITH RODS";
     else if (fixings.some((f) => f.kind === "dowel") && kind !== "dowelled") name += ", DOWELLED";
     else if (fixings.some((f) => f.kind === "screw") && kind !== "screwed") name += ", SCREWED";
   }
@@ -751,6 +903,7 @@ function fixingNote(fixings: Fixing[], kind: JointKind, note: string, H: PartInf
         const many = n > 1;
         const what = {
           bolt: many ? "BOLTS" : "BOLT",
+          rod: f.threaded ? (many ? "THREADED RODS" : "THREADED ROD") : many ? "RODS" : "ROD",
           screw: many ? "SCREWS" : "SCREW",
           dowel: many ? "DOWELS" : "DOWEL",
           peg: many ? "PEGS" : "PEG",
@@ -760,7 +913,7 @@ function fixingNote(fixings: Fixing[], kind: JointKind, note: string, H: PartInf
           wedge: many ? "FOLDING WEDGES" : "WEDGE",
           plate: f.steel ? (many ? "STEEL PLATES" : "STEEL PLATE") : many ? "FISHPLATES" : "FISHPLATE",
         }[f.kind];
-        const size = f.kind === "bolt" ? `M${fmt(f.d)} x ${fmt(f.len)}` : roundFixing(f) ? `Ø${fmt(f.d)} x ${fmt(f.len)}` : `${fmt(f.d)} x ${fmt(f.w ?? f.d)} x ${fmt(f.len)}`;
+        const size = f.kind === "bolt" || (f.kind === "rod" && f.steel) ? `M${fmt(f.d)} x ${fmt(f.len)}` : roundFixing(f) ? `Ø${fmt(f.d)} x ${fmt(f.len)}` : `${fmt(f.d)} x ${fmt(f.w ?? f.d)} x ${fmt(f.len)}`;
         return `${n} / ${size} ${what}`;
       })
       .join(" + ");
@@ -773,13 +926,56 @@ function fixingNote(fixings: Fixing[], kind: JointKind, note: string, H: PartInf
   }
   // what the model's note says, else to be confirmed
   if ((kind === "groove" || kind === "tongue and groove") && /\bfloat/i.test(note)) return "FLOATING, NO GLUE";
-  if (/\bglue/i.test(note) && kind !== "butt" && kind !== "groove") return "GLUED";
+  if (gluedByNote(note, kind)) return "GLUED";
   return "FIXING TBC";
+}
+
+/**
+ * Whether the model's note says this kind of joint is glued. A fixing is never shown that nobody said: "glued" anywhere
+ * in a note used to glue every joint but butts and grooves, so a panel in a rebate came out glued when only the corner
+ * laps were. Now a clause naming a kind of joint ("laps glued", "glued scarf") glues that kind only; one saying the
+ * joints are glued ("joints glued", "glued throughout") glues the kinds usually glued, never a panel in a rebate, a
+ * groove, a notch or a butt.
+ */
+export function gluedByNote(note: string, kind: JointKind): boolean {
+  const NAMES: [RegExp, JointKind][] = [
+    [/\b(half[ -]?laps?|laps?|halving)\b/, "halving"],
+    [/\b(tenons?|mortises?)\b/, "mortise and tenon"],
+    [/\bbridles?\b/, "bridle"],
+    [/\bhousings?\b/, "housing"],
+    [/\bdovetails?\b/, "dovetail"],
+    [/\bbox joints?\b/, "box joint"],
+    [/\bmitres?\b/, "mitre"],
+    [/\bscarf/, "scarf"],
+    [/\bdowel/, "dowelled"],
+    [/\b(tongues?|tongue and groove)\b/, "tongue and groove"],
+    [/\bslots?\b/, "slot"],
+  ];
+  const USUAL: JointKind[] = ["mortise and tenon", "bridle", "housing", "halving", "dovetail", "box joint", "mitre", "scarf", "dowelled", "slot", "tongue and groove"];
+  const low = note.toLowerCase();
+  // (a bare "Glued." is about what the note is about: the kinds it names, as a scarf recipe's "A 1 in 8 scarf. Glued.")
+  const inNote = NAMES.filter(([re]) => re.test(low)).map(([, k]) => k);
+  for (const clause of low.split(/[.;\n]/)) {
+    if (!/\bglue/.test(clause) || /\b(no|not|without|never)\s+glue/.test(clause)) continue;
+    const named = NAMES.filter(([re]) => re.test(clause)).map(([, k]) => k);
+    if (named.length) {
+      if (named.includes(kind)) return true;
+      continue;
+    }
+    if (/\b(joints?|all|throughout|everything|frame)\b/.test(clause)) {
+      if (USUAL.includes(kind)) return true;
+      continue;
+    }
+    if (inNote.length ? inNote.includes(kind) : USUAL.includes(kind)) return true;
+  }
+  return false;
 }
 
 /* ---------------- grouping into joint types ---------------- */
 
-const LETTERS = "ABCDEFGHJKLMNPRSTUVWXYZ".split("");
+// (detail letters skip G as well as I, O and Q: a detail G's views would be G1, G2, the same names as the general
+// arrangement's views, and a check or a bot naming G2 couldn't tell them apart)
+const LETTERS = "ABCDEFHJKLMNPRSTUVWXYZ".split("");
 
 /** "BOTTOM, SHELF & TOP" */
 const andList = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} & ${xs[xs.length - 1]}` : (xs[0] ?? ""));
@@ -802,6 +998,11 @@ function groupTypes(insts: JointInst[], parts: PartInfo[], marks: Mark[]): { typ
     for (let j = 0; j < i; j++) {
       const A = insts[i],
         B = insts[j];
+      // (a panel held in a frame: every member holding it is a place of the one joint)
+      if (A.panel !== undefined || B.panel !== undefined) {
+        if (A.panel === B.panel) parent[find(i)] = find(j);
+        continue;
+      }
       if (sig(A) !== sig(B)) continue;
       if (hostMark(A) !== hostMark(B) && guestMarks(A) !== guestMarks(B)) continue;
       if (!sameEnd(A, B, parts)) continue;
@@ -810,6 +1011,10 @@ function groupTypes(insts: JointInst[], parts: PartInfo[], marks: Mark[]): { typ
   const groups = new Map<number, JointInst[]>();
   insts.forEach((j, i) => groups.set(find(i), [...(groups.get(find(i)) ?? []), j]));
   const list = [...groups.values()];
+  // a panel's places: those in a rebate first, a rail's (running across) before a stile's, so its detail is a section
+  // through a rail and its rebate
+  const horiz = (j: JointInst) => Math.abs(drawAxis(parts[j.host], 0)[2]) < 0.5;
+  for (const js of list) if (js[0].panel !== undefined) js.sort((x, y) => Number(!x.hostCut) - Number(!y.hostCut) || Number(horiz(y)) - Number(horiz(x)) || x.index - y.index);
   // order: joinery first, by host part number then guest; butts last
   const rank = (js: JointInst[]) => (js[0].kind === "butt" ? 1 : 0);
   list.sort((x, y) => rank(x) - rank(y) || hostMark(x[0]) - hostMark(y[0]) || Number(guestMarks(x[0]).split(",")[0]) - Number(guestMarks(y[0]).split(",")[0]) || x[0].index - y[0].index);
@@ -822,13 +1027,19 @@ function groupTypes(insts: JointInst[], parts: PartInfo[], marks: Mark[]): { typ
     const hostMarks = [...new Set(js.map(hostMark))].sort((x, y) => x - y);
     const guests = [...new Set(js.flatMap((x) => x.guests.map((g) => parts[g].mark)))].sort((x, y) => x - y);
     const fixMarks = [...new Set(js.flatMap((x) => x.fixings.map((f) => f.mark)))].sort((x, y) => x - y);
-    const hn = andList(hostMarks.map(label)),
-      gn = andList(guests.map(label));
-    const title = j.kind === "notch" || j.kind === "birdsmouth" ? `${hn} ${j.kind === "notch" ? "NOTCHED" : "BIRDSMOUTHED"} OVER ${gn}` : j.kind === "halving" && hn === gn ? `${hn} TO ${gn}` : `${gn} TO ${hn}`;
+    // (each name once: a lattice's thirty lengths of slat are all "SLAT 30 X 10", and a panel's slats are named without
+    // the letter each length may have)
+    const panel = j.panel !== undefined;
+    const hn = andList([...new Set(hostMarks.map(label))]),
+      gn = andList([...new Set(guests.map((m) => (panel ? label(m).replace(/ [A-Z]$/, "") : label(m))))]);
+    const title = panel ? `${gn} IN ${hn}` : j.kind === "notch" || j.kind === "birdsmouth" ? `${hn} ${j.kind === "notch" ? "NOTCHED" : "BIRDSMOUTHED"} OVER ${gn}` : j.kind === "halving" && hn === gn ? `${hn} TO ${gn}` : `${gn} TO ${hn}`;
     const butt = j.kind === "butt";
     const letter = butt && buttsOnly ? null : LETTERS[li++ % LETTERS.length];
     for (const x of js) x.type = ti;
-    return { index: ti, kind: j.kind, name: j.name, insts: js, hostMarks, guestMarks: guests, fixMarks, title, sizesText: j.sizesText, fixNote: j.fixNote, butt, letter };
+    // (a panel's fixing: what the places say when they agree, else to be confirmed)
+    const fixNote = panel ? (js.every((x) => x.fixNote === j.fixNote) ? j.fixNote : "FIXING TBC") : j.fixNote;
+    const name = panel ? (js.some((x) => x.hostCut) ? "PANEL HELD IN REBATES" : "PANEL HELD BETWEEN MEMBERS") : j.name;
+    return { index: ti, kind: j.kind, name, insts: js, hostMarks, guestMarks: guests, fixMarks, title, sizesText: j.sizesText, fixNote, butt, letter, ...(panel ? { panel: true } : {}) };
   });
   return { types, buttsOnly };
 }
@@ -861,8 +1072,13 @@ function sameEnd(A: JointInst, B: JointInst, parts: PartInfo[]) {
  * how it's held ("TOP SCREWED THROUGH BUTTONS"); one not listed is his if he set the whole design, else a suggestion.
  * No record (an older model): nothing is said either way.
  */
-export function applyDesign(js: JointSet, design: ModelDesign | undefined, m: ModelPayload, parts: PartInfo[]) {
-  if (!design) return;
+/**
+ * The record in a model's design that is a joint type's own: one naming parts on both sides of it, else (not for a panel
+ * held all round) the first whose parts are all in it; undefined when none is. Shared by the drawing and the tool that
+ * records a joint, so what's recorded is what's drawn.
+ */
+export function recordFor(t: JointType, design: ModelDesign | undefined, m: ModelPayload, parts: PartInfo[]) {
+  if (!design?.joints?.length) return undefined;
   const words = (s: string) =>
     s
       .toUpperCase()
@@ -871,18 +1087,26 @@ export function applyDesign(js: JointSet, design: ModelDesign | undefined, m: Mo
       .filter(Boolean)
       .map((w) => w.replace(/(?<=[A-Z]{3})(ES|S)$/, ""));
   const has = (want: string, name: string) => words(want).every((w) => words(name).includes(w));
-  const named = (idx: number[]) => [...new Set(idx.flatMap((i) => [m.parts[i].name, parts[i].label]))];
+  // (a record may name its parts by their ids, "P1" and "F-rb", as a bot writes them, or by their names or kinds)
+  const named = (idx: number[]) => [...new Set(idx.flatMap((i) => [m.parts[i].name, parts[i].label, m.parts[i].id]))];
+  const names = named(t.insts.flatMap((j) => j.parts));
+  // a record names the parts on both sides of the joint (the rail and the stile it goes into), so a joint type that
+  // groups many hosts (a panel's groove in stiles and rails) takes the record for that joint, not one whose parts
+  // only happen to be among its hosts (found at the merge, when the source of a suggestion went under it); else the
+  // first record whose parts are all in it, as before
+  const hosts = named(t.insts.map((j) => j.host)),
+    guests = named(t.insts.flatMap((j) => j.guests));
+  const inIt = (d: { parts: string[] }) => d.parts.length > 0 && d.parts.every((w) => names.some((n) => has(w, n)));
+  const across = (d: { parts: string[] }) => d.parts.length < 2 || (d.parts.some((w) => hosts.some((n) => has(w, n))) && d.parts.some((w) => guests.some((n) => has(w, n))));
+  // (a panel held all round has many hosts: only a record naming the panel itself is its record, never one that only
+  // happens to name two of its hosts, as a corner joint's does)
+  return design.joints.find((d) => inIt(d) && across(d)) ?? (t.panel ? undefined : design.joints.find(inIt));
+}
+
+export function applyDesign(js: JointSet, design: ModelDesign | undefined, m: ModelPayload, parts: PartInfo[]) {
+  if (!design) return;
   for (const t of js.types) {
-    const names = named(t.insts.flatMap((j) => j.parts));
-    // a record names the parts on both sides of the joint (the rail and the stile it goes into), so a joint type that
-    // groups many hosts (a panel's groove in stiles and rails) takes the record for that joint, not one whose parts
-    // only happen to be among its hosts (found at the merge, when the source of a suggestion went under it); else the
-    // first record whose parts are all in it, as before
-    const hosts = named(t.insts.map((j) => j.host)),
-      guests = named(t.insts.flatMap((j) => j.guests));
-    const inIt = (d: { parts: string[] }) => d.parts.length > 0 && d.parts.every((w) => names.some((n) => has(w, n)));
-    const across = (d: { parts: string[] }) => d.parts.length < 2 || (d.parts.some((w) => hosts.some((n) => has(w, n))) && d.parts.some((w) => guests.some((n) => has(w, n))));
-    const rec = design.joints?.find((d) => inIt(d) && across(d)) ?? design.joints?.find(inIt);
+    const rec = recordFor(t, design, m, parts);
     t.by = rec?.by ?? (design.by === "owner" ? "owner" : "assistant");
     // the rules its proportions follow, where the record says (a recipe's own, or the assistant's), and its sizes agree
     const rules = (rec?.rules ?? []).filter((id) => JOINT_RULE_IDS.includes(id) && followsRule(id, t, parts) !== false);
@@ -891,6 +1115,15 @@ export function applyDesign(js: JointSet, design: ModelDesign | undefined, m: Mo
       const said = rec.fixing.toUpperCase().slice(0, 40);
       t.fixNote = said;
       for (const j of t.insts) j.fixNote = said;
+    }
+    // what it's called, as the record names it (the owner's or the bot's word over the code's guess), everywhere it's said
+    if (rec?.name) {
+      const nm = rec.name.trim().toUpperCase().slice(0, 40);
+      t.name = nm;
+      for (const j of t.insts) j.name = nm;
+      // (and its few words on what it is, unless they only say the name again)
+      const words = rec.kind?.trim().toUpperCase().slice(0, 60);
+      if (words && words !== nm) t.words = words;
     }
   }
 }

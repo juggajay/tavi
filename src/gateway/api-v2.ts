@@ -302,7 +302,7 @@ export function traceSummary(tools: { name: string }[]): string {
   else if (count(/^(search_drawings|list_sheets|list_drawing_sets|schedule_rows)$/)) parts.push("Searched the drawings");
   if (count(/^(find_in_reference|read_reference|show_reference)$/)) parts.push("Looked it up in the books");
   if (count(/^(calculate|roof_geometry|set_out|stairs|stair_calc|roof_calc|setout_calc|quantity_calc)$/)) parts.push("Worked it out");
-  if (count(/^(joint_model|show_model|make_wall_frame|change_wall_frame)$/)) parts.push("Built a 3D model");
+  if (count(/^(joint_model|show_model|make_wall_frame|change_wall_frame|make_lattice)$/)) parts.push("Built a 3D model");
   else if (count(/^(arrange_models|change_arrangement)$/)) parts.push("Put models together");
   if (count(/^(make_shop_drawing|set_drawing_status)$/)) parts.push("Drew it up");
   if (count(/^(search_email|read_email)$|Gmail/)) parts.push("Checked your email");

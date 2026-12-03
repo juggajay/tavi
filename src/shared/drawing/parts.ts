@@ -63,7 +63,14 @@ const POSITION_WORDS = /\b(front|back|rear|left|right|inner|outer|upper|lower|mi
 
 /** "Front left leg" → "LEG", "Left end rail" → "END RAIL", "Top" stays "TOP"; "Drawer front" stays "DRAWER FRONT". */
 export function labelOf(name: string) {
+  // the numbers that say what it is stay: a section ("30 x 10"), a spacing ("at 60 crs"), an angle ("45 deg"); the
+  // numbers that say which one it is go ("Mullion 1", "Bolt 2"). Kept as letter-only tokens through the clean-up.
+  const kept: string[] = [];
+  const keep = (m: string) => ` QQK${String.fromCharCode(65 + kept.push(m.replace(/\s+/g, " ").trim()) - 1)}QQ `;
   const s = name
+    .replace(/\b\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?(?:\s*[x×]\s*\d+(?:\.\d+)?)?(?:\s+at\s+\d+(?:\.\d+)?\s*(?:mm\s*)?(?:crs|centres|centers))?/gi, keep)
+    .replace(/\b(?:at\s+)?\d+(?:\.\d+)?\s*(?:mm\s*)?(?:crs|centres|centers)\b/gi, keep)
+    .replace(/\b\d+(?:\.\d+)?\s*(?:deg|degrees)\b|\b\d+(?:\.\d+)?°/gi, keep)
     .replace(/\(.*?\)/g, " ")
     // a size in the name ("Bolt 1, M12", "Ø10 dowel") is in the schedule's own columns
     .replace(/\bM\d+(?:\.\d+)?\b|Ø\s*\d+(?:\.\d+)?/gi, " ")
@@ -73,9 +80,19 @@ export function labelOf(name: string) {
     .replace(/_KEEP/g, "")
     .replace(/[^A-Za-z\s-]/g, " ")
     .replace(/\s+/g, " ")
+    .trim()
+    .replace(/QQK([A-Z])QQ/g, (_, c: string) => kept[c.charCodeAt(0) - 65] ?? "")
+    .replace(/\s+/g, " ")
     .trim();
-  return (s || name).toUpperCase().slice(0, 28);
+  const up = (s || name).toUpperCase().replace(/×/g, "X");
+  // shortened at a word, never in the middle of one
+  if (up.length <= LABEL_MAX) return up;
+  const cut = up.slice(0, LABEL_MAX + 1);
+  const sp = cut.lastIndexOf(" ");
+  return (sp >= 12 ? cut.slice(0, sp) : up.slice(0, LABEL_MAX)).replace(/[\s,-]+$/, "");
 }
+/** How long a part's name on the drawing may be. */
+export const LABEL_MAX = 36;
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const boxOf = (polys: Poly[]) => {
@@ -112,19 +129,26 @@ function axisXf(len: number, thick: number, wide: number, sx: number, sy: number
 const det3 = (r: number[]) => r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6]) + r[2] * (r[3] * r[7] - r[4] * r[6]);
 
 /** A cut's region inside the stock (bounding box), and its hole if it's a cylinder; in the part's own frame. */
-function cutRegion(c: Solid, stock: Box3): { box: Box3; cyl?: { axis: number; c: V3; r: number } } | null {
-  const b = boxOf(solidPolys(c));
+function cutRegion(c: Solid, stock: Box3, rel?: Xf): { box: Box3; cyl?: { axis: number; c: V3; r: number } } | null {
+  const b = boxOf(rel ? solidPolys(c).map((p) => ({ ...p, v: p.v.map((q) => apply(rel, q)) })) : solidPolys(c));
   const box = inter(b, stock);
   if (!box) return null;
   if (sizeOf(box).some((v) => v < 1e-6)) return null;
   if (c.type === "cyl") {
-    const axis = c.axis === "x" ? 0 : c.axis === "y" ? 1 : 2;
-    return { box, cyl: { axis, c: [c.at[0], c.at[1], c.at[2]], r: c.r } };
+    let axis = c.axis === "x" ? 0 : c.axis === "y" ? 1 : 2;
+    if (rel) {
+      const d = applyDir(rel, axis === 0 ? [1, 0, 0] : axis === 1 ? [0, 1, 0] : [0, 0, 1]);
+      axis = Math.abs(d[0]) > 0.99 ? 0 : Math.abs(d[1]) > 0.99 ? 1 : Math.abs(d[2]) > 0.99 ? 2 : -1;
+      // (a hole at an angle to the frame it's drawn from isn't set out as a hole: its box is a cut)
+      if (axis < 0) return { box };
+    }
+    const at = rel ? apply(rel, c.at) : c.at;
+    return { box, cyl: { axis, c: [at[0], at[1], at[2]], r: c.r } };
   }
   return { box };
 }
 
-function classify(lo: boolean[], hi: boolean[], len: number, hole: boolean): FeatureKind {
+function classify(lo: boolean[], hi: boolean[], len: number, hole: boolean, size?: V3): FeatureKind {
   if (hole) return "hole";
   const through = [0, 1, 2].map((i) => lo[i] && hi[i]);
   const open = [0, 1, 2].map((i) => lo[i] || hi[i]);
@@ -147,6 +171,9 @@ function classify(lo: boolean[], hi: boolean[], len: number, hole: boolean): Fea
   if (open.filter(Boolean).length >= 2 && nThrough === 1 && open[0]) return "rebate";
   if (open.filter(Boolean).length >= 2 && nThrough === 1) return "housing";
   if (nThrough === 1) return "slot";
+  // in from a face and an edge, long along the part but stopped short of its ends: a stopped rebate (a frame's rebate
+  // for a panel or glass), not a notch, which is short
+  if (open.filter(Boolean).length === 2 && !open[0] && size && size[0] > 3 * Math.max(size[1], size[2])) return "rebate";
   if (open.filter(Boolean).length === 2) return "notch";
   void len;
   return "pocket";
@@ -157,21 +184,43 @@ export function analyseParts(m: ModelPayload, built: BuiltModel): { parts: PartI
   const infos: PartInfo[] = [];
   built.parts.forEach((bp, index) => {
     const mp = m.parts[index];
-    const invFrame = invert(bp.frame);
+    // a part turned at an angle that sits square in the model (a panel cut as a diamond and turned 45° so it's square
+    // in its frame, as a lattice layer can be): sized and drawn as it sits, not by its turned stock's box, which is
+    // neither its size nor its shape (a 1200 x 900 layer turned 45° came out as about 1490 x 1490)
+    const turned = (mp.rot ?? [0, 0, 0]).some((a) => Math.abs(a / 90 - Math.round(a / 90)) > 1e-6);
+    let frame = bp.frame;
+    if (turned && bp.polys.length) {
+      const inv0 = invert(bp.frame);
+      const own = boxOf(bp.polys.map((p) => ({ ...p, v: p.v.map((q) => apply(inv0, q)) })));
+      const inModel = boxOf(bp.polys);
+      const vol = (b: Box3) => sizeOf(b).reduce((x, y) => x * y, 1);
+      if (vol(inModel) < 0.9 * vol(own)) frame = { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] };
+    }
+    // own frame to the frame it's drawn from (the same, unless it sits square in the model as above)
+    const rel = compose(invert(frame), bp.frame);
+    const invFrame = invert(frame);
     const ownPolys = bp.polys.map((p) => ({ ...p, v: p.v.map((q) => apply(invFrame, q)) }));
-    const stockBox = boxOf(solidPolys(mp.stock));
-    const fin = boxOf(ownPolys.length ? ownPolys : solidPolys(mp.stock));
+    const relPolys = (s: Solid) => solidPolys(s).map((p) => ({ ...p, v: p.v.map((q) => apply(rel, q)) }));
+    const stockBox = boxOf(relPolys(mp.stock));
+    const fin = boxOf(ownPolys.length ? ownPolys : relPolys(mp.stock));
     const s = sizeOf(fin);
     const round = mp.stock.type === "cyl";
-    const gi = bp.grain === "x" ? 0 : bp.grain === "y" ? 1 : 2;
+    // (the grain's way in the frame it's drawn from)
+    const g0 = applyDir(rel, bp.grain === "x" ? [1, 0, 0] : bp.grain === "y" ? [0, 1, 0] : [0, 0, 1]);
+    const gi = Math.abs(g0[0]) >= Math.abs(g0[1]) && Math.abs(g0[0]) >= Math.abs(g0[2]) ? 0 : Math.abs(g0[1]) >= Math.abs(g0[2]) ? 1 : 2;
     const longest = s[0] >= s[1] && s[0] >= s[2] ? 0 : s[1] >= s[2] ? 1 : 2;
     const timber = TIMBER_MATERIALS.includes(mp.material);
     // length runs with the grain for timber (a wide board's length is still its grain way), else its longest side
-    const len = round ? (mp.stock.type === "cyl" ? (mp.stock.axis === "x" ? 0 : mp.stock.axis === "y" ? 1 : 2) : longest) : timber && s[gi] >= 0.5 * s[longest] ? gi : longest;
+    // (a part sized as it sits, its grain at an angle to that: its length is its longest side, as it's seen there)
+    const asSits = frame !== bp.frame;
+    const len = round ? (mp.stock.type === "cyl" ? (mp.stock.axis === "x" ? 0 : mp.stock.axis === "y" ? 1 : 2) : longest) : timber && !asSits && s[gi] >= 0.5 * s[longest] ? gi : longest;
     const others = [0, 1, 2].filter((i) => i !== len);
     const thick = s[others[0]] <= s[others[1]] ? others[0] : others[1];
     const wide = others[0] === thick ? others[1] : others[0];
-    const regions = (mp.cuts ?? []).map((c) => cutRegion(c, stockBox)).filter((x): x is NonNullable<typeof x> => !!x);
+    // (cuts square to its own stock but at an angle to the frame it's drawn from, a turned lattice layer's slots: their
+    // boxes would be no shape it has, so they aren't set out as its features)
+    const square = rel.r.every((v) => Math.abs(v) < 1e-9 || Math.abs(Math.abs(v) - 1) < 1e-9);
+    const regions = (square ? mp.cuts ?? [] : []).map((c) => cutRegion(c, stockBox, rel)).filter((x): x is NonNullable<typeof x> => !!x);
     // try the four right-handed ways of laying it down; keep the one with its joinery facing you and nearest the left end
     let best: { score: number; x: Xf } | null = null;
     for (const sx of [1, -1])
@@ -202,14 +251,14 @@ export function analyseParts(m: ModelPayload, built: BuiltModel): { parts: PartI
           if (!best || score > best.score) best = { score, x };
         }
     const toDraw = best!.x;
-    const modelToDraw = compose(toDraw, invert(bp.frame));
+    const modelToDraw = compose(toDraw, invFrame);
     const polys = transformPolys(bp.polys, modelToDraw);
     const D = sizeOf(xfBox(toDraw, fin));
     const features: Feature[] = regions.map((rg) => {
       const box = xfBox(toDraw, rg.box);
       const lo = [0, 1, 2].map((i) => box.min[i] <= 1e-3) as [boolean, boolean, boolean];
       const hi = [0, 1, 2].map((i) => box.max[i] >= D[i] - 1e-3) as [boolean, boolean, boolean];
-      const f: Feature = { kind: classify(lo, hi, D[0], !!rg.cyl), box: { min: box.min.map(r3) as V3, max: box.max.map(r3) as V3 }, lo, hi };
+      const f: Feature = { kind: classify(lo, hi, D[0], !!rg.cyl, sizeOf(box)), box: { min: box.min.map(r3) as V3, max: box.max.map(r3) as V3 }, lo, hi };
       if (rg.cyl) {
         const ax = applyDir(toDraw, rg.cyl.axis === 0 ? [1, 0, 0] : rg.cyl.axis === 1 ? [0, 1, 0] : [0, 0, 1]);
         const axis = (Math.abs(ax[0]) > 0.5 ? 0 : Math.abs(ax[1]) > 0.5 ? 1 : 2) as 0 | 1 | 2;
@@ -249,7 +298,11 @@ export function analyseParts(m: ModelPayload, built: BuiltModel): { parts: PartI
       .join(",");
     return `${p.material}|${Math.round(p.T)}|${Math.round(p.W)}|${Math.round(p.L)}|${Math.round(bp.volume / 10)}|${feats}`;
   };
-  const sig = (p: PartInfo) => `${p.label}|${shape(p)}`;
+  // a bought fixing (a screw, a bolt, a rod, a nail) is one part number for its size, whatever each is called: it's
+  // bought by size, not by the joint it holds (four screws named for four joints were four numbers, then a crowded
+  // arrangement had no room to number them)
+  const bought = (p: PartInfo) => !p.features.length && (p.round || p.material === "steel") && /\b(screws?|bolts?|nuts?|washers?|nails?|rods?)\b/i.test(m.parts[p.index].name);
+  const sig = (p: PartInfo) => (bought(p) ? `fixing|${shape(p)}` : `${p.label}|${shape(p)}`);
   const groups = new Map<string, PartInfo[]>();
   // an arrangement's base is the floor it stands on, not a part to number, cut or label
   const base = m.arrangement?.base?.part;
@@ -263,13 +316,24 @@ export function analyseParts(m: ModelPayload, built: BuiltModel): { parts: PartI
   const marks: Mark[] = ordered.map((g, i) => {
     const counts = new Map<string, number>();
     for (const p of g) counts.set(p.label, (counts.get(p.label) ?? 0) + 1);
-    const label = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    // (a bought fixing's name: the words its names share from the start, "SCREW", else the most common)
+    const shared = (ls: string[]) => {
+      const ws = ls.map((l) => l.split(" "));
+      const out: string[] = [];
+      for (let k = 0; ws.every((w) => w[k] !== undefined && w[k] === ws[0][k]); k++) out.push(ws[0][k]);
+      return out.join(" ");
+    };
+    const label = (bought(g[0]) && counts.size > 1 ? shared([...counts.keys()]) : "") || [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
     for (const p of g) p.mark = i + 1;
     return { mark: i + 1, label, qty: g.length, parts: g.map((p) => p.index), first: g[0], shape: shape(g[0]) };
   });
   const byLabel = new Map<string, Mark[]>();
   for (const mk of marks) byLabel.set(mk.label, [...(byLabel.get(mk.label) ?? []), mk]);
-  for (const [, list] of byLabel) if (list.length > 1) list.forEach((mk, i) => (mk.label = `${mk.label} ${String.fromCharCode(65 + i)}`));
+  // (alike pieces of one section and material, slats of different lengths, stay one name: their numbers and lengths
+  // tell them apart, and past 26 there are no letters left)
+  // (a lattice's short corner pieces among them: up to two)
+  const alike = (list: Mark[]) => list.length > 6 && list.every((mk) => mk.first.material === list[0].first.material && Math.abs(mk.first.T - list[0].first.T) < 0.05 && Math.abs(mk.first.W - list[0].first.W) < 0.05) && list.filter((mk) => mk.first.L < 4 * mk.first.W).length <= 2;
+  for (const [, list] of byLabel) if (list.length > 1 && list.length <= 26 && !alike(list)) list.forEach((mk, i) => (mk.label = `${mk.label} ${String.fromCharCode(65 + i)}`));
   for (const mk of marks) for (const i of mk.parts) infos[i].label = mk.label;
   return { parts: infos, marks };
 }

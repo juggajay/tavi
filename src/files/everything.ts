@@ -483,7 +483,7 @@ async function itemOf(e: Entry, n: number, rev?: string): Promise<{ made: Made |
     if (!d) return { made: null, plain: plainFor(e) };
     const meta = d.meta_json ? (JSON.parse(d.meta_json) as { w?: number; h?: number; item?: string }) : {};
     const fromModel = meta.item && getItem(meta.item)?.kind === "model" ? meta.item : undefined;
-    if (e.viewer === "plain") return { made: null, plain: plainFor(e), from_model: fromModel };
+    if (e.viewer === "plain") return { made: null, plain: plainFor(e, fromModel), from_model: fromModel };
     const source = e.job || d.project || "";
     if (e.viewer === "image") return { made: { kind: "image", title: e.name, source, payload: { src: `/api/files/${d.id}/image-2048.jpg`, w: meta.w ?? 1600, h: meta.h ?? 1200, alt: d.name } }, from_model: fromModel };
     const part = Math.min(Math.max(0, n), Math.max(0, d.parts - 1));
@@ -503,14 +503,21 @@ function ext(e: Entry) {
   const f = fileFor(e.id);
   return f ? path.extname(f.name).slice(1).toUpperCase() : "";
 }
-function plainFor(e: Entry): Preview["plain"] {
+/** 3D files: there's no viewer for them here, and only a model made in Tavi can be worked on (the project space). */
+const FILE_3D = new Set(["GLB", "STL", "USDZ", "BLEND", "OBJ", "FBX", "3MF"]);
+function plainFor(e: Entry, fromModel?: string): Preview["plain"] {
   const x = ext(e);
   const size = e.size == null ? "" : e.size > 1024 * 1024 ? `${(e.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(e.size / 1024))} KB`;
   const when = new Date(e.at).toLocaleDateString("en-AU", { day: "numeric", month: "long", year: "numeric" });
   const why = e.sub && /couldn|can't|password|locked|still reading/i.test(e.sub) ? e.sub : null;
+  const solid = FILE_3D.has(x)
+    ? fromModel
+      ? "A 3D file made from a model I keep. There's no viewer for it here, but Work on its model opens that model."
+      : "There's no viewer for 3D files like this here. Only models made in Tavi can be worked on in the project space."
+    : null;
   return {
     badge: (x || "FILE").slice(0, 5),
-    what: why ?? (e.group === "made" ? "A file I made. There's no viewer for this kind here." : "There's no viewer for this kind of file here."),
+    what: why ?? solid ?? (e.group === "made" ? "A file I made. There's no viewer for this kind here." : "There's no viewer for this kind of file here."),
     lines: [e.kind, [size, when].filter(Boolean).join(" · "), e.job ? `${e.group === "remote" ? "From" : e.group === "guides" ? "By" : "Job:"} ${e.job}` : ""].filter(Boolean),
   };
 }

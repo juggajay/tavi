@@ -3,9 +3,28 @@
 // are judged by eye.
 import { AREA, COL_X, FRAME, type DrawingSet, gaHiddenLengths } from "./sheets.js";
 import { type Box, type DxfFile, PAGE, type Prim, type Text, segHitsBox, textBox } from "./prims.js";
-import { SCALES } from "./render.js";
+import { BIG_SCALE, SCALES, TITLE_LINE_STEP } from "./render.js";
 
 export type Check = { id: string; ok: boolean; why: string[] };
+
+/**
+ * The checks a piece's set must pass before it's issued: its numbers. A chain that doesn't add up (or a size given
+ * twice), a size that starts on nothing, a schedule size that isn't the model's, a joint detail's size that isn't the
+ * model's. A set that fails one isn't issued; the assistant is told why in plain words.
+ */
+export const ISSUE_CHECKS = ["A8", "A9", "A13", "A23"];
+const ISSUE_WORDS: Record<string, string> = {
+  A8: "a chain of sizes doesn't add up to its overall, or a size is given twice",
+  A9: "a size doesn't start on a line of the drawing",
+  A13: "a size in the parts schedule isn't the model's",
+  A23: "a size on a joint detail isn't the model's",
+};
+/** A set refused before it was issued: its message is plain words, for the assistant to pass on. */
+export class ChecksFailed extends Error {
+  override name = "ChecksFailed";
+}
+/** The failed issue checks in plain words, with the first instance of each. */
+export const issueFailures = (cs: Check[]) => cs.filter((c) => !c.ok).map((c) => `${ISSUE_WORDS[c.id] ?? `check ${c.id} failed`}${c.why[0] ? ` (${c.why[0]})` : ""}`).join("; ");
 
 const raw = (t: Text): Box => {
   const b = textBox(t);
@@ -22,14 +41,34 @@ const lineSegs = (p: Prim): [[number, number], [number, number]][] => {
   return [];
 };
 
+/** A view's title is drawn: on one line, or run onto several (one left edge, a line's step apart, read top down). */
+function titleDrawn(texts: Text[], title: string): boolean {
+  if (texts.some((t) => t.s === title)) return true;
+  const lines = texts.filter((t) => t.role === "title" && t.bold && t.layer !== "SYMBOLS");
+  for (const first of lines) {
+    let s = first.s,
+      cur = first;
+    while (s.length < title.length) {
+      const next = lines.find((t) => Math.abs(t.at[0] - cur.at[0]) < 1e-6 && Math.abs(cur.at[1] - TITLE_LINE_STEP - t.at[1]) < 1e-6);
+      if (!next) break;
+      s = `${s} ${next.s}`;
+      cur = next;
+    }
+    if (s === title) return true;
+  }
+  return false;
+}
+
 /** files: the set's PDF bytes, and its DXF files already read (dxf.ts readDxf), when they have been written. */
-export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFile; partDxf?: { mark: number; dxf: DxfFile }[] } = {}): Check[] {
+export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFile; partDxf?: { mark: number; dxf: DxfFile }[] } = {}, only?: string[]): Check[] {
+  // (only: just these checks, as before issuing a set; all of them when not given)
+  const want = (id: string) => !only || only.includes(id);
   const out: Check[] = [];
   const add = (id: string, why: string[]) => out.push({ id, ok: !why.length, why });
   const sheets = set.sheets;
 
   // A1: page size and all vector (from the PDF's own numbers)
-  {
+  if (want("A1")) {
     const why: string[] = [];
     if (files.pdf) {
       const s = new TextDecoder("latin1").decode(files.pdf);
@@ -54,7 +93,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A2: the same title block fields on every sheet
-  {
+  if (want("A2")) {
     const why: string[] = [];
     // the company is the owner's to put on, or not (12.10): if it's there it's on every sheet
     const need = ["project", "client", "title", "number", "sheet", "scale", "size", "date", "drawn", "revision", "status"];
@@ -80,7 +119,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A3: a revision table, its last row the title block's revision
-  {
+  if (want("A3")) {
     const why: string[] = [];
     for (const sh of sheets) {
       if (!sh.prims.some((p) => p.t === "text" && p.s === "REVISIONS")) why.push(`sheet ${sh.meta.sheet}: no revision table`);
@@ -91,11 +130,11 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A4: every view titled, identified, at a standard scale
-  {
+  if (want("A4")) {
     const why: string[] = [];
     for (const sh of sheets)
       for (const v of sh.meta.views) {
-        if (!(SCALES as readonly number[]).includes(v.scale)) why.push(`sheet ${sh.meta.sheet} view ${v.id}: scale 1:${v.scale}`);
+        if (![...SCALES, BIG_SCALE].includes(v.scale)) why.push(`sheet ${sh.meta.sheet} view ${v.id}: scale 1:${v.scale}`);
         // a view in a joint detail (19.2): its caption under it, and the detail's bubble, title and scale under the group
         if (v.group) {
           const texts = sh.prims.filter((p): p is Text => p.t === "text");
@@ -110,7 +149,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
           continue;
         }
         const texts = sh.prims.filter((p): p is Text => p.t === "text" && p.view === v.id);
-        if (!texts.some((t) => t.s === v.title)) why.push(`sheet ${sh.meta.sheet} view ${v.id}: title "${v.title}" not drawn`);
+        if (!titleDrawn(texts, v.title)) why.push(`sheet ${sh.meta.sheet} view ${v.id}: title "${v.title}" not drawn`);
         if (!texts.some((t) => t.s.startsWith(`SCALE 1:${v.scale}`))) why.push(`sheet ${sh.meta.sheet} view ${v.id}: scale not written under it`);
         if (!texts.some((t) => t.role === "title" && t.layer === "SYMBOLS")) why.push(`sheet ${sh.meta.sheet} view ${v.id}: no identifier bubble`);
       }
@@ -118,19 +157,20 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A5: every section marker has its view, every section view a marker
-  {
+  if (want("A5")) {
     const why: string[] = [];
     const marked = new Set(sheets.flatMap((s) => s.meta.markers.map((m) => m.letter)));
     // (a joint detail is one view group, lettered: 19.2)
     const views = new Set(sheets.flatMap((s) => s.meta.views.flatMap((v) => (v.kind === "section" ? [v.id] : v.group ? [v.group] : []))));
     for (const m of marked) if (!views.has(m)) why.push(`marker ${m} has no section view`);
     for (const v of views) if (!marked.has(v)) why.push(`section ${v} isn't marked anywhere`);
-    for (const l of [...marked, ...views]) if (/[IOQ]/.test(l)) why.push(`letter ${l} is one of I, O, Q`);
+    // (and not G: the general arrangement's views are G1 to G4, so a detail G's views would share their names)
+    for (const l of [...marked, ...views]) if (/[GIOQ]/.test(l)) why.push(`letter ${l} is one of G, I, O, Q`);
     add("A5", why);
   }
 
   // A6: no text on text; no text across a visible line (a dimension's own line excepted)
-  {
+  if (want("A6")) {
     const why: string[] = [];
     for (const sh of sheets) {
       const texts = sh.prims.filter((p): p is Text => p.t === "text");
@@ -166,7 +206,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A7: dimension lines don't overlap each other, and don't cross the object they're on
-  {
+  if (want("A7")) {
     const why: string[] = [];
     for (const sh of sheets) {
       const dims = sh.meta.dims;
@@ -197,7 +237,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A8: chains add up to their overall; no size given twice (references in brackets aside)
-  {
+  if (want("A8")) {
     const why: string[] = [];
     const seen = new Map<string, string>();
     for (const sh of sheets) {
@@ -219,7 +259,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A9: no dimension starts from a hidden line: each extension line's foot is on visible linework or a centre line
-  {
+  if (want("A9")) {
     const why: string[] = [];
     for (const sh of sheets) {
       for (const d of sh.meta.dims) {
@@ -240,7 +280,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A10: text at least 2.5 high; four heights at most
-  {
+  if (want("A10")) {
     const why: string[] = [];
     const hs = new Set<number>();
     for (const sh of sheets)
@@ -254,7 +294,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A11: three line weights or more, none under 0.18; cut outlines the heaviest in their view
-  {
+  if (want("A11")) {
     const why: string[] = [];
     for (const sh of sheets) {
       const ws = new Set<number>();
@@ -277,7 +317,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A12: every part numbered, scheduled with the right count, ballooned once on the arrangement
-  {
+  if (want("A12")) {
     const why: string[] = [];
     const schedule = sheets.find((s) => s.meta.schedule)?.meta.schedule ?? [];
     const live = set.built.parts.filter((p) => p.polys.length).length;
@@ -286,14 +326,17 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
     for (const mk of set.marks) {
       if (!schedule.some((r) => r.mark === mk.mark && r.qty === mk.qty)) why.push(`part ${mk.mark} (${mk.label}) not in the schedule as ${mk.qty}`);
       const n = sheets.flatMap((s) => s.meta.balloons).filter((b) => b.mark === mk.mark).length;
-      if (n !== 1) why.push(`part ${mk.mark} (${mk.label}) ballooned ${n} times`);
+      // (a bought fixing may be numbered on its joint's detail instead, where it's called up, when the arrangement is full)
+      const onDetail = sheets.some((s) => s.meta.views.some((v) => v.role === "apart" && v.ballooned?.includes(mk.mark)));
+      const fixing = (set.notDrawn ?? []).some((u) => u.mark === mk.mark && /BOUGHT FIXING/.test(u.note));
+      if (n !== 1 && !(n === 0 && fixing && onDetail)) why.push(`part ${mk.mark} (${mk.label}) ballooned ${n} times`);
     }
     for (const p of set.parts) if (set.built.parts[p.index].polys.length && !p.mark) why.push(`${p.name} has no part number`);
     add("A12", why);
   }
 
   // A13: every part's material, thickness, width and length; scheduled lengths equal the model's
-  {
+  if (want("A13")) {
     const why: string[] = [];
     const schedule = sheets.find((s) => s.meta.schedule)?.meta.schedule ?? [];
     for (const mk of set.marks) {
@@ -311,14 +354,19 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
         const s = set.built.parts[pi].size;
         const sorted = [...s].sort((a, b) => a - b);
         const mine = [r.T, r.W, r.L].sort((a, b) => a - b);
-        if (sorted.some((v, i) => Math.abs(v - mine[i]) > 0.05)) why.push(`part ${mk.mark}: schedule ${mine.join(" x ")} vs model ${sorted.map((v) => Math.round(v * 10) / 10).join(" x ")}`);
+        // (a part turned at an angle and sized as it sits in the model, a lattice layer cut square once turned: its size
+        // there, the model's own box of it, is the one to match)
+        const bb = set.built.parts[pi].bbox;
+        const placed = [bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]].sort((a, b) => a - b);
+        const off = (xs: number[]) => xs.some((v, i) => Math.abs(v - mine[i]) > 0.05);
+        if (off(sorted) && off(placed)) why.push(`part ${mk.mark}: schedule ${mine.join(" x ")} vs model ${sorted.map((v) => Math.round(v * 10) / 10).join(" x ")}`);
       }
     }
     add("A13", why);
   }
 
   // A14: the standing notes on every sheet
-  {
+  if (want("A14")) {
     const why: string[] = [];
     const want: [string, RegExp][] = [
       ["do not scale", /DO NOT SCALE/],
@@ -336,14 +384,14 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A15: views in projection line up
-  {
+  if (want("A15")) {
     const why: string[] = [];
     for (const sh of sheets) for (const v of sh.meta.views) for (const a of v.aligned ?? []) if (Math.abs(a.at - a.other) > 0.1) why.push(`sheet ${sh.meta.sheet}: view ${v.id} is ${Math.abs(a.at - a.other).toFixed(2)} out of line with ${a.with}`);
     add("A15", why);
   }
 
   // A16: the DXF reads back, has its layers, and a part measures the same as the model
-  {
+  if (want("A16")) {
     const why: string[] = [];
     if (files.dxf) {
       const d = files.dxf;
@@ -367,7 +415,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A17 (12.10): no sheet under 40% used (what's laid out on it, over the drawing area), unless it's the only one
-  {
+  if (want("A17")) {
     const why: string[] = [];
     if (sheets.length > 1)
       for (const sh of sheets) {
@@ -380,7 +428,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A18 (12.10): a plan carries the overall length and depth (as sizes, or in brackets where they're given elsewhere)
-  {
+  if (want("A18")) {
     const why: string[] = [];
     for (const sh of sheets)
       for (const v of sh.meta.views.filter((x) => x.kind === "ga" && x.title === "PLAN")) {
@@ -393,7 +441,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A19 (12.10): the same part under different names is drawn once (one part view for all its numbers)
-  {
+  if (want("A19")) {
     const why: string[] = [];
     const schedule = sheets.find((s) => s.meta.schedule)?.meta.schedule ?? [];
     const matOf = (n: number) => schedule.find((r) => r.mark === n)?.material ?? "";
@@ -406,12 +454,22 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
         if (a.shape !== b.shape || matOf(a.mark) !== matOf(b.mark)) continue;
         if (drawnIn.get(a.mark) !== drawnIn.get(b.mark)) why.push(`parts ${a.mark} and ${b.mark} are the same part, drawn twice`);
       }
-    for (const mk of set.marks) if (!drawnIn.has(mk.mark)) why.push(`part ${mk.mark} has no part view`);
+    // (a bought fixing, or a part too big to draw on its own: no part view, and its schedule row says so)
+    const alone = new Map((set.notDrawn ?? []).map((u) => [u.mark, u.note]));
+    for (const mk of set.marks) {
+      const note = alone.get(mk.mark);
+      if (note === undefined) {
+        if (!drawnIn.has(mk.mark)) why.push(`part ${mk.mark} has no part view`);
+        continue;
+      }
+      if (drawnIn.has(mk.mark)) why.push(`part ${mk.mark} is listed as not drawn on its own, but has a part view`);
+      if (!schedule.find((r) => r.mark === mk.mark)?.note?.includes(note)) why.push(`part ${mk.mark} has no part view and its schedule row doesn't say why`);
+    }
     add("A19", why);
   }
 
   // A20 (12.10): no size's line runs through hatching
-  {
+  if (want("A20")) {
     const why: string[] = [];
     for (const sh of sheets) {
       const hatch = sh.prims.filter((p) => p.layer === "HATCH").flatMap(lineSegs);
@@ -424,7 +482,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A21 (12.10): the title block is whole with or without a company: nothing standing in for one, no empty box
-  {
+  if (want("A21")) {
     const why: string[] = [];
     const logo = set.logoAt;
     for (const sh of sheets) {
@@ -463,7 +521,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   const markedLetters = new Set(sheets.flatMap((s) => s.meta.markers.map((m) => m.letter)));
 
   // A22: every joint type has a detail (or is a plain butt in the schedule only, more than six kinds) and a marker
-  {
+  if (want("A22")) {
     const why: string[] = [];
     for (const t of set.joints.types) {
       if (!t.letter) {
@@ -478,7 +536,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
 
   // A23: a detail's sizes are the model's cuts: each size of a part is the distance between two of that part's own
   // stations in its frame; and the joint's own sizes (a tenon's length, a mortise's depth...) are on its detail
-  {
+  if (want("A23")) {
     const why: string[] = [];
     for (const [letter, g] of groups) {
       const ids = new Set(g.views.map((v) => v.id));
@@ -509,7 +567,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A24: each detail's pulled-apart view shows the joint's own parts (each numbered) and no sizes
-  {
+  if (want("A24")) {
     const why: string[] = [];
     for (const [letter, g] of groups) {
       const ap = g.views.find((v) => v.role === "apart");
@@ -519,14 +577,17 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
       }
       const jd = set.details.find((x) => x.letter === letter);
       const want = jd ? [...new Set(jd.inst.parts.map((i) => set.parts[i].mark))].sort((a, b) => a - b) : [];
-      if (jd && JSON.stringify(ap.ballooned ?? []) !== JSON.stringify(want)) why.push(`detail ${letter}: pulled apart shows parts ${ap.ballooned?.join(", ")}, the joint is ${want.join(", ")}`);
+      // (a panel held all round: its section shows the place it's cut, so its pulled-apart view numbers the member there and
+      // the panel's parts in it, a few of the panel's slats, not all of them)
+      const panelOk = !!jd?.type.panel && (ap.ballooned ?? []).length > 0 && (ap.ballooned ?? []).every((m) => want.includes(m)) && (ap.ballooned ?? []).includes(set.parts[jd.inst.host].mark);
+      if (jd && !panelOk && JSON.stringify(ap.ballooned ?? []) !== JSON.stringify(want)) why.push(`detail ${letter}: pulled apart shows parts ${ap.ballooned?.join(", ")}, the joint is ${want.join(", ")}`);
       if (sheets.some((s) => s.meta.dims.some((d) => d.view === ap.id))) why.push(`detail ${letter}: the pulled-apart view has sizes on it`);
     }
     add("A24", why);
   }
 
   // A25: the joint schedule's places equal the joints found, type by type
-  {
+  if (want("A25")) {
     const why: string[] = [];
     const rows = sheets.flatMap((s) => s.meta.jointSchedule ?? []);
     if (set.joints.types.length && !rows.length) why.push("no joint schedule");
@@ -542,7 +603,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A26: a size on a joint detail isn't given again on a part view (it may be there in brackets, for reference)
-  {
+  if (want("A26")) {
     const why: string[] = [];
     const onDetail = new Map<string, string>();
     for (const sh of sheets) for (const d of sh.meta.dims) if (!d.ref && groups.has(sh.meta.views.find((v) => v.id === d.view)?.group ?? "")) onDetail.set(d.key, `detail on sheet ${sh.meta.sheet}`);
@@ -557,7 +618,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   // ---- Stage 19.4: less clutter ----
   // A27: the arrangement draws only the hidden lines that explain something: no more than Stage 12 drew (on a busy
   // piece, fewer), and every joint marked on it still has its outline (seen or hidden) inside the marker's circle
-  {
+  if (want("A27")) {
     const why: string[] = [];
     const h = gaHiddenLengths(set);
     // (the joint outlines at the markers are extra, by design: one compact outline a type)
@@ -572,11 +633,15 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A28: no pulled-apart view carries more than eight part numbers (more: split into sub-assemblies)
-  {
+  if (want("A28")) {
     const why: string[] = [];
-    const per = new Map<string, number>();
-    for (const sh of sheets) for (const b of sh.meta.balloons) per.set(`${sh.meta.sheet}:${b.view ?? "?"}`, (per.get(`${sh.meta.sheet}:${b.view ?? "?"}`) ?? 0) + 1);
-    for (const [k, n] of per) if (n > 8) why.push(`sheet ${k.split(":")[0]} view ${k.split(":")[1]}: ${n} part numbers on one pulled-apart view`);
+    // (balloons, not numbers: a family of alike slats is one balloon for its run of numbers)
+    const per = new Map<string, Set<string>>();
+    for (const sh of sheets) for (const b of sh.meta.balloons) {
+      const k = `${sh.meta.sheet}:${b.view ?? "?"}`;
+      per.set(k, (per.get(k) ?? new Set()).add(`${b.at[0].toFixed(2)},${b.at[1].toFixed(2)}`));
+    }
+    for (const [k, set1] of per) if (set1.size > 8) why.push(`sheet ${k.split(":")[0]} view ${k.split(":")[1]}: ${set1.size} part numbers on one pulled-apart view`);
     add("A28", why);
   }
   return out;

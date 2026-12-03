@@ -180,7 +180,8 @@ export type SheetMeta = {
   /** Section and detail markers drawn on this sheet: the letter and where it points (sheet number). */
   markers: { letter: string; toSheet: number; view?: string; at?: P2; r?: number }[];
   balloons: { mark: number; at: P2; view?: string }[];
-  schedule?: { mark: number; qty: number; T: number; W: number; L: number; material: string }[];
+  /** note: why a part has no part view of its own, as its row says (a bought fixing; too big to draw alone). */
+  schedule?: { mark: number; qty: number; T: number; W: number; L: number; material: string; note?: string }[];
   /** The joint schedule (19.2.5), on the sheet it's on: each joint type's detail letter (null: in the schedule only),
    *  its places, its kind. */
   jointSchedule?: { detail: string | null; places: number; kind: string }[];

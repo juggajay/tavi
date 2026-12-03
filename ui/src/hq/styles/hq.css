@@ -486,6 +486,8 @@ label.check-label { flex-direction:row; }
   .settings-row { align-items:flex-start; flex-wrap:wrap; gap:12px; }
   .legacy-pages .fv-cols, .legacy-pages .fv-row { grid-template-columns:30px minmax(0,1fr) 84px; }
 }
+/* Files with an item open beside it: the list is narrow, so names and dates only (the wide columns above hid the names) */
+@container fvmain (max-width:760px) { .legacy-pages .fv-cols, .legacy-pages .fv-row { grid-template-columns:30px minmax(0,1fr) 84px; } }
 @media (max-width:720px) {
   .legacy-pages .din, .page-content, .subscriptions-page { padding:24px; }
   .subscription-cards { grid-template-columns:1fr; }

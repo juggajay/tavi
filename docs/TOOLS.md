@@ -55,7 +55,7 @@ Scoped memory, profile proposals, reminders, routines and display preferences.
 
 ## drawings
 
-User-supplied document sets, page reading and showing a selected area.
+User-supplied document sets, page reading, showing a selected area, and bringing in a PDF a bot downloaded once the owner approves.
 
 | Tool | Definition |
 |---|---|
@@ -67,6 +67,7 @@ User-supplied document sets, page reading and showing a selected area.
 | `find_on_sheet` | [src/brain/drawingTools.ts](../src/brain/drawingTools.ts) |
 | `schedule_rows` | [src/brain/drawingTools.ts](../src/brain/drawingTools.ts) |
 | `show_drawing` | [src/brain/drawingTools.ts](../src/brain/drawingTools.ts) |
+| `bring_in_drawing` | [src/hq/toolbox/bringIn.ts](../src/hq/toolbox/bringIn.ts) |
 
 ## actions
 
@@ -192,6 +193,7 @@ Calculations with stated inputs and sources.
 | `change_wall_frame` | [src/workshop/wall-tools.ts](../src/workshop/wall-tools.ts) |
 | `save_wall_style` | [src/workshop/wall-tools.ts](../src/workshop/wall-tools.ts) |
 | `wall_styles` | [src/workshop/wall-tools.ts](../src/workshop/wall-tools.ts) |
+| `make_lattice` | [src/workshop/lattice-tools.ts](../src/workshop/lattice-tools.ts) |
 
 ## shop
 
@@ -205,6 +207,8 @@ Measured drawing views, notes, dimensions, revisions and exports.
 | `make_shop_drawing` | [src/brain/shopTools.ts](../src/brain/shopTools.ts) |
 | `show_shop_drawing` | [src/brain/shopTools.ts](../src/brain/shopTools.ts) |
 | `look_at_drawing` | [src/brain/shopTools.ts](../src/brain/shopTools.ts) |
+| `preview_shop_drawing` | [src/brain/shopTools.ts](../src/brain/shopTools.ts) |
+| `record_joint` | [src/brain/shopTools.ts](../src/brain/shopTools.ts) |
 | `set_drawing_status` | [src/brain/shopTools.ts](../src/brain/shopTools.ts) |
 | `set_drawing_details` | [src/brain/shopTools.ts](../src/brain/shopTools.ts) |
 | `add_drawing_view` | [src/brain/shopTools.ts](../src/brain/shopTools.ts) |

@@ -27,12 +27,13 @@ import { homeTools } from "./home.js";
 import { loginTools } from "./logins.js";
 import { travelTools } from "../../brain/travelTools.js";
 import { xTools } from "./x.js";
+import { bringInTools } from "./bringIn.js";
 
 const factories = {
   site: siteTools,
   mail: mailTools,
   memory: memoryTools,
-  drawings: drawingTools,
+  drawings: (ctx: TurnCtx) => [...drawingTools(ctx), ...bringInTools(ctx)],
   actions: actionTools,
   show: showTools,
   files: fileTools,

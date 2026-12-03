@@ -157,11 +157,12 @@ export function sendSocket(message: ClientMessage) {
   if (!gateway || gateway.status !== "open") throw new Error("The connection is down. Nothing was approved. Try again when it returns.");
   gateway.send(message);
 }
-export async function openItem(ref: string) {
+/** space: a model opens straight in the project space (the Library's one click); anything else opens as before. */
+export async function openItem(ref: string, o: { space?: boolean } = {}) {
   try {
     const known = useStore.getState().items[ref];
     const item = known ?? (await oldRequest<{ item: Item }>(`/api/items/${encodeURIComponent(ref)}`)).item;
-    set(s => ({ viewer: item, pinnedPlace: null, items: { ...s.items, [item.id]: item } }));
+    set(s => ({ viewer: item, pinnedPlace: null, items: { ...s.items, [item.id]: item }, ...(o.space && item.kind === "model" ? { space: true } : {}) }));
   } catch { set({ error: "Couldn't open that item. Please try again." }); }
 }
 export function reportError(error: unknown) { set({ error: error instanceof Error ? error.message : "Couldn't do that just now." }); }

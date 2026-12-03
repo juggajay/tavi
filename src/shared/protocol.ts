@@ -254,7 +254,7 @@ export type Dim3 = { a: Vec3; b: Vec3; text?: string; part?: string; show?: "tog
  * ids, src/shared/model3d/designRules.ts; none: the assistant's own judgement). The shop drawing's joint schedule says
  * AS DIRECTED or SUGGESTED, CONFIRM from it, and under a suggestion where it came from.
  */
-export type ModelDesign = { by: "owner" | "assistant" | "mixed"; joints?: { parts: string[]; kind: string; fixing?: string; by: "owner" | "assistant"; rules?: string[] }[] };
+export type ModelDesign = { by: "owner" | "assistant" | "mixed"; joints?: { parts: string[]; kind: string; name?: string; fixing?: string; by: "owner" | "assistant"; rules?: string[] }[] };
 export type ModelPayload = { parts: ModelPart[]; dims?: Dim3[]; note?: string; made_by?: { recipe: string; params: Record<string, RecipeValue> }; design?: ModelDesign; arrangement?: ModelArrangement };
 
 /**

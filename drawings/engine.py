@@ -16,6 +16,10 @@
         Render a region (normalised 0..1 page coords, rotation-aware) so its long edge is
         about max_px (default 1568, Claude's native vision size). Prints {path, width, height, dpi}.
 
+    python engine.py check <file>
+        Is this file a PDF this reader can use? Prints {pages} or {error: unreadable | locked | empty}.
+        Opens it only: nothing is drawn, extracted or run.
+
 Ideas carried over from an earlier document reader: per-page read-path from text/vector/image
 signals, title block in the bottom-right, cover register cross-check, flag-don't-guess.
 """
@@ -384,6 +388,32 @@ def crop(pdf, page_no, x0, y0, x1, y1, out_png, max_px=1568):
     print(json.dumps({"path": out_png, "width": pm.width, "height": pm.height, "dpi": round(zoom * 72)}))
 
 
+def check(path):
+    """A file a bot brought in, before the owner is asked about it: it must open as a PDF, not be locked, have a page,
+    and its first page must load. Only the file's structure is read. No page is drawn, no text or picture is taken out,
+    and nothing in the file is run. Prints {"pages": n} or {"error": "unreadable" | "locked" | "empty"}."""
+    try:
+        doc = pymupdf.open(path, filetype="pdf")
+    except Exception:  # noqa: BLE001 - anything that will not open is simply not a usable PDF
+        print(json.dumps({"error": "unreadable"}))
+        return
+    try:
+        if not doc.is_pdf:
+            out = {"error": "unreadable"}
+        elif doc.needs_pass:
+            out = {"error": "locked"}
+        elif doc.page_count < 1:
+            out = {"error": "empty"}
+        else:
+            doc.load_page(0)
+            out = {"pages": doc.page_count}
+    except Exception:  # noqa: BLE001
+        out = {"error": "unreadable"}
+    finally:
+        doc.close()
+    print(json.dumps(out))
+
+
 MAX_ZOOM = 600 / 72  # never render finer than 600 dpi
 
 
@@ -679,6 +709,8 @@ if __name__ == "__main__":
         serve()
     elif len(a) >= 3 and a[1] == "ref_index":
         ref_index(a[2])
+    elif len(a) == 3 and a[1] == "check":
+        check(a[2])
     elif len(a) >= 4 and a[1] == "ingest":
         ingest(a[2], a[3])
     elif len(a) >= 9 and a[1] == "crop":

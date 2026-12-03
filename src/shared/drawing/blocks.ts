@@ -6,6 +6,14 @@ import { type DimSpec, type Extent, Occupied, bestSide, leaderNote, placeDim } f
 import { type Box, DASH, type DimMeta, type P2, type Prim, TH, type Text, type ViewMeta, W, segHitsBox, textBox } from "./prims.js";
 import { type Break, type HatchStyle, type Placement, breakSymbol, drawLines, text, toPage, viewTitle } from "./render.js";
 
+/**
+ * A drawing set that can't be laid out on A3 (the whole piece too big even at 1:100, a joint detail too big): its message
+ * is one plain sentence naming what and why, for the assistant to pass on as it is.
+ */
+export class LayoutError extends Error {
+  override name = "LayoutError";
+}
+
 export const r1 = (v: number) => Math.round(v * 10) / 10;
 export const key = (frame: string, axis: string, a: number, b: number) => `${frame}:${axis}:${r1(Math.min(a, b))}:${r1(Math.max(a, b))}`;
 
@@ -368,9 +376,9 @@ export function clipLines(l: ViewLines, c: [number, number, number, number]): Vi
   return { ...l, chains, arcs: l.arcs.filter((a) => inside(a.c)) };
 }
 
-/** Title under a view (below its dimensions), centred: bubble, title, scale. */
-export function titleUnder(b: Block, v: ViewMeta, id: string, title: string, scale: number | null, extra?: string, sub?: string) {
-  const t = viewTitle([0, 0], id, title, scale, v.id, extra);
+/** Title under a view (below its dimensions), centred: bubble, title, scale. maxW: the widest its words may run. */
+export function titleUnder(b: Block, v: ViewMeta, id: string, title: string, scale: number | null, extra?: string, sub?: string, maxW?: number) {
+  const t = viewTitle([0, 0], id, title, scale, v.id, extra, maxW);
   const w = t.box[2] - t.box[0];
   const cx = (v.box[0] + v.box[2]) / 2;
   // under the view and what it has below it there (a section letter off to one side doesn't push it down)
@@ -379,13 +387,31 @@ export function titleUnder(b: Block, v: ViewMeta, id: string, title: string, sca
   // and lower still if a neighbour's sizes or markers are in the way; never inside another view
   const others = [...b.prims.filter((p) => !(p.t === "line" && p.layer === "HATCH")).map(primBox), ...b.views.filter((o) => o.id !== v.id).map((o) => o.box)];
   const subH = sub ? 4 : 0;
-  let y = below - 4;
+  // (a title on more than one line reaches up by its extra lines: t.box[3], else 0)
+  let y = below - 4 - Math.max(0, t.box[3]);
+  let x = cx - w / 2;
+  const at = (xx: number, yy: number): Box => [xx - 1, yy + t.box[1] - 1 - subH, xx + w + 1, yy + t.box[3] + 1];
+  const hits = (box: Box) => others.some((o) => o[0] < box[2] && box[0] < o[2] && o[1] < box[3] && box[1] < o[3]);
+  let found = false;
   for (let guard = 0; guard < 30; guard++) {
-    const box: Box = [cx - w / 2 - 1, y + t.box[1] - 1 - subH, cx + w / 2 + 1, y + t.box[3] + 1];
-    if (!others.some((o) => o[0] < box[2] && box[0] < o[2] && o[1] < box[3] && box[1] < o[3])) break;
+    if (!hits(at(x, y))) {
+      found = true;
+      break;
+    }
     y -= 2;
   }
-  const moved = moveBlock({ ...emptyBlock(), prims: t.prims }, cx - w / 2, y);
+  // still on something after 60 mm down (a thin plan crowded by its markers, with the front elevation under it): never
+  // inside another view; above the view, or beside it, where it's free, else under it as before
+  if (!found) {
+    const above = Math.max(v.box[3], ...own.filter((o) => o[0] < cx + w / 2 + 1 && cx - w / 2 - 1 < o[2]).map((o) => o[3])) + 4 - t.box[1] + subH;
+    const tries: [number, number][] = [];
+    for (let k = 0; k < 20; k++) tries.push([cx - w / 2, above + 2 * k]);
+    for (let k = 0; k < 20; k++) tries.push([v.box[2] + 4 + 2 * k, (v.box[1] + v.box[3]) / 2 + t.box[3] / 2], [v.box[0] - 4 - w - 2 * k, (v.box[1] + v.box[3]) / 2 + t.box[3] / 2]);
+    const free = tries.find(([xx, yy]) => !hits(at(xx, yy)));
+    if (free) [x, y] = free;
+    else y = below - 4 - Math.max(0, t.box[3]);
+  }
+  const moved = moveBlock({ ...emptyBlock(), prims: t.prims }, x, y);
   addPrims(b, moved.prims);
-  if (sub) addPrims(b, [text([cx - w / 2 + 10.9, y - (t.box[3] - t.box[1]) - 1.2], sub, TH.note, { base: "top", role: "title", view: v.id })]);
+  if (sub) addPrims(b, [text([x + 10.9, y - (t.box[3] - t.box[1]) - 1.2], sub, TH.note, { base: "top", role: "title", view: v.id })]);
 }

@@ -14,6 +14,8 @@ export type FilesNav = {
   tell: (it: Item) => void;
   /** the assistant's browser, live (15.2) */
   openBrowser: () => void;
+  /** Open a model straight in the project space (the desktop app only; without it there is no Work on it). */
+  work?: (it: Item) => void;
 };
 type Entry = { id: string; group: string; name: string; own?: string; kind: string; job: string; at: string; size: number | null; viewer: string; pages?: number; sub?: string; file: boolean; hit?: { n: number; where: string } };
 type Listing = { groups: { id: string; label: string; count: number }[]; jobs: { job: string; count: number }[]; total: number; sort: string; dir: "asc" | "desc"; entries: Entry[] };
@@ -48,6 +50,7 @@ const ICONS: Record<string, string> = {
 };
 const SEARCH_IC = s20('<circle cx="9" cy="9" r="5"/><path d="m13 13 3.5 3.5"/>');
 const ASK_IC = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.5 5.5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2H9l-3.5 3v-3a2 2 0 0 1-2-2z"/></svg>';
+const WORK_IC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
 const PIN_IC = '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M10.6 1.6 14.4 5.4 12.9 6.1 10.7 8.3 10.9 11.4 9.8 12.5 7 9.7 3.2 13.5 2.5 12.8 6.3 9 3.5 6.2 4.6 5.1 7.7 5.3 9.9 3.1z"/></svg>';
 const SORT_IC = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5 6 7.5 9 4.5"/></svg>';
 
@@ -195,9 +198,16 @@ function build() {
     if (!raf) raf = requestAnimationFrame(() => ((raf = 0), draw()));
   });
   addEventListener("resize", () => draw());
+  // a model: a double-click (or Enter) opens it straight in the project space. Counted here, not by the browser's
+  // dblclick: the first click redraws the rows, so the second lands on a new one.
+  let last = { id: "", at: 0 };
   list.addEventListener("click", (e) => {
     const r = (e.target as Element).closest<HTMLElement>("[data-i]");
-    if (r) void select(Number(r.dataset.i));
+    if (!r) return;
+    const en = entryAt(Number(r.dataset.i)), at = performance.now();
+    if (en?.viewer === "model" && last.id === en.id && at - last.at < 450) return void ((last = { id: "", at: 0 }), workOn(en.id));
+    last = { id: en?.id ?? "", at };
+    void select(Number(r.dataset.i));
   });
   list.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -206,6 +216,9 @@ function build() {
     } else if (e.key === "Home" || e.key === "End") {
       e.preventDefault();
       void select(e.key === "Home" ? 0 : st.total - 1);
+    } else if (e.key === "Enter") {
+      const en = entryAt(st.selIndex);
+      if (en?.viewer === "model") (e.preventDefault(), void workOn(en.id));
     }
   });
   // the pane's close button (or Esc) clears the selection
@@ -214,6 +227,18 @@ function build() {
     st.selIndex = -1;
     draw();
   });
+}
+
+const entryAt = (i: number) => (i < 0 ? null : (st.pages.get(Math.floor(i / PAGE))?.[i - Math.floor(i / PAGE) * PAGE] ?? null));
+/** A model kept as an item: opened as a real item, straight into the project space (Back to Tavi comes back here). */
+async function workOn(id: string) {
+  if (!navRef?.work) return;
+  try {
+    const it = (await api<{ item: Item }>(`/api/v2/everything/${encodeURIComponent(id)}/item`, { json: {} })).item;
+    if (it.kind === "model") navRef.work(it);
+  } catch (err) {
+    toast(err instanceof Error ? err.message : String(err));
+  }
 }
 
 function move(by: number) {
@@ -353,8 +378,10 @@ function actionsFor(pv: PreviewIn, at: { n: number; rev?: string }) {
   const el = document.createElement("div");
   el.className = "pact-in";
   const plain = !pv.item;
+  // a model (or a file made from one Tavi still keeps): Work on it opens the model in the project space
+  const model = navRef?.work && pv.item?.kind === "model" ? e.id : navRef?.work && pv.from_model ? pv.from_model : null;
   const normal = () =>
-    `<button class="btn accent sm" type="button" data-pa="ask" title="Puts it up beside the conversation, so 'this' means it">${ASK_IC}Ask about this</button><button class="btn sm" type="button" data-pa="pin">${PIN_IC}Pin</button><button class="btn sm" type="button" data-pa="rename">Rename</button>${e.file && !plain ? `<a class="btn sm" data-pa="save" href="/api/v2/everything/${encodeURIComponent(e.id)}/file" download>Save a copy</a>` : ""}<span class="grow"></span>${
+    `${model ? `<button class="btn accent sm" type="button" data-pa="work" data-model="${esc(model)}" title="Opens the model in the project space, with the conversation beside it">${WORK_IC}${model === e.id ? "Work on it" : "Work on its model"}</button>` : ""}<button class="btn ${model ? "" : "accent "}sm" type="button" data-pa="ask" title="Puts it up beside the conversation, so 'this' means it">${ASK_IC}Ask about this</button><button class="btn sm" type="button" data-pa="pin">${PIN_IC}Pin</button><button class="btn sm" type="button" data-pa="rename">Rename</button>${e.file && !plain ? `<a class="btn sm" data-pa="save" href="/api/v2/everything/${encodeURIComponent(e.id)}/file" download>Save a copy</a>` : ""}<span class="grow"></span>${
       pv.revisions && pv.revisions.length > 1
         ? `<select class="sel sm" data-pa="rev" aria-label="Revision">${[...pv.revisions]
             .reverse()
@@ -373,7 +400,8 @@ function actionsFor(pv: PreviewIn, at: { n: number; rev?: string }) {
     if (!b || b.tagName === "A" || b.tagName === "SELECT") return;
     const a = b.dataset.pa;
     try {
-      if (a === "ask") {
+      if (a === "work") await workOn(b.dataset.model!);
+      else if (a === "ask") {
         (b as HTMLButtonElement).disabled = true;
         navRef?.tell(await real());
       } else if (a === "pin") {

@@ -19,6 +19,7 @@ import { labelsPdf } from "./labels.js";
 import { keepWorkshopFile } from "./files.js";
 import { localDay } from "../time.js";
 import { wallTools } from "./wall-tools.js";
+import { latticeTools } from "./lattice-tools.js";
 import { MAX_ARRANGED_PARTS, MAX_PIECES } from "../store/model.js";
 
 type Model = Extract<Item, { kind: "model" }>;
@@ -154,6 +155,7 @@ export const workshopTools = (ctx: TurnCtx): SdkMcpToolDefinition<any>[] => {
     { item: z.string().optional(), changes: z.array(z.object({ action: z.enum(CHANGES), piece: z.string().optional(), at: at.optional(), turn: turned.optional(), line: line.optional(), item: z.string().optional(), name: z.string().optional(), base: base.optional() })) },
     async a => attempt(() => changeArrangement(ctx.turn, a))),
   ...wallTools(ctx),
+  ...latticeTools(ctx),
   tool("cut_list", "Show a saved model's cut list with the same marks as its shop drawing; for an arrangement, every piece's parts without the base. Give its item or exact name, or use the model on screen. file makes a real workbook.", { item: z.string().optional(), file: z.boolean().optional() }, async a => attempt(async () => {
     const model = workshopModel(ctx.turn, a.item), list = showCutList(ctx.turn, model);
     const file = a.file ? await makeOfficeFile(ctx.turn, "spreadsheet", { name: `${model.title} cut list`, sheets: [{ name: "Parts", title: model.title, columns: CUT_COLUMNS.map((name, n) => ({ name, kind: n === 1 || (n >= 3 && n <= 5) ? "number" : "words" })), rows: list.rows.map(r => [r.mark, r.quantity, r.name, r.thickness, r.width, r.length, r.material, r.grain, r.note]) }, { name: "Totals", title: `${list.pieces} pieces`, columns: ["Material", "Section", "Total", "Units"].map(name => ({ name, kind: name === "Total" ? "number" : "words" })), rows: list.totals.map(t => [t.material, t.section, t.total, t.unit]) }] }) : undefined;

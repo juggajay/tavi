@@ -5,9 +5,14 @@
 // symbol.
 import type { ModelMaterial } from "../protocol.js";
 import type { Arc2, Chain, P2 as MP2, ViewLines } from "./hlr.js";
-import { type Box, DASH, type Layer, type P2, type Prim, TH, type Text, W, segHitsBox, textBox, textWidth } from "./prims.js";
+import { type Box, DASH, type Layer, type P2, type Prim, TH, type Text, W, segHitsBox, textBox, textWidth, wrap } from "./prims.js";
 
 export const SCALES = [1, 2, 5, 10, 20, 50] as const;
+/**
+ * One more standard scale for what's too big for 1:50 (a deck, a long run of screen): used only when nothing fits at
+ * 1:50, so a set that fits at the usual scales is drawn as before.
+ */
+export const BIG_SCALE = 100;
 
 /** A long plain stretch taken out of a view: model u from u0 to u1 removed, the ends drawn gap (paper mm) apart. */
 export type Break = { u0: number; u1: number; gap: number };
@@ -88,8 +93,9 @@ function clipRun(pts: P2[], b: Box): P2[][] {
       [-dy, a[1] - b[1]],
       [dy, b[3] - a[1]],
     ]) {
+      // (a line lying along the box's edge, a part's own end where the crop is, stays: rounding can put it a hair outside)
       if (Math.abs(p) < 1e-12) {
-        if (q < 0) ok = false;
+        if (q < -1e-7) ok = false;
         continue;
       }
       const r = q / p;
@@ -310,24 +316,32 @@ export function arrow(tip: P2, dir: P2, layer: Layer = "DIMS", len = 2.5): Prim 
   };
 }
 
+/** The distance between the lines of a view title that runs onto more than one (paper mm). */
+export const TITLE_LINE_STEP = TH.head + 1.8;
+
 /**
  * A view's title under it (plan A.5): a bubble with its identifier, the title underlined beside it, the scale under the
- * title. at: the top-left of the title block's space; returns the prims and the box it takes.
+ * title. at: the top-left of the title block's space; returns the prims and the box it takes. maxW: the widest the
+ * title may be (longer, it runs onto more lines above the underline).
  */
-export function viewTitle(at: P2, id: string, title: string, scale: number | null, view: string, extra?: string): { prims: Prim[]; box: Box } {
+export function viewTitle(at: P2, id: string, title: string, scale: number | null, view: string, extra?: string, maxW?: number): { prims: Prim[]; box: Box } {
   const r = 4.2;
   const c: P2 = [at[0] + r, at[1] - r - 0.5];
   const tx = c[0] + r + 2.5;
-  const lines = [title];
-  const tw = Math.max(...lines.map((l) => textWidth(l, TH.head, true)), scale ? textWidth(`SCALE 1:${scale}${extra ? `  ${extra}` : ""}`, TH.note) : 0);
+  // a title longer than the room (one part under several long names) goes onto more lines, the last on the underline
+  const lines = maxW && textWidth(title, TH.head, true) > maxW ? wrap(title, TH.head, maxW, true) : [title];
+  const step = TITLE_LINE_STEP;
+  const up = (lines.length - 1) * step;
+  const lw = Math.max(...lines.map((l) => textWidth(l, TH.head, true)));
+  const tw = Math.max(lw, scale ? textWidth(`SCALE 1:${scale}${extra ? `  ${extra}` : ""}`, TH.note) : 0);
   const prims: Prim[] = [
     { t: "circle", c, r, w: W.visible, layer: "SYMBOLS", view },
     text(c, id, id.length > 1 ? TH.note : TH.head, { anchor: "middle", base: "middle", bold: true, layer: "SYMBOLS", role: "title", view }),
-    text([tx, c[1] + 0.9], title, TH.head, { bold: true, role: "title", view }),
-    { t: "line", a: [tx, c[1] - 0.4], b: [tx + textWidth(title, TH.head, true), c[1] - 0.4], w: W.visible, layer: "SYMBOLS", view },
+    ...lines.map((l, i) => text([tx, c[1] + 0.9 + up - i * step], l, TH.head, { bold: true, role: "title", view })),
+    { t: "line", a: [tx, c[1] - 0.4], b: [tx + lw, c[1] - 0.4], w: W.visible, layer: "SYMBOLS", view },
   ];
   if (scale) prims.push(text([tx, c[1] - 1.6], `SCALE 1:${scale}${extra ? `  ${extra}` : ""}`, TH.note, { base: "top", role: "title", view }));
-  return { prims, box: [at[0], c[1] - r - 1, tx + tw + 0.5, at[1]] };
+  return { prims, box: [at[0], c[1] - r - 1, tx + tw + 0.5, at[1] + up] };
 }
 
 /** A balloon: a circle with the part number. */
@@ -335,6 +349,14 @@ export function balloon(c: P2, mark: number, view: string): Prim[] {
   return [
     { t: "circle", c, r: 3.6, w: W.visible, layer: "BALLOONS", view },
     text(c, String(mark), TH.note, { anchor: "middle", base: "middle", bold: true, layer: "BALLOONS", role: "balloon", view }),
+  ];
+}
+/** A balloon for a run of part numbers ("7-38": a family of alike slats), its circle as big as the words need. */
+export function balloonText(c: P2, s: string, view: string): Prim[] {
+  const r = Math.max(3.6, textWidth(s, TH.note, true) / 2 + 1.2);
+  return [
+    { t: "circle", c, r, w: W.visible, layer: "BALLOONS", view },
+    text(c, s, TH.note, { anchor: "middle", base: "middle", bold: true, layer: "BALLOONS", role: "balloon", view }),
   ];
 }
 
