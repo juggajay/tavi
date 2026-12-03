@@ -139,7 +139,7 @@ function build(): Built[] {
     let kind: string;
     if (d.type === "made") {
       group = "made";
-      kind = meta.kind === "proposal" ? "Proposal page (PDF)" : (MADE_KIND[meta.format ?? ext.slice(1)] ?? "A file I made");
+      kind = meta.kind === "proposal" ? "Proposal page (PDF)" : meta.kind === "newsletter" ? (meta.format === "pdf" ? "Newsletter (PDF)" : "Newsletter (web page)") : (MADE_KIND[meta.format ?? ext.slice(1)] ?? "A file I made");
     } else if (d.type === "image") {
       if (meta.kind === "sketch") (group = "sketches"), (kind = "Your sketch");
       else if (meta.by === "assistant") (group = "made"), (kind = meta.kind === "render" ? "Render" : meta.kind === "model-picture" ? "Picture of a model" : "Picture");

@@ -1,4 +1,5 @@
 import type { FileSetupPayload } from "./setup-shape.js";
+import { xSettingsForm } from "../x/setup-view.js";
 
 /** All returned words go into text nodes, including errors and recording names. */
 export function fileSetupView(host: HTMLElement, payload: FileSetupPayload, card: string) {
@@ -53,11 +54,12 @@ export function fileSetupView(host: HTMLElement, payload: FileSetupPayload, card
   form.ondragover = event => { event.preventDefault(); };
   form.ondrop = event => { event.preventDefault(); if (event.dataTransfer?.files[0]) void upload(event.dataTransfer.files[0]).catch(error); };
   type.onclick = () => { type.disabled = true; void api(`/api/hq/recordings/${file}/type`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ card }) }).then(data => { status.textContent = data.message; return refresh(); }).catch(error).finally(() => { if (!closed) type.disabled = false; }); };
-  host.replaceChildren(form);
+  const x = xSettingsForm(payload, controller.signal);
+  host.replaceChildren(form, x.form);
   if (payload.practice) { for (const control of [provider, key, remove, program, model, save, input]) control.disabled = true; status.textContent = "Practice card: settings and files cannot be changed."; }
   void refresh().then(data => { if (closed) return; provider.value = data.provider; program.value = data.program; model.value = data.model; keyState.textContent = data.has_key ? "A key is kept in the protected secrets store." : "No routing key is saved for this service."; }).catch(error);
   const timer = setInterval(() => { void refresh().catch(error); }, 2000);
-  const destroy = () => { closed = true; key.value = ""; controller.abort(); clearInterval(timer); observer.disconnect(); form.remove(); };
+  const destroy = () => { closed = true; key.value = ""; x.close(); controller.abort(); clearInterval(timer); observer.disconnect(); form.remove(); x.form.remove(); };
   const observer = new MutationObserver(() => { if (!host.isConnected) destroy(); }); observer.observe(document.body, { childList: true, subtree: true });
   return destroy;
 }

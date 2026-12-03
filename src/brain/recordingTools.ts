@@ -11,6 +11,6 @@ export function recordingTools(ctx: TurnCtx) {
       try { return { content: [{ type: "text" as const, text: JSON.stringify(await typeRecording(ctx.turn, a.file)) }] }; }
       catch (e) { return { isError: true, content: [{ type: "text" as const, text: e instanceof Error ? e.message : "The recording could not be typed up." }] }; }
     }),
-    tool("file_travel_settings", "Open File and travel settings to add a routing key yourself, choose an installed speech program and model, or drop a recording. Never ask for a key in chat. No engine or service is installed or downloaded by this app.", {}, async () => { showFileSetup(ctx); return { content: [{ type: "text" as const, text: "File and travel settings is open. The owner enters keys and program paths there themselves." }] }; }),
+    tool("file_travel_settings", "Open File and travel settings to add a routing or X key yourself, choose an installed speech program and model, or drop a recording. Never ask for a key in chat. No engine or service is installed or downloaded by this app.", {}, async () => { showFileSetup(ctx); return { content: [{ type: "text" as const, text: "File and travel settings is open. The owner enters keys and program paths there themselves." }] }; }),
   ], ["file_travel_settings"]);
 }

@@ -21,6 +21,7 @@ import { assistantName } from "../profile/profile.js";
 import { listShortcuts } from "../gateway/shortcut.js";
 import { fileAccess, itemAccess, mayUseItem } from "../hq/ownership.js";
 import { pageTools } from "./pageTools.js";
+import { newsletterTools } from "./newsletterTools.js";
 import { DRAWING, PAD_CHANGES, readDrawing } from "../store/pad-drawing.js";
 import { changeDrawing, changeDrawingNoted, padList, type PadChange } from "../shared/pad-changes.js";
 import { askPadPictures, forgetShown, PAD_PICTURE_WAIT_MS } from "../gateway/padLink.js";
@@ -314,7 +315,7 @@ export function screenOf(turn: TurnInfo) {
 export function listShown(turn: TurnInfo) {
   const items = shownToday().filter((it) => mayUseItem(turn, it)).slice(0, 60);
   for (const it of items) itemAccess(turn, it, true);
-  const label = (i: Item) => (i.kind === "page" ? "Page" : i.kind === "sheet" ? "Drawing" : i.kind === "reference" ? "Table" : i.kind === "sketch" ? "Sketch" : i.kind === "model" ? "3D model" : i.kind === "shopdrawing" ? "Shop drawing" : i.kind === "draft" ? "Draft" : i.kind === "table" ? "Table" : i.kind === "list" ? "List" : "Note");
+  const label = (i: Item) => (i.kind === "page" ? "Page" : i.kind === "newsletter" ? "Newsletter" : i.kind === "sheet" ? "Drawing" : i.kind === "reference" ? "Table" : i.kind === "sketch" ? "Sketch" : i.kind === "model" ? "3D model" : i.kind === "shopdrawing" ? "Shop drawing" : i.kind === "draft" ? "Draft" : i.kind === "table" ? "Table" : i.kind === "list" ? "List" : "Note");
   const time = (i: Item) => formatLocal(i.shown_at, { hour: "numeric", minute: "2-digit" });
   const item = createItem(turn, {
     kind: "list",
@@ -371,6 +372,7 @@ const rowArg = z.object({
 export const showTools = (ctx: TurnCtx) =>
   testSafe(ctx, [
     ...pageTools(ctx),
+    ...newsletterTools(ctx),
     tool(
       "show_answer",
       "Show one figure or decision, then say it in one sentence. Keep value and units separate and exact: the screen never rounds or changes them. Value: at most 60 characters; why: at most 140. Working, checks, warnings and sources open under Details. The first warning is always visible. A small sketch or table stays closed below. Use a page or table for something to read through.",
@@ -621,7 +623,7 @@ export const showTools = (ctx: TurnCtx) =>
         return json({ ...w, on_screen: show ? "the list" : "nothing" });
       },
     ),
-  ], ["show_answer", "show_page", "save_page", "show_list", "show_table", "show_note", "show_sketch", "open_sketch_pad", "read_pad", "show_again", "show_card_again", "list_shown", "point_at", "list_pins", "siri_setup", "whats_new"]);
+  ], ["show_answer", "show_page", "save_page", "make_newsletter", "show_list", "show_table", "show_note", "show_sketch", "open_sketch_pad", "read_pad", "show_again", "show_card_again", "list_shown", "point_at", "list_pins", "siri_setup", "whats_new"]);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const PARTS: Record<string, RegExp> = { before: /^What you need first/, name: /^Pick a name/, tell: /^1\./, open: /^2\./, action: /^3\./, share: /^4\./, car: /^5\./, remove: /^6\./, trouble: /^If something/ };

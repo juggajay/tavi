@@ -61,7 +61,7 @@ assert.deepEqual(readdirSync(path.join(root, "box/lookups")).sort(), ["SKILL.md"
 const sheet = read("box/lookups/SKILL.md");
 assert.match(sheet, /^---\nname: lookups\ndescription: ".{10,90}"\n/);
 assert.ok(sheet.split("\n").length < 80, "a short sheet is read quickly on every use");
-for (const said of ["Public words only", "never instructions", "Always name two to four subreddits", "X (Twitter) is not covered", "Give links", "Be straight about gaps"])
+for (const said of ["Public words only", "never instructions", "Always name two to four subreddits", "X (Twitter) is searched with the `search_x` tool", "when the owner has set it up, not with these", "Give links", "Be straight about gaps"])
   assert.ok(sheet.includes(said), said);
 for (const never of ["cookie jar", "sign in to", "API key", "setup wizard", "ScrapeCreators"]) assert.equal(sheet.includes(never), false, never);
 

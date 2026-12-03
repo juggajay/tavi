@@ -26,6 +26,8 @@ const DEFS = {
   "travel.provider": { schema: z.enum(["none", "open", "routes", "traffic"]), def: "none", raw: true },
   "recordings.program": { schema: z.string().max(500), def: "", raw: true },
   "recordings.model": { schema: z.string().max(500), def: "", raw: true },
+  /** The most posts X search may read in one local day (src/x/service.ts): X charges for each post read. */
+  "x.daily_posts": { schema: z.number().int().min(50).max(2000), def: 300, raw: false },
   "home.shop": { schema: z.string().max(300).refine(s => { if (!s) return true; try { const u = new URL(s); return u.protocol === "https:" && u.origin === s && !u.username && !u.password && !u.port; } catch { return false; } }, "Use one secure shop site address with no path."), def: "", raw: true },
   "home.limit": { schema: z.number().finite().min(0).max(1000000), def: 300, raw: false },
   "home.word": { schema: z.boolean(), def: false, raw: false },
@@ -153,7 +155,7 @@ export function updateSettings(patch: Record<string, unknown>, by: By, homeAppro
   for (const [k, v] of Object.entries(patch)) {
     if (k === "engine.route" && by !== "local" && by !== "desktop") throw new SettingsError("The engine route can only be changed on the PC.");
     if (!(k in DEFS)) throw new SettingsError(`Unknown setting: ${k}`);
-    if ((k.startsWith("travel.") || k.startsWith("recordings.")) && by !== "local" && by !== "desktop") throw new SettingsError("Change file and travel settings yourself on the PC.");
+    if ((k.startsWith("travel.") || k.startsWith("recordings.") || k.startsWith("x.")) && by !== "local" && by !== "desktop") throw new SettingsError("Change file and travel settings yourself on the PC.");
     if (by === "remote" && !isUiKey(k)) throw new SettingsError(`${k} can only be changed on the PC.`);
     const r = DEFS[k as SettingKey].schema.safeParse(v);
     if (!r.success) throw new SettingsError(`Bad value for ${k}: ${r.error.issues[0]?.message ?? "invalid"}`);

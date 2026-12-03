@@ -85,7 +85,7 @@ Requests for approved external changes and earlier browser jobs.
 
 ## show
 
-Results on screen, searchable pages, saved pages, pins and setup guides.
+Results on screen, searchable pages, saved pages, newsletters, pins and setup guides.
 
 | Tool | Definition |
 |---|---|
@@ -108,6 +108,7 @@ Results on screen, searchable pages, saved pages, pins and setup guides.
 | `whats_new` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `show_page` | [src/brain/pageTools.ts](../src/brain/pageTools.ts) |
 | `save_page` | [src/brain/pageTools.ts](../src/brain/pageTools.ts) |
+| `make_newsletter` | [src/brain/newsletterTools.ts](../src/brain/newsletterTools.ts) |
 
 ## files
 
@@ -273,13 +274,15 @@ Job cards, trials, bounded hand-overs, questions, engine settings and optional f
 
 ## web
 
-Public search and page reads after privacy and address checks.
+Public search and page reads after privacy and address checks, travel times, and X search with the user’s own key and daily allowance.
 
 | Tool | Definition |
 |---|---|
 | `search` | [src/hq/toolbox/web.ts](../src/hq/toolbox/web.ts) |
 | `read` | [src/hq/toolbox/web.ts](../src/hq/toolbox/web.ts) |
 | `travel_time` | [src/brain/travelTools.ts](../src/brain/travelTools.ts) |
+| `search_x` | [src/hq/toolbox/x.ts](../src/hq/toolbox/x.ts) |
+| `x_search_settings` | [src/hq/toolbox/x.ts](../src/hq/toolbox/x.ts) |
 
 ## home
 

@@ -115,6 +115,7 @@ function ItemContent({ item, onPick }: { item: Item; onPick: PickChange }) {
     case "ways": return <WaysContent item={item} />;
     case "logins": return <LoginsContent item={item} />;
     case "page": return <PageContent item={item} />;
+    case "newsletter": return <NewsletterContent item={item} />;
     case "list": return <><p>{item.payload.sub}</p><ul className="item-list">{item.payload.rows.map(row => <li key={row.id}>{row.target ? <button onClick={() => { if (fixtureMode) { const found = fixtureItems.find(candidate => row.target?.type === "item" && candidate.id === row.target.item_id); if (found) set({ viewer: found }); } else void oldRequest<{ item: Item }>(`/api/items/${encodeURIComponent(item.id)}/rows/${encodeURIComponent(row.id)}/open`, { method: "POST" }).then(result => set({ viewer: result.item })).catch(reportError); }}>{row.cells.join(" · ")} <Icon name="chev_right" /></button> : row.url ? <a href={safeLink(row.url)} target="_blank" rel="noopener noreferrer">{row.cells.join(" · ")}</a> : row.cells.join(" · ")}</li>)}</ul></>;
     case "table": return <TableContent key={item.id} item={item} onPick={onPick} />;
     case "note": return <><dl>{item.payload.rows.map((row, i) => <div key={i}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl><p className="preserve-lines">{item.payload.text}</p></>;
@@ -135,6 +136,15 @@ function LayoutContent({ item }: { item: Extract<Item, { kind: "layout" }> }) {
   useEffect(() => {
     let closed = false, remove: (() => void) | undefined;
     void import("../../shared/items/layout").then(m => { if (!closed && host.current) remove = m.layoutView(host.current, item); });
+    return () => { closed = true; remove?.(); };
+  }, [item]);
+  return <div ref={host} />;
+}
+function NewsletterContent({ item }: { item: Extract<Item, { kind: "newsletter" }> }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let closed = false, remove: (() => void) | undefined;
+    void import("../../shared/items/newsletter").then(m => { if (!closed && host.current) remove = m.newsletterView(host.current, item, { preview: true }); });
     return () => { closed = true; remove?.(); };
   }, [item]);
   return <div ref={host} />;

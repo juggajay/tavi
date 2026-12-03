@@ -4,6 +4,7 @@ import { WAYS_PAYLOAD } from "../ways/shape.js";
 import { FILE_SETUP } from "../files/setup-shape.js";
 import { WATCHES_PAYLOAD } from "../watches/shape.js";
 import { PAGE } from "../shared/pages/shape.js";
+import { NEWSLETTER_ITEM } from "../newsletter/shape.js";
 import { HOME_PAYLOAD } from "../home/shape.js";
 import { LOGINS_PAYLOAD } from "../logins/cardShape.js";
 import { CODE_ASK } from "../logins/code-shape.js";
@@ -56,6 +57,7 @@ const PAYLOADS: Record<ItemKind, z.ZodType> = {
   engine_approval: ENGINE_APPROVAL,
   home: HOME_PAYLOAD,
   page: PAGE,
+  newsletter: NEWSLETTER_ITEM,
   sheet: z.object({
     sheet_id: z.string(),
     sheet_no: z.string().nullable(),

@@ -110,6 +110,12 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       if (method === "POST" && !pc()) return true;
       send(res, 200, method === "GET" ? setup.fileSetupState() : setup.saveFileSetup(await body(req))); return true;
     }
+    // X search's key, allowance and key check: read anywhere, changed and checked only on this PC, like the routing key.
+    if ((route === "/x-setup" && (method === "GET" || method === "POST")) || (route === "/x-setup/check" && method === "POST")) {
+      const x = await import("../x/setup.js");
+      if (method === "POST" && !pc()) return true;
+      send(res, 200, method === "GET" ? x.xSetupState() : route === "/x-setup" ? x.saveXSetup(await body(req)) : await x.checkXKey()); return true;
+    }
     if (route === "/recordings" && method === "POST") { send(res, 200, await (await import("../recordings/upload.js")).keepRecording(req)); return true; }
     const recording = /^\/recordings\/(doc_[a-f0-9]{16}|job_[a-f0-9]{16})\/(type|stop)$/.exec(route);
     if (recording && method === "POST") {

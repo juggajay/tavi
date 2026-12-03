@@ -36,10 +36,12 @@ import { startFileReader } from "../files/reader.js";
 import { fileDownload } from "../files/routes.js";
 import { installRecordingPolicy, stopRecordings } from "../recordings/service.js";
 import { installTravelPolicy } from "../travel/service.js";
+import { installXPolicy } from "../x/service.js";
 import { startReferenceShelf } from "../reference/library.js";
 import { bookPage, refInfo, refPageImage, refTile, warmRef } from "../reference/pages.js";
 import { fileImage } from "../brain/fileTools.js";
 import { ownerPageTurn, savePage } from "../brain/pageTools.js";
+import { newsletterFile } from "../newsletter/route.js";
 import { fileMeta } from "../hq/ownership.js";
 import { docPart } from "../files/library.js";
 import { handleModelPicture, handleModelUpload, handlePadPicture, handlePadShown, handlePictureUpload, handleV2, recentPadWords } from "./api-v2.js";
@@ -818,6 +820,7 @@ const server = createServer(async (req, res) => {
       return p ? send(res, 200, { name: d.name, label: p.label, text: p.text, grid: p.grid_json ? JSON.parse(p.grid_json) : null, more: Number(fileRoute[3]) + 1 < d.parts }) : send(res, 404, { error: "not found" });
     }
     /* ---------- items (v2): what the assistant has shown; only ever things it already put on screen ---------- */
+    if (await newsletterFile(req, res, url)) return; // a newsletter's PDF and web page, by its card (src/newsletter/route.ts)
     const pageSavePath = /^\/api\/items\/(itm_[\w]{1,40})\/page-file$/.exec(url.pathname);
     if (pageSavePath && req.method === "GET") {
       const file = getDoc(url.searchParams.get("file") ?? "");
@@ -1635,7 +1638,8 @@ server.listen(PORT, HOST, () => {
   const stopFileReader = startFileReader({ open: () => hq?.guard.level() === "open", call: () => call.live });
   const restoreRecordingPolicy = installRecordingPolicy(() => hq?.guard.level() === "open");
   const restoreTravelPolicy = installTravelPolicy(() => hq?.guard.level() === "open");
-  server.once("close", () => { void stopFileReader(); restoreRecordingPolicy(); restoreTravelPolicy(); void stopRecordings(); });
+  const restoreXPolicy = installXPolicy(() => hq?.guard.level() === "open");
+  server.once("close", () => { void stopFileReader(); restoreRecordingPolicy(); restoreTravelPolicy(); restoreXPolicy(); void stopRecordings(); });
   startReferenceShelf();
   setInterval(() => expireDue(), 30_000).unref(); // approvals that ran out: the apps take the buttons away
   setInterval(() => expirePins(), 30_000).unref(); // "for today" pins go at his midnight (13.2)

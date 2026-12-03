@@ -1,4 +1,4 @@
-import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, tool, type SdkMcpToolDefinition } from "@anthropic-ai/claude-agent-sdk";
 import { TRAVEL, travelTime } from "../travel/service.js";
 import type { TurnCtx } from "./turn.js";
 
@@ -8,4 +8,6 @@ export function travelTools(ctx: TurnCtx) {
     catch (e) { return { isError: true, content: [{ type: "text" as const, text: e instanceof Error ? e.message : "The travel look-up could not finish." }] }; }
   })];
 }
-export const makeTravelServer = (ctx: TurnCtx) => createSdkMcpServer({ name: "web", version: "0.1.0", tools: travelTools(ctx) });
+// The brain's own "web" server. It also carries the other web-group tools it is given (X search), as the toolbox does.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const makeTravelServer = (ctx: TurnCtx, more: SdkMcpToolDefinition<any>[] = []) => createSdkMcpServer({ name: "web", version: "0.1.0", tools: [...travelTools(ctx), ...more] });

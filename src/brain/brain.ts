@@ -15,6 +15,7 @@ import { makeModelServer } from "./modelTools.js";
 import { makeShopServer } from "./shopTools.js";
 import { makeFileServer } from "./fileTools.js";
 import { makeTravelServer } from "./travelTools.js";
+import { xTools } from "../hq/toolbox/x.js";
 import { makeReferenceServer } from "./referenceTools.js";
 import { makeCalcServer } from "./calcTools.js";
 import { makeActionServer } from "./actionTools.js";
@@ -54,7 +55,7 @@ const MCP = (ctx: TurnCtx) => ({
   actions: makeActionServer(ctx),
   show: makeShowServer(ctx),
   files: makeFileServer(ctx),
-  ...(process.env.LH_V3 === "1" ? { web: makeTravelServer(ctx) } : {}),
+  ...(process.env.LH_V3 === "1" ? { web: makeTravelServer(ctx, xTools(ctx)) } : {}),
   reference: makeReferenceServer(ctx),
   calc: makeCalcServer(ctx),
   model: makeModelServer(ctx),

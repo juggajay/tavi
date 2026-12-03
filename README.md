@@ -204,12 +204,18 @@ Any time later: "get to know me better", "what do you know about me?" and "forge
   result.
 - **Pages.** Ask for "a page I can search and save" when an answer is a long list. Pages can be
   saved as a single file.
+- **Newsletters.** Ask for "a newsletter of what happened in … today" and the main bot gathers the
+  stories, then makes a designed A4 PDF and a single web page file you can send to anyone. Every
+  story links to the page it came from; a quiet day makes a shorter issue, never padding.
 - **Files.** Point it at folders you choose and it can find and read what is in them. Drawings,
   sketches, calculators and 3D models are there as tools if your work uses them.
 - **What people are saying.** A bot with its own computer can gather recent Reddit threads and
   YouTube videos on a subject and give you the picture with links ("what are people saying about
   …?"), and can read what is said in a YouTube video you point it at. A gathering takes a minute or
   two. No account is signed in and no cookies are read.
+- **Searching X.** Type your own X key into File and travel settings on the PC, and a bot can search
+  the last seven days of X ("what is being said on X about …?") and give you the posts with their
+  links. A daily allowance of posts read keeps X's charges in hand.
 
 ## The parts and how they fit
 
@@ -322,7 +328,9 @@ steps with made-up information, never your logs or data folder.
 - Reading Reddit and YouTube uses free open programs (yt-dlp, Deno and the last30days engine) that
   setup fetches at fixed versions. The sites have not approved automatic reading, and they change
   their defences often: Reddit's part is partial at the best of times and any of it can stop
-  working until those programs are updated. X (Twitter) is not covered.
+  working until those programs are updated. X (Twitter) is not read this way.
+- X search needs your own paid X developer key, and X charges for every post read. It has not
+  been tried against the real X service.
 - Reference books and standards are not supplied. The reference shelf reads documents you put
   there yourself.
 - 3D rendering needs Blender installed separately.

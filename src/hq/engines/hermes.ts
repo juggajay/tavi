@@ -21,7 +21,7 @@ export type HermesMcpServers = (botId: string, options: { baseUrl: string; token
 type Guard = Pick<GuardClient, "level" | "makeTeam" | "writeTeamFile" | "makeBot" | "writeBotFile" | "startProcess" | "stopProcess"> & Partial<Pick<GuardClient, "events">>;
 export type HermesOptions = {
   guard?: Guard; toolboxBaseUrl?: string; hermesMcpServers?: HermesMcpServers; allServers?: readonly string[];
-  gatewayUrl?: (bot: Bot) => string; requestTimeoutMs?: number; firstByteMs?: number; stopWaitMs?: number; startupMs?: number; pollMs?: number;
+  gatewayUrl?: (bot: Bot) => string; requestTimeoutMs?: number; firstByteMs?: number; stopWaitMs?: number; startupMs?: number; pollMs?: number; retryMs?: number;
   now?: () => number; busy?: () => boolean; teamGatewayUrl?: string;
   computer?: (bot: Bot) => Promise<void>;
   computerFenced?: (user: string) => Promise<boolean>;
@@ -196,7 +196,7 @@ export class HermesEngine implements Engine {
       return await this.startWhenQuiet(canStart);
     } catch { return this.setupFailed(); }
   }
-  private scheduleQuiet() {
+  private scheduleQuiet(wait = 100) {
     if (this.quietTimer) return;
     this.quietTimer = setTimeout(() => {
       this.quietTimer = undefined;
@@ -211,7 +211,7 @@ export class HermesEngine implements Engine {
       }
       if (this.busy()) { this.scheduleQuiet(); return; }
       void this.one(() => this.startWhenQuiet());
-    }, 100);
+    }, wait);
     this.quietTimer.unref();
   }
   private async startWhenQuiet(canStart = () => this.allowed()): Promise<Ready> {
@@ -240,7 +240,13 @@ export class HermesEngine implements Engine {
         await new Promise((resolve) => setTimeout(resolve, Math.min(this.options.pollMs ?? 1000, Math.max(0, end - Date.now()))));
       } while (Date.now() < end);
       return { ok: false, reason: "engine_down", why: "The team's engine did not start in time." };
-    } catch { return this.setupFailed(); }
+    } catch {
+      // The engine may have been stopped for its restart and then not started (the switch refused, or did not
+      // answer). Nothing else would try again, and every bot would stay off until the app was restarted. So try
+      // again shortly, for as long as the switch allows it.
+      if (canStart()) { this.saveSetting("team:restart-needed", "yes"); this.scheduleQuiet(this.options.retryMs ?? 20_000); }
+      return this.setupFailed();
+    }
     finally { this.restarting = false; }
   }
   async stop(bot: Bot): Promise<void> {

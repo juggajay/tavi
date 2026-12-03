@@ -256,7 +256,7 @@ export type ShopDrawingPayload = {
   open_at?: number;
 };
 
-export type ItemKind = "engine_approval" | "code_ask" | "layout" | "connections" | "file_setup" | "answer" | "watches" | "ways" | "logins" | "home" | "page" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
+export type ItemKind = "engine_approval" | "code_ask" | "layout" | "connections" | "file_setup" | "answer" | "watches" | "ways" | "logins" | "home" | "page" | "newsletter" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
 type ItemOf<K extends ItemKind, P> = {
   id: string;
   kind: K;
@@ -281,6 +281,7 @@ export type Item =
   | ItemOf<"code_ask", import("../logins/code-shape.js").CodeAsk>
   | ItemOf<"engine_approval", import("../hq/engines/approval-shape.js").EngineApproval>
   | ItemOf<"page", Page>
+  | ItemOf<"newsletter", import("../newsletter/shape.js").NewsletterItem>
   | ItemOf<"sheet", SheetPayload>
   | ItemOf<"list", ListPayload>
   | ItemOf<"home", import("../home/shape.js").HomePayload>

@@ -53,6 +53,6 @@ export function Library({ bot }: { bot: TeamBot }) {
     if (row.body.kind !== "card" || row.body.card !== "item" || seen.has(row.body.ref)) return [];
     seen.add(row.body.ref); return [{ card: row.body, at: row.ts }];
   });
-  const kinds: Record<string, string> = { sheet: "Drawing", shopdrawing: "Drawing set", model: "3D model", page: "Page", doc: "File", sketch: "Sketch", image: "Picture", table: "Table", note: "Note" };
+  const kinds: Record<string, string> = { sheet: "Drawing", shopdrawing: "Drawing set", model: "3D model", page: "Page", newsletter: "Newsletter", doc: "File", sketch: "Sketch", image: "Picture", table: "Table", note: "Note" };
   return <div className="details__sections"><section aria-label="Library"><div className="section-label">Files</div><div className="panel-card">{entries.length ? entries.map(({ card, at }) => <div className="lib-row" key={card.ref}><button className="lib-row__main" onClick={() => void openItem(card.ref)} title={`Open ${card.title}`}><span className="lib-row__icon"><Icon name="file" size={16} opacity={0.6} /></span><span className="panel-row__text"><span className="panel-row__title">{card.title}</span><span className="panel-row__meta">{kinds[items[card.ref]?.kind] ?? "Item"} · {new Date(at).toLocaleDateString("en-AU", { day: "numeric", month: "short" })}</span></span><span className="lib-row__open"><Icon name="chev_right" size={12} opacity={0.5} /></span></button></div>) : <p className="panel-empty panel-empty--center">Things {bot.name} makes appear here.</p>}</div></section></div>;
 }

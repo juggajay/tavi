@@ -27,6 +27,7 @@ const writes = new Map<string, number>();
 const calls: string[] = [];
 let refuseWrites: boolean | string = false;
 let busy = false;
+let refuseStarts = 0;
 const guardServer = createServer(async (req, res) => {
   assert.equal(req.headers.authorization, `Bearer ${relay}`);
   const chunks: Buffer[] = [];
@@ -36,6 +37,7 @@ const guardServer = createServer(async (req, res) => {
   calls.push(`${req.method} ${url}`);
   res.setHeader("Content-Type", "application/json");
   if (url === "/state") { res.end(JSON.stringify({ level })); return; }
+  if (url.endsWith("/start") && refuseStarts > 0) { refuseStarts--; res.writeHead(409); res.end('{"error":"Not now."}'); return; }
   if (req.method === "PUT") {
     const name = decodeURIComponent(url.split("/").at(-1)!);
     if (refuseWrites === true || refuseWrites === name) { res.writeHead(500); res.end(JSON.stringify({ error: body.content })); return; }
@@ -314,6 +316,19 @@ try {
   await run(fallbackEngine, fallbackBot, fallbackInput);
   assert.ok(fallbackEngine.limits().some((l) => l.bot === fallbackBot.id && Date.parse(l.resetsAt) === now + 900000));
   assert.equal((await run(fallbackEngine, fallbackBot, fallbackInput)).find((e) => e.type === "failed")?.reason, "limit");
+  {
+    // The engine is stopped for a restart and the switch then refuses its start. Nothing else would try again, and
+    // every bot stayed off until the app was restarted (found on the real system). It now tries again by itself.
+    const retrying = new HermesEngine({ ...options, retryMs: 30 });
+    assert.equal((await retrying.ensure(bot)).ok, true);
+    const before = starts(); refuseStarts = 1;
+    const first = await retrying.restart(bot);
+    assert.equal(first.ok, false); assert.equal(starts(), before + 1);
+    assert.equal((await retrying.ready(bot)).ok, false, "still waiting for its restart");
+    for (let n = 0; n < 200 && !(await retrying.ready(bot)).ok; n++) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal((await retrying.ready(bot)).ok, true, "the engine came back without anyone asking");
+    assert.equal(starts(), before + 2);
+  }
   const down = new HermesEngine({ ...options, gatewayUrl: () => "http://127.0.0.1:1" });
   assert.equal((await run(down, noFallback)).find((e) => e.type === "failed")?.reason, "engine_down");
   const quoted = configYaml({ ...bot, primary: { ...bot.primary, model: 'name\nupdates:\n  check: true' } }, {});

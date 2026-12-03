@@ -166,6 +166,8 @@ export const TOOL_LABELS: Record<string, string> = {
   // The bots' own web tools (mcp__web__search, mcp__web__read) and the lead's looking tools.
   search: "Searching the web",
   read: "Reading a web page",
+  search_x: "Searching X",
+  x_search_settings: "Opening the X settings",
   look_now: "Going to look for something useful",
   finds_settings: "Changing how much it looks",
   find_reaction: "Noting what you made of it",

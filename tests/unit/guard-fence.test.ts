@@ -159,14 +159,41 @@ function gated() {
   const othersCheck = g.hold(scripts.screenProbe);              // meanwhile another bot's computer is being added
   const adding = fourth.setPorts("bot-test-2", ports(2));
   await othersCheck.reached;
-  assert.equal(fourth.fenceState("bot-test-1").applied, false, "the answer is away while the other bot is added");
+  assert.equal(fourth.fenceState("bot-test-1").applied, true, "a bot already checked keeps its answer while another is added");
+  assert.equal(fourth.fenceState("bot-test-2").applied, false, "the new bot has no answer until its own check passes");
   ownCheck.open();                                              // the start's own check finishes during it
   for (let n = 0; n < 25; n++) await new Promise<void>((r) => setImmediate(r));
   assert.deepEqual(g.spawned, [], "the start waits; it is neither refused nor let through early");
   othersCheck.open();
   await adding; await start;
   assert.deepEqual(g.spawned, ["screen"]);
+  assert.equal(fourth.fenceState("bot-test-2").applied, true);
+  // A check of the same list again (every start runs one) takes the answer from nobody while it runs.
+  const again = g.hold(scripts.screenProbe);
+  const browser = fourth.startProcess("bot-test-1", "browser");
+  await again.reached;
+  assert.equal(fourth.fenceState("bot-test-1").applied, true); assert.equal(fourth.fenceState("bot-test-2").applied, true);
+  again.open(); await browser;
   assert.equal(fourth.saved.level, "open");
   await fourth.close();
+}
+{
+  // Two parts of the app can ask for the same start at once. The second waits for the first and shares its answer:
+  // one start, one set of checks, and no refusal. (A refusal here once left every bot's engine stopped.)
+  const g = gated();
+  const fifth = new Guard(g.runner, { data: path.join(TEST_DIR, "twice"), secrets: { get: () => "password", put() {} } });
+  await fifth.init();
+  await fifth.setPorts("bot-test-1", ports(1));
+  const check = g.hold(scripts.probe);
+  const first = fifth.startProcess("bot-test-1", "screen");
+  await check.reached;
+  const second = fifth.startProcess("bot-test-1", "screen");
+  check.open();
+  const [a, b] = await Promise.all([first, second]);
+  assert.deepEqual(a, b);
+  assert.deepEqual(g.spawned, ["screen"], "started once");
+  await fifth.startProcess("bot-test-1", "screen");
+  assert.deepEqual(g.spawned, ["screen"], "and a later request finds it already running");
+  await fifth.close();
 }
 console.log("guard fences: ok");

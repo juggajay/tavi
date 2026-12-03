@@ -167,6 +167,11 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
       }).catch(() => { sc.textContent = "Connect once to open this page."; });
       break;
     }
+    case "newsletter": {
+      const sc = scrollPage(page, "", ctx);
+      void import("../shared/items/newsletter").then(m => { if (sc.isConnected) m.newsletterView(sc, item); }, () => { sc.textContent = "Connect once to open this newsletter."; });
+      break;
+    }
     case "list": {
       const p = item.payload;
       const shownToday = p.heading === "Shown today" && p.rows.every((r) => r.target?.type === "item");

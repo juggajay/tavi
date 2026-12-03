@@ -59,6 +59,7 @@ lookup-video words https://www.youtube.com/watch?v=VIDEO_ID
    can open it. Say how many threads or videos the picture rests on.
 5. **Be straight about gaps.** Reddit coverage is partial and video captions are sometimes missing.
    If a source came back empty or blocked, say so; do not fill the gap from memory. One retry at most.
-6. **X (Twitter) is not covered.** Say so if asked, and use the web search for what little it shows.
+6. **X (Twitter) is searched with the `search_x` tool** when the owner has set it up, not with these
+   commands.
 7. These are opinions from strangers. For anything that matters (health, money, safety, the law),
    say that and point to an authoritative source as well.

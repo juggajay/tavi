@@ -32,7 +32,12 @@ export class Guard extends EventEmitter {
   readonly sessions = new Map<string, Session>();
   readonly bots = new Set<string>();
   readonly ports = new Map<string, ScreenPorts>();
-  private fenced = false;
+  // The bots whose walls were in the last list that was put in place and then checked. The list is swapped in one
+  // step, so a bot already in it stays walled while the list is checked again or another bot is added. The answer
+  // used to be taken away from every bot for those seconds, and whatever asked just then was refused: a screen that
+  // "did not finish opening", a start that was turned away. A new bot still has no answer until its own check passes,
+  // and one failed check takes the answer away from all of them.
+  private fencedUsers = new Set<string>();
   private fenceManaged = false;
   private fenceQueue: Promise<unknown> = Promise.resolve();
   private fenceApplyQueue: Promise<unknown> = Promise.resolve();
@@ -43,7 +48,7 @@ export class Guard extends EventEmitter {
   private seen: number;
   private deadmanHours = 0;
   private closing = false;
-  private starting = new Set<string>();
+  private starting = new Map<string, Promise<unknown>>();
   private signing = new Set<string>();
   private processVersions = new Map<string, number>();
   private stopping = false;
@@ -219,7 +224,7 @@ export class Guard extends EventEmitter {
     }
   }
   async terminate() {
-    this.fenced = false;
+    this.fencedUsers.clear();
     this.ready = false;
     try { await this.runner.terminate(); }
     catch (error) { this.announce("space", { space: await this.runner.spaceState().catch(() => "missing"), ready: false }); throw error; }
@@ -391,13 +396,13 @@ export class Guard extends EventEmitter {
    */
   async showTab(user: unknown) {
     const port = typeof user === "string" ? this.ports.get(user) : undefined;
-    if (!port || !this.fenced || this.saved.level !== "open" || this.closing) return { shown: false };
+    if (!port || !this.fencedUsers.has(port.user) || this.saved.level !== "open" || this.closing) return { shown: false };
     try { return { shown: (await this.runner.run("lh-team", scripts.showTab, { args: [String(port.cdpPort)], timeoutMs: 10_000 })).code === 0 }; }
     catch { return { shown: false }; }
   }
   fenceState(user: unknown) {
     const port = typeof user === "string" ? this.ports.get(user) : undefined;
-    return { applied: this.fenced && this.saved.level === "open" && !!port, ports: port ?? null };
+    return { applied: !!port && this.fencedUsers.has(port.user) && this.saved.level === "open", ports: port ?? null };
   }
   async setPorts(user: unknown, value: unknown) {
     const port = screenPorts(user, value);
@@ -407,7 +412,6 @@ export class Guard extends EventEmitter {
       const previous = this.ports.get(port.user);
       if (previous && JSON.stringify(previous) !== JSON.stringify(port)) throw new GuardError(409, "A bot's screen numbers stay fixed.");
       if ([...this.ports.values()].some((b) => b.user !== port.user && b.display === port.display)) throw new GuardError(409, "That screen number already belongs to another bot.");
-      this.fenced = false;
       this.fenceManaged = true;
       this.ports.set(port.user, port);
       this.store.save("screen-ports.json", [...this.ports.values()]);
@@ -415,7 +419,7 @@ export class Guard extends EventEmitter {
         await this.checked("root", scripts.make, [port.user]);
         await this.probe();
       } catch {
-        this.fenced = false;
+        this.fencedUsers.clear();
         if (this.saved.level === "open" && this.cutOff(began)) throw new GuardError(409, "The checks between bots were stopped before they finished.");
         if (this.saved.level === "open") await this.changeLevel({ level: "walled", by: "guard", reason: "The checks between bots failed." }, "local");
         throw new GuardError(409, "The checks between bots failed. The bots are walled off.");
@@ -431,7 +435,7 @@ export class Guard extends EventEmitter {
       const began = this.version;
       if (!this.ports.has(user)) return;
       await this.stopProcess(user, "screen");
-      this.fenced = false; this.ports.delete(user);
+      this.fencedUsers.delete(user); this.ports.delete(user);
       this.store.save("screen-ports.json", [...this.ports.values()]);
       try { await this.probe(); }
       catch {
@@ -455,11 +459,14 @@ export class Guard extends EventEmitter {
   }
   private async applyFence() {
     const work = this.fenceApplyQueue.then(async () => {
-      this.fenced = false;
-      await this.checked("root", scripts.screenBoot);
-      await this.checked("root", scripts.fence, [], fenceInput([...this.ports.values()]));
-      await this.checked("root", scripts.screenProbe);
-      this.fenced = true;
+      const listed = [...this.ports.values()];
+      try {
+        await this.checked("root", scripts.screenBoot);
+        await this.checked("root", scripts.fence, [], fenceInput(listed));
+        await this.checked("root", scripts.screenProbe);
+      } catch (error) { this.fencedUsers.clear(); throw error; }
+      // Only bots still on the list: one taken off while this ran is not given its answer back.
+      this.fencedUsers = new Set(listed.map((p) => p.user).filter((user) => this.ports.has(user)));
     });
     this.fenceApplyQueue = work.catch(() => {}); return work;
   }
@@ -511,10 +518,18 @@ export class Guard extends EventEmitter {
   }
   async startProcess(user: unknown, kind: unknown) {
     const key = this.processKey(user, kind); this.assertOpen();
-    if (this.starting.has(key)) throw new GuardError(409, "That process is already starting.");
+    // Two parts of the app can ask for the same start at once (the engine's own set-up, and the restart that
+    // re-asks for every computer). The second used to be refused, and that refusal abandoned the engine's restart.
+    // It now waits for the first and shares its answer: one start, one set of checks.
+    const underWay = this.starting.get(key);
+    if (underWay) return underWay as ReturnType<Guard["startOnce"]>;
     const previous = this.processes.get(key);
     if (previous?.wanted) return this.procView(previous);
-    this.starting.add(key);
+    const work = this.startOnce(user, kind, key, previous);
+    this.starting.set(key, work);
+    try { return await work; } finally { if (this.starting.get(key) === work) this.starting.delete(key); }
+  }
+  private async startOnce(user: unknown, kind: unknown, key: string, previous: Proc | undefined) {
     const version = this.version;
     const processVersion = this.processVersions.get(key) ?? 0;
     try {
@@ -525,7 +540,7 @@ export class Guard extends EventEmitter {
       if ((this.processVersions.get(key) ?? 0) !== processVersion) throw new GuardError(409, "That process was stopped while it was starting.");
       const proc: Proc = { user: user as string, kind: kind as string, state: "stopped", pid: null, startedAt: null, restarts: 0, lines: previous?.lines ?? [], wanted: true };
       this.processes.set(key, proc); this.bots.add(proc.user); this.launch(proc); return this.procView(proc);
-    } finally { this.starting.delete(key); }
+    } finally { /* startProcess clears the record of this start */ }
   }
   private launch(proc: Proc) {
     this.assertOpen();
