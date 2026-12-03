@@ -15,6 +15,29 @@ assert.equal(snapPoint([0, 0], [201, 300], [other], 3).label, "End");
 assert.equal(snapPoint([0, 0], [250, 311], [other], 3).label, "Middle");
 for (const [end, word] of [[[100, 20], "In line"], [[-20, 100], "Square"]] as const) assert.equal(snapPoint([0, 0], [...end], [other], .01).label, word);
 assert.equal(snapPoint([0, 0], [100, 1], [], 3, true).label, "");
+// A direction pulls only from a few pixels away, however long the line. A 300-long line two degrees off level is a
+// finger's width from level: it used to jump there, and the owner could not put the end where he wanted it.
+{
+  const reach = 12, off = (deg: number, len: number): [number, number] => [len * Math.cos(deg * Math.PI / 180), len * Math.sin(deg * Math.PI / 180)];
+  assert.equal(snapPoint([0, 0], off(2, 300), [], reach).label, "", "two degrees off on a long line is left where it is");
+  assert.deepEqual(snapPoint([0, 0], off(2, 300), [], reach).point, off(2, 300));
+  assert.equal(snapPoint([0, 0], off(1, 300), [], reach).label, "Level", "a few pixels off level still settles on level");
+  assert.equal(snapPoint([0, 0], off(2, 100), [], reach).label, "Level", "on a short line the same pull covers more degrees");
+  // Between the common angles the end now moves freely: 27 degrees used to be taken by 25 or 30.
+  for (const deg of [5, 10, 19, 27, 32.5, 40, 60, 80]) assert.equal(snapPoint([0, 0], off(deg, 300), [], reach).label, "", String(deg));
+  // Every step along the way lands within the pull of where the finger is: no jump bigger than a few pixels.
+  for (let deg = 0; deg <= 90; deg += 0.25) { const raw = off(deg, 300), s = snapPoint([0, 0], raw, [], reach).point; assert.ok(Math.hypot(s[0] - raw[0], s[1] - raw[1]) <= reach * 0.6 + 1e-9, String(deg)); }
+  // A rectangle's corner, a shape's point and a measurement's end are places to land on, the nearest first.
+  const box: DrawingThing = { type: "rect", id: "box", by: "owner", x: 400, y: 100, w: 200, h: 80 };
+  assert.deepEqual(snapPoint([0, 0], [603, 178], [box], reach), { point: [600, 180], label: "Corner" });
+  assert.equal(snapPoint([0, 0], [612, 178], [box], reach).label, "", "but only from close by");
+  const turned: DrawingThing = { ...box, id: "turned", rotation: 90 };
+  assert.deepEqual(snapPoint([0, 0], [401, 299], [turned], reach).point.map(Math.round), [400, 300]);
+  const tape: DrawingThing = { type: "dim", id: "tape", by: "owner", a: [50, 500], b: [250, 500], offset: 30, measurement: { mm: 1, source: "typed" } };
+  assert.deepEqual(snapPoint([0, 0], [252, 497], [tape], reach), { point: [250, 500], label: "End" });
+  const ends: DrawingThing = { type: "line", id: "ends", by: "owner", a: [0, 700], b: [8, 700] };
+  assert.deepEqual(snapPoint([0, 0], [7, 701], [ends], reach).point, [8, 700], "the nearest place wins, not the first in the list");
+}
 const d = blankDrawing();
 const first: Extract<DrawingThing, { type: "line" }> = { type: "line", id: "one", by: "owner", a: [0, 0], b: [100, 0] };
 const second: Extract<DrawingThing, { type: "line" }> = { ...first, id: "two", a: [0, 100], b: [50, 100] };

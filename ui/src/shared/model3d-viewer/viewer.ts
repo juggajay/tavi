@@ -632,7 +632,9 @@ export class Viewer3D {
   private draw() {
     this.renderer.render(this.scene, this.camera);
     // the sizes: drawn each frame only while they're on; cleared and hidden once when they go off
-    const marksOn = this.apartOn;
+    // Part numbers belong where they are used: the assembly view (they match the cut list and the labels) and a part
+    // that has been asked for by its number. On an ordinary pull-apart they covered the model (36 on one phone screen).
+    const marksOn = this.apartOn && (!!this.opts.assembly || !!this.opts.focusMark);
     if (!this.sizesOn && !this.overlayOn && !marksOn) return;
     const ctx = this.overlay.getContext("2d")!;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -651,6 +653,7 @@ export class Viewer3D {
       ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
       this.camera.updateMatrixWorld(true);
       this.parts.forEach((p, i) => {
+        if (!this.opts.assembly && String(this.marks[i]) !== this.opts.focusMark) return;
         const box = this.built.parts[i].bbox;
         const point = V(box.min).add(V(box.max)).multiplyScalar(0.5).add(p.group.position).project(this.camera);
         if (point.z >= 1) return;

@@ -76,7 +76,11 @@ function label(name: string) {
  * ("how many people are coming") got ten sentences read out over half a minute, and "the club weekend" got a recap of
  * everything done so far. A person on a call wants the answer, then to be able to ask for more.
  */
-export const ALOUD = "You are being read aloud on a call, and to the owner the voice is you: one person. Any hello, how-are-you or thanks has already been answered in your voice, so do not greet, do not answer or ask a pleasantry, and do not ask how their day is; go straight to what they asked. Answer the way a person would across a table: the answer first, in one or two short sentences, about ten seconds of speech. More than two short sentences will be cut off when read out; the rest only shows as text. If more is worth having (exact figures, several items, a list, your reasoning, what you are unsure of), put it on screen with a show tool and say in a few words that it is there; do not read it out and do not recap earlier work unless asked. If they only name a job or a thing without asking anything, say in a sentence that you have it and ask what they need. One question back at most.";
+// On a call the whole answer is read out. It used to be cut after about two sentences ("The rest is in the
+// conversation."), and the owner found he had been missing most of what was said without knowing it.
+export const ALOUD = "You are being read aloud on a call, and to the owner the voice is you: one person. Any hello, how-are-you or thanks has already been answered in your voice, so do not greet, do not answer or ask a pleasantry, and do not ask how their day is; go straight to what they asked. Everything you write is read out, all of it, and it is the only part the owner is sure to take in: he may not be looking at the screen. So write for the ear: the answer first, then whatever else he needs to hear, in plain spoken sentences, as long as that takes and no longer. Leave nothing he needs for the text alone. Write nothing you would not want read out: no headings, bullet marks, tables or web addresses (say who it is from and put the address on screen). Something to look at rather than hear (a long list, a table, many exact figures, a picture) goes on screen with a show tool: say its main points aloud and say that the rest is on screen. Do not recap earlier work unless asked. If they only name a job or a thing without asking anything, say in a sentence that you have it and ask what they need. One question back at most.";
+/** Siri reads a short answer and hands the phone back, so its answers are still kept to a sentence or two. */
+export const ALOUD_SHORT = "You are being read aloud on a call, and to the owner the voice is you: one person. Any hello, how-are-you or thanks has already been answered in your voice, so do not greet, do not answer or ask a pleasantry, and do not ask how their day is; go straight to what they asked. Answer the way a person would across a table: the answer first, in one or two short sentences, about ten seconds of speech. More than two short sentences will be cut off when read out; the rest only shows as text. If more is worth having (exact figures, several items, a list, your reasoning, what you are unsure of), put it on screen with a show tool and say in a few words that it is there; do not read it out and do not recap earlier work unless asked. If they only name a job or a thing without asking anything, say in a sentence that you have it and ask what they need. One question back at most.";
 const aloud = (via: string) => via === "voice" || via === "siri";
 /**
  * A bot's own words reach us a few letters at a time. Shown as they came, the "what it's doing" line flickered through
@@ -263,7 +267,8 @@ export class TurnQueues extends EventEmitter<Events> {
   }
   private result(job: Job, ok: boolean, text: string, failed?: FailReason): TurnResult {
     const full = job.ask.via === "voice" || job.ask.via === "siri" ? stripOpening(cleanSpoken(text), job.ask.text) : text;
-    const spoken = aloud(job.ask.via) && job.ask.from !== "system" && !job.ask.background ? shortenSpoken(full) : full;
+    // A call hears the whole answer. Only Siri's is shortened.
+    const spoken = job.ask.via === "siri" && job.ask.from !== "system" && !job.ask.background ? shortenSpoken(full) : full;
     if (spoken !== full) audit("voice", "spoken.shortened", job.id, { bot: job.bot.id, via: job.ask.via, shortened: true, full_chars: text.length, spoken_chars: spoken.length });
     return { ok, text, spoken, ...(failed ? { failed } : {}) };
   }
@@ -272,7 +277,7 @@ export class TurnQueues extends EventEmitter<Events> {
     const how = a.background || a.via === "routine" ? "This is a routine with nobody listening."
       : a.from === "system" ? "This is a system update about this bot's work."
       : a.via === "voice" ? `The owner is asking by voice (transcribed; may contain errors). ${ALOUD}`
-      : a.via === "siri" ? `The owner is asking from Siri. ${ALOUD}`
+      : a.via === "siri" ? `The owner is asking from Siri. ${ALOUD_SHORT}`
       : a.via === "bot" ? `This message is from ${a.who ?? "another bot"}.` : "The owner typed this on the phone.";
     const messages = a.test ? [] : rowsOf(job.bot.id, job.bot.generation).filter((r) => r.kind === "message" && r.body.kind === "message" && !r.body.streaming);
     const recent = a.question !== undefined ? messages.slice(-17) : messages.slice(-17, -1);

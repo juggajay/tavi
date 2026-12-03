@@ -296,7 +296,7 @@ From a terminal in the project folder:
 
 | Command | What it does |
 |---|---|
-| `node scripts/tavi.mjs status` | Is it running, the mode, the safety level, each bot and its engine, the last errors |
+| `node scripts/tavi.mjs status` | Is it running, the mode, the safety level, each bot and its engine, the last errors, and whether a newer version is available |
 | `node scripts/tavi.mjs doctor` | Every check, each with what to do if it fails |
 | `node scripts/tavi.mjs start` / `stop` / `restart` | The obvious |
 | `node scripts/tavi.mjs logs` | Recent log lines, with private values hidden |
@@ -308,6 +308,11 @@ From a terminal in the project folder:
 `node scripts/tavi.mjs update` stops Tavi, fetches the latest version, installs what changed,
 re-checks the Linux space's locks and starts it again. Back up first. Read
 [CHANGELOG.md](CHANGELOG.md) for what is new. More in [docs/UPDATING.md](docs/UPDATING.md).
+
+Tavi tells you when a newer version is available, on both screens and in `status`. Once a day it
+only asks the Git remote it was cloned from for the newest commit id on its branch (`git ls-remote`):
+it downloads nothing and changes nothing. To turn that off, open Settings on the PC and switch off
+**Look for a newer version**.
 
 ## When something is wrong
 

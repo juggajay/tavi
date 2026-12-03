@@ -4,6 +4,7 @@ import type { Item } from "../../../../src/shared/protocol";
 import { esc } from "../items/describe";
 import { face } from "./character";
 import changes from "../../../../docs/v3/CHANGELOG.md?raw";
+import { UPDATE_COMMAND, UPDATE_LEAD } from "../../../../src/shared/update-line";
 
 type TeamBot = Omit<Bot, "box">;
 type Subscription = { provider: string; signedIn: boolean; limitedUntil?: string; usedBy: string[]; models?: { id: string; name?: string }[] };
@@ -16,6 +17,8 @@ type Hooks = {
   openCard: (ref: string, kind: string) => Promise<void>; tell: (words: string) => void;
   open: (item: Item) => void;
   looks: (id: string) => void;
+  /** Whether the PC last found a newer version of Tavi (from the team's state; the phone never asks for itself). */
+  newer: () => boolean;
 };
 const company = (provider: string) => ({ anthropic: "Claude", "openai-codex": "OpenAI", "openai-api": "OpenAI · pay as you go", openrouter: "Other models" })[provider] ?? provider;
 const path = (id: string) => `/api/hq/bots/${encodeURIComponent(id)}`;
@@ -35,7 +38,8 @@ export function createLayers(h: Hooks) {
   });
   function more() {
     show("More", "more");
-    body.innerHTML = [["team", "The team"], ["room", "Ask the team"], ["watch", "Watch a computer"], ["things", "Things and pins"], ["subscriptions", "Subscriptions"], ["safety", "Safety"], ["new", "What's new"], ["settings", "Settings"]].map(([key, title]) => button(key, title)).join("");
+    // Where the app says things about itself: one quiet line, only when there is a newer version to get.
+    body.innerHTML = (h.newer() ? `<p class="team-muted">${esc(UPDATE_LEAD)} <code>${esc(UPDATE_COMMAND)}</code></p>` : "") + [["team", "The team"], ["room", "Ask the team"], ["watch", "Watch a computer"], ["things", "Things and pins"], ["subscriptions", "Subscriptions"], ["safety", "Safety"], ["new", "What's new"], ["settings", "Settings"]].map(([key, title]) => button(key, title)).join("");
     bind({ team, room: h.roomPanel, watch, things: () => void things(), subscriptions: () => void subscriptions(), safety: h.safetyPanel, new: whatsNew, settings: h.settings });
   }
   function team() {

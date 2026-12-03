@@ -26,4 +26,5 @@ export type EngineInfo = {
   usage?: { today?: number | { input: number; output: number }; week?: number | { input: number; output: number } };
   limits?: { message?: string; resetsAt?: string | null } | null;
 };
-export type HqState = { on: boolean; bots: TeamBot[]; live: Live[]; safety: Safety; guard: "up" | "down" };
+export type UpdateState = { available: boolean; checked_at: string | null };
+export type HqState = { on: boolean; bots: TeamBot[]; live: Live[]; safety: Safety; guard: "up" | "down"; update?: UpdateState };

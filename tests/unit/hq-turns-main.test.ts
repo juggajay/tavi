@@ -385,7 +385,7 @@ for (const decision of ["approve", "reject", "expire"] as const) {
   const asked = ask(s.turns, a, "Show it", { test: true, via: "voice", images: ["https://example.invalid/picture"], onScreen: null });
   const result = await asked.result;
   assert.equal(result.spoken, "The drawing is ready.");
-  assert.ok(s.engine.calls[0].input.instructions.includes("read aloud on a call")); assert.ok(s.engine.calls[0].input.instructions.includes("one or two short sentences"));
+  assert.ok(s.engine.calls[0].input.instructions.includes("read aloud on a call")); assert.ok(s.engine.calls[0].input.instructions.includes("read out, all of it"));
   assert.deepEqual(s.engine.calls[0].input.images, ["https://example.invalid/picture"]);
   assert.equal(s.engine.calls[0].input.conversation, `lh-${a}-test-${asked.job_id}`);
   assert.equal(s.begins[0].turn.test, true);

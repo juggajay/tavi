@@ -11,5 +11,6 @@ assert.equal(quickChoice({ ...high, effort: "low" }).effort, "low");
 assert.equal(quickChoice({ provider: "openai-codex", model: "gpt-6.1-sol" }).effort, undefined);
 assert.equal(high.effort, "high", "the bot's own setting is not changed");
 // What it is told when read aloud: the answer first and short, the rest on screen.
-for (const part of ["one or two short sentences", "on screen", "do not recap"]) assert.ok(ALOUD.includes(part), part);
+for (const part of ["read out, all of it", "on screen", "Do not recap", "do not greet"]) assert.ok(ALOUD.includes(part), part);
+assert.equal(/cut off|one or two short sentences/.test(ALOUD), false, "a call's answer is no longer told it will be cut");
 console.log("hq-voice-quick: a spoken turn thinks at medium at most and is told to keep it short");

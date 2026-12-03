@@ -19,6 +19,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assistantName } from "../profile/profile.js";
 import { listShortcuts } from "../gateway/shortcut.js";
+import { updateWords } from "../updates/check.js";
 import { fileAccess, itemAccess, mayUseItem } from "../hq/ownership.js";
 import { pageTools } from "./pageTools.js";
 import { newsletterTools } from "./newsletterTools.js";
@@ -609,18 +610,19 @@ export const showTools = (ctx: TurnCtx) =>
     ),
     tool(
       "whats_new",
-      "'What's new?', 'what's changed lately?', 'what can you do now that you couldn't before?', 'were you updated?': " +
-        "what has changed in you (the assistant and its apps), newest first, from the list that is added to every time " +
+      "'What's new?', 'what's changed lately?', 'what can you do now that you couldn't before?', 'were you updated?', " +
+        "'am I up to date?': what has changed in you (the assistant and its apps), newest first, from the list that is added to every time " +
         "something goes live. days: how many of the latest dated entries to give (default 1; 'this week' is about 5; " +
         "all: true for everything). Say the two or three that matter most in a sentence each, not the whole list; " +
         "show: true puts the list on their screen. Only say what the list says: if they ask about a change that isn't " +
-        "in it, say you've no record of it. Entries marked not yet tried on the phone are untested there; say so if asked.",
+        "in it, say you've no record of it. Entries marked not yet tried on the phone are untested there; say so if asked. " +
+        "newer_version says whether a newer version of Tavi is available and how they get it; when one is, say so.",
       { days: z.number().int().min(1).max(60).optional(), all: z.boolean().optional(), show: z.boolean().optional() },
       async ({ days, all, show }) => {
         const w = whatsNew(all ? 1000 : (days ?? 1));
         if ("error" in w) return err(w.error);
         if (show) publishItem(createItem(ctx.turn, { kind: "note", title: w.entries.length === 1 ? `What's new: ${w.entries[0].date}` : "What's new", source: "What's new", payload: { rows: [], text: w.text.slice(0, 6000) } }), ctx.turn);
-        return json({ ...w, on_screen: show ? "the list" : "nothing" });
+        return json({ ...w, on_screen: show ? "the list" : "nothing", newer_version: updateWords() });
       },
     ),
   ], ["show_answer", "show_page", "save_page", "make_newsletter", "show_list", "show_table", "show_note", "show_sketch", "open_sketch_pad", "read_pad", "show_again", "show_card_again", "list_shown", "point_at", "list_pins", "siri_setup", "whats_new"]);

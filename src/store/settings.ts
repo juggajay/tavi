@@ -35,6 +35,9 @@ const DEFS = {
   "pages.pictures_per_day": { schema: z.number().int().min(0).max(1000), def: 40, raw: false },
   "pages.picture_model": { schema: z.string().regex(/^(?:[\w.-]{1,80})?$/, "Use a model name or leave it empty."), def: "gpt-6.1-terra", raw: true },
   "web.first": { schema: z.enum(["codex", "claude"]), def: "codex", raw: true },
+  /** Once a day, ask where this copy of Tavi came from for the newest version's commit id (src/updates/check.ts).
+   *  Nothing is downloaded. Off: the remote is never asked and nothing about a newer version is shown. PC only. */
+  "updates.check": { schema: z.enum(["on", "off"]), def: "on", raw: true },
   "finds.enabled": { schema: z.boolean(), def: true, raw: false },
   "finds.dev_schedule": { schema: z.boolean(), def: false, raw: false },
   "finds.looks_day": { schema: z.number().int().min(0).max(12), def: 3, raw: false },
@@ -156,6 +159,7 @@ export function updateSettings(patch: Record<string, unknown>, by: By, homeAppro
     if (k === "engine.route" && by !== "local" && by !== "desktop") throw new SettingsError("The engine route can only be changed on the PC.");
     if (!(k in DEFS)) throw new SettingsError(`Unknown setting: ${k}`);
     if ((k.startsWith("travel.") || k.startsWith("recordings.") || k.startsWith("x.")) && by !== "local" && by !== "desktop") throw new SettingsError("Change file and travel settings yourself on the PC.");
+    if (k.startsWith("updates.") && by !== "local" && by !== "desktop") throw new SettingsError("Looking for a newer version can only be changed on the PC.");
     if (by === "remote" && !isUiKey(k)) throw new SettingsError(`${k} can only be changed on the PC.`);
     const r = DEFS[k as SettingKey].schema.safeParse(v);
     if (!r.success) throw new SettingsError(`Bad value for ${k}: ${r.error.issues[0]?.message ?? "invalid"}`);

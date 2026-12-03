@@ -3,6 +3,14 @@
 Run commands in the project folder. Use `--data your-folder` if you have chosen
 a folder other than the one recorded in `desktop/app-config.json`.
 
+Tavi tells you when a newer version is available: a quiet line on the desktop,
+at the top of More on the phone, and in `status`. Once a day, a few minutes
+after it starts, it only asks the Git remote it was cloned from for the newest
+commit id on its branch (`git ls-remote`, with no sign-in prompts and a 15
+second limit). It downloads nothing and changes nothing; updating stays your own
+step below. To turn it off, open Settings on the PC and switch off **Look for a
+newer version** under Updates.
+
 Before an update, finish or save any changes to the source and make a backup:
 
 ```powershell

@@ -311,6 +311,10 @@ label.check-label { flex-direction:row; }
 .sidebar.is-collapsed .safety-button { font-size:0; padding:8px; width:36px; gap:0; }
 .sidebar__footer { height:64px; }
 .sidebar__footer .more-trigger { margin:0 0 0 auto; padding:8px 10px; width:auto; font-size:13px; }
+/* A newer version is available: one quiet line above Tavi's name, there only when there is something to say. */
+.sidebar__update { flex-shrink:0; margin:4px 16px 4px; font-size:12px; line-height:17px; color:var(--ink-3); user-select:text; }
+.sidebar__update code { font-family:var(--f-mono); font-size:11.5px; color:var(--ink-2); user-select:all; white-space:nowrap; }
+@media (max-width:950px) { .sidebar__update { display:none; } }
 .pinned__tile { width:95px; max-width:100%; }
 .pinned__text { width:100%; display:flex; flex-direction:column; align-items:center; gap:2px; }
 .pinned__text .bot-row__preview { max-width:100%; font-size:12px; }

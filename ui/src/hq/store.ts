@@ -4,7 +4,7 @@ import { checkScreens } from "./lib/selfUpdate";
 import { create } from "zustand";
 import { createGateway, type Gateway } from "../shared/gateway";
 import type { Approval, Item, ClientMessage, Pin } from "../../../src/shared/protocol";
-import type { TeamBot, Row, Live, Safety, HqState, EngineInfo, Subscription } from "./types";
+import type { TeamBot, Row, Live, Safety, HqState, EngineInfo, Subscription, UpdateState } from "./types";
 import { request, oldRequest, setFixtureRequest } from "./lib/api";
 import { fixtureMode, makeFixtures, toolGroups, fixtureItems, fixtureApproval, newFixtureBot } from "./dev/fixtures";
 import { installLegacyFixtures } from "./dev/legacy";
@@ -24,8 +24,10 @@ type State = {
   room: { name: string; bots: string[] } | null;
   subscriptions: Subscription[]; composeDraft: { bot: string; text: string } | null;
   pinnedPlace?: PinnedPlace | null;
+  /** Whether a newer version of Tavi is available, as the PC last found (read with the state; never asked from here). */
+  update: UpdateState | null;
 };
-export const useStore = create<State>(() => ({ unread: {}, computers: {}, subscriptions: [], composeDraft: null, bots: [], selected: null, transcripts: {}, live: {}, safety: { level: "walled", until: null, pinSet: false }, guard: "down", engines: {}, items: {}, approvals: {}, connected: false, loaded: false, error: null, page: "chat", viewer: null, modal: null, collapsed: false, detailsOpen: false, setupBot: null, call: null, room: null }));
+export const useStore = create<State>(() => ({ unread: {}, computers: {}, subscriptions: [], composeDraft: null, bots: [], selected: null, transcripts: {}, live: {}, safety: { level: "walled", until: null, pinSet: false }, guard: "down", engines: {}, items: {}, approvals: {}, connected: false, loaded: false, error: null, page: "chat", viewer: null, modal: null, collapsed: false, detailsOpen: false, setupBot: null, call: null, room: null, update: null }));
 export const set = useStore.setState;
 // Leave the request in the composer's draft; only the owner sends it.
 export function startBotSetup(bot?: TeamBot) {
@@ -86,7 +88,7 @@ export async function refresh() {
     if (before.bots === wire.bots) applyBots(state.bots);
     const fresh = state.live.filter(l => (before.live.get(l.bot) ?? 0) === (wire.live.get(l.bot) ?? 0));
     set(s => ({ live: { ...s.live, ...Object.fromEntries(fresh.map(l => [l.bot, l])) }, ...(before.safety === wire.safety ? { safety: state.safety, guard: state.guard } : {}) }));
-    set({ loaded: true, error: null });
+    set({ loaded: true, error: null, update: state.update?.available === true ? state.update : null });
     await refreshSubscriptions().catch(() => {});
     const id = useStore.getState().selected;
     if (id) await loadRows(id);

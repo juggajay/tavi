@@ -18,7 +18,7 @@ import { setOut } from "./words";
 
 type TeamBot = Omit<Bot, "box">;
 type Safety = { level: SafetyLevel; until?: string | null; pinSet?: boolean };
-type State = { on: boolean; bots: TeamBot[]; live: Live[]; safety: Safety; guard: "up" | "down" };
+type State = { on: boolean; bots: TeamBot[]; live: Live[]; safety: Safety; guard: "up" | "down"; update?: { available: boolean; checked_at: string | null } };
 type Hooks = { gateway: Gateway; animator: Animator; voice: Voice; open: (item: Item) => void; approvals: Map<string, Approval>; line: (text: string) => void; say: (text: string) => void; fixtures: boolean;
   /** Send what was typed in the conversation, the same way the older typing field does (photos waiting go with it). */
   typed: (text: string) => void;
@@ -75,7 +75,7 @@ export function createTeamPhone(h: Hooks) {
   const markRead = (id: string) => { const at = newest(id); if (read[id] === at) return; read[id] = at; try { localStorage.setItem(READ, JSON.stringify(read)); } catch { /* private window: it still works until the app closes */ } };
   const unread = (id: string) => { const at = newest(id); return !!at && read[id] !== undefined && read[id] !== at; };
   const panel = find(".team-panel"), body = find(".team-body"), shade = find(".team-shade");
-  let bots: TeamBot[] = [], lives: Live[] = [], selected = "", safety: Safety = { level: "walled" }, guard = "up";
+  let bots: TeamBot[] = [], lives: Live[] = [], selected = "", safety: Safety = { level: "walled" }, guard = "up", newer = false;
   let fixture: Fixture | undefined, screenClose: (() => void) | undefined, pictureTimer: ReturnType<typeof setInterval> | undefined;
   let mode = "", focusBack: HTMLElement | null = null, rowsRequest = 0, safetyRequest = 0, joined = false;
   let visibleRows = 50, historyLoaded = false, following = true, roomMembers: string[] = [];
@@ -538,7 +538,7 @@ export function createTeamPhone(h: Hooks) {
       }, close);
     } catch { if (mode === "look" && lookBot === id) error("Couldn't open the choices. Close this sheet and try again."); }
   }
-  const layers = createLayers({ looks, bots: () => bots, rows, engines, selected: () => selected, fixture: () => fixture, body, show, close, request, error, choose, conversation, fresh, screen, roomPanel, safetyPanel, openCard, open: h.open,
+  const layers = createLayers({ looks, bots: () => bots, rows, engines, selected: () => selected, fixture: () => fixture, body, show, close, request, error, choose, conversation, fresh, screen, roomPanel, safetyPanel, openCard, open: h.open, newer: () => newer,
     settings: () => {
       close(); document.dispatchEvent(new Event("phone-settings"));
       const quick = document.getElementById("quick")!;
@@ -583,6 +583,7 @@ export function createTeamPhone(h: Hooks) {
       lives = lives.filter(l => !unchanged(l.bot)).concat(s.live.filter(l => unchanged(l.bot)));
       for (const [id, job] of work) if (unchanged(job.bot)) work.delete(id);
       if (before.safety === seen.safety) { guard = s.guard; acceptSafety({ safety: s.safety, guard: s.guard }); }
+      newer = s.update?.available === true;
       if (!bots.some(b => b.id === selected)) choose(bots.find(b => b.lead)?.id ?? bots[0]?.id ?? "");
       updateLive(); if (mode === "work") renderWork();
     } catch { /* The next rejoin tries again. */ } finally { syncing = false; }
@@ -648,7 +649,7 @@ export function createTeamPhone(h: Hooks) {
     chat: openChat,
     safety: acceptSafety,
     previewApproval(button: HTMLButtonElement) { if (!fixture) return false; button.disabled = true; button.textContent = "Preview: approved";  h.approvals.delete(fixture.approval.id); for (const list of rows.values()) for (const row of list) if (row.body.kind === "card" && row.body.ref === fixture.approval.id) row.body.state = "approved"; return true; },
-    state(s: State) { if (!s.on) return; bots = s.bots; lives = s.live; guard = s.guard; acceptSafety(s.safety); app.classList.add("team-on"); choose(selected || bots.find(b => b.lead)?.id || bots[0]?.id || ""); if (!joined) { joined = true; hello(); } },
+    state(s: State) { if (!s.on) return; bots = s.bots; lives = s.live; guard = s.guard; newer = s.update?.available === true; acceptSafety(s.safety); app.classList.add("team-on"); choose(selected || bots.find(b => b.lead)?.id || bots[0]?.id || ""); if (!joined) { joined = true; hello(); } },
     async preview() {
       fixture = await import("./fixtures"); h.approvals.set(fixture.approval.id, fixture.approval);
       fixture.rows.forEach(merge);

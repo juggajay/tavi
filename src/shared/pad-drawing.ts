@@ -202,27 +202,45 @@ export function setRectLength(d: Drawing, r: Extract<DrawingThing, { type: "rect
   refreshLengths(d);
 }
 
+/**
+ * Where the end being drawn or dragged should land. `tolerance` is a finger's reach on the paper (12 screen pixels).
+ *
+ * A point worth landing on (a line's end or middle, a rectangle's corner, a shape's point, a measurement's end) takes
+ * the end when it is within three quarters of that reach, the nearest one first.
+ *
+ * A direction (level, plumb, a few common angles, in line with or square to a drawn line) pulls only when the end is
+ * already within a few pixels of where the pull would put it. It used to pull anything within three degrees: on a long
+ * line that is a jump of a finger's width or more, the windows of the common angles ran into each other, and the end
+ * could not be put where the owner wanted it ("it was going above or below the point").
+ */
 export function snapPoint(a: Pt, raw: Pt, things: DrawingThing[], tolerance: number, off = false): { point: Pt; label: string } {
   if (off) return { point: raw, label: "" };
   const lines = things.filter((t): t is Extract<DrawingThing, { type: "line" }> => t.type === "line");
-  for (const l of lines) for (const [p, label] of [[l.a, "End"], [l.b, "End"], [[(l.a[0] + l.b[0]) / 2, (l.a[1] + l.b[1]) / 2], "Middle"]] as [Pt, string][]) {
-    if (distance(p, raw) <= tolerance) return { point: [...p], label };
+  const places: [Pt, string][] = [];
+  for (const t of things) {
+    if (t.type === "line") places.push([t.a, "End"], [t.b, "End"], [[(t.a[0] + t.b[0]) / 2, (t.a[1] + t.b[1]) / 2], "Middle"]);
+    else if (t.type === "dim") places.push([t.a, "End"], [t.b, "End"]);
+    else if (t.type === "poly") for (const p of t.points) places.push([p, "Corner"]);
+    else if (t.type === "rect") { const r = (t.rotation ?? 0) * Math.PI / 180; for (const [x, y] of [[0, 0], [t.w, 0], [t.w, t.h], [0, t.h]]) places.push([[t.x + x * Math.cos(r) - y * Math.sin(r), t.y + x * Math.sin(r) + y * Math.cos(r)], "Corner"]); }
   }
+  let reach = tolerance * 0.75, hit: { point: Pt; label: string } = { point: raw, label: "" };
+  for (const [p, label] of places) { const d = distance(p, raw); if (d <= reach) { reach = d; hit = { point: [...p], label }; } }
+  if (hit.label) return hit;
   const len = distance(a, raw), angle = Math.atan2(raw[1] - a[1], raw[0] - a[0]);
-  const choices: { deg: number; label: string }[] = [];
-  for (const base of [0, 15, 22.5, 25, 30, 35, 45, 90]) for (const sign of [-1, 1]) for (const turn of [0, 180]) choices.push({ deg: base * sign + turn, label: base === 0 ? "Level" : base === 90 ? "Plumb" : `${base} degrees` });
+  // Level, plumb and a drawn line's own direction are what a hand is usually aiming for, so they pull a little further.
+  const choices: { deg: number; label: string; pull: number }[] = [];
+  for (const base of [0, 15, 22.5, 25, 30, 35, 45, 90]) for (const sign of [-1, 1]) for (const turn of [0, 180]) choices.push({ deg: base * sign + turn, label: base === 0 ? "Level" : base === 90 ? "Plumb" : `${base} degrees`, pull: base === 0 || base === 90 ? 0.6 : 0.35 });
   for (const l of lines) {
     const deg = Math.atan2(l.b[1] - l.a[1], l.b[0] - l.a[0]) * 180 / Math.PI;
-    for (const turn of [0, 90, 180, 270]) choices.push({ deg: deg + turn, label: turn % 180 ? "Square" : "In line" });
+    for (const turn of [0, 90, 180, 270]) choices.push({ deg: deg + turn, label: turn % 180 ? "Square" : "In line", pull: 0.6 });
   }
-  let best = Infinity, hit = { point: raw, label: "" };
+  let best = Infinity;
   for (const c of choices) {
     const r = c.deg * Math.PI / 180;
-    const delta = Math.abs(Math.atan2(Math.sin(angle - r), Math.cos(angle - r)));
-    if (delta < best && delta < 3 * Math.PI / 180) {
-      best = delta;
-      hit = { point: [a[0] + len * Math.cos(r), a[1] + len * Math.sin(r)], label: c.label };
-    }
+    // Only a direction the end is already pointing along, never one behind it.
+    if (Math.cos(angle - r) <= 0) continue;
+    const point: Pt = [a[0] + len * Math.cos(r), a[1] + len * Math.sin(r)], away = distance(point, raw);
+    if (away <= tolerance * c.pull && away < best) { best = away; hit = { point, label: c.label }; }
   }
   return hit;
 }

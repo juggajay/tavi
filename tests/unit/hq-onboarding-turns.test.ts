@@ -53,7 +53,7 @@ try {
   assert.equal((reviewState(hq, temporary.session).map!.areas.hours.coverage), "skipped");
   assert.equal(reviewState(hq).fingerprint, before, "A real queued test turn saves no conversation or map");
   const voiceDone = finished(); turns.ask(bot.id, { text: "Get to know me better", via: "voice", origin: null, test: true, question: "A temporary voice check" }); await voiceDone;
-  assert.match(lastInput!.instructions, /one or two short sentences/);
+  assert.match(lastInput!.instructions, /read out, all of it/);
   assert.equal((db.prepare("SELECT COUNT(*) n FROM conversation_log WHERE channel='test'").get() as { n: number }).n, 0);
   console.log("A fake engine opens once on the main conversation, marks imports, receives voice rules and keeps test turns temporary.");
 } finally { turns.close(); }

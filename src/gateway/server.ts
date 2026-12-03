@@ -68,6 +68,7 @@ import { limitIn, limitSentence } from "../brain/limit.js";
 import { SpokenPieces } from "../brain/spoken.js";
 import { sitdownOn } from "../memory/sitdown.js";
 import { onScheduler, startScheduler, startWatchScheduler } from "../proactive/scheduler.js";
+import { startUpdateChecks } from "../updates/check.js";
 import { addChannel, deliverDue, listWaiting, markSeen, queueNotification, setBundlePush } from "../proactive/notify.js";
 import { pushDeviceCount, pushToAll, saveSubscription, setPushSubject, vapidPublicKey } from "../proactive/push.js";
 import { runRoutine } from "../proactive/scheduler.js";
@@ -1651,6 +1652,9 @@ server.listen(PORT, HOST, () => {
     setTimeout(expire, 60_000);
     setInterval(expire, 6 * 3600_000);
   }
+  // Whether a newer version of Tavi is available: a few minutes in, then once a day. Only the real app asks; tests,
+  // practice and the other development modes never contact the Git remote.
+  if (!DEV && process.env.LH_V3 === "1") server.once("close", startUpdateChecks());
   // Stage 16: a turn in The Brain this gateway was holding when it last stopped was cut off; say so (never patch its files).
   void recoverCutOff().then((cut) => (cut.length ? deliverDue(new Date()) : undefined)).catch((err) => console.warn("[brainlink] restart check:", err instanceof Error ? err.message : err));
   startBrainWatch();

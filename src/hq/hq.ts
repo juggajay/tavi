@@ -45,6 +45,7 @@ import { twinName, twinSecret, separateWork, workLane, conversationLane, laneKey
 import { wireFinds } from "./finds/wiring.js";
 import { installWebLevel } from "../web/index.js";
 import { createQuietTurns } from "./turns/quiet.js";
+import { updateState } from "../updates/check.js";
 
 export const publicBot = ({ box: _box, ...bot }: Bot) => bot;
 export type HqCall = { type: "hq_call"; bot: string };
@@ -691,7 +692,7 @@ export class Hq extends EventEmitter {
   async snapshot() {
     await this.guard.state().then((s) => { this.state = s; }).catch(() => { this.state = undefined; });
     return { on: true as const, bots: this.members().map(publicBot), live: this.turns.liveAll().filter((l) => isActive(l.bot) && !!getBot(l.bot)), safety: safetyOf(this.state),
-      guard: this.guard.guardDown() ? "down" : "up", toolbox: this.toolbox ? "up" : "off", limits: limits() };
+      guard: this.guard.guardDown() ? "down" : "up", toolbox: this.toolbox ? "up" : "off", limits: limits(), update: updateState() };
   }
   async refreshSafety() {
     await this.guard.state().then((state) => { this.state = state; }).catch(() => { this.state = undefined; });

@@ -8,6 +8,9 @@ import { checkFacts, printChecks } from './setup/checks.mjs';
 import { system } from './setup/system.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// The same words as src/shared/update-line.ts (a test keeps them equal). status reads the app's saved answer and never
+// asks the Git remote itself.
+export const UPDATE_LINE = "A newer version of Tavi is available. To get it, run this in Tavi's folder on the PC: node scripts/tavi.mjs update";
 export function argumentsFor(args) {
   const options = { word: args[0] || 'status' };
   if (!['setup', 'start', 'stop', 'restart', 'status', 'doctor', 'logs', 'update', 'uninstall'].includes(options.word))
@@ -58,6 +61,7 @@ export async function main(args = process.argv.slice(2), supplied = {}) {
         try { print(`Last error or change: ${JSON.parse(readFileSync(path.join(config.folder, 'logs/tavi-status.json'), 'utf8')).reason}`); } catch { print('No saved app error or change.'); }
         const state = readState(config.folder); if (state.failure) print(state.failure);
         for (const line of await ops.lastErrors?.() || []) print(line);
+        if (live.hq?.update?.available === true) print(UPDATE_LINE);
         return 0;
       }
       case 'doctor': {
