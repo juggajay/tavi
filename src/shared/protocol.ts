@@ -224,7 +224,15 @@ export type ModelPart = { id: string; name: string; material: ModelMaterial; sto
  * turned and its underside (at), its own size unturned, and its parts' ids here (their place is worked out from at and
  * turn). base: a flat slab with its top at z 0 and its corner at 0, drawn as the part named.
  */
-export type ModelArrangement = { base?: { size: Vec3; part: string }; pieces: { name: string; item: string; title: string; at: Vec3; turn: number; size: Vec3; parts: string[] }[] };
+export type ModelArrangement = { base?: { size: Vec3; part: string }; pieces: { name: string; item: string; title: string; at: Vec3; turn: number; size: Vec3; parts: string[]; line?: PlanLine }[] };
+/**
+ * A piece placed by its line on the plan (a wall by its reference line): from and to in plan mm (from's z is its
+ * underside), and the side of the line its model sits on, seen walking from `from` to `to`. Its model's start (its own
+ * x 0) goes at `from` and its length runs along the line; at and turn are worked out from it.
+ */
+export type PlanLine = { from: Vec3; to: [number, number]; side: "left" | "right" };
+/** What a recipe keeps to make its model again: numbers, words, yes/no, and lists and groups of them (a wall's openings). */
+export type RecipeValue = number | string | boolean | RecipeValue[] | { [k: string]: RecipeValue };
 /**
  * A size shown on the model, from a to b; no text: the app writes the true length. part: it moves with that part when
  * pulled apart. show: only "together" or only "apart" (a tenon's sizes, hidden inside the post when it's together).
@@ -238,7 +246,7 @@ export type Dim3 = { a: Vec3; b: Vec3; text?: string; part?: string; show?: "tog
  * AS DIRECTED or SUGGESTED, CONFIRM from it, and under a suggestion where it came from.
  */
 export type ModelDesign = { by: "owner" | "assistant" | "mixed"; joints?: { parts: string[]; kind: string; fixing?: string; by: "owner" | "assistant"; rules?: string[] }[] };
-export type ModelPayload = { parts: ModelPart[]; dims?: Dim3[]; note?: string; made_by?: { recipe: string; params: Record<string, number | string | boolean> }; design?: ModelDesign; arrangement?: ModelArrangement };
+export type ModelPayload = { parts: ModelPart[]; dims?: Dim3[]; note?: string; made_by?: { recipe: string; params: Record<string, RecipeValue> }; design?: ModelDesign; arrangement?: ModelArrangement };
 
 /**
  * A set of shop drawings (Stage 12): one revision of a numbered drawing made from a 3D model. Its sheets are PDF pages

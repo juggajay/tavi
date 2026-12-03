@@ -244,13 +244,14 @@ export const modelTools = (ctx: TurnCtx) =>
           const want = (views ?? (m.payload.arrangement ? ["hero", "top"] : ["hero", "apart"])).map((view) => view === "iso" ? "hero" : view) as ModelShot[];
           let pics = client ? await askPictures(m.id, client, want) : null;
           if (!pics) {
-            const note = (client ? "The app showing it didn't send pictures within 8 seconds. " : "No phone or PC app is showing that model right now. ") +
+            let note = (client ? "The app showing it didn't send pictures within 8 seconds. " : "No phone or PC app is showing that model right now. ") +
               "These are line drawings made without the app, rather than the shaded picture the owner sees. " +
               "Check overall size, that every part is present, and that nothing is floating or passing through another part. " +
               "The pulled-apart view moves parts deliberately; read the checks for the model put together.";
             try {
-              const { modelLinePictures } = await import("../render/look.js");
+              const { modelLinePictures, tooBigToDraw, LINE_VIEW_PARTS } = await import("../render/look.js");
               pics = await modelLinePictures(m.payload, views);
+              if (tooBigToDraw(m.payload)) note += ` At ${m.payload.parts.length} parts (more than ${LINE_VIEW_PARTS}) only the view from the top is drawn by line here; the app draws the others.`;
             } catch {
               return json({ note: note + " The line drawings could not be made. Read the checks below; the model has not been looked at.", ...facts, errors: checked.errors });
             }
@@ -293,7 +294,7 @@ export const modelTools = (ctx: TurnCtx) =>
       ),
     ],
     // Showing and looking only read. Saving and rendering write files: on a test turn only in dev (the dev data folder).
-    ["list_joints", "joint_model", "show_model", "look_at_model", "assembly_view", "room_view", "arrange_models", "change_arrangement", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
+    ["list_joints", "joint_model", "show_model", "look_at_model", "assembly_view", "room_view", "arrange_models", "change_arrangement", "check_walls", "make_wall_frame", "change_wall_frame", "wall_styles", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
   );
 
 /** Rendering, and the proposal page (Stage 9.6b): background jobs in Blender, added to the model tools. */

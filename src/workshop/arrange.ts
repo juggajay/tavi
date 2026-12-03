@@ -3,21 +3,23 @@
 // moved by the piece's place, which buildModel applies after each part's own at and rot; and a flat base if asked for.
 // The piece's at is where the lowest corner of its footprint goes once turned (and z its underside); the place that
 // puts it there is worked out from its at and turn each time. Its arrangement field says which parts are which piece,
-// so one piece can be moved, swapped or lit.
+// so one piece can be moved, swapped or lit. A piece can instead be placed by its line on the plan (a wall by its
+// reference line): its model's start goes on the line's start, its length along the line, on the side asked; and for
+// walls, the facts say how each pair meets (a corner, a T, an overlap or a gap) from their turned footprints.
 import type { TurnInfo } from "../brain/turn.js";
-import type { Dim3, Item, ModelPart, ModelPayload } from "../shared/protocol.js";
+import type { Dim3, Item, ModelPart, ModelPayload, PlanLine } from "../shared/protocol.js";
 import { buildModel } from "../shared/model3d/build.js";
 import { type Box3, type V3, boxSize, emptyBox, grow, rotation, shiftBox } from "../shared/model3d/math.js";
-import { MAX_ARRANGED_PARTS, MAX_COORD, MAX_NAME, MAX_PIECES, modelProblem } from "../store/model.js";
+import { MAX_ARRANGED_PARTS, MAX_COORD, MAX_NAME, MAX_PIECES, WALL_RECIPE, modelProblem } from "../store/model.js";
 import { createItem, findItems, getItem, publishItem } from "../store/items.js";
 import { itemAccess, mayUseItem } from "../hq/ownership.js";
 import { workshopModel } from "./tools.js";
 
 type Model = Extract<Item, { kind: "model" }>;
-export type Piece = { name: string; item: string; title: string; at: V3; turn: number; size: V3; parts: ModelPart[] };
-export type PieceArg = { item?: unknown; name?: unknown; at?: unknown; turn?: unknown };
+export type Piece = { name: string; item: string; title: string; at: V3; turn: number; size: V3; parts: ModelPart[]; line?: PlanLine };
+export type PieceArg = { item?: unknown; name?: unknown; at?: unknown; turn?: unknown; line?: unknown };
 export type BaseArg = { length?: unknown; width?: unknown; thickness?: unknown };
-export type ChangeArg = { action?: unknown; piece?: unknown; at?: unknown; turn?: unknown; item?: unknown; name?: unknown; base?: BaseArg | null };
+export type ChangeArg = { action?: unknown; piece?: unknown; at?: unknown; turn?: unknown; line?: unknown; item?: unknown; name?: unknown; base?: BaseArg | null };
 
 export const BASE_PART = "base";
 export const CHANGES = ["move", "turn", "swap", "remove", "add", "base", "refresh"] as const;
@@ -90,27 +92,89 @@ export function assemble(pieces: Piece[], base?: V3) {
     parts,
     dims,
     note: named && named.length <= 120 ? named : `${pieces.length} models${on}`,
-    arrangement: { ...(base ? { base: { size: base, part: BASE_PART } } : {}), pieces: pieces.map((pc) => ({ name: pc.name, item: pc.item, title: pc.title, at: pc.at, turn: pc.turn, size: pc.size, parts: pc.parts.map((p) => p.id) })) },
+    arrangement: { ...(base ? { base: { size: base, part: BASE_PART } } : {}), pieces: pieces.map((pc) => ({ name: pc.name, item: pc.item, title: pc.title, at: pc.at, turn: pc.turn, size: pc.size, parts: pc.parts.map((p) => p.id), ...(pc.line ? { line: pc.line } : {}) })) },
   };
   return { payload, boxes, all, moves };
 }
 
+/* ---------------- footprints on the plan ---------------- */
+
+type P2 = [number, number];
+const sub2 = (a: P2, b: P2): P2 => [a[0] - b[0], a[1] - b[1]];
+const dot2 = (a: P2, b: P2) => a[0] * b[0] + a[1] * b[1];
+/** How far two convex outlines overlap where they overlap least (at or below 0: they don't). */
+export function overlapDepth(A: P2[], B: P2[]) {
+  let least = Infinity;
+  for (const poly of [A, B])
+    for (let i = 0; i < poly.length; i++) {
+      const e = sub2(poly[(i + 1) % poly.length], poly[i]), l = Math.hypot(e[0], e[1]);
+      if (l < 1e-9) continue;
+      const ax: P2 = [-e[1] / l, e[0] / l], pa = A.map((p) => dot2(p, ax)), pb = B.map((p) => dot2(p, ax));
+      least = Math.min(least, Math.min(Math.max(...pa), Math.max(...pb)) - Math.max(Math.min(...pa), Math.min(...pb)));
+    }
+  return least;
+}
+const segDist = (p: P2, a: P2, b: P2) => {
+  const ab = sub2(b, a), t = Math.max(0, Math.min(1, dot2(sub2(p, a), ab) / (dot2(ab, ab) || 1)));
+  return Math.hypot(p[0] - a[0] - ab[0] * t, p[1] - a[1] - ab[1] * t);
+};
+const edgeDist = (p: P2, poly: P2[]) => Math.min(...poly.map((a, i) => segDist(p, a, poly[(i + 1) % poly.length])));
+/** The gap between two outlines that don't overlap: the least distance from a corner of one to an edge of the other. */
+export const gapOf = (A: P2[], B: P2[]) => Math.min(...A.map((p) => edgeDist(p, B)), ...B.map((p) => edgeDist(p, A)));
+const TOUCH = 0.5, NEAR = 30;
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+export type Meeting = { a: string; b: string; how: "corner" | "T" | "side by side" | "corners only" | "overlap" | "gap"; where?: string; by_mm?: number; at?: number[] };
+
+/** How each pair of walls meets on the plan, from their turned footprints: a clean corner or T touches without overlap. */
+function meetingsOf(names: string[], foot: P2[][], sizes: V3[], zs: [number, number][], walls: boolean[]) {
+  const out: Meeting[] = [];
+  const axis = (n: number) => { const o = foot[n][0], e = sub2(foot[n][1], o), l = Math.hypot(e[0], e[1]) || 1; return (p: P2) => dot2(sub2(p, o), [e[0] / l, e[1] / l]); };
+  for (let i = 0; i < foot.length; i++)
+    for (let j = i + 1; j < foot.length; j++) {
+      if (!walls[i] || !walls[j] || zs[i][0] >= zs[j][1] - TOUCH || zs[j][0] >= zs[i][1] - TOUCH) continue;
+      const [a, b] = [names[i], names[j]], depth = overlapDepth(foot[i], foot[j]);
+      if (depth > TOUCH) { out.push({ a, b, how: "overlap", by_mm: r1(depth) }); continue; }
+      const gap = gapOf(foot[i], foot[j]);
+      if (gap > NEAR) continue;
+      if (gap > TOUCH) { out.push({ a, b, how: "gap", by_mm: r1(gap) }); continue; }
+      const touch = [...foot[i].filter((p) => edgeDist(p, foot[j]) <= TOUCH), ...foot[j].filter((p) => edgeDist(p, foot[i]) <= TOUCH)];
+      const at = touch.reduce((m, p) => [m[0] + p[0] / touch.length, m[1] + p[1] / touch.length], [0, 0]).map(r1);
+      const endOf = (n: number, other: number) => {
+        const ts = touch.map(axis(n)), lo = Math.min(...ts), hi = Math.max(...ts), L = sizes[n][0], w = sizes[other][1];
+        return { lo, hi, end: hi <= w + TOUCH ? "start" : lo >= L - w - TOUCH ? "end" : null };
+      };
+      const ei = endOf(i, j), ej = endOf(j, i);
+      if (ei.hi - ei.lo < 1 && ej.hi - ej.lo < 1) out.push({ a, b, how: "corners only", where: `only a corner of ${a} touches a corner of ${b}, so the corner between them is empty`, at });
+      else if (ei.end && ej.end) out.push({ a, b, how: "corner", where: `${a}'s ${ei.end} meets ${b}'s ${ej.end}`, at });
+      else if (ei.end || ej.end) {
+        const [x, y, e, side] = ei.end ? [a, b, ei.end, ej] : [b, a, ej.end!, ei];
+        out.push({ a, b, how: "T", where: `${x}'s ${e} meets the side of ${y}, ${r1(side.lo)} to ${r1(side.hi)} from ${y}'s start`, at });
+      } else out.push({ a, b, how: "side by side", where: `${a} and ${b} touch along their sides`, at });
+    }
+  return out;
+}
+
 /** What the bot checks its placing against without a picture: sizes, footprints, overlaps and anything past the base. */
-export function arrangementFacts(made: ReturnType<typeof assemble>) {
+export function arrangementFacts(made: ReturnType<typeof assemble>, walls: boolean[] = []) {
   const { payload, boxes, all, moves } = made, arr = payload.arrangement!, base = arr.base?.size;
   const span = (b: Box3, k: number) => [r1(b.min[k]), r1(b.max[k])];
-  const pieces = arr.pieces.map((pc, n) => {
-    // the corners of the model's own footprint once turned, from its own first corner along its length
+  // the corners of each model's own footprint once turned, from its own first corner along its length
+  const foot = arr.pieces.map((pc, n) => {
     const r = rotation([0, 0, pc.turn]), [L, W] = pc.size, d = moves[n];
-    const corner = (x: number, y: number) => [r1(d[0] + r[0] * x + r[1] * y), r1(d[1] + r[3] * x + r[4] * y)];
-    return { name: pc.name, model: pc.title, item: pc.item, at: pc.at.map(r1), turn: pc.turn, size_mm: pc.size.map(r1), corners: [corner(0, 0), corner(L, 0), corner(L, W), corner(0, W)], covers_mm: { x: span(boxes[n], 0), y: span(boxes[n], 1), z: span(boxes[n], 2) }, parts: pc.parts.length };
+    const corner = (x: number, y: number): P2 => [d[0] + r[0] * x + r[1] * y, d[1] + r[3] * x + r[4] * y];
+    return [corner(0, 0), corner(L, 0), corner(L, W), corner(0, W)];
   });
+  const pieces = arr.pieces.map((pc, n) => ({ name: pc.name, model: pc.title, item: pc.item, at: pc.at.map(r1), turn: pc.turn, ...(pc.line ? { line: { from: pc.line.from.slice(0, 2).map(r1), to: pc.line.to.map(r1), side: pc.line.side } } : {}), size_mm: pc.size.map(r1), corners: foot[n].map((p) => p.map(r1)), covers_mm: { x: span(boxes[n], 0), y: span(boxes[n], 1), z: span(boxes[n], 2) }, parts: pc.parts.length }));
   const overlaps: { a: string; b: string; by_mm: number[] }[] = [];
   for (let i = 0; i < boxes.length; i++)
     for (let j = i + 1; j < boxes.length; j++) {
       const by = [0, 1, 2].map((k) => Math.min(boxes[i].max[k], boxes[j].max[k]) - Math.max(boxes[i].min[k], boxes[j].min[k]));
-      if (by.every((v) => v > 0.5)) overlaps.push({ a: arr.pieces[i].name, b: arr.pieces[j].name, by_mm: by.map(r1) });
+      // boxes square to the plan can overlap where turned footprints don't (two walls at 45 degrees): those don't count
+      if (by.every((v) => v > 0.5) && overlapDepth(foot[i], foot[j]) > 0.5) overlaps.push({ a: arr.pieces[i].name, b: arr.pieces[j].name, by_mm: by.map(r1) });
     }
+  const meetings = walls.some(Boolean) ? meetingsOf(arr.pieces.map((p) => p.name), foot, arr.pieces.map((p) => p.size), boxes.map((b) => [b.min[2], b.max[2]]), walls) : [];
+  const alone = arr.pieces.filter((p, n) => walls[n] && walls.filter(Boolean).length > 1 && !meetings.some((m) => m.a === p.name || m.b === p.name)).map((p) => p.name);
+  const odd = meetings.filter((m) => m.how === "overlap" || m.how === "gap" || m.how === "corners only");
   const past: { piece: string; side: string; by_mm: number }[] = [];
   if (base)
     arr.pieces.forEach((pc, n) => {
@@ -124,8 +188,12 @@ export function arrangementFacts(made: ReturnType<typeof assemble>) {
     pieces,
     ...(overlaps.length ? { overlaps } : {}),
     ...(past.length ? { past_the_base: past } : {}),
+    ...(meetings.length ? { meetings } : {}),
+    ...(alone.length ? { walls_meeting_nothing: alone } : {}),
     parts: payload.parts.length,
-    check: overlaps.length || past.length ? "Read these before you speak: fix a piece that overlaps another or goes past the base unless that was asked for (change_arrangement), or say plainly why it's meant." : clear,
+    check: overlaps.length || past.length || odd.length || alone.length
+      ? `Read these before you speak: fix a piece that overlaps another or goes past the base unless that was asked for (change_arrangement)${odd.length || alone.length ? ", and walls that overlap, leave a gap, touch only at a corner or meet nothing" : ""}, or say plainly why it's meant.`
+      : meetings.length ? `${clear} Every wall meets cleanly: ${plural(meetings.filter((m) => m.how === "corner").length, "corner")} and ${plural(meetings.filter((m) => m.how === "T").length, "T junction")}.` : clear,
   };
 }
 
@@ -144,6 +212,39 @@ function baseOf(b: BaseArg | null | undefined): V3 | undefined {
   const t = b.thickness ?? 100;
   if (!fits(b.length, 1, MAX_COORD) || !fits(b.width, 1, MAX_COORD) || !fits(t, 1, 2000)) throw new Error("The base needs a length and a width in mm up to 50,000, and a thickness up to 2,000 if you give one, such as { length: 6000, width: 4000 }.");
   return [b.length, b.width, t];
+}
+
+/** A piece's line on the plan: from [x, y] or [x, y, z] to [x, y], the side its model sits on, and its thickness if given. */
+function lineOf(v: unknown, label: string): { line: PlanLine; thickness?: number } {
+  const l = (v ?? {}) as { from?: unknown; to?: unknown; side?: unknown; thickness?: unknown };
+  const pt = (p: unknown, three: boolean) => Array.isArray(p) && (p.length === 2 || (three && p.length === 3)) && p.every((x) => fits(x, -MAX_COORD, MAX_COORD));
+  if (typeof v !== "object" || !pt(l.from, true) || !pt(l.to, false)) throw new Error(`${label}: line needs from and to, each [x, y] in mm within 50,000 either way, such as { from: [0, 0], to: [6000, 0], side: "left" }.`);
+  if (l.side !== "left" && l.side !== "right") throw new Error(`${label}: line needs side: "left" or "right", the side of the line the model sits on, seen walking from its from to its to.`);
+  const from = l.from as number[], to = l.to as number[];
+  if (Math.hypot(to[0] - from[0], to[1] - from[1]) < 1) throw new Error(`${label}: its line's two ends are the same point.`);
+  if (l.thickness !== undefined && !fits(l.thickness, 1, MAX_COORD)) throw new Error(`${label}: the line's thickness must be a number in mm.`);
+  return { line: { from: [from[0], from[1], from[2] ?? 0], to: [to[0], to[1]], side: l.side }, thickness: l.thickness as number | undefined };
+}
+export const LINE_TOL = 2;
+/**
+ * Where a piece goes when placed by its line: turned to run along it, with its model's start corner on the line's from
+ * (the model's y 0 face on the line when it sits on the left, its far face when on the right). Its length has to match
+ * the line within 2 mm: on a first placing a mismatch is refused; on a refresh it goes on from the line's start, noted.
+ */
+function placeOnLine(pc: Piece, l: { line: PlanLine; thickness?: number }, label: string, notes?: string[]) {
+  const { line } = l, dx = line.to[0] - line.from[0], dy = line.to[1] - line.from[1], len = Math.hypot(dx, dy), off = len - pc.size[0];
+  if (Math.abs(off) > LINE_TOL) {
+    const why = `${label}: its model is ${r1(pc.size[0])} long but its line is ${r1(len)} long, ${r1(Math.abs(off))} ${off > 0 ? "longer" : "shorter"}.`;
+    if (!notes) throw new Error(`${why} Check the wall's length or the line's ends.`);
+    notes.push(`${why} It was placed from the line's start.`);
+  }
+  if (l.thickness !== undefined && Math.abs(l.thickness - pc.size[1]) > LINE_TOL) throw new Error(`${label}: its model is ${r1(pc.size[1])} thick but its line says ${r1(l.thickness)}.`);
+  const turn = turnOf((Math.atan2(dy, dx) * 180) / Math.PI, label);
+  const m = buildModel({ parts: pc.parts.map((p) => ({ ...p, place: { turn, at: [0, 0, 0] as V3 } })) }).bbox.min, r = rotation([0, 0, turn]), yRef = line.side === "left" ? 0 : pc.size[1];
+  pc.at = [line.from[0] - r[1] * yRef + m[0], line.from[1] - r[4] * yRef + m[1], line.from[2]];
+  pc.turn = turn;
+  pc.line = line;
+  return pc;
 }
 
 /** A saved model named by its item or exact name, for the piece called label. */
@@ -174,14 +275,18 @@ function newPiece(turn: TurnInfo, a: PieceArg, pieces: Piece[], n: number): Piec
   const given = text(a.name), label = given || text(a.item) || `Piece ${n}`;
   if (!text(a.item)) throw new Error(`${label}: say which saved model it is, by its item or exact name.`);
   if (given.length > MAX_NAME) throw new Error(`${label.slice(0, MAX_NAME)}...: a piece's name is ${MAX_NAME} characters at most.`);
-  const at = atOf(a.at, label), turnBy = turnOf(a.turn, label);
+  const line = a.line === undefined || a.line === null ? undefined : lineOf(a.line, label);
+  if (line && ((a.at !== undefined && a.at !== null) || (a.turn !== undefined && a.turn !== null))) throw new Error(`${label}: give at and turn, or line, not both.`);
+  const at = line ? ([0, 0, 0] as V3) : atOf(a.at, label), turnBy = line ? 0 : turnOf(a.turn, label);
   const m = sourceModel(turn, text(a.item), label);
   let name = given || m.title.slice(0, MAX_NAME);
   const taken = (s: string) => pieces.some((p) => p.name.toLowerCase() === s.toLowerCase());
   if (!given) for (let k = 2; taken(name); k++) name = `${m.title.slice(0, MAX_NAME - String(k).length - 1)} ${k}`;
   const made = shaped(m, freshKey(pieces), label);
-  return { name, item: m.id, title: m.title, at, turn: turnBy, size: made.size, parts: made.parts };
+  const pc: Piece = { name, item: m.id, title: m.title, at, turn: turnBy, size: made.size, parts: made.parts };
+  return line ? placeOnLine(pc, line, label) : pc;
 }
+const isWall = (pc: Piece) => { if (pc.line) return true; const m = getItem(pc.item); return m?.kind === "model" && m.payload.made_by?.recipe === WALL_RECIPE; };
 
 /** Check the whole arrangement, save it as a model and show it (in the old one's place when it changed one). */
 function present(turn: TurnInfo, title: string, pieces: Piece[], base: V3 | undefined, replaces?: string, notes: string[] = []) {
@@ -197,7 +302,7 @@ function present(turn: TurnInfo, title: string, pieces: Piece[], base: V3 | unde
   if (problem) throw new Error(problem);
   const item = createItem(turn, { kind: "model", title: title.slice(0, 120) || "Arrangement", source: `Arrangement of ${pieces.length} ${pieces.length === 1 ? "model" : "models"}`, payload: made.payload }) as Model;
   publishItem(item, turn, true, true, replaces);
-  return { shown: item.title, item: item.id, ...arrangementFacts(made), ...(notes.length ? { notes } : {}) };
+  return { shown: item.title, item: item.id, ...arrangementFacts(made, pieces.map(isWall)), ...(notes.length ? { notes } : {}) };
 }
 
 export function arrangeModels(turn: TurnInfo, a: { title?: unknown; base?: BaseArg | null; pieces?: unknown }) {
@@ -228,7 +333,7 @@ export function changeArrangement(turn: TurnInfo, a: { item?: string; changes?: 
   let pieces: Piece[] = arr.pieces.map((pc) => ({ name: pc.name, item: pc.item, title: pc.title, at: [...pc.at], turn: pc.turn, size: [...pc.size], parts: pc.parts.map((id) => {
     const { place: _place, apart: _apart, ...rest } = byId.get(id)!;
     return rest;
-  }) }));
+  }), ...(pc.line ? { line: pc.line } : {}) }));
   let base = arr.base?.size;
   const notes: string[] = [];
   const find = (ref: unknown, doing: string) => {
@@ -242,24 +347,32 @@ export function changeArrangement(turn: TurnInfo, a: { item?: string; changes?: 
     const action = text(c?.action);
     if (action === "move") {
       const pc = find(c.piece, "move");
+      if (c.line !== undefined && c.line !== null) {
+        if ((c.at !== undefined && c.at !== null) || (c.turn !== undefined && c.turn !== null)) throw new Error(`${pc.name}: give at and turn, or line, not both.`);
+        placeOnLine(pc, lineOf(c.line, pc.name), pc.name);
+        continue;
+      }
       pc.at = atOf(c.at, pc.name);
+      delete pc.line;
       if (c.turn !== undefined && c.turn !== null) pc.turn = turnOf(c.turn, pc.name);
     } else if (action === "turn") {
       const pc = find(c.piece, "turn");
       if (c.turn === undefined || c.turn === null) throw new Error(`${pc.name}: say how far to turn it, in degrees, such as 90.`);
       pc.turn = turnOf(c.turn, pc.name);
+      delete pc.line;
     } else if (action === "swap") {
       const pc = find(c.piece, "swap");
       if (!text(c.item)) throw new Error(`${pc.name}: say which saved model goes in its place, by its item or exact name.`);
       const m = sourceModel(turn, text(c.item), pc.name), made = shaped(m, keyOf(pc), pc.name);
       Object.assign(pc, { item: m.id, title: m.title, size: made.size, parts: made.parts });
+      if (pc.line) placeOnLine(pc, { line: pc.line }, pc.name, notes);
     } else if (action === "remove") {
       const pc = find(c.piece, "remove");
       if (pieces.length === 1) throw new Error(`${pc.name} is the only piece, and an arrangement needs one at least.`);
       pieces = pieces.filter((p) => p !== pc);
     } else if (action === "add") {
       if (pieces.length >= MAX_PIECES) throw new Error(`An arrangement takes ${MAX_PIECES} pieces at most; remove one first.`);
-      pieces.push(newPiece(turn, { item: c.item, name: c.name, at: c.at, turn: c.turn }, pieces, pieces.length + 1));
+      pieces.push(newPiece(turn, { item: c.item, name: c.name, at: c.at, turn: c.turn, line: c.line }, pieces, pieces.length + 1));
     } else if (action === "base") base = baseOf(c.base);
     else if (action === "refresh") {
       for (const pc of text(c.piece) ? [find(c.piece, "refresh")] : pieces) {
@@ -269,6 +382,7 @@ export function changeArrangement(turn: TurnInfo, a: { item?: string; changes?: 
           continue;
         }
         Object.assign(pc, { item: m.id, title: m.title, size: made.size, parts: made.parts });
+        if (pc.line) placeOnLine(pc, { line: pc.line }, pc.name, notes);
       }
     } else throw new Error(`"${action || "nothing"}" isn't a change. Use ${words([...CHANGES])}.`);
   }

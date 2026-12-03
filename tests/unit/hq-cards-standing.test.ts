@@ -34,5 +34,5 @@ assert.ok(full.includes(readUser().trim()));
 assert.ok(small.length < full.length * 0.6);
 saveCard(bot.id, { ...card, privateInfo: "about-card" }, "owner", "Share the approved card.");
 assert.ok(standingFor(bot).includes("Approved shared detail"));
-assert.equal(createHash("sha256").update(buildSystemPrompt("Test soul.", "Test user.", "Pebble")).digest("hex"), "de048234cbc48f4b53881f81200a8fa9464b190e50fd12083d18e6f051ffdbf7");
+assert.equal(createHash("sha256").update(buildSystemPrompt("Test soul.", "Test user.", "Pebble")).digest("hex"), "07325ed5af0842e2e30cf3e98b6dce82f589297f971bd963c7f23d1437dffbf1");
 console.log(`standing words: specialist ${small.length} characters; lead ${full.length}; ${Math.round(small.length / full.length * 100)} percent`);

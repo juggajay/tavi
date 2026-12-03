@@ -187,6 +187,11 @@ Calculations with stated inputs and sources.
 | `stock_on_hand` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
 | `set_stock` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
 | `cutting_layout` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
+| `check_walls` | [src/workshop/wall-tools.ts](../src/workshop/wall-tools.ts) |
+| `make_wall_frame` | [src/workshop/wall-tools.ts](../src/workshop/wall-tools.ts) |
+| `change_wall_frame` | [src/workshop/wall-tools.ts](../src/workshop/wall-tools.ts) |
+| `save_wall_style` | [src/workshop/wall-tools.ts](../src/workshop/wall-tools.ts) |
+| `wall_styles` | [src/workshop/wall-tools.ts](../src/workshop/wall-tools.ts) |
 
 ## shop
 

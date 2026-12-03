@@ -214,13 +214,13 @@ refused(() => change([{ action: "remove", piece: "Front" }, { action: "remove", 
 refused(() => change([{ action: "spin", piece: "Front" }], next.item), /^"spin" isn't a change\. Use move, turn, swap, remove, add, base and refresh\.$/);
 refused(() => change([{ action: "base", base: { length: 6000 } }], next.item), /^The base needs a length and a width/);
 refused(() => change([{ action: "move", piece: "Front", at: [0, 0] }], A.id), /^"Panel A" isn't an arrangement\. Make one with arrange_models\.$/);
-refused(() => arrangeModels(turn, { title: "Too many", pieces: Array.from({ length: MAX_PIECES + 1 }, () => ({ item: A.id, at: [0, 0] })) }), /^That's 17 pieces; an arrangement takes 16 at most\.$/);
+refused(() => arrangeModels(turn, { title: "Too many", pieces: Array.from({ length: MAX_PIECES + 1 }, () => ({ item: A.id, at: [0, 0] })) }), /^That's 25 pieces; an arrangement takes 24 at most\.$/);
 refused(() => arrangeModels(turn, { title: "None", pieces: [] }), /^Give at least one piece/);
 refused(() => arrangeModels(turn, { title: "No model", pieces: [{ name: "Lonely", at: [0, 0] }] }), /^Lonely: say which saved model it is/);
-const many = save("Many", { parts: Array.from({ length: 26 }, (_, i) => ({ id: `p${i}`, name: `Block ${i + 1}`, material: "plain" as const, stock: { type: "box" as const, size: [10, 10, 10] as V3 }, at: [i * 10, 0, 0] as V3 })) });
-refused(() => arrangeModels(turn, { title: "Heavy", base: { length: 1000, width: 1000 }, pieces: Array.from({ length: 16 }, (_, i) => ({ item: many.id, name: `Row ${i + 1}`, at: [0, i * 10] })) }), /^That's 417 parts; an arrangement takes 400 at most\. Leave a piece out or use simpler models\.$/);
+const many = save("Many", { parts: Array.from({ length: 51 }, (_, i) => ({ id: `p${i}`, name: `Block ${i + 1}`, material: "plain" as const, stock: { type: "box" as const, size: [10, 10, 10] as V3 }, at: [i * 10, 0, 0] as V3 })) });
+refused(() => arrangeModels(turn, { title: "Heavy", base: { length: 1000, width: 1000 }, pieces: Array.from({ length: 24 }, (_, i) => ({ item: many.id, name: `Row ${i + 1}`, at: [0, i * 10] })) }), /^That's 1,?225 parts; an arrangement takes 1,?200 at most\. Leave a piece out or use simpler models\.$/);
 assert.match((await call("arrange_models", { title: "x", pieces: [{ item: "Nothing here", at: [0, 0] }] })).error, /^Nothing here: there's no saved model "Nothing here"\./);
-assert.ok(arrangeModels(turn, { title: "Fifteen", base: { length: 1000, width: 1000 }, pieces: Array.from({ length: 15 }, (_, i) => ({ item: many.id, name: `Row ${i + 1}`, at: [0, i * 10] })) }).parts === 391, "up to the limit is fine");
+assert.ok(arrangeModels(turn, { title: "Twenty-three", base: { length: 1000, width: 1000 }, pieces: Array.from({ length: 23 }, (_, i) => ({ item: many.id, name: `Row ${i + 1}`, at: [0, i * 10] })) }).parts === 1174, "up to the limit is fine");
 
 // The 60-part rule still holds for an ordinary model, and only the arrangement tools make an arrangement.
 const okPart = (i: number): ModelPart => ({ id: `p${i}`, name: `Part ${i + 1}`, material: "plain", stock: { type: "box", size: [10, 10, 10] }, at: [i * 10, 0, 0] });
@@ -228,7 +228,7 @@ assert.equal(modelProblem({ parts: Array.from({ length: MAX_PARTS }, (_, i) => o
 assert.match(modelProblem({ parts: Array.from({ length: MAX_PARTS + 1 }, (_, i) => okPart(i)) })!, /That's 61 parts; a model takes 60 at most/);
 assert.throws(() => createItem(turn, { kind: "model", title: "Big", payload: { parts: Array.from({ length: 61 }, (_, i) => okPart(i)) } }), /a model takes 60 parts at most/);
 assert.match(modelProblem({ parts: [{ ...okPart(0), place: { turn: 90, at: [0, 0, 0] } }] })!, /only in an arrangement/);
-assert.match(modelProblem({ ...set.payload, parts: [...set.payload.parts, ...Array.from({ length: MAX_ARRANGED_PARTS }, (_, i) => okPart(i))] })!, /an arrangement takes 400 at most/);
+assert.match(modelProblem({ ...set.payload, parts: [...set.payload.parts, ...Array.from({ length: MAX_ARRANGED_PARTS }, (_, i) => okPart(i))] })!, /an arrangement takes 1,?200 at most/);
 assert.match(modelProblem({ ...set.payload, arrangement: { ...set.payload.arrangement!, pieces: [...set.payload.arrangement!.pieces, { ...set.payload.arrangement!.pieces[0], name: "Ghost", parts: ["nope"] }] } })!, /no part "nope"/);
 const passed = showModel(turn, { title: "Sneaky", payload: { ...set.payload } });
 assert.match((passed as { error: string }).error, /^show_model makes one model at a time/);

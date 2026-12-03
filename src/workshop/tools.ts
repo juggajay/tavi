@@ -18,6 +18,8 @@ import { db, newId } from "../store/db.js";
 import { labelsPdf } from "./labels.js";
 import { keepWorkshopFile } from "./files.js";
 import { localDay } from "../time.js";
+import { wallTools } from "./wall-tools.js";
+import { MAX_ARRANGED_PARTS, MAX_PIECES } from "../store/model.js";
 
 type Model = Extract<Item, { kind: "model" }>;
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
@@ -130,6 +132,8 @@ export function planCutting(ctx: TurnCtx, a: LayoutArgs, solve = optimise) {
 const base = z.object({ length: z.number(), width: z.number(), thickness: z.number().optional() });
 const at = z.array(z.number()).describe("[x, y] or [x, y, z] in mm: where the lowest corner of the piece's footprint goes once it is turned, and its underside");
 const turned = z.number().describe("Degrees anticlockwise seen from above");
+const line = z.object({ from: z.array(z.number()).describe("[x, y] on the plan in mm where the model's start goes, or [x, y, z]"), to: z.array(z.number()).describe("[x, y] where its end goes"), side: z.enum(["left", "right"]).describe("which side of the line the model sits on, seen walking from from to to"), thickness: z.number().optional().describe("checked against the model's own thickness") })
+  .describe("Instead of at and turn: place it by its line on the plan, such as a wall by its outside face line. Its length must match the line within 2 mm.");
 
 // Test calls may show cards, but their file and stock paths never persist.
 export const workshopTools = (ctx: TurnCtx): SdkMcpToolDefinition<any>[] => {
@@ -140,14 +144,16 @@ export const workshopTools = (ctx: TurnCtx): SdkMcpToolDefinition<any>[] => {
   tool("arrange_models", "Put several saved models together in one view at their real sizes, on a flat base if asked. It is saved and shown as one item, and See it in the room places it as one object. Sizes in mm, z up; the front is low y and the left is low x. " +
     "turn is in degrees anticlockwise seen from above. at is where the lowest corner of the piece's footprint goes once it is turned (its least x and y), and z where its underside goes, 0 unless given, standing on the base. " +
     "Example: a model 6000 long in x and 90 deep in y, with turn 90 and at [0, 0], runs along y: it covers x 0 to 90 and y 0 to 6000. " +
-    "base: its top is at z 0 and its corner at [0, 0], length along x, width along y, thickness 100 unless given. Up to 16 pieces and 400 parts. " +
-    "The result gives each piece's size, its footprint's corners after turning, the x, y and z it covers, and any overlaps or anything past the base. Check these against what was asked before you speak.",
-    { title: z.string().max(120), base: base.optional(), pieces: z.array(z.object({ item: z.string().describe("A saved model: its item id or exact name"), name: z.string().optional().describe("What to call the piece, such as Left; default the model's title"), at, turn: turned.optional() })) },
+    "Walls: give line instead of at and turn: from and to on the plan and the side the frame sits on, and its start goes on from. Example: a wall whose outside face runs from [0, 0] to [6000, 0], with the frame north of it, is { from: [0, 0], to: [6000, 0], side: \"left\" }. " +
+    `base: its top is at z 0 and its corner at [0, 0], length along x, width along y, thickness 100 unless given. Up to ${MAX_PIECES} pieces and ${MAX_ARRANGED_PARTS.toLocaleString("en-AU")} parts. ` +
+    "The result gives each piece's size, its footprint's corners after turning, the x, y and z it covers, and any overlaps or anything past the base; for walls, how each pair meets: a corner or a T (touching without overlap), or an overlap or a gap and by how much. Check these against what was asked before you speak.",
+    { title: z.string().max(120), base: base.optional(), pieces: z.array(z.object({ item: z.string().describe("A saved model: its item id or exact name"), name: z.string().optional().describe("What to call the piece, such as Left; default the model's title"), at: at.optional(), turn: turned.optional(), line: line.optional() })) },
     async a => attempt(() => arrangeModels(ctx.turn, a))),
   tool("change_arrangement", "Change an arrangement made by arrange_models: give its item or exact name, or use the one on screen. It is shown again in the old one's place with the same facts. Changes run in order, each naming a piece by its name: " +
-    "move (at, and turn if given), turn (it keeps the lowest corner of its footprint where it was), swap (item: another saved model in its place), remove, add (item, name, at, turn), base (base sets or changes it; no base takes it away), and refresh (the newest saved model with the piece's model's title; no piece refreshes them all). at and turn work as in arrange_models.",
-    { item: z.string().optional(), changes: z.array(z.object({ action: z.enum(CHANGES), piece: z.string().optional(), at: at.optional(), turn: turned.optional(), item: z.string().optional(), name: z.string().optional(), base: base.optional() })) },
+    "move (at, and turn if given; or line), turn (it keeps the lowest corner of its footprint where it was), swap (item: another saved model in its place), remove, add (item, name, and at and turn or line), base (base sets or changes it; no base takes it away), and refresh (the newest saved model with the piece's model's title; no piece refreshes them all; a piece placed by its line stays on it, from its start). at, turn and line work as in arrange_models.",
+    { item: z.string().optional(), changes: z.array(z.object({ action: z.enum(CHANGES), piece: z.string().optional(), at: at.optional(), turn: turned.optional(), line: line.optional(), item: z.string().optional(), name: z.string().optional(), base: base.optional() })) },
     async a => attempt(() => changeArrangement(ctx.turn, a))),
+  ...wallTools(ctx),
   tool("cut_list", "Show a saved model's cut list with the same marks as its shop drawing; for an arrangement, every piece's parts without the base. Give its item or exact name, or use the model on screen. file makes a real workbook.", { item: z.string().optional(), file: z.boolean().optional() }, async a => attempt(async () => {
     const model = workshopModel(ctx.turn, a.item), list = showCutList(ctx.turn, model);
     const file = a.file ? await makeOfficeFile(ctx.turn, "spreadsheet", { name: `${model.title} cut list`, sheets: [{ name: "Parts", title: model.title, columns: CUT_COLUMNS.map((name, n) => ({ name, kind: n === 1 || (n >= 3 && n <= 5) ? "number" : "words" })), rows: list.rows.map(r => [r.mark, r.quantity, r.name, r.thickness, r.width, r.length, r.material, r.grain, r.note]) }, { name: "Totals", title: `${list.pieces} pieces`, columns: ["Material", "Section", "Total", "Units"].map(name => ({ name, kind: name === "Total" ? "number" : "words" })), rows: list.totals.map(t => [t.material, t.section, t.total, t.unit]) }] }) : undefined;

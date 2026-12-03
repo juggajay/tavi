@@ -12,7 +12,7 @@ import { fakeAccountProtection } from "../fake-hermes.js";
 fakeAccountProtection();
 // Pin the general instructions after the wording cleanup; tool and permission coverage is checked below.
 const hash = () => createHash("sha256").update(buildSystemPrompt("Test soul.", "Test user.", "Pebble")).digest("hex");
-const before = "de048234cbc48f4b53881f81200a8fa9464b190e50fd12083d18e6f051ffdbf7";
+const before = "07325ed5af0842e2e30cf3e98b6dce82f589297f971bd963c7f23d1437dffbf1";
 assert.equal(hash(), before);
 const bot = createBot({ id: "first", name: "First", role: "Check the work", soul: "Owner's extra words." });
 createBot({ id: "second", name: "Second", role: "A second opinion" });

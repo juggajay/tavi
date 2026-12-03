@@ -39,7 +39,8 @@ export async function readTitleBlock(pngPath: string, hints: Record<string, unkn
               "current revision. Copy each exactly as printed (keep dots, dashes and spaces). Numbers can be split over two lines, " +
               "e.g. 'CC.' above '04' is 'CC.04'. A large single letter or number in its own box next to the drawing number is usually " +
               "the revision. The title is what the sheet shows (e.g. 'GROUND FLOOR PLAN'), not an issue status like 'FOR COORDINATION' " +
-              "and not the project name or address. Ignore standard references like AS 1428.1 and postcodes. " +
+              "and not the project name or address. Ignore standard references like AS 1428.1 and postcodes. A paper size in a scale " +
+              "cell ('1:50 @ A3') is never the drawing number, and a job number is not the drawing number either. " +
               "If something isn't visible, return an empty string. Never guess.\n" +
               `Partial hints from the PDF text (may be incomplete or wrong): ${JSON.stringify(hints)}`,
           },

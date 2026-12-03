@@ -1,0 +1,452 @@
+{
+  "set": "A",
+  "file": "set-a-simple.pdf",
+  "note": "Invented test data. Everything here is the truth the drawings were generated from.",
+  "units": "millimetres",
+  "coordinate_system": {
+    "origin": "south-west outside corner of the wall frame = south-west corner of the slab (set-out point P1)",
+    "x_axis": "east",
+    "y_axis": "north",
+    "z": "height above FFL (top of slab), FFL = 0"
+  },
+  "conventions": {
+    "plan_dimensions": "external dimensions to outside face of wall frame; internal dimensions frame face to frame face",
+    "opening_sizes": "structural (rough) opening in the frame: width between jamb stud faces, height from FFL or top of sill trimmer to underside of lintel",
+    "wall_start_end": "start = west end (walls running east-west) or south end (walls running north-south), measured along the reference line at the ends of the wall frame",
+    "offset_from_wall_start": "distance from the wall frame start to the opening near edge along the wall",
+    "offset_from_outside_corner": "distance from the outside corner (start of the outside face) to the opening near edge, as dimensioned on the plan"
+  },
+  "sheets": [
+    {
+      "number": "A-01",
+      "title": "SLAB AND SET-OUT PLAN"
+    },
+    {
+      "number": "A-02",
+      "title": "FLOOR PLAN"
+    },
+    {
+      "number": "A-03",
+      "title": "ELEVATIONS"
+    },
+    {
+      "number": "A-04",
+      "title": "SCHEDULES AND FRAMING NOTES"
+    }
+  ],
+  "project": "TEST BUILDING A - GARDEN STUDIO",
+  "site": "LOT 7, 12 SAMPLE STREET, TESTBURY VALE (FICTIONAL)",
+  "drawn_by": "GRIDLINE TEST DRAFTING CO. (fictional)",
+  "date": "03.12.2026",
+  "revision": "A",
+  "slab": {
+    "outline": [
+      [
+        0,
+        0
+      ],
+      [
+        6000,
+        0
+      ],
+      [
+        6000,
+        4000
+      ],
+      [
+        0,
+        4000
+      ]
+    ],
+    "overall_x": 6000,
+    "overall_y": 4000,
+    "thickness": 100,
+    "edge_beam_width": 300,
+    "edge_beam_depth_overall": 400,
+    "ffl_above_ground": 150,
+    "frame_setback_from_slab_edge": 0,
+    "set_out_points": {
+      "P1": [
+        0,
+        0
+      ],
+      "P2": [
+        6000,
+        0
+      ],
+      "P3": [
+        6000,
+        4000
+      ],
+      "P4": [
+        0,
+        4000
+      ]
+    }
+  },
+  "walls": [
+    {
+      "tag": "W1",
+      "kind": "external",
+      "load_bearing": true,
+      "outside_side": "south",
+      "reference_line": "outside face",
+      "start": [
+        0,
+        0
+      ],
+      "end": [
+        6000,
+        0
+      ],
+      "length": 6000,
+      "outside_face_length": 6000,
+      "centreline_start": [
+        0,
+        45.0
+      ],
+      "centreline_end": [
+        6000,
+        45.0
+      ],
+      "frame_footprint": {
+        "xmin": 0,
+        "ymin": 0,
+        "xmax": 6000,
+        "ymax": 90
+      },
+      "height": 2700,
+      "thickness": 90,
+      "stud_spacing": 450,
+      "top_plate": "double 2/90 x 45 MGP10",
+      "bottom_plate": "single 90 x 45 MGP10",
+      "common_stud_length": 2565,
+      "junction": "Runs through (full length)",
+      "inside_is": "the side away from the outside face"
+    },
+    {
+      "tag": "W2",
+      "kind": "external",
+      "load_bearing": true,
+      "outside_side": "east",
+      "reference_line": "outside face",
+      "start": [
+        6000,
+        90
+      ],
+      "end": [
+        6000,
+        3910
+      ],
+      "length": 3820,
+      "outside_face_length": 4000,
+      "centreline_start": [
+        5955.0,
+        90
+      ],
+      "centreline_end": [
+        5955.0,
+        3910
+      ],
+      "frame_footprint": {
+        "xmin": 5910,
+        "ymin": 90,
+        "xmax": 6000,
+        "ymax": 3910
+      },
+      "height": 2700,
+      "thickness": 90,
+      "stud_spacing": 450,
+      "top_plate": "double 2/90 x 45 MGP10",
+      "bottom_plate": "single 90 x 45 MGP10",
+      "common_stud_length": 2565,
+      "junction": "Fits between W1 and W3",
+      "inside_is": "the side away from the outside face"
+    },
+    {
+      "tag": "W3",
+      "kind": "external",
+      "load_bearing": true,
+      "outside_side": "north",
+      "reference_line": "outside face",
+      "start": [
+        0,
+        4000
+      ],
+      "end": [
+        6000,
+        4000
+      ],
+      "length": 6000,
+      "outside_face_length": 6000,
+      "centreline_start": [
+        0,
+        3955.0
+      ],
+      "centreline_end": [
+        6000,
+        3955.0
+      ],
+      "frame_footprint": {
+        "xmin": 0,
+        "ymin": 3910,
+        "xmax": 6000,
+        "ymax": 4000
+      },
+      "height": 2700,
+      "thickness": 90,
+      "stud_spacing": 450,
+      "top_plate": "double 2/90 x 45 MGP10",
+      "bottom_plate": "single 90 x 45 MGP10",
+      "common_stud_length": 2565,
+      "junction": "Runs through (full length)",
+      "inside_is": "the side away from the outside face"
+    },
+    {
+      "tag": "W4",
+      "kind": "external",
+      "load_bearing": true,
+      "outside_side": "west",
+      "reference_line": "outside face",
+      "start": [
+        0,
+        90
+      ],
+      "end": [
+        0,
+        3910
+      ],
+      "length": 3820,
+      "outside_face_length": 4000,
+      "centreline_start": [
+        45.0,
+        90
+      ],
+      "centreline_end": [
+        45.0,
+        3910
+      ],
+      "frame_footprint": {
+        "xmin": 0,
+        "ymin": 90,
+        "xmax": 90,
+        "ymax": 3910
+      },
+      "height": 2700,
+      "thickness": 90,
+      "stud_spacing": 450,
+      "top_plate": "double 2/90 x 45 MGP10",
+      "bottom_plate": "single 90 x 45 MGP10",
+      "common_stud_length": 2565,
+      "junction": "Fits between W1 and W3",
+      "inside_is": "the side away from the outside face"
+    }
+  ],
+  "openings": [
+    {
+      "tag": "WIN01",
+      "kind": "window",
+      "type": "Sliding window",
+      "wall": "W1",
+      "offset_from_wall_start": 800,
+      "offset_from_outside_corner": 800,
+      "width": 1810,
+      "height": 1200,
+      "sill_height": 900,
+      "head_height": 2100,
+      "near_edge_point": [
+        800,
+        0
+      ],
+      "far_edge_point": [
+        2610,
+        0
+      ],
+      "lintel": "2/190 x 45 MGP10 on edge",
+      "remarks": null
+    },
+    {
+      "tag": "D01",
+      "kind": "door",
+      "type": "Hinged door",
+      "wall": "W1",
+      "offset_from_wall_start": 3800,
+      "offset_from_outside_corner": 3800,
+      "width": 920,
+      "height": 2100,
+      "sill_height": 0,
+      "head_height": 2100,
+      "near_edge_point": [
+        3800,
+        0
+      ],
+      "far_edge_point": [
+        4720,
+        0
+      ],
+      "lintel": "2/140 x 45 MGP10 on edge",
+      "remarks": "820 leaf, opens in, hinged on east jamb",
+      "hinge_jamb": "east",
+      "opens_towards": "north"
+    },
+    {
+      "tag": "WIN02",
+      "kind": "window",
+      "type": "Sliding window",
+      "wall": "W2",
+      "offset_from_wall_start": 1305,
+      "offset_from_outside_corner": 1395,
+      "width": 1210,
+      "height": 1200,
+      "sill_height": 900,
+      "head_height": 2100,
+      "near_edge_point": [
+        6000,
+        1395
+      ],
+      "far_edge_point": [
+        6000,
+        2605
+      ],
+      "lintel": "2/140 x 45 MGP10 on edge",
+      "remarks": null
+    },
+    {
+      "tag": "WIN03",
+      "kind": "window",
+      "type": "Sliding window",
+      "wall": "W3",
+      "offset_from_wall_start": 2095,
+      "offset_from_outside_corner": 2095,
+      "width": 1810,
+      "height": 1200,
+      "sill_height": 900,
+      "head_height": 2100,
+      "near_edge_point": [
+        2095,
+        4000
+      ],
+      "far_edge_point": [
+        3905,
+        4000
+      ],
+      "lintel": "2/190 x 45 MGP10 on edge",
+      "remarks": null
+    }
+  ],
+  "rooms": [
+    {
+      "name": "STUDIO",
+      "label_at": [
+        3000,
+        2050
+      ]
+    }
+  ],
+  "framing": {
+    "wall_frame_height_ffl_to_top_of_top_plate": 2700,
+    "stud_size": "90 x 45 MGP10",
+    "stud_spacing": {
+      "all walls": 450
+    },
+    "bottom_plate": "single 90 x 45 MGP10, all walls",
+    "top_plate": {
+      "all walls": "double 2/90 x 45 MGP10"
+    },
+    "common_stud_length": {
+      "all walls": 2565
+    },
+    "nogging": {
+      "rows": 1,
+      "size": "90 x 45 MGP10",
+      "centre_height_above_ffl": 1350
+    },
+    "corners_and_junctions": "three 90 x 45 studs at every corner and wall junction",
+    "jambs": "each side of every opening: one full-height jamb stud plus one jack stud under the lintel",
+    "sill_trimmer": "single 90 x 45 MGP10 on flat under each window",
+    "jack_studs_below_sills_and_above_lintels": "at the wall stud spacing",
+    "bottom_plate_at_doors": "cut out across door openings after the frame is fixed",
+    "timber_grade": "MGP10 seasoned softwood",
+    "out_of_scope": "bracing, tie-downs and roof framing",
+    "lintels": [
+      {
+        "openings": [
+          "WIN01",
+          "WIN03"
+        ],
+        "opening_width": 1810,
+        "lintel": "2/190 x 45 MGP10 on edge"
+      },
+      {
+        "openings": [
+          "WIN02"
+        ],
+        "opening_width": 1210,
+        "lintel": "2/140 x 45 MGP10 on edge"
+      },
+      {
+        "openings": [
+          "D01"
+        ],
+        "opening_width": 920,
+        "lintel": "2/140 x 45 MGP10 on edge"
+      }
+    ],
+    "framing_notes_table_as_drawn": [
+      [
+        "Timber",
+        "All wall framing MGP10 seasoned softwood (test value)"
+      ],
+      [
+        "Wall frame height",
+        "2700 from FFL to top of top plate (all walls)"
+      ],
+      [
+        "Studs",
+        "90 x 45 MGP10 at 450 centres, all walls"
+      ],
+      [
+        "Common stud length",
+        "2565 (2700 less 45 bottom plate and 2 x 45 top plates)"
+      ],
+      [
+        "Top plate",
+        "Double 2/90 x 45 MGP10, all walls"
+      ],
+      [
+        "Bottom plate",
+        "Single 90 x 45 MGP10, all walls"
+      ],
+      [
+        "Nogging",
+        "One row 90 x 45 MGP10, centred 1350 above FFL"
+      ],
+      [
+        "Corners and junctions",
+        "Three 90 x 45 studs at every corner and wall junction"
+      ],
+      [
+        "Jamb studs",
+        "Each side of every opening: one full-height jamb stud plus one jack stud under the lintel"
+      ],
+      [
+        "Sill trimmer",
+        "Single 90 x 45 MGP10 on flat under each window"
+      ],
+      [
+        "Jack studs below sills / above lintels",
+        "At the wall stud spacing"
+      ],
+      [
+        "Bottom plate at doors",
+        "Cut out across door openings after frame is fixed"
+      ],
+      [
+        "Not in this set",
+        "Bracing, tie-downs and roof framing are outside this test set"
+      ]
+    ]
+  },
+  "deliberate_gaps": [],
+  "everything_else_stated": true
+}

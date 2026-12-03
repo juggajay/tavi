@@ -29,10 +29,18 @@ export function pullApart(built: BuiltModel): BuiltModel {
   return { ...built, parts, bbox: built.bboxApart };
 }
 
+/**
+ * Past this many parts an arrangement is drawn by line from the top only: hiding the lines behind other parts in a side
+ * or three-quarter view grows fast with the parts (on this PC about 11 s at 400 parts, 42 s at 900), the plan half a
+ * second. With an app showing it, look_at_model has the app's shaded pictures instead.
+ */
+export const LINE_VIEW_PARTS = 400;
+export const tooBigToDraw = (model: ModelPayload) => !!model.arrangement && model.parts.length > LINE_VIEW_PARTS;
+
 /** Draw only the requested views, keeping the same part numbers in every picture. */
 export function modelLineViews(model: ModelPayload, views?: readonly LookView[], built = buildModel(model)): ModelLinePicture[] {
-  // an arrangement: a plan from the top to check where each piece sits, and a three-quarter view
-  const want = views ?? (model.arrangement ? ["top", "iso"] : model.parts.length > 1 ? ["front", "side", "iso", "apart"] : ["front", "side", "top", "iso"]);
+  // an arrangement: a plan from the top to check where each piece sits, and a three-quarter view (only the plan when big)
+  const want: readonly LookView[] = tooBigToDraw(model) ? ["top"] : views ?? (model.arrangement ? ["top", "iso"] : model.parts.length > 1 ? ["front", "side", "iso", "apart"] : ["front", "side", "top", "iso"]);
   const selected = [...new Set(want)].filter((v) => v !== "apart" || model.parts.length > 1).slice(0, 4);
   const { parts } = analyseParts(model, built);
   const marks = parts.map((p) => p.mark);

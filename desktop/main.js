@@ -187,6 +187,17 @@ function createWindow() {
     e.preventDefault();
     if (ours(win.webContents.getURL())) win.webContents.reload(); else void ensureRunning().then((ok) => ok && openApp());
   });
+  // Right-click: cut, copy, paste and select all, as any Windows program offers them (there is no menu bar to hold them).
+  win.webContents.on("context-menu", (_e, p) => {
+    const can = p.editFlags || {}, picked = !!String(p.selectionText || "").trim(), items = [];
+    if (p.isEditable) items.push({ role: "cut", enabled: !!can.canCut }, { role: "copy", enabled: !!can.canCopy }, { role: "paste", enabled: !!can.canPaste }, { type: "separator" }, { role: "selectAll", enabled: !!can.canSelectAll });
+    else {
+      if (picked) items.push({ role: "copy" });
+      if (p.linkURL) items.push({ label: "Copy link", click: () => clipboard.writeText(p.linkURL) });
+      if (picked) items.push({ type: "separator" }, { role: "selectAll" });
+    }
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: win });
+  });
   win.on("page-title-updated", (e) => e.preventDefault()); // Keep the app name chosen from the server.
   win.on("resized", saveBounds);
   win.on("moved", saveBounds);

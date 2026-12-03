@@ -6,9 +6,17 @@ import { z } from "zod";
 import { outlineProblem } from "../shared/model3d/solids.js";
 
 export const MAX_PARTS = 60;
-/** Several saved models in one view (arrange_models): its pieces, and its parts with its base. */
-export const MAX_PIECES = 16;
-export const MAX_ARRANGED_PARTS = 400;
+/** A wall frame from the wall maker (src/workshop/wall-frame.ts): a 12 m wall at 300 centres with two nogging rows and
+ *  a few openings is about 170 members. Only that maker sets its recipe; anything described by hand keeps to 60. */
+export const MAX_WALL_PARTS = 200;
+export const WALL_RECIPE = "wall_frame";
+/** Several saved models in one view (arrange_models): its pieces, and its parts with its base. A house of 12 walls of
+ *  about 90 members is about 1,100 parts; at 1,216 parts the viewer opened in half a second and turned at 18 ms a frame in
+ *  headless Edge at phone width, and past that it had to drop its shadows to keep up (timings in docs/v3/NOTES.md). */
+export const MAX_PIECES = 24;
+export const MAX_ARRANGED_PARTS = 1200;
+/** How much a recipe may keep to remake its model (a wall's whole description, its openings and changes). */
+export const MAX_RECIPE_INPUT = 40_000;
 export const MAX_CUTS = 24;
 export const MAX_DIMS = 40;
 export const MAX_COORD = 50_000;
@@ -60,10 +68,15 @@ export const PART = z.object({
 const ARRANGEMENT = z.object({
   base: z.object({ size: z.tuple([pos, pos, pos]), part: z.string().max(MAX_NAME) }).optional(),
   pieces: z
-    .array(z.object({ name: z.string().min(1).max(MAX_NAME), item: z.string().max(200), title: z.string().max(200), at: v3, turn: n, size: v3, parts: z.array(z.string().max(MAX_NAME)).min(1).max(MAX_ARRANGED_PARTS) }))
+    .array(z.object({ name: z.string().min(1).max(MAX_NAME), item: z.string().max(200), title: z.string().max(200), at: v3, turn: n, size: v3, parts: z.array(z.string().max(MAX_NAME)).min(1).max(MAX_ARRANGED_PARTS), line: z.object({ from: v3, to: z.tuple([n, n]), side: z.enum(["left", "right"]) }).optional() }))
     .min(1, "an arrangement needs one piece at least")
     .max(MAX_PIECES, `an arrangement takes ${MAX_PIECES} pieces at most`),
 });
+
+// a recipe's own sizes: numbers, short words and yes/no; a wall's openings and changes are lists and groups of those
+type Kept = number | string | boolean | Kept[] | { [k: string]: Kept };
+const KEPT: z.ZodType<Kept> = z.lazy(() => z.union([z.number(), z.string().max(200), z.boolean(), z.array(KEPT).max(200), z.record(z.string().max(MAX_NAME), KEPT)]));
+const PARAMS = z.record(z.string().max(MAX_NAME), KEPT).refine((p) => JSON.stringify(p).length <= MAX_RECIPE_INPUT, `what made it is ${MAX_RECIPE_INPUT.toLocaleString("en-AU")} characters at most`);
 
 export const DIM = z.object({ a: v3, b: v3, text: z.string().max(MAX_NAME, `text is ${MAX_NAME} characters at most`).optional(), part: z.string().max(MAX_NAME).optional(), show: z.enum(["together", "apart"], { error: 'show is "together" or "apart"' }).optional() });
 
@@ -72,7 +85,7 @@ export const MODEL = z
     parts: z.array(PART).min(1, "a model needs at least one part").max(MAX_ARRANGED_PARTS, `an arrangement takes ${MAX_ARRANGED_PARTS} parts at most`),
     dims: z.array(DIM).max(MAX_DIMS, `a model takes ${MAX_DIMS} sizes at most`).optional(),
     note: z.string().max(MAX_NOTE, `the note is ${MAX_NOTE} characters at most`).optional(),
-    made_by: z.object({ recipe: z.string().max(MAX_NAME), params: z.record(z.string(), z.union([z.number(), z.string().max(200), z.boolean()])) }).optional(),
+    made_by: z.object({ recipe: z.string().max(MAX_NAME), params: PARAMS }).optional(),
     // who chose how it goes together (Stage 19.7)
     design: z
       .object({
@@ -84,8 +97,9 @@ export const MODEL = z
     arrangement: ARRANGEMENT.optional(),
   })
   .superRefine((m, ctx) => {
-    // an ordinary model keeps to its 60 parts; only the arrangement tools make the larger kind
-    if (!m.arrangement && m.parts.length > MAX_PARTS) ctx.addIssue({ code: "custom", path: ["parts"], message: `a model takes ${MAX_PARTS} parts at most` });
+    // an ordinary model keeps to its 60 parts; only the arrangement tools and the wall maker make the larger kinds
+    const most = m.made_by?.recipe === WALL_RECIPE ? MAX_WALL_PARTS : MAX_PARTS;
+    if (!m.arrangement && m.parts.length > most) ctx.addIssue({ code: "custom", path: ["parts"], message: m.made_by?.recipe === WALL_RECIPE ? `a wall frame takes ${MAX_WALL_PARTS} members at most` : `a model takes ${MAX_PARTS} parts at most` });
     const ids = new Set<string>();
     m.parts.forEach((p, i) => {
       if (ids.has(p.id)) ctx.addIssue({ code: "custom", path: ["parts", i, "id"], message: `"${p.id}" is used by two parts; each part needs its own id` });
@@ -113,9 +127,10 @@ export const MODEL = z
 
 /** Null when the model is fine; otherwise one plain sentence about the first thing wrong, naming the part. */
 export function modelProblem(p: unknown): string | null {
-  const m = p as { parts?: unknown[]; dims?: unknown[]; arrangement?: unknown };
+  const m = p as { parts?: unknown[]; dims?: unknown[]; arrangement?: unknown; made_by?: { recipe?: unknown } };
   if (Array.isArray(m?.parts) && m.arrangement && m.parts.length > MAX_ARRANGED_PARTS) return `That's ${m.parts.length} parts; an arrangement takes ${MAX_ARRANGED_PARTS} at most. Leave a piece out or use simpler models.`;
-  if (Array.isArray(m?.parts) && !m.arrangement && m.parts.length > MAX_PARTS) return `That's ${m.parts.length} parts; a model takes ${MAX_PARTS} at most. Leave out the small bits that don't change how it goes together.`;
+  if (Array.isArray(m?.parts) && !m.arrangement && m.made_by?.recipe === WALL_RECIPE && m.parts.length > MAX_WALL_PARTS) return `That's ${m.parts.length} members; a wall frame takes ${MAX_WALL_PARTS} at most. Make it as two walls.`;
+  if (Array.isArray(m?.parts) && !m.arrangement && m.made_by?.recipe !== WALL_RECIPE && m.parts.length > MAX_PARTS) return `That's ${m.parts.length} parts; a model takes ${MAX_PARTS} at most. Leave out the small bits that don't change how it goes together.`;
   if (Array.isArray(m?.dims) && m.dims.length > MAX_DIMS) return `That's ${m.dims.length} sizes; a model takes ${MAX_DIMS} at most. Keep the ones that matter.`;
   const r = MODEL.safeParse(p);
   if (r.success) return null;

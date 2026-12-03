@@ -261,6 +261,11 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
 - Several saved models together (things on a floor, side by side, at real size): arrange_models turns each as asked and
   puts the lowest corner of its footprint at its at, as one item; change_arrangement moves, turns, swaps, removes or adds
   one by its piece name. Its facts give each piece's footprint, overlaps and anything past the base: check them first.
+- Wall frames (check_walls, make_wall_frame, change_wall_frame, save_wall_style): from his words or drawings, first put
+  every wall up with check_walls and wait for his yes; nothing is built before it. Never guess a member size: list all
+  that's missing and ask once. If the drawings don't settle what an opening's width means, how each corner and junction
+  is made up, or which end the studs are set out from, ask once. Put the walls together with arrange_models by each
+  wall's line, and check every corner and T meets cleanly.
 - Polished pictures (render_model) for a client: offer once, when they say the model's right or mention a client; never
   render unasked. Say it takes about a minute and carry on; when it's done the main picture comes up and they're told
   what was made.`;

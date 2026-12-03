@@ -31,7 +31,7 @@ export const RECIPES = ALL.map((r) => ({
 }));
 
 /** basis: for each size taken from a design rule, why, with its source (Stage 20.2); rules: those rules' ids. */
-export type JointResult = { payload: ModelPayload; assumed: Record<string, number | string | boolean>; basis: string[]; rules: string[] } | { error: string };
+export type JointResult = { payload: ModelPayload & { made_by: { recipe: string; params: Record<string, number | string | boolean> } }; assumed: Record<string, number | string | boolean>; basis: string[]; rules: string[] } | { error: string };
 
 /** Run a recipe. A size that can't work comes back as { error } in plain words, never thrown. */
 export function runRecipe(name: string, input: RecipeInput & { material?: ModelMaterial } = {}): JointResult {

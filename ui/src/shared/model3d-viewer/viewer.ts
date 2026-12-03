@@ -15,7 +15,7 @@ import type { ViewState } from "../sheet-viewer/viewer";
 import { TextureCache, materialsFor } from "./textures";
 import { analyseParts } from "../../../../src/shared/drawing/parts";
 import { clientId } from "../gateway";
-import { supportsRoom, roomFile } from "./room";
+import { supportsRoom, roomFile, longest, SMALL_FROM } from "./room";
 
 export const MODEL_FOOT = "Model only. Check every size before you make it.";
 
@@ -328,6 +328,15 @@ export class Viewer3D {
         link.rel = "ar"; link.href = `${fileUrl}#allowsContentScaling=0`; link.className = "m3-btn m3-room m3-room-lit";
         img.src = pictureUrl; img.alt = "See it in the room"; link.append(img, document.createTextNode("See it in the room"));
         button.replaceWith(link);
+        // Something as long as a room also comes small, to walk around on a floor or a table; that one can be pinched.
+        if (longest(this.payload) >= SMALL_FROM) {
+          const small = document.createElement("a"), smallImg = document.createElement("img");
+          const smallUrl = URL.createObjectURL(await roomFile(this.payload, { small: true })); this.roomUrls.push(smallUrl);
+          if (this.dead) return;
+          small.rel = "ar"; small.href = smallUrl; small.className = "m3-btn m3-room m3-room-small";
+          smallImg.src = pictureUrl; smallImg.alt = "Table size"; small.append(smallImg, document.createTextNode("Table size"));
+          link.after(small);
+        }
       } catch (e) { button.disabled = false; button.textContent = e instanceof Error ? e.message : "Room view could not be made. Tap to retry."; }
     };
     this.stage.querySelector(".m3-bar")!.append(button);

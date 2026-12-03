@@ -63,6 +63,7 @@ It is:
 - **Cutting layouts.** Lengths and straight-cut sheets use recorded offcuts before buying, with blade, trims, grain and a separate checker. Stock changes only when asked.
 - **Room views.** True-size USDZ files for an iPhone or iPad, plus marked assembly views. Actual room placement still needs a real-phone trial.
 - **Several models together.** Saved models placed side by side at real size, on a flat base if you like; move, turn, swap or light one by its name, and see the whole set in the room as one object.
+- **Wall frames.** Each wall built from its description or the drawings, with every opening framed, member sizes only as given, changes by talking that keep the owner's own, and walls placed on the slab by their plan lines.
 - **A main bot you talk to**, by typing or by voice, that learns who you are and what matters to you
   and uses that in every answer.
 - **A team.** The main bot can propose a specialist bot for a lasting area of work (for example

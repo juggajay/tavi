@@ -123,6 +123,26 @@ def no_anchors(words):
     return out
 
 
+def sheet_anchors(words):
+    """A plain 'SHEET' column label with its value under or beside it ('JOB No. SHEET REVISION' over 'GTD-26 A-01 A').
+    Only used when there is no 'Drawing No.' style label: 'SHEET TITLE', 'SHEET SIZE' and 'SHEET 2 OF 5' are not it."""
+    out = []
+    for ln in lines_of(words):
+        for k, w in enumerate(ln):
+            if w[4].strip(":").lower() != "sheet":
+                continue
+            nxt = ln[k + 1][4].strip(":").lower() if k + 1 < len(ln) and ln[k + 1][0] - w[2] < 0.02 else ""
+            if nxt in ("title", "size", "of", "name", "no", "no.", "number") or re.fullmatch(r"\d+", nxt) and k + 2 < len(ln) and ln[k + 2][4].lower() == "of":
+                continue
+            out.append(w)
+    return out
+
+
+def sheet_value(anchor, tb, aspect):
+    # two digits or a separator, so a revision like "T2" or "P1" (or a paper size like "A3") isn't taken for the number
+    return nearest(anchor, [w for w in tb if sheet_token(w[4]) and re.search(r"\d.*\d|[-.]\w", w[4])], aspect)
+
+
 def title_block_region(words):
     """Where the title block is. The label band (bottom strip or right-hand column) with the most labels,
     narrowed around the drawing-number label when there is one; fallback bottom-right."""
@@ -165,7 +185,9 @@ def after_label(lines, labels, pattern=None, max_words=12):
         toks = [w[4] for w in ln]
         for j, t in enumerate(toks):
             if t.strip(":").lower() in labels:
-                rest = [x for x in toks[j + 1:] if x.strip(":").lower() not in TB_LABELS][:max_words]
+                if t.lower() == "no" and j + 1 < len(toks) and toks[j + 1][:1].islower():
+                    continue  # "No real address or contact details" is a sentence, not a label
+                rest =[x for x in toks[j + 1:] if x.strip(":").lower() not in TB_LABELS][:max_words]
                 cand = " ".join(rest).strip(" :")
                 if not cand and i + 1 < len(lines):
                     cand = " ".join(w[4] for w in lines[i + 1][:max_words]).strip(" :")
@@ -200,9 +222,11 @@ def from_title_block(words, box, aspect=1.0):
     out = {}
     anchors = no_anchors(tb)
     anchor = max(anchors, key=lambda a: a[0] + a[1]) if anchors else None
+    if not anchor:
+        # no "Drawing No." label: a "SHEET" column label, nearest the bottom-right first, if a number sits by it
+        anchor = next((a for a in sorted(sheet_anchors(tb), key=lambda a: -(a[0] + a[1])) if sheet_value(a, tb, aspect)), None)
     if anchor:
-        # two digits or a separator, so a revision like "T2" or "P1" isn't taken for the number
-        w = nearest(anchor, [w for w in tb if sheet_token(w[4]) and re.search(r"\d.*\d|[-.]\w", w[4])], aspect)
+        w = sheet_value(anchor, tb, aspect)
         if w:
             out["sheet_no"] = sheet_token(w[4])
         revs = [w for w in tb if w[4].strip(":").lower() in REV_LABELS]
@@ -214,6 +238,8 @@ def from_title_block(words, box, aspect=1.0):
                 out["revision"] = v[4].strip(".:")
     else:
         no = after_label(lines, {"dwg", "drawing", "sheet", "number", "no.", "no"}, r"\d")
+        # a paper size after a scale ("1:50 @ A3") is never the drawing number
+        no = re.sub(r"(?:\b\d+\s?:\s?\d+\s*)?@\s*[AB][0-4]\b", " ", no) if no else no
         m = SHEET_NO.search(no) if no else None
         if m and sheet_token(m.group(1)):
             out["sheet_no"] = m.group(1)
@@ -252,7 +278,8 @@ def drawing_title(lines):
                     if nxt[0][1] - lab[1] > 0.05:
                         break
                     col = [w for w in nxt if lab[0] - 0.01 <= w[0] < right]
-                    if any(is_label(w) for w in col):
+                    # a row that starts with a label is the next cell; "NORTH" inside "ELEVATIONS - NORTH AND SOUTH" is not
+                    if col and is_label(col[0]) or any(is_label(w) and w[4].endswith(":") for w in col):
                         break
                     below += [w[4] for w in col]
                 cand = " ".join(below[:14]).strip(" :")
