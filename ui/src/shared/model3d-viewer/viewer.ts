@@ -280,8 +280,22 @@ export class Viewer3D {
     this.root.dataset.ready = "1";
     this.marks = analyseParts(payload, this.built).parts.map(p => p.mark);
     const piece = opts.focusPiece ? new Set(payload.arrangement?.pieces.find((p) => p.name === opts.focusPiece)?.parts) : null;
-    if (opts.focusMark) this.lightParts((n) => String(this.marks[n]) === opts.focusMark && (opts.focusIndex === undefined || opts.focusIndex === n));
-    else if (piece?.size) this.lightParts((n) => piece.has(this.parts[n].id)); // a piece of an arrangement, by its name
+    const lights = opts.focusMark ? (n: number) => String(this.marks[n]) === opts.focusMark && (opts.focusIndex === undefined || opts.focusIndex === n)
+      : piece?.size ? (n: number) => piece.has(this.parts[n].id) // a piece of an arrangement, by its name
+      : null;
+    if (lights) {
+      this.lightParts(lights);
+      // one part or piece is lit and the rest faded: say so, with the way back to the whole model
+      const whole = document.createElement("button"); whole.className = "m3-btn"; whole.type = "button"; whole.dataset.act = "whole";
+      const just = opts.focusMark ? "Show just that part" : "Show just that piece";
+      whole.setAttribute("aria-pressed", "false"); whole.textContent = "Show the whole model";
+      whole.onclick = () => {
+        const on = whole.getAttribute("aria-pressed") !== "true";
+        whole.setAttribute("aria-pressed", String(on)); whole.textContent = on ? just : "Show the whole model";
+        this.lightParts(on ? () => true : lights);
+      };
+      this.stage.querySelector(".m3-bar")!.prepend(whole);
+    }
     if (opts.assembly) {
       const span = Math.max(...this.built.bbox.max.map((v, i) => v - this.built.bbox.min[i]));
       this.parts.forEach((p, i) => { if (p.apart.length() === 0) p.apart.set(0, 0, (i + 1) * span / 3); });
