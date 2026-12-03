@@ -14,7 +14,9 @@ import { makeSet, type DrawingSet } from "../shared/drawing/sheets.js";
 import type { ExtraView } from "../shared/drawing/details.js";
 import type { Added } from "../shared/drawing/added.js";
 import { setPdf, type Logo } from "./pdf.js";
-import { partDxf, setDxf } from "../shared/drawing/dxf.js";
+import { partDxf, readDxf, setDxf } from "../shared/drawing/dxf.js";
+import { FrameError, type FrameWall, makeFrameSet } from "../shared/drawing/frames.js";
+import { checkFrameSet, plainFailures } from "../shared/drawing/frame-checks.js";
 import { drawingNumber, jobCode, nextRevision } from "../shared/drawing/numbering.js";
 import { getSettings } from "../store/settings.js";
 import { type Drawing, type DrawingRev, getDrawing, getRevision, nextNumberIn, revisionsOf, saveRevision, stamp } from "../store/shopdrawings.js";
@@ -81,6 +83,8 @@ export type MakeArgs = {
   /** Views he asked for (19.3), kept with the drawing and drawn on every reissue. */
   views?: ExtraView[];
   additions?: Added[];
+  /** A frame drawing (wall frames): the walls' values, kept with the revision so a reissue draws the same walls. */
+  frames?: FrameWall[];
   /** A drawing this is the next revision of. */
   drawing?: Drawing;
   persist: boolean;
@@ -123,11 +127,20 @@ export async function makeRevision(a: MakeArgs): Promise<Made> {
     logo: !!co.logo,
   });
   const fallback = prev ? (status !== prev.status ? `Issued ${status === "PRELIMINARY" ? "as preliminary" : status.toLowerCase()}` : "Revised") : "Preliminary issue";
+  // wall frames are drawn as a frame set (frames.ts); anything else as before
+  const draw = (inp: ReturnType<typeof input>): DrawingSet => (a.frames?.length ? makeFrameSet({ ...inp, frames: a.frames }) : makeSet(inp));
   // a note worked out from what was drawn ("Section D-D added") needs the set first: drawn once to learn it, then again
   let text = typeof a.text === "string" ? a.text : fallback;
-  if (typeof a.text === "function") text = a.text(makeSet(input(fallback)));
+  if (typeof a.text === "function") text = a.text(draw(input(fallback)));
   text = text.slice(0, 60);
-  const set = makeSet(input(text));
+  const set = draw(input(text));
+  const pdf = setPdf(set.sheets, { title: `${number} ${rev} ${a.title}`, subject: `Shop drawing, ${a.project}` }, co.logo ? { ...co.logo, at: set.logoAt } : undefined);
+  const dxf = setDxf(set);
+  // a frame set is checked before anything is written or kept: a failed check is said, not issued
+  if (a.frames?.length) {
+    const failed = checkFrameSet(set, { pdf, dxf: readDxf(dxf) }).filter((c) => !c.ok);
+    if (failed.length) throw new FrameError(`The drawings didn't pass their own checks, so nothing was issued: ${plainFailures(failed)}.`);
+  }
   const id = prev?.id ?? `sd_${randomBytes(4).toString("hex")}`;
   const dir = path.join(SHOP_DIR, safeName(number));
   mkdirSync(dir, { recursive: true });
@@ -136,8 +149,8 @@ export async function makeRevision(a: MakeArgs): Promise<Made> {
   const dxfPath = path.join(dir, `${base}.dxf`);
   const partsDir = path.join(dir, `${base} parts`);
   mkdirSync(partsDir, { recursive: true });
-  await writeFile(pdfPath, setPdf(set.sheets, { title: `${number} ${rev} ${a.title}`, subject: `Shop drawing, ${a.project}` }, co.logo ? { ...co.logo, at: set.logoAt } : undefined));
-  await writeFile(dxfPath, setDxf(set));
+  await writeFile(pdfPath, pdf);
+  await writeFile(dxfPath, dxf);
   const parts: string[] = [];
   for (const mk of set.marks) {
     const f = path.join(partsDir, `${mk.mark} ${safeName(mk.label)}.dxf`);
@@ -153,7 +166,7 @@ export async function makeRevision(a: MakeArgs): Promise<Made> {
     text,
     date,
     model: a.model,
-    input: { title: a.title, ...(a.finish ? { finish: a.finish } : {}), ...(a.notes?.length ? { notes: a.notes } : {}), ...(a.materials && Object.keys(a.materials).length ? { materials: a.materials } : {}), ...(a.views?.length ? { views: a.views } : {}), ...(additions.length ? { additions } : {}), by: co.drawn },
+    input: { title: a.title, ...(a.finish ? { finish: a.finish } : {}), ...(a.notes?.length ? { notes: a.notes } : {}), ...(a.materials && Object.keys(a.materials).length ? { materials: a.materials } : {}), ...(a.views?.length ? { views: a.views } : {}), ...(additions.length ? { additions } : {}), ...(a.frames?.length ? { frames: a.frames } : {}), by: co.drawn },
     // each sheet's title, the joint details on it, and the views he asked for on it (so "make that detail bigger" and
     // "take the last one off" know which they're looking at)
     sheets: set.sheets.map((s, i) => {

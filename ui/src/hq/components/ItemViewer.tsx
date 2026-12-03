@@ -4,12 +4,14 @@ import { watchesView } from "../../shared/items/watches-load";
 import { pageView, updatePageView } from "../../shared/items/page";
 import { homeView } from "../../shared/items/home-load";
 import { loginsView } from "../../shared/items/logins-load";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPicks, pickWords, type PickChange } from "../../phone/picks";
-import type { Item, SheetPayload } from "../../../../src/shared/protocol";
+import type { Item, ScreenPick, SheetPayload } from "../../../../src/shared/protocol";
 import { SheetViewer, type Zoomable } from "../../shared/sheet-viewer/viewer";
 import { SketchView } from "../../shared/items/sketch";
 import { modelView, type ModelView } from "../../shared/items/model";
+import type { Viewer3D } from "../../shared/model3d-viewer/viewer";
+import { keep, keptFor } from "../space/lineage";
 import { refViewer } from "../../shared/items/describe";
 import { fixtureMode, drawingUrl, fixtureItems } from "../dev/fixtures";
 import { set, sendSocket, reportError, useStore } from "../store";
@@ -20,6 +22,13 @@ import { Icon } from "./Icon";
 import "../../shared/sheet-viewer/viewer.css";
 import "../picks.css";
 type Preview = Parameters<import("../../desktop/files").FilesNav["preview"]>[0];
+// The project space's tools load the first time it is opened (desktop only; the phone never loads them). If they
+// can't (usually a window still on screens from before an update), say what fixes it and ask the app to check.
+const Space = lazy(() => import("../space/Space").then(m => ({ default: m.Space }), () => {
+  dispatchEvent(new Event("tavi:part-missing"));
+  return { default: () => <div className="space-veil is-error" role="alert"><span>I couldn't load the project space. Close the app fully and open it again.</span><button className="space-btn" onClick={() => set({ space: false, spaceChip: null })}>Back to Tavi</button></div> };
+}));
+const EXPAND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
 export function ItemViewer({ item, preview }: { item: Item | null; preview?: Preview | null }) {
   const host = useRef<HTMLDivElement>(null), pane = useRef<HTMLElement>(null), viewer = useRef<Zoomable | null>(null);
   const saved = useStore(s => s.pinnedPlace);
@@ -27,26 +36,40 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
   const [sheet, changeSheet] = useState(item?.kind === "shopdrawing" ? place?.sheet ?? item.payload.open_at ?? item.payload.sheet ?? 1 : 1);
   const [zoom, setZoom] = useState(100);
   const connected = useStore(s => s.connected);
+  // the project space: the same pane filling the window, with its tools over the model
+  const inSpace = useStore(s => s.space) && item?.kind === "model";
+  const spaceOn = useRef(inSpace);
+  spaceOn.current = inSpace;
+  const [model3d, setModel3d] = useState<Viewer3D | null>(null), shown = useRef<Viewer3D | null>(null);
+  const [modelState, setModelState] = useState({ apart: false, sizes: false });
+  const retired = useRef<{ view: Zoomable; el: HTMLElement } | null>(null);
   const report = useRef<() => void>(() => {});
   const picks = useRef<ReturnType<typeof createPicks> | null>(null);
   if (!picks.current) picks.current = createPicks(() => report.current());
   report.current = () => {
+    const m = item?.kind === "model" ? shown.current : null;
     if (!fixtureMode && useStore.getState().connected) sendSocket({ type: "screen", item_id: item?.id ?? null,
       pick: picks.current?.value?.item_id === item?.id ? picks.current?.value : undefined,
       view: viewer.current?.getView(), stack_depth: 0, page_index: sheet - 1,
-      page_count: item?.kind === "shopdrawing" ? item.payload.sheets.length : item ? 1 : 0 });
+      page_count: item?.kind === "shopdrawing" ? item.payload.sheets.length : item ? 1 : 0, ...(m ? { model: { apart: m.apartOn, sizes: m.sizesOn } } : {}) });
   };
   useEffect(() => { picks.current?.clear(); report.current(); }, [item?.id, sheet]);
   useEffect(() => { if (connected) report.current(); }, [connected]);
+  const alive = useRef(true);
   useEffect(() => () => {
+    alive.current = false; // (this runs before the viewer's own clean-up below, so that lets it go too)
     picks.current?.clear();
+    if (retired.current) (retired.current.view.destroy(), retired.current.el.remove(), (retired.current = null));
     if (!fixtureMode && useStore.getState().connected) sendSocket({ type: "screen", item_id: null, stack_depth: 0, page_index: 0, page_count: 0 });
   }, []);
   useEffect(() => {
     const parent = host.current;
+    // a model the space kept showing while its newer version was made: let it go now unless another model is coming
+    const old = retired.current;
+    if (old && item?.kind !== "model") (old.view.destroy(), old.el.remove(), (retired.current = null));
     if (!parent || !item) return;
     const el = document.createElement("div"); el.className = "viewer-canvas"; parent.appendChild(el);
-    let view: Zoomable | null = null;
+    let view: Zoomable | null = null, dead = false, wait = 0;
     const onView = () => {
       setZoom(view?.zoomPct ?? 100);
       report.current();
@@ -65,26 +88,69 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
       mounted.setMarks(payload.marks); mounted.show({ view: payload.view }, false); view = mounted;
     }
     if (item.kind === "sketch") view = new SketchView(el, item.payload, { onView });
-    if (item.kind === "model") view = modelView(el, item.id, item.payload, { source: item.source, title: item.title, ...(place?.camera ? { camera: place.camera } : {}), onView });
+    if (item.kind === "model") {
+      // In the space, a newer version of the model (the bot changed it) keeps the camera, and the old one stays under
+      // the "Loading the model" veil until the new one has drawn.
+      const kept = spaceOn.current ? keptFor(item.id, useStore.getState().replaced)?.camera : undefined;
+      const coming = retired.current;
+      if (coming) el.classList.add("is-next");
+      shown.current = null; setModel3d(null);
+      const open = document.createElement("button");
+      open.type = "button"; open.className = "m3-btn m3-btn--go"; open.innerHTML = `${EXPAND}<span>Open project space</span>`;
+      open.onclick = () => set({ space: true, page: "chat" });
+      const make = () => {
+        view = modelView(el, item.id, item.payload, { source: item.source, title: item.title, ...(!kept && place?.camera ? { camera: place.camera } : {}), onView, actions: [open],
+          onState: () => { const m = shown.current; if (m) (setModelState({ apart: m.apartOn, sizes: m.sizesOn }), report.current()); },
+          onReady: v => {
+            if (dead) return;
+            if (kept) v.setCameraState(kept, true);
+            if (coming && retired.current === coming) (coming.view.destroy(), coming.el.remove(), (retired.current = null));
+            el.classList.remove("is-next");
+            shown.current = v; setModel3d(v); setModelState({ apart: v.apartOn, sizes: v.sizesOn }); report.current();
+          } });
+        viewer.current = view;
+      };
+      // over the old one, let the veil show first: building a big model holds the screen for a moment
+      if (coming) wait = requestAnimationFrame(() => (wait = requestAnimationFrame(() => ((wait = 0), dead || make()))));
+      else make();
+    }
     if (view && place?.view && item.kind !== "model") view.setView(place.view);
     viewer.current = view;
     onView();
-    return () => { if (view && place) place.save(view.getView(), item.kind === "model" ? (view as ModelView).camera() ?? null : null, sheet); view?.destroy(); viewer.current = null; el.remove(); };
+    return () => {
+      dead = true;
+      cancelAnimationFrame(wait);
+      if (view && place) place.save(view.getView(), item.kind === "model" ? (view as ModelView).camera() ?? null : null, sheet);
+      if (item.kind === "model" && view && spaceOn.current && alive.current) {
+        // the space keeps this one up until the next is ready, and remembers where it was looked at from
+        if (shown.current) keep(item.id, { camera: shown.current.cameraState() });
+        if (retired.current) (retired.current.view.destroy(), retired.current.el.remove());
+        retired.current = { view, el };
+      } else (view?.destroy(), el.remove());
+      shown.current = null;
+      viewer.current = null;
+    };
   }, [item, sheet]);
+  const pickModel = (pick: ScreenPick | null) => {
+    const now = picks.current!;
+    if (!pick) now.clear();
+    else if (JSON.stringify(pick) !== JSON.stringify(now.value)) now.choose(pick);
+  };
   const zoomable = !!item && ["sheet", "reference", "shopdrawing", "sketch", "model"].includes(item.kind);
   const close = () => { set({ viewer: null }); document.dispatchEvent(new CustomEvent("lh-preview-closed")); };
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     const fallback = document.querySelector<HTMLElement>(".more-trigger");
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !document.querySelector(".modal-root, .safety-popover, .team-menu")) { e.preventDefault(); if (picks.current?.value) picks.current.clear(); else close(); } };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !spaceOn.current && !document.querySelector(".modal-root, .safety-popover, .team-menu")) { e.preventDefault(); if (picks.current?.value) picks.current.clear(); else close(); } };
     document.addEventListener("keydown", key);
     return () => { document.removeEventListener("keydown", key); (before?.isConnected ? before : fallback)?.focus(); };
   }, []);
-  return <aside ref={pane} className="item-viewer" aria-label="Item viewer"><header><span><b title={item?.title ?? preview?.entry.name}>{item?.title ?? preview?.entry.name ?? "File"}</b><small title={item?.source ?? preview?.entry.kind}>{item?.source ?? preview?.entry.kind}</small></span><div className="button-row">{zoomable && <><button className="icon-btn" aria-label="Zoom out" onClick={() => viewer.current?.zoomBy(1 / 1.6)}><Icon name="zoom_out" /></button><button className="link-btn" aria-label="Whole sheet" onClick={() => viewer.current?.zoomOut()}>{zoom}%</button><button className="icon-btn" aria-label="Zoom in" onClick={() => viewer.current?.zoomBy(1.6)}><Icon name="zoom_in" /></button></>}<button className="icon-btn" aria-label="Full screen" onClick={() => void pane.current?.requestFullscreen().catch(() => reportError(new Error("Full screen isn't available here.")))}><Icon name="full" /></button><button className="icon-btn" aria-label="Close viewer" onClick={close}><Icon name="close" /></button></div></header>
+  return <aside ref={pane} className="item-viewer" aria-label={inSpace ? `Project space: ${item?.title}` : "Item viewer"} aria-busy={inSpace && !model3d ? true : undefined}><header><span><b title={item?.title ?? preview?.entry.name}>{item?.title ?? preview?.entry.name ?? "File"}</b><small title={item?.source ?? preview?.entry.kind}>{item?.source ?? preview?.entry.kind}</small></span><div className="button-row">{zoomable && <><button className="icon-btn" aria-label="Zoom out" onClick={() => viewer.current?.zoomBy(1 / 1.6)}><Icon name="zoom_out" /></button><button className="link-btn" aria-label="Whole sheet" onClick={() => viewer.current?.zoomOut()}>{zoom}%</button><button className="icon-btn" aria-label="Zoom in" onClick={() => viewer.current?.zoomBy(1.6)}><Icon name="zoom_in" /></button></>}<button className="icon-btn" aria-label="Full screen" onClick={() => void pane.current?.requestFullscreen().catch(() => reportError(new Error("Full screen isn't available here.")))}><Icon name="full" /></button><button className="icon-btn" aria-label="Close viewer" onClick={close}><Icon name="close" /></button></div></header>
     {zoomable ? <div ref={host} className="item-viewer-host sv-host" /> : <div className="item-content">{item ? <ItemContent item={item} onPick={picks.current.choose} /> : preview?.plain && <><h2>{preview.plain.badge}</h2><p>{preview.plain.what}</p><ul>{preview.plain.lines.map(line => <li key={line}>{line}</li>)}</ul></>}</div>}
     {item?.kind === "shopdrawing" && <footer className="button-row"><button className="btn btn--secondary btn--sm" disabled={sheet <= 1} aria-label="Previous sheet" onClick={() => changeSheet(sheet - 1)}>Previous</button><span>Sheet {sheet} of {item.payload.sheets.length}</span><button className="btn btn--secondary btn--sm" disabled={sheet >= item.payload.sheets.length} aria-label="Next sheet" onClick={() => changeSheet(sheet + 1)}>Next</button>{[ [item.payload.pdf, "PDF"], [item.payload.dxf, "DXF"] ].map(([href, label]) => <a key={label} href={safeLink(href)} download>{label}</a>)}</footer>}
     {preview?.pages && preview.turn && <footer className="button-row"><button className="btn btn--secondary btn--sm" disabled={preview.pages.n <= 1} onClick={() => preview.turn?.({ n: preview.pages!.n - 2 })}>Previous {preview.pages.unit}</button><span>{preview.pages.n} of {preview.pages.total}</span><button className="btn btn--secondary btn--sm" disabled={preview.pages.n >= preview.pages.total} onClick={() => preview.turn?.({ n: preview.pages!.n })}>Next {preview.pages.unit}</button></footer>}
     {preview?.actions && <MountedElement element={preview.actions} />}
+    {inSpace && item?.kind === "model" && <Suspense fallback={<div className="space-veil" role="status"><span>Loading the model</span></div>}><Space item={item} viewer={model3d} state={modelState} onPick={pickModel} /></Suspense>}
   </aside>;
 }
 function MountedElement({ element }: { element: HTMLElement }) {

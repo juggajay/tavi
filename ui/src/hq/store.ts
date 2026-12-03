@@ -26,8 +26,16 @@ type State = {
   pinnedPlace?: PinnedPlace | null;
   /** Whether a newer version of Tavi is available, as the PC last found (read with the state; never asked from here). */
   update: UpdateState | null;
+  /** The project space (ui/src/hq/space): the open model fills the window and the conversation is a strip beside it. */
+  space: boolean;
+  /** The strip folded to a narrow rail. */
+  stripFolded: boolean;
+  /** What is picked in the space, for the message box's chip, and how to let it go. */
+  spaceChip: { text: string; clear: () => void } | null;
+  /** For each item that took another's place (a changed model), the one it replaced. */
+  replaced: Record<string, string>;
 };
-export const useStore = create<State>(() => ({ unread: {}, computers: {}, subscriptions: [], composeDraft: null, bots: [], selected: null, transcripts: {}, live: {}, safety: { level: "walled", until: null, pinSet: false }, guard: "down", engines: {}, items: {}, approvals: {}, connected: false, loaded: false, error: null, page: "chat", viewer: null, modal: null, collapsed: false, detailsOpen: false, setupBot: null, call: null, room: null, update: null }));
+export const useStore = create<State>(() => ({ unread: {}, computers: {}, subscriptions: [], composeDraft: null, bots: [], selected: null, transcripts: {}, live: {}, safety: { level: "walled", until: null, pinSet: false }, guard: "down", engines: {}, items: {}, approvals: {}, connected: false, loaded: false, error: null, page: "chat", viewer: null, modal: null, collapsed: false, detailsOpen: false, setupBot: null, call: null, room: null, update: null, space: false, stripFolded: false, spaceChip: null, replaced: {} }));
 export const set = useStore.setState;
 // Leave the request in the composer's draft; only the owner sends it.
 export function startBotSetup(bot?: TeamBot) {
@@ -124,7 +132,7 @@ export function handleEvent(message: unknown) {
     case "hello": void checkScreens(); if (Array.isArray(m.approvals)) set({ approvals: Object.fromEntries(m.approvals.map((a: Approval) => [a.id, a])) }); break;
     case "approval": if (m.approval?.nonce) set(s => ({ approvals: { ...s.approvals, [m.approval.id]: m.approval } })); break;
     case "approval_gone": set(s => { const approvals = { ...s.approvals }; delete approvals[m.id]; return { approvals }; }); break;
-    case "item": if (m.item?.id) set(s => ({ items: { ...s.items, [m.item.id]: m.item }, ...(m.open ? { viewer: m.item } : {}) })); break;
+    case "item": if (m.item?.id) set(s => ({ items: { ...s.items, [m.item.id]: m.item }, ...(m.open ? { viewer: m.item } : {}), ...(typeof m.replaces === "string" ? { replaced: { ...s.replaced, [m.item.id]: m.replaces } } : {}) })); break;
     case "item_update": set(s => { const before = s.items[m.id]; if (!before) return {}; const item = { ...before, ...m.patch } as Item; return { items: { ...s.items, [m.id]: item }, ...(s.viewer?.id === m.id ? { viewer: item } : {}) }; }); break;
     case "outcome": void refresh(); break;
   }

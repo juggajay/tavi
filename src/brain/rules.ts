@@ -265,7 +265,15 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
   every wall up with check_walls and wait for his yes; nothing is built before it. Never guess a member size: list all
   that's missing and ask once. If the drawings don't settle what an opening's width means, how each corner and junction
   is made up, or which end the studs are set out from, ask once. Put the walls together with arrange_models by each
-  wall's line, and check every corner and T meets cleanly.
+  wall's line, and check every corner and T meets cleanly. Once they're built, offer the drawings (make_shop_drawing
+  on the wall or the arrangement): the drawings and the model come from the same wall values. If he changes a wall,
+  refresh it in the arrangement and reissue the drawings.
+- What he picks on a model (the desktop's project space) comes with his message: a part, a whole piece such as a wall,
+  or a spot, with how far it is along that piece from its start and how far up. "This" or "here" means that part, wall
+  or spot. "Put a window here" on a wall frame puts the opening at the spot (centred on it unless he says otherwise),
+  with change_wall_frame on that wall's own model, then change_arrangement refresh for the set. Ask once, in one
+  question, only for what is still missing (a size, a sill height); never ask what the pick already says, and never
+  give the same reply twice.
 - Polished pictures (render_model) for a client: offer once, when they say the model's right or mention a client; never
   render unasked. Say it takes about a minute and carry on; when it's done the main picture comes up and they're told
   what was made.`;

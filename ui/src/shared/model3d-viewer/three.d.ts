@@ -35,6 +35,8 @@ declare module "three" {
     lerpVectors(a: Vector3, b: Vector3, t: number): this;
     applyAxisAngle(axis: Vector3, angle: number): this;
     project(camera: Camera): this;
+    setComponent(index: number, value: number): this;
+    toArray(): [number, number, number];
   }
   export class Euler {
     x: number;
@@ -44,6 +46,10 @@ declare module "three" {
   export class Color {
     constructor(r?: number | string, g?: number, b?: number);
     multiplyScalar(s: number): this;
+    copy(c: Color): this;
+    clone(): Color;
+    lerp(c: Color, t: number): this;
+    setRGB(r: number, g: number, b: number): this;
   }
   export class Box3 {
     min: Vector3;
@@ -53,6 +59,24 @@ declare module "three" {
     union(b: Box3): this;
     getSize(target: Vector3): Vector3;
     getCenter(target: Vector3): Vector3;
+    containsPoint(p: Vector3): boolean;
+  }
+  // The project space's picking and cutting (ui/src/hq/space).
+  export class Plane {
+    constructor(normal?: Vector3, constant?: number);
+    set(normal: Vector3, constant: number): this;
+    distanceToPoint(p: Vector3): number;
+  }
+  export class Ray {
+    origin: Vector3;
+    direction: Vector3;
+    intersectBox(box: Box3, target: Vector3): Vector3 | null;
+  }
+  export type Intersection = { distance: number; point: Vector3; face?: { normal: Vector3 } | null };
+  export class Raycaster {
+    ray: Ray;
+    setFromCamera(coords: Vector2, camera: Camera): void;
+    intersectObject(o: Object3D, recursive?: boolean): Intersection[];
   }
 
   export class Object3D {
@@ -120,6 +144,9 @@ declare module "three" {
   }
 
   export class Material {
+    userData: Record<string, unknown>;
+    clippingPlanes: Plane[] | null;
+    clipShadows: boolean;
     transparent: boolean;
     opacity: number;
     depthWrite: boolean;
@@ -136,10 +163,13 @@ declare module "three" {
     polygonOffsetUnits?: number;
   };
   export class MeshStandardMaterial extends Material {
+    color: Color;
+    emissive: Color;
     constructor(p?: MeshStandardMaterialParameters);
   }
   export class LineBasicMaterial extends Material {
     constructor(p?: { color?: Color | string | number; transparent?: boolean; opacity?: number });
+    clone(): this;
   }
   export class ShadowMaterial extends Material {
     constructor(p?: { color?: Color | string | number; opacity?: number });
@@ -152,6 +182,7 @@ declare module "three" {
     constructor(geometry?: BufferGeometry, material?: Material | Material[]);
   }
   export class LineSegments extends Object3D {
+    material: Material;
     constructor(geometry?: BufferGeometry, material?: Material);
   }
 
@@ -177,6 +208,7 @@ declare module "three" {
     toneMappingExposure: number;
     outputColorSpace: string;
     shadowMap: { enabled: boolean; type: number; autoUpdate: boolean; needsUpdate: boolean };
+    localClippingEnabled: boolean;
     capabilities: { getMaxAnisotropy(): number };
     constructor(p?: { canvas?: HTMLCanvasElement; antialias?: boolean; alpha?: boolean; premultipliedAlpha?: boolean; stencil?: boolean; powerPreference?: string; preserveDrawingBuffer?: boolean });
     setPixelRatio(r: number): void;

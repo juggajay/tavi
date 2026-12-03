@@ -6,6 +6,7 @@ import { db, nowIso } from "./db.js";
 import type { ModelPayload, ShopDrawingStatus } from "../shared/protocol.js";
 import type { ExtraView } from "../shared/drawing/details.js";
 import type { Added } from "../shared/drawing/added.js";
+import type { FrameWall } from "../shared/drawing/frames.js";
 
 const STATUS = z.enum(["PRELIMINARY", "FOR APPROVAL", "FOR CONSTRUCTION"]);
 const ownFile = z.string().regex(/^\/api\/shopdrawings\/sd_[a-f0-9]{8}\/[A-Z0-9]{1,4}\/file\.(pdf|dxf)$/);
@@ -34,7 +35,7 @@ export type DrawingRev = {
   text: string;
   date: string;
   model: ModelPayload;
-  input: { title: string; finish?: string; notes?: string[]; materials?: Record<string, string>; views?: ExtraView[]; additions?: Added[]; by?: string };
+  input: { title: string; finish?: string; notes?: string[]; materials?: Record<string, string>; views?: ExtraView[]; additions?: Added[]; frames?: FrameWall[]; by?: string };
   sheets: { title: string; aspect: number; details?: string[]; asked?: { id: string; label: string }[]; views?: { id: string; title: string }[] }[];
   pdf: string;
   dxf: string;

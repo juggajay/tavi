@@ -191,6 +191,8 @@ export type SheetMeta = {
   blocks?: Box[];
   /** The cover sheet (12.10). */
   cover?: boolean;
+  /** A frame drawing's sheet: what it shows, for the checks on it (frames.ts). */
+  frame?: import("./frames.js").FrameSheet;
 };
 
 /** A DXF file as read back (dxf.ts readDxf): its version, units, layers and entities. */

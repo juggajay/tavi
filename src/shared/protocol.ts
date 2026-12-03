@@ -36,12 +36,21 @@ export type ScreenState = {
 
 export type ScreenPick = {
   item_id: string;
-  kind: "text" | "dimension" | "spot" | "paragraph" | "step" | "list row" | "table row" | "answer" | "working" | "pad";
+  kind: "text" | "dimension" | "spot" | "paragraph" | "step" | "list row" | "table row" | "answer" | "working" | "pad" | ModelPickKind;
   text: string;
   where: string;
   x?: number;
   y?: number;
+  /** A pick on a 3D model (the desktop's project space). */
+  model?: ModelPick;
 };
+/** part: one part or a group of them; piece: a whole piece of an arrangement (a wall), or the whole model; model spot: one point. */
+export type ModelPickKind = "part" | "piece" | "model spot";
+/**
+ * parts: the part ids picked (the part a spot is on); piece: the arrangement piece they belong to; at: the exact point
+ * clicked, in the model's own millimetres as if put together (a spot's point, or where a part was clicked).
+ */
+export type ModelPick = { parts: string[]; piece?: string; at?: Vec3 };
 
 /** Where a page is being looked at: zoom (1 = the whole page) and the middle of the view, as fractions of the page. */
 export type ViewPlace = { s: number; cx: number; cy: number };

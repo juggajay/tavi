@@ -16,6 +16,7 @@ import "./styles/config.css";
 import "./styles/viewer.css";
 import "./styles/legacy.css";
 import "./styles/hq.css";
+import "./styles/space.css";
 const saved = savedValue(localStorage, "tavi-hq-theme") ?? "system";
 document.documentElement.dataset.theme = saved === "system" ? matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light" : saved;
 const media = matchMedia("(prefers-color-scheme: dark)");

@@ -29,7 +29,14 @@ export function open(host: HTMLElement, payload: ModelPayload, opts: ViewerOpts 
   }
 }
 export type CamState = { pos: [number, number, number]; target: [number, number, number] };
-export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean };
+/** actions: more buttons for the row under the model (the desktop's Open project space); onReady: the viewer, once drawn. */
+export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean; actions?: HTMLElement[]; onReady?: (v: Viewer3D) => void };
+type P3 = [number, number, number];
+/** What the project space asks to see: parts lit (picked), one under the pointer, and parts hidden; the rest dim while any are lit. */
+export type SpaceLook = { lit?: number[]; hover?: number; hidden?: number[]; pick?: string; dim?: number; paper?: string };
+/** A cut through the model: across axis (0 x, 1 y, 2 z) at a point in mm, keeping the side below it (-1) or above it (1). */
+export type SpaceClip = { axis: 0 | 1 | 2; at: number; keep: -1 | 1 };
+export type SpaceHit = { index: number; id: string; point: P3; normal: P3; distance: number };
 
 const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
@@ -100,6 +107,9 @@ export class Viewer3D {
   private marks: number[] = [];
   private assemblyStep = 0;
   private roomUrls: string[] = [];
+  /** Each part's view by its place in the model's list (a part cut away to nothing has none). */
+  private byIndex: (PartView | undefined)[] = [];
+  private edgeMat!: THREE.LineBasicMaterial;
 
   constructor(
     host: HTMLElement,
@@ -198,7 +208,9 @@ export class Viewer3D {
       this.disposables.push(g, ...new Set(mats));
       this.model.add(group);
       this.parts.push({ group, mesh, apart: V(p.apart), id: p.id, name: p.name });
+      this.byIndex[i] = this.parts[this.parts.length - 1];
     });
+    this.edgeMat = edgeMat;
     this.scene.add(this.model);
 
     // Light: the room for soft fill and reflections, one key light for shape and a soft shadow on the floor.
@@ -254,7 +266,7 @@ export class Viewer3D {
       opts.onView?.();
     });
     canvas.addEventListener("pointerdown", (e) => this.tap(e));
-    canvas.addEventListener("dblclick", () => this.reset());
+    canvas.addEventListener("dblclick", () => this.dblFits && this.reset());
 
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(this.stage);
@@ -288,7 +300,9 @@ export class Viewer3D {
     const supported = supportsRoom();
     if (opts.itemId) void fetch("/api/v2/workshop-device", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client: clientId(opts.phone ? "phone" : "desktop"), supported }) }).catch(() => undefined);
     if (supported) this.addRoomButton();
+    if (opts.actions?.length) this.stage.querySelector(".m3-bar")!.append(...opts.actions);
     opts.onState?.();
+    opts.onReady?.(this);
   }
 
   private lightParts(lights: (n: number) => boolean) {
@@ -533,13 +547,15 @@ export class Viewer3D {
       t = this.controls.target;
     return { pos: [p.x, p.y, p.z], target: [t.x, t.y, t.z] };
   }
-  setCameraState(s: CamState) {
+  /** keep: hold it there when the screen changes size (as if they'd moved it themselves), not fit it to the new shape. */
+  setCameraState(s: CamState, keep = false) {
     const fit = this.fit("hero", false, this.aspect());
     this.fitDist = fit.dist;
     this.controls.minDistance = fit.dist * 0.12;
     this.controls.maxDistance = fit.dist * 4;
     this.viewName = "kept";
     this.root.dataset.view = "kept";
+    if (keep) this.moved = true;
     this.place({ pos: V(s.pos), target: V(s.target) }, false);
   }
 
@@ -588,7 +604,11 @@ export class Viewer3D {
     this.draw();
     const c = this.camera.position.clone().sub(this.controls.target).normalize();
     this.root.dataset.cam = `${c.x.toFixed(2)},${c.y.toFixed(2)},${c.z.toFixed(2)}`;
-    this.opts.onView?.();
+    // a part lit or hidden in the project space is not the view moving: only tell the app when the camera did
+    const key = [...this.camera.position.toArray(), ...this.controls.target.toArray()].map((v) => v.toFixed(1)).join(",");
+    if (!this.lookOnly || key !== this.viewKey) this.opts.onView?.();
+    this.viewKey = key;
+    this.lookOnly = false;
   };
   /** One more frame of a movement: time it (only frames that follow straight on from the last), and soften if slow. */
   private moving(t: number, chained: boolean) {
@@ -642,6 +662,7 @@ export class Viewer3D {
   }
   private draw() {
     this.renderer.render(this.scene, this.camera);
+    for (const f of this.frameHooks) f();
     // the sizes: drawn each frame only while they're on; cleared and hidden once when they go off
     // Part numbers belong where they are used: the assembly view (they match the cut list and the labels) and a part
     // that has been asked for by its number. On an ordinary pull-apart they covered the model (36 on one phone screen).
@@ -925,9 +946,186 @@ export class Viewer3D {
     setTimeout(() => b.remove(), 12_000);
   }
 
+  /* ---------- for the desktop's project space (ui/src/hq/space): pick, light, hide and cut parts, and draw beside it ---------- */
+  /** Double-click fits the whole model back into view; the project space turns this off, as there it picks a whole piece. */
+  dblFits = true;
+  private frameHooks = new Set<() => void>();
+  private lookOnly = false;
+  private viewKey = "";
+  private looks: Uint8Array | null = null;
+  private lookKey = "";
+  private hiddenSet = new Set<number>();
+  private clipPlane: THREE.Plane | null = null;
+  private edgeDim: THREE.LineBasicMaterial | null = null;
+  private caster = new THREE.Raycaster();
+  private corners = new Map<number, Float32Array>();
+  private tmp = new THREE.Vector3();
+
+  get canvas() {
+    return this.renderer.domElement;
+  }
+  /** The model's solids as built: each part's size, box, triangles and sharp edges, in its own mm, put together. */
+  get shapes() {
+    return this.built;
+  }
+  /** How far part n has moved out while pulled apart ([0, 0, 0] together). */
+  offsetOf(n: number): P3 {
+    const p = this.byIndex[n]?.group.position;
+    return p ? [p.x, p.y, p.z] : [0, 0, 0];
+  }
+  /** Called each time the model is drawn on screen, so things drawn beside it keep in step; returns its remover. */
+  onFrame(fn: () => void) {
+    this.frameHooks.add(fn);
+    return () => void this.frameHooks.delete(fn);
+  }
+  /** Draw it again for something that isn't the view moving (a part lit, a label moved). */
+  redraw() {
+    this.lookOnly = true;
+    this.request();
+  }
+  private ndc(x: number, y: number) {
+    const r = this.canvas.getBoundingClientRect();
+    this.camera.updateMatrixWorld();
+    return new THREE.Vector2(((x - r.left) / Math.max(1, r.width)) * 2 - 1, -((y - r.top) / Math.max(1, r.height)) * 2 + 1);
+  }
+  /** The line of sight under a point on the screen (client px), in the model's mm: where it starts and its way. */
+  rayAt(x: number, y: number): { origin: P3; dir: P3 } {
+    this.caster.setFromCamera(this.ndc(x, y), this.camera);
+    const { origin: o, direction: d } = this.caster.ray;
+    return { origin: [o.x, o.y, o.z], dir: [d.x, d.y, d.z] };
+  }
+  /**
+   * The part under a point on the screen (client px), skipping hidden parts and the side a cut hides: its place in the
+   * model's list, its id, and where it was hit, in the model's own mm as if put together (a pulled-apart part's offset
+   * taken off), with the face's outward way. Boxes first: only parts whose box the line of sight passes through are tried
+   * triangle by triangle, nearest box first, stopping once the next box is further than the nearest hit.
+   */
+  pickAt(x: number, y: number): SpaceHit | null {
+    this.caster.setFromCamera(this.ndc(x, y), this.camera);
+    this.model.updateMatrixWorld();
+    const ray = this.caster.ray, box = new THREE.Box3(), at = new THREE.Vector3(), near: [number, number][] = [];
+    this.byIndex.forEach((v, n) => {
+      if (!v || this.hiddenSet.has(n)) return;
+      const b = this.built.parts[n].bbox, o = v.group.position;
+      box.min.set(b.min[0] + o.x, b.min[1] + o.y, b.min[2] + o.z);
+      box.max.set(b.max[0] + o.x, b.max[1] + o.y, b.max[2] + o.z);
+      if (box.containsPoint(ray.origin)) near.push([0, n]);
+      else if (ray.intersectBox(box, at)) near.push([at.distanceTo(ray.origin), n]);
+    });
+    near.sort((a, b) => a[0] - b[0]);
+    let best: SpaceHit | null = null;
+    for (const [d, n] of near) {
+      if (best && d > best.distance) break;
+      const v = this.byIndex[n]!;
+      for (const h of this.caster.intersectObject(v.mesh, false)) {
+        if (this.clipPlane && this.clipPlane.distanceToPoint(h.point) < 0) continue;
+        if (!best || h.distance < best.distance) {
+          const o = v.group.position, f = h.face?.normal;
+          best = { index: n, id: v.id, point: [h.point.x - o.x, h.point.y - o.y, h.point.z - o.z], normal: f ? [f.x, f.y, f.z] : [0, 0, 1], distance: h.distance };
+        }
+        break;
+      }
+    }
+    return best;
+  }
+  /** Where a point in the model's own mm is on the canvas (css px), moved with part n when pulled apart; null behind the eye. */
+  toScreen(p: P3, part = -1): { x: number; y: number } | null {
+    const v = this.tmp.set(p[0], p[1], p[2]), o = part >= 0 ? this.byIndex[part]?.group.position : undefined;
+    if (o) v.add(o);
+    this.camera.updateMatrixWorld();
+    v.project(this.camera);
+    if (v.z >= 1 || v.z <= -1) return null;
+    const c = this.canvas;
+    return { x: ((v.x + 1) / 2) * c.clientWidth, y: ((1 - v.y) / 2) * c.clientHeight };
+  }
+  /** Part n's corners: every point its faces meet at, each once, in the model's own mm (cached). */
+  cornersOf(n: number): Float32Array {
+    let c = this.corners.get(n);
+    if (!c) {
+      const pos = this.built.parts[n]?.mesh?.positions ?? new Float32Array(0), seen = new Set<string>(), out: number[] = [];
+      for (let i = 0; i < pos.length; i += 3) {
+        const k = `${Math.round(pos[i] * 100)},${Math.round(pos[i + 1] * 100)},${Math.round(pos[i + 2] * 100)}`;
+        if (!seen.has(k)) (seen.add(k), out.push(pos[i], pos[i + 1], pos[i + 2]));
+      }
+      this.corners.set(n, (c = new Float32Array(out)));
+    }
+    return c;
+  }
+  /**
+   * Parts lit (picked: in the pick colour), one under the pointer (a soft glow), hidden ones, and the rest dimmed toward
+   * the paper while any are lit. Only parts whose look changed are touched; colours only, so no drawing code changes.
+   */
+  setLook(look: SpaceLook) {
+    const lit = new Set(look.lit ?? []), hidden = new Set(look.hidden ?? []);
+    const pick = new THREE.Color(look.pick ?? "#2E7FD6"), paper = new THREE.Color(look.paper ?? "#F5EEE5"), dim = look.dim ?? 0.35;
+    const key = `${look.pick}|${look.paper}|${dim}`, all = key !== this.lookKey || !this.looks;
+    this.lookKey = key;
+    this.looks ??= new Uint8Array(this.built.parts.length);
+    let shadows = false;
+    this.byIndex.forEach((v, n) => {
+      if (!v) return;
+      const hide = hidden.has(n);
+      if (hide !== this.hiddenSet.has(n)) (v.group.visible = !hide), (shadows = true);
+      const state = lit.has(n) ? 2 : n === look.hover ? 3 : lit.size ? 1 : 0;
+      if (!all && state === this.looks![n]) return;
+      this.looks![n] = state;
+      this.paint(v, state, pick, paper, dim);
+    });
+    this.hiddenSet = hidden;
+    if (shadows) this.renderer.shadowMap.needsUpdate = true;
+    this.root.dataset.lit = [...lit].map((n) => this.byIndex[n]?.id).filter(Boolean).join(",");
+    this.root.dataset.hidden = String(hidden.size);
+    this.redraw();
+  }
+  private paint(v: PartView, state: number, pick: THREE.Color, paper: THREE.Color, dim: number) {
+    const mats = new Set(Array.isArray(v.mesh.material) ? v.mesh.material : [v.mesh.material]) as Set<THREE.MeshStandardMaterial>;
+    for (const m of mats) {
+      const base = (m.userData.base ??= m.color.clone()) as THREE.Color;
+      if (state === 2) (m.color.copy(base).lerp(pick, 0.8), m.emissive.copy(pick).multiplyScalar(0.3));
+      else if (state === 3) (m.color.copy(base).lerp(pick, 0.3), m.emissive.copy(pick).multiplyScalar(0.12));
+      else if (state === 1) (m.color.copy(base).multiplyScalar(1 - dim * 0.45), m.emissive.copy(paper).multiplyScalar(dim * 0.5));
+      else (m.color.copy(base), m.emissive.setRGB(0, 0, 0));
+    }
+    if (!this.edgeDim) {
+      this.edgeDim = this.edgeMat.clone();
+      this.edgeDim.opacity = 0.1;
+      this.edgeDim.clippingPlanes = this.clipPlane ? [this.clipPlane] : null; // a copy would keep its own plane
+      this.disposables.push(this.edgeDim);
+    }
+    for (const e of v.group.children) if (e !== v.mesh) (e as THREE.LineSegments).material = state === 1 ? this.edgeDim : this.edgeMat;
+  }
+  /** Cut the model across one axis and hide one side (three's clipping planes; the cut face is left open). null: no cut. */
+  setClip(clip: SpaceClip | null) {
+    const was = !!this.clipPlane;
+    if (clip) {
+      const n = new THREE.Vector3();
+      n.setComponent(clip.axis, clip.keep);
+      (this.clipPlane ??= new THREE.Plane()).set(n, -clip.keep * clip.at);
+    } else this.clipPlane = null;
+    if (!!clip !== was) {
+      // turning it on or off changes how the parts are drawn (once); moving it only moves the plane
+      this.renderer.localClippingEnabled = !!clip;
+      const planes = clip ? [this.clipPlane!] : null;
+      const all = new Set<THREE.Material>([this.edgeMat, ...(this.edgeDim ? [this.edgeDim] : [])]);
+      for (const v of this.parts) for (const m of Array.isArray(v.mesh.material) ? v.mesh.material : [v.mesh.material]) all.add(m);
+      for (const m of all) (m.clippingPlanes = planes), (m.clipShadows = true), (m.needsUpdate = true);
+    }
+    this.renderer.shadowMap.needsUpdate = true;
+    this.root.dataset.clip = clip ? `${"xyz"[clip.axis]},${Math.round(clip.at)},${clip.keep}` : "";
+    this.redraw();
+  }
+  /** Glide to a camera place kept earlier (a saved view), and hold it there. */
+  glideTo(s: CamState) {
+    this.moved = true;
+    this.viewName = "free";
+    this.root.dataset.view = "saved";
+    this.place({ pos: V(s.pos), target: V(s.target) }, true);
+  }
+
   destroy() {
     if (this.dead) return;
     this.dead = true;
+    this.frameHooks.clear();
     for (const url of this.roomUrls) URL.revokeObjectURL(url);
     if (this.raf) cancelAnimationFrame(this.raf);
     this.ro.disconnect();

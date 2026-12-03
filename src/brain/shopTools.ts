@@ -5,7 +5,9 @@
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { DEV } from "../dev.js";
-import { createItem, getItem, publishItem, touchItem } from "../store/items.js";
+import { createItem, findItems, getItem, publishItem, touchItem } from "../store/items.js";
+import { WALL_RECIPE } from "../store/model.js";
+import { FrameError, type FrameWall } from "../shared/drawing/frames.js";
 import { type Drawing, allDrawings, drawingByNumber, getDrawing, getRevision, revisionsOf, setRevisionItem } from "../store/shopdrawings.js";
 import { companyDetails, fileNameFor, makeRevision, payloadFor, readLogo, setTestDetails, sheetPicture } from "../drawings/shop.js";
 import { updateSettings } from "../store/settings.js";
@@ -17,11 +19,11 @@ import { buildModel } from "../shared/model3d/build.js";
 import { analyseParts, labelOf } from "../shared/drawing/parts.js";
 import { findAllJoints } from "../shared/drawing/joints.js";
 import { type ExtraView, jointBetween } from "../shared/drawing/details.js";
-import { makeSet } from "../shared/drawing/sheets.js";
+import { type DrawingSet, makeSet } from "../shared/drawing/sheets.js";
 import { AddedError, addedText, type Added, type FeatureRef } from "../shared/drawing/added.js";
 import type { Side } from "../shared/drawing/dims.js";
 import { randomUUID } from "node:crypto";
-import { drawingAccess, fileAccess, itemAccess, mayUseDrawing } from "../hq/ownership.js";
+import { drawingAccess, fileAccess, itemAccess, mayUseDrawing, mayUseItem } from "../hq/ownership.js";
 import { db } from "../store/db.js";
 import type { DocRow } from "../files/library.js";
 import { askOnePiece } from "../workshop/arrange.js";
@@ -82,6 +84,53 @@ export function findDrawings(words: string): Drawing[] {
 
 export type MakeArgs = { model?: string; drawing?: string; title?: string; project?: string; client?: string; finish?: string; materials?: Record<string, string>; asked?: boolean; notes?: string[]; change?: string };
 
+type ModelItem = Extract<Item, { kind: "model" }>;
+const isWall = (m: Item | null): m is ModelItem => m?.kind === "model" && m.payload.made_by?.recipe === WALL_RECIPE && !m.payload.arrangement;
+
+/**
+ * The wall values a frame drawing is drawn from: a wall frame's own, or each wall piece's in an arrangement (from the
+ * saved wall it was placed from). Empty for anything else. A piece whose wall has been changed since it was placed (a
+ * newer wall of the same name that differs) is refused: the drawing would not agree with the newest wall.
+ */
+export function frameWallsOf(model: ModelItem, turn?: TurnInfo): { walls: FrameWall[]; others: string[] } | { error: string } {
+  const p = model.payload;
+  if (!p.arrangement) return isWall(model) ? { walls: [{ piece: null, params: p.made_by!.params as Record<string, unknown> }], others: [] } : { walls: [], others: [] };
+  const walls: FrameWall[] = [], others: string[] = [];
+  for (const pc of p.arrangement.pieces) {
+    const it = getItem(pc.item);
+    if (!isWall(it)) {
+      // a wall whose own saved model is gone can't be read: said, never drawn as an outline
+      const names = new Set(pc.parts.map((id) => p.parts.find((q) => q.id === id)?.name));
+      if (!it && names.has("Bottom plate") && names.has("Top plate")) return { error: `${pc.name}'s own wall model is no longer kept, so its sizes can't be read for the drawings. Make ${pc.name} again with make_wall_frame and refresh it in the arrangement, then draw again.` };
+      others.push(pc.name);
+      continue;
+    }
+    const shape = (m: ModelItem) => JSON.stringify(m.payload.parts.map((q) => [q.id, q.stock, q.at ?? null]));
+    const newer = findItems(pc.title, 500).filter((i): i is ModelItem => isWall(i) && i.title.toLowerCase() === pc.title.toLowerCase() && i.created_at > it.created_at && (!turn || mayUseItem(turn, i)));
+    if (newer.some((n) => shape(n) !== shape(it))) return { error: `${pc.name} has been changed since it was put on the base. Bring the change in first (change_arrangement with refresh on ${pc.name}), then make the drawings again, so they agree with the model.` };
+    walls.push({ piece: pc.name, params: it.payload.made_by!.params as Record<string, unknown> });
+  }
+  return { walls, others };
+}
+
+/** What a frame drawing set is, for the bot to say in a sentence or two. */
+function frameResult(set: DrawingSet, others: string[], materials: boolean) {
+  const f = set.frames!, n = set.sheets.length;
+  const els = set.sheets.filter((s) => s.meta.frame?.kind === "elevation").map((s) => `${s.meta.frame!.wall} at ${s.meta.scaleText}`);
+  const assumed = [...new Set(f.walls.flatMap((w) => w.r.assumed.map((x) => `${w.tag}: ${x}`)))];
+  return {
+    sheets: set.sheets.map((s) => s.meta.title.replace(/^.* – /, "")),
+    drew: `${n} ${n === 1 ? "sheet" : "sheets"}: ${f.plan ? `the frame plan at 1:${f.plan.scale} with the sheet list, ` : ""}${els.length === 1 ? "the wall" : `${els.length} walls`} seen from outside with every member marked and sized (${els.join(", ")})${f.plan ? ", and the member schedule for the whole set" : ", with its member table"}`,
+    ...(others.length ? { not_drawn: `${others.join(", ")} ${others.length === 1 ? "is" : "are"} on the plan as an outline only: not a wall frame, so no elevation` } : {}),
+    assumed: [...(materials ? [] : ["timber not given (to be confirmed, on the sheets)"]), "bracing, tie-downs and fixings aren't drawn", ...assumed],
+    checks: "Every check on the sheets passed: no writing over writing or lines, every chain adds up, every size measures the model at the stated scale, the plan and the elevations agree, and every mark matches its table and the 3D model's part numbers.",
+    say: "It's on their screen. Look at the sheets (look_at_drawing) before you call it done. Then say in a sentence or two what you drew and what you assumed, and that the drawings and the 3D model come from the same wall values. If a wall changes, change it, bring it into the arrangement (change_arrangement refresh), then make_shop_drawing with drawing: its number and a one-line change. Never say it's checked, certified or structurally adequate.",
+  };
+}
+
+const FRAMES_ONLY = "This is a frame drawing, drawn straight from the walls' values, so added views, sizes and notes aren't available on it. Change the wall instead, then reissue it with make_shop_drawing.";
+const isFrameDrawing = (d: Drawing) => !!revisionsOf(d.id).at(-1)?.input.frames?.length;
+
 /** The model's materials that don't say what they really are (species, grade, treatment): "hardwood", "pine", "ply"... */
 const GENERIC = ["hardwood", "pine", "oak", "walnut", "ply", "mdf", "steel", "concrete"];
 
@@ -98,12 +147,27 @@ export async function makeShopDrawing(turn: TurnInfo, a: MakeArgs) {
     if ("error" in d) return { error: d.error };
     prev = d;
   } else if (!a.model && onItem?.kind === "shopdrawing") prev = getDrawing(onItem.payload.drawing_id); // drawn again from its own model
+  const fromPrev = !modelId && !!prev;
   if (!modelId && prev) modelId = prev.model_item ?? undefined;
-  const model = modelId ? getItem(modelId) : null;
-  if (!model || model.kind !== "model") return { error: "Make the 3D model first (joint_model or show_model), or say which model; a shop drawing is drawn from one." };
+  const found = modelId ? getItem(modelId) : null;
+  if (!found || found.kind !== "model") return { error: "Make the 3D model first (joint_model or show_model), or say which model; a shop drawing is drawn from one." };
+  let model: ModelItem = found;
+  const frameLike = (m: ModelItem) => m.payload.made_by?.recipe === WALL_RECIPE || !!m.payload.arrangement;
+  // a frame drawing reissued from its own drawing: the newest wall or arrangement of that name (a change replaces it)
+  if (fromPrev && frameLike(model)) {
+    const was = model;
+    model = findItems(was.title, 500).filter((i): i is ModelItem => i.kind === "model" && i.title.toLowerCase() === was.title.toLowerCase() && !!i.payload.arrangement === !!was.payload.arrangement && i.created_at > was.created_at && mayUseItem(turn, i)).sort((p, q) => q.created_at.localeCompare(p.created_at))[0] ?? was;
+  }
   const refusal = itemAccess(turn, model);
   if (refusal) return { error: refusal };
-  if (model.payload.arrangement) return { error: askOnePiece(model, "Shop drawings work on one model at a time") };
+  // wall frames, on their own or on a base, are drawn from the walls' own values as frame drawings
+  let frames: FrameWall[] = [], others: string[] = [];
+  if (frameLike(model)) {
+    const fw = frameWallsOf(model, turn);
+    if ("error" in fw) return { error: fw.error };
+    ({ walls: frames, others } = fw);
+  }
+  if (model.payload.arrangement && !frames.length) return { error: askOnePiece(model, "Shop drawings work on one model at a time") };
   if (!prev) prev = allDrawings().find((d) => d.model_item === model.id && mayUseDrawing(turn, d)) ?? null;
   if (prev) { const refusal = drawingAccess(turn, prev); if (refusal) return { error: refusal }; }
   // what a drawing needs that the model doesn't say: asked for once, together
@@ -119,30 +183,40 @@ export async function makeShopDrawing(turn: TurnInfo, a: MakeArgs) {
   const materials = a.materials && Object.keys(a.materials).length ? a.materials : last?.input.materials;
   const finish = a.finish ?? last?.input.finish;
   if (!a.asked && !prev) {
-    const kinds = [...new Set(model.payload.parts.map((p) => p.material).filter((m) => GENERIC.includes(m)))];
+    // (an arrangement's base is the floor it stands on, not something to order)
+    const kinds = [...new Set(model.payload.parts.filter((p) => p.id !== model.payload.arrangement?.base?.part).map((p) => p.material).filter((m) => GENERIC.includes(m)))];
     if (!materials && kinds.length) needs.push(`what it's made of, as they'd order it (species or grade and treatment, e.g. "Tas oak, DAR", "MGP10 H3 pine", "18 HMR melamine, white"; the model only says ${kinds.join(", ")})`);
-    if (!finish) needs.push(`the finish (e.g. "2 coats clear satin"), if they know it`);
+    if (!finish && !frames.length) needs.push(`the finish (e.g. "2 coats clear satin"), if they know it`);
   }
   if (needs.length)
     return {
       needs,
       say: "Not given yet. Use what they've already told you or what's plain from the conversation (\"just for me, at home\" is the client and the job; the timber they named is the material); ask only what you genuinely can't tell, in one question. Then call make_shop_drawing again with them and asked: true; what nobody knows goes on the drawing as TBC.",
     };
-  const made = await makeRevision({
-    model: model.payload,
-    modelItem: model.id,
-    title: (a.title ?? prev?.title ?? model.title).slice(0, 80),
-    project,
-    client,
-    finish,
-    ...(materials ? { materials } : {}),
-    notes: a.notes ?? last?.input.notes,
-    ...(last?.input.views?.length ? { views: last.input.views } : {}),
-    text: a.change,
-    drawing: prev ?? undefined,
-    persist: turn.persist,
-  });
+  let made: Awaited<ReturnType<typeof makeRevision>>;
+  try {
+    made = await makeRevision({
+      model: model.payload,
+      modelItem: model.id,
+      title: (a.title ?? prev?.title ?? model.title).slice(0, 80),
+      project,
+      client,
+      finish,
+      ...(materials ? { materials } : {}),
+      notes: a.notes ?? last?.input.notes,
+      ...(last?.input.views?.length && !frames.length ? { views: last.input.views } : {}),
+      ...(frames.length ? { frames } : {}),
+      text: a.change,
+      drawing: prev ?? undefined,
+      persist: turn.persist,
+    });
+  } catch (e) {
+    if (e instanceof FrameError) return { error: e.message };
+    throw e;
+  }
   const it = itemFor(turn, made.drawing, made.rev.rev);
+  const files = { pdf: fileNameFor(made.drawing, made.rev.rev, "pdf"), dxf: fileNameFor(made.drawing, made.rev.rev, "dxf"), parts: made.files.parts.length, folder: "models/shop-drawings in the folder the app manages" };
+  if (made.set.frames) return { shown: it.id, number: made.drawing.number, revision: made.rev.rev, status: made.drawing.status, ...frameResult(made.set, others, !!made.rev.input.materials), files };
   const views = made.set.sheets.flatMap((s) => s.meta.views);
   const ga = views.find((v) => v.kind === "ga");
   const sections = views.filter((v) => v.kind === "section").map((v) => v.id);
@@ -218,11 +292,16 @@ export async function setDrawingStatus(turn: TurnInfo, a: { drawing?: string; st
     ...(last.input.materials ? { materials: last.input.materials } : {}),
     notes: last.input.notes,
     ...(last.input.views?.length ? { views: last.input.views } : {}),
+    ...(last.input.frames?.length ? { frames: last.input.frames } : {}),
     status: a.status,
     text: a.note,
     drawing: d,
     persist: turn.persist,
+  }).catch((e) => {
+    if (e instanceof FrameError) return { error: e.message as string };
+    throw e;
   });
+  if ("error" in made) return made;
   const it = itemFor(turn, made.drawing, made.rev.rev);
   return { shown: it.id, number: made.drawing.number, revision: made.rev.rev, status: a.status, was: `${d.rev} ${d.status.toLowerCase()}` };
 }
@@ -366,6 +445,7 @@ function askedDetail(a: ViewArgs, turn: TurnInfo, d: Drawing, last: ReturnType<t
 export async function addDrawingView(turn: TurnInfo, a: ViewArgs) {
   const d = drawingFor(turn, a.drawing);
   if ("error" in d) return { error: d.error };
+  if (isFrameDrawing(d)) return { error: FRAMES_ONLY };
   const last = revisionsOf(d.id).at(-1)!;
   const model = last.model;
   const views = [...(last.input.views ?? [])];
@@ -463,6 +543,7 @@ export async function addDrawingView(turn: TurnInfo, a: ViewArgs) {
 export async function removeDrawingView(turn: TurnInfo, a: { drawing?: string; view: string }) {
   const d = drawingFor(turn, a.drawing);
   if ("error" in d) return { error: d.error };
+  if (isFrameDrawing(d)) return { error: FRAMES_ONLY };
   const last = revisionsOf(d.id).at(-1)!;
   const views = [...(last.input.views ?? [])];
   if (!views.length) return { error: `${d.number} has no added views; its standard sheets stay.` };
@@ -503,6 +584,7 @@ export type NoteArgs = AddedArgs & { at: FeatureRef; text: string };
 async function changeAdded(turn: TurnInfo, a: { drawing?: string; sheet: number }, change: (additions: Added[]) => { additions: Added[]; id: string; text: string }) {
   const d = drawingFor(turn, a.drawing);
   if ("error" in d) return { error: d.error };
+  if (isFrameDrawing(d)) return { error: FRAMES_ONLY };
   const last = revisionsOf(d.id).at(-1)!;
   if (!Number.isInteger(a.sheet) || !last.sheets[a.sheet - 1]) return { error: `${d.number} has ${last.sheets.length} sheets; choose one from 1.` };
   try {
@@ -555,7 +637,11 @@ export const shopTools = (ctx: TurnCtx) =>
           "id (default: the one on their screen). It needs who it's for, the job and what it's made of: give what you know " +
           "from the conversation; if it says what's missing, ask only what you can't tell, in one question. To reissue after changing the model: change the model (replaces), then call this again with " +
           "drawing: its number and change: one line saying what changed ('Top 50 wider'); that makes the next revision and " +
-          "keeps the earlier one. Look at the sheets (look_at_drawing) before you say it's done.",
+          "keeps the earlier one. Look at the sheets (look_at_drawing) before you say it's done. A wall frame (make_wall_frame) or an " +
+          "arrangement of them gets frame drawings instead, drawn from the same wall values as the model: the frame plan with " +
+          "the sheet list, each wall seen from outside with its set-out, openings, levels and marked members, and the member " +
+          "schedule. A piece that isn't a wall frame is an outline on the plan only. After a wall changes, bring it into the " +
+          "arrangement (change_arrangement refresh), then reissue with drawing: its number.",
         {
           model: z.string().optional(),
           drawing: z.string().optional().describe("The number of a drawing this is the next revision of"),

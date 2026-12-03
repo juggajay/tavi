@@ -1,0 +1,136 @@
+// The project space's words and picks, worked out from the model alone (pure, so the unit tests read them): the pieces
+// for the Pieces list, a piece's parts by name ("Studs (14)"), what the card says about a pick, the chip's words, and
+// the pick that goes with the owner's next message (protocol ScreenPick; the gateway checks it with checkedPick and
+// tells the bot again from the saved item).
+import type { ModelPayload, ScreenPick, Vec3 } from "../../../../src/shared/protocol.js";
+import { mm, pieceOfPart, sizeWords, spotOn } from "../../../../src/shared/model3d/spot.js";
+
+/** What is picked, by part ids (they last when the bot makes a newer version of the model). */
+export type Picked = { kind: "part" | "piece" | "spot"; ids: string[]; piece?: string; at?: Vec3 };
+export type PieceEntry = { key: string; name: string; sub: string; ids: string[]; wall: boolean; base: boolean };
+export type PartFacts = { size: Vec3; min: Vec3; max: Vec3 };
+
+const NUMBERS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
+export const countWord = (n: number) => NUMBERS[n] ?? String(n);
+const MATERIAL: Record<string, string> = { concrete: "Concrete", steel: "Steel", ply: "Plywood", mdf: "MDF", plain: "" };
+
+/** A name for more than one: "Stud" → "Studs", "Bottom plate" → "Bottom plates"; a name ending in a tag ("Lintel D01") stays. */
+export function plural(name: string, n: number) {
+  if (n === 1 || !/[a-z]$/.test(name)) return name;
+  return /(s|x|ch|sh)$/.test(name) ? `${name}es` : `${name}s`;
+}
+
+/** Whether a model (or an arrangement's piece, by its parts' names) is a wall frame: a line on the plan, or plates and studs. */
+function wallLike(payload: ModelPayload, ids: string[], line?: unknown) {
+  if (line) return true;
+  const names = new Set(payload.parts.filter((p) => ids.includes(p.id)).map((p) => p.name));
+  return names.has("Stud") && (names.has("Top plate") || names.has("Bottom plate"));
+}
+export const isWallModel = (payload: ModelPayload) => payload.made_by?.recipe === "wall_frame";
+
+/** The pieces for the Pieces list: the base and each piece of an arrangement, or the whole model as one entry. */
+export function piecesOf(payload: ModelPayload, title: string): PieceEntry[] {
+  const arr = payload.arrangement;
+  if (!arr) return [{ key: "model", name: title, sub: "", ids: payload.parts.map((p) => p.id), wall: isWallModel(payload), base: false }];
+  const out: PieceEntry[] = [];
+  const base = arr.base ? payload.parts.find((p) => p.id === arr.base!.part) : undefined;
+  if (base) out.push({ key: "base", name: "Base", sub: MATERIAL[base.material] ?? "", ids: [base.id], wall: false, base: true });
+  for (const pc of arr.pieces) {
+    const wall = wallLike(payload, pc.parts, pc.line);
+    const sub = wall ? `${mm(pc.size[0])} long` : pc.title.toLowerCase().includes(pc.name.toLowerCase()) ? "" : pc.title;
+    out.push({ key: `piece:${pc.name}`, name: pc.name, sub, ids: [...pc.parts], wall, base: false });
+  }
+  return out;
+}
+
+/** A piece's parts by name, in the order they first come: [{ name: "Studs", ids }]. */
+export function groupsOf(payload: ModelPayload, ids: string[]) {
+  const byId = new Map(payload.parts.map((p) => [p.id, p]));
+  const groups = new Map<string, string[]>();
+  for (const id of ids) {
+    const name = byId.get(id)?.name;
+    if (name) groups.set(name, [...(groups.get(name) ?? []), id]);
+  }
+  return [...groups].map(([name, list]) => ({ name: plural(name, list.length), ids: list }));
+}
+
+/** The piece a part is in, as the Pieces list names it, and whether it's a wall; nothing for the base or a single model. */
+export function pieceFor(payload: ModelPayload, id: string): { name: string; wall: boolean } | null {
+  const found = pieceOfPart(payload, id);
+  return found ? { name: found.piece.name, wall: wallLike(payload, found.piece.parts, found.piece.line) } : null;
+}
+/** Whole millimetres, for the card and the chip (the bot is told to a tenth, from the saved model). */
+const w = (v: number) => mm(Math.round(v));
+const pieceWords = (p: { name: string; wall: boolean }) => (p.wall && !/^wall\b/i.test(p.name) ? `Wall ${p.name}` : p.name);
+
+/** The card for a pick: a title, a line of plain words, and the button that widens it to the whole piece. */
+export function cardFor(payload: ModelPayload, facts: (id: string) => PartFacts | undefined, picked: Picked, title: string) {
+  const byId = new Map(payload.parts.map((p) => [p.id, p]));
+  const first = picked.ids[0], piece = picked.piece ? pieceByName(payload, picked.piece) : first ? pieceFor(payload, first) : null;
+  const whole = piece ? `Whole ${pieceWords(piece).replace(/^Wall /, "wall ")}` : payload.arrangement ? "" : "Whole model";
+  if (picked.kind === "piece") {
+    const ids = piece ? payload.arrangement!.pieces.find((p) => p.name === piece.name)!.parts : payload.parts.map((p) => p.id);
+    const size = piece ? payload.arrangement!.pieces.find((p) => p.name === piece.name)!.size : undefined;
+    return { title: piece ? pieceWords(piece) : title, line: `${countWord(ids.length)} ${ids.length === 1 ? "part" : "parts"}${size ? `, ${mm(size[0])} long and ${mm(size[2])} high` : ""}.`, whole: "" };
+  }
+  if (picked.kind === "spot" && picked.at && first) {
+    const on = byId.get(first)?.name.toLowerCase() ?? "a part";
+    const where = spotWords(payload, first, picked.at);
+    return { title: piece ? `A spot on ${piece.name}` : "A spot", line: `${where.charAt(0).toUpperCase()}${where.slice(1)}. On ${/^[aeiou]/.test(on) ? "an" : "a"} ${on}.`, whole };
+  }
+  const parts = picked.ids.map((id) => byId.get(id)).filter((p) => !!p);
+  const names = [...new Set(parts.map((p) => p.name))];
+  const sizes = picked.ids.map((id) => facts(id)?.size).filter((s): s is Vec3 => !!s);
+  const inPiece = piece ? `${pieceWords(piece)}.` : "";
+  if (parts.length === 1) {
+    const f = facts(first);
+    // a member standing up in a wall: where it is along the wall, from the wall's start
+    const upright = f && piece?.wall && f.max[2] - f.min[2] >= Math.max(f.max[0] - f.min[0], f.max[1] - f.min[1]);
+    const along = upright ? spotOn(payload, first, [(f.min[0] + f.max[0]) / 2, (f.min[1] + f.max[1]) / 2, f.min[2]]).along : null;
+    const words = sizes[0] ? sizeWords(sizes[0]) : "";
+    return { title: parts[0].name, line: `${[parts[0].name, words].filter(Boolean).join(", ")}.${inPiece ? ` ${inPiece.slice(0, -1)}${along !== null ? `, ${w(along)} from its start` : ""}.` : ""}`, whole };
+  }
+  const label = names.length === 1 ? plural(names[0], parts.length) : "parts";
+  const all = new Set(sizes.map(sizeWords));
+  const lengths = sizes.map((s) => Math.max(...s));
+  const sized = all.size === 1 ? `, ${[...all][0]}` : names.length === 1 && sizes.length ? `, ${mm(Math.min(...lengths))} to ${mm(Math.max(...lengths))} long` : "";
+  return { title: `${names.length === 1 ? label : `${parts.length} parts`}${piece ? ` in ${piece.name}` : ""}`, line: `${countWord(parts.length)} ${label.charAt(0).toLowerCase()}${label.slice(1)}${sized}.`, whole };
+}
+function pieceByName(payload: ModelPayload, name: string) {
+  const pc = payload.arrangement?.pieces.find((p) => p.name === name);
+  return pc ? { name: pc.name, wall: wallLike(payload, pc.parts, pc.line) } : null;
+}
+
+/** A spot in words: on a piece along and up it; on the base by x and y; on a single wall along and up; else x, y, z. */
+export function spotWords(payload: ModelPayload, id: string, at: Vec3) {
+  const s = spotOn(payload, id, at);
+  if (s.piece) return `${w(s.along)} along ${s.piece}, ${w(s.up)} up`;
+  if (payload.arrangement?.base?.part === id) return `on the base at x ${w(at[0])}, y ${w(at[1])}`;
+  if (isWallModel(payload)) return `${w(s.along)} along, ${w(s.up)} up`;
+  return `at x ${w(at[0])}, y ${w(at[1])}, z ${w(at[2])}`;
+}
+
+/** The chip's words in the message box: "Stud in W1", "Studs in W1 (7)", "Wall W1", "a spot on W4, 1310 along, 1200 up". */
+export function chipFor(payload: ModelPayload, picked: Picked): string {
+  const byId = new Map(payload.parts.map((p) => [p.id, p]));
+  const first = picked.ids[0], piece = picked.piece ? pieceByName(payload, picked.piece) : first ? pieceFor(payload, first) : null;
+  if (picked.kind === "piece") return piece ? pieceWords(piece) : "the whole model";
+  if (picked.kind === "spot" && picked.at && first) {
+    const s = spotOn(payload, first, picked.at);
+    if (s.piece) return `a spot on ${s.piece}, ${w(s.along)} along, ${w(s.up)} up`;
+    return `a spot ${spotWords(payload, first, picked.at)}`;
+  }
+  const names = [...new Set(picked.ids.map((id) => byId.get(id)?.name).filter(Boolean))] as string[];
+  const label = picked.ids.length === 1 ? names[0] ?? "a part" : names.length === 1 ? plural(names[0], picked.ids.length) : `${picked.ids.length} parts`;
+  return `${label}${piece ? ` in ${piece.name}` : ""}${picked.ids.length > 1 ? ` (${picked.ids.length})` : ""}`;
+}
+
+/** The pick that goes with the next message: the chip's words, where it is, and the parts, piece and point. */
+export function pickFor(itemId: string, title: string, payload: ModelPayload, picked: Picked): ScreenPick {
+  const first = picked.ids[0], piece = picked.piece ?? (first ? pieceFor(payload, first)?.name : undefined);
+  const text = chipFor(payload, picked), where = piece ? `${title}, ${piece}` : title;
+  if (picked.kind === "piece") return { item_id: itemId, kind: "piece", text, where, model: { parts: [], ...(piece ? { piece } : {}) } };
+  if (picked.kind === "spot") return { item_id: itemId, kind: "model spot", text, where, model: { parts: [first], ...(piece ? { piece } : {}), at: round(picked.at!) } };
+  return { item_id: itemId, kind: "part", text, where, model: { parts: [...picked.ids], ...(piece ? { piece } : {}), ...(picked.at && picked.ids.length === 1 ? { at: round(picked.at) } : {}) } };
+}
+const round = (p: Vec3): Vec3 => [Math.round(p[0] * 10) / 10, Math.round(p[1] * 10) / 10, Math.round(p[2] * 10) / 10];

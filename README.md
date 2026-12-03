@@ -64,6 +64,7 @@ It is:
 - **Room views.** True-size USDZ files for an iPhone or iPad, plus marked assembly views. Actual room placement still needs a real-phone trial.
 - **Several models together.** Saved models placed side by side at real size, on a flat base if you like; move, turn, swap or light one by its name, and see the whole set in the room as one object.
 - **Wall frames.** Each wall built from its description or the drawings, with every opening framed, member sizes only as given, changes by talking that keep the owner's own, and walls placed on the slab by their plan lines.
+- **Frame drawings.** A checked A3 set from the same wall values as the model: the frame plan, each wall seen from outside with its set-out and marked members, and the member schedule, as PDF and DXF.
 - **A main bot you talk to**, by typing or by voice, that learns who you are and what matters to you
   and uses that in every answer.
 - **A team.** The main bot can propose a specialist bot for a lasting area of work (for example

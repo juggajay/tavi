@@ -52,7 +52,7 @@ export type SetInput = {
 };
 
 /** extras: each view he asked for, what it's called on the drawing ("Section D-D", "Detail F") and the sheet it's on. */
-export type DrawingSet = { model: ModelPayload; sheets: Sheet[]; parts: PartInfo[]; marks: Mark[]; built: BuiltModel; ms: number; logoAt: [number, number, number, number]; joints: JointSet; details: JointDetail[]; extras: { id: string; label: string; sheet: number }[] };
+export type DrawingSet = { model: ModelPayload; sheets: Sheet[]; parts: PartInfo[]; marks: Mark[]; built: BuiltModel; ms: number; logoAt: [number, number, number, number]; joints: JointSet; details: JointDetail[]; extras: { id: string; label: string; sheet: number }[]; frames?: import("./frames.js").FrameInfo };
 
 /* ---------------- the page ---------------- */
 
@@ -969,8 +969,8 @@ export const STANDING = (inp: { finish?: string }) => [
   "SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. STRUCTURAL ADEQUACY BY OTHERS UNLESS NOTED.",
 ];
 
-const LEGEND_LABEL: Record<string, string> = { end: "TIMBER, CUT ACROSS GRAIN", long: "TIMBER, CUT ALONG GRAIN", ply: "PLYWOOD", mdf: "MDF", board: "PARTICLEBOARD", steel: "STEEL", concrete: "CONCRETE", plain: "MATERIAL TBC" };
-const LEGEND_STYLE: Record<string, HatchStyle> = { end: { angle: 45, gap: 2 }, long: { angle: 0, gap: 2.5 }, ply: { angle: 45, gap: 1.2 }, mdf: { angle: 45, gap: 2.2, cross: true }, board: { angle: 135, gap: 1.6 }, steel: { angle: 45, gap: 0.8 }, concrete: { angle: 45, gap: 3.5 }, plain: { angle: 45, gap: 3 } };
+const LEGEND_LABEL: Record<string, string> = { end: "TIMBER, CUT ACROSS GRAIN", long: "TIMBER, CUT ALONG GRAIN", ply: "PLYWOOD", mdf: "MDF", board: "PARTICLEBOARD", steel: "STEEL", concrete: "CONCRETE", plain: "MATERIAL TBC", frame: "WALL FRAME, CUT IN PLAN" };
+const LEGEND_STYLE: Record<string, HatchStyle> = { end: { angle: 45, gap: 2 }, long: { angle: 0, gap: 2.5 }, ply: { angle: 45, gap: 1.2 }, mdf: { angle: 45, gap: 2.2, cross: true }, board: { angle: 135, gap: 1.6 }, steel: { angle: 45, gap: 0.8 }, concrete: { angle: 45, gap: 3.5 }, plain: { angle: 45, gap: 3 }, frame: { angle: 45, gap: 0.7 } };
 
 /** A material's code tag (12.10): the code in a flat hexagon, as on the part views and in the legend. */
 export function materialTag(c: P2, code: string, view?: string): Prim[] {
@@ -997,7 +997,7 @@ export function grainArrow(a: P2, b: P2, view?: string): Prim[] {
   ];
 }
 
-function column(sheet: { notes: string[]; legend: string[]; abbrev: string[]; materials: [string, string][]; grain: boolean }, inp: SetInput, sheetNo: number, of: number, subtitle: string, scaleText: string): { prims: Prim[]; logoAt: [number, number, number, number] } {
+export function column(sheet: { notes: string[]; legend: string[]; abbrev: string[]; materials: [string, string][]; grain: boolean }, inp: SetInput, sheetNo: number, of: number, subtitle: string, scaleText: string): { prims: Prim[]; logoAt: [number, number, number, number] } {
   const x0 = COL_X,
     x1 = FRAME[2],
     pad = 3,
