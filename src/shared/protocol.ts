@@ -214,9 +214,17 @@ export type ModelMaterial = "pine" | "hardwood" | "oak" | "walnut" | "ply" | "md
 /**
  * One piece: its stock with every cut taken away, both in the part's own frame; then turned by rot and moved to at.
  * grain: the way the timber's grain runs in the part's own frame (default: the stock's longest side). apart: how far,
- * and which way, it slides when the model is pulled apart.
+ * and which way, it slides when the model is pulled apart. place: only in an arrangement, set by its tools: after at and
+ * rot, turned by turn degrees (anticlockwise seen from above) about the vertical through 0, then moved by at.
  */
-export type ModelPart = { id: string; name: string; material: ModelMaterial; stock: Solid; cuts?: Solid[]; at?: Vec3; rot?: Vec3; grain?: "x" | "y" | "z"; apart?: Vec3 };
+export type ModelPart = { id: string; name: string; material: ModelMaterial; stock: Solid; cuts?: Solid[]; at?: Vec3; rot?: Vec3; grain?: "x" | "y" | "z"; apart?: Vec3; place?: { turn: number; at: Vec3 } };
+/**
+ * Several saved models in one view (arrange_models). Each piece: its name, the saved model it came from (item, title),
+ * how far it is turned (turn, degrees anticlockwise seen from above), where the lowest corner of its footprint goes once
+ * turned and its underside (at), its own size unturned, and its parts' ids here (their place is worked out from at and
+ * turn). base: a flat slab with its top at z 0 and its corner at 0, drawn as the part named.
+ */
+export type ModelArrangement = { base?: { size: Vec3; part: string }; pieces: { name: string; item: string; title: string; at: Vec3; turn: number; size: Vec3; parts: string[] }[] };
 /**
  * A size shown on the model, from a to b; no text: the app writes the true length. part: it moves with that part when
  * pulled apart. show: only "together" or only "apart" (a tenon's sizes, hidden inside the post when it's together).
@@ -230,7 +238,7 @@ export type Dim3 = { a: Vec3; b: Vec3; text?: string; part?: string; show?: "tog
  * AS DIRECTED or SUGGESTED, CONFIRM from it, and under a suggestion where it came from.
  */
 export type ModelDesign = { by: "owner" | "assistant" | "mixed"; joints?: { parts: string[]; kind: string; fixing?: string; by: "owner" | "assistant"; rules?: string[] }[] };
-export type ModelPayload = { parts: ModelPart[]; dims?: Dim3[]; note?: string; made_by?: { recipe: string; params: Record<string, number | string | boolean> }; design?: ModelDesign };
+export type ModelPayload = { parts: ModelPart[]; dims?: Dim3[]; note?: string; made_by?: { recipe: string; params: Record<string, number | string | boolean> }; design?: ModelDesign; arrangement?: ModelArrangement };
 
 /**
  * A set of shop drawings (Stage 12): one revision of a numbered drawing made from a 3D model. Its sheets are PDF pages

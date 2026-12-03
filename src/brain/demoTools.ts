@@ -147,6 +147,8 @@ export const TOOL_LABELS: Record<string, string> = {
   set_drawing_status: "Reissuing the drawing",
   export_shop_drawing: "Getting the file ready",
   show_model: "Building the model",
+  arrange_models: "Putting the models together",
+  change_arrangement: "Changing the arrangement",
   look_at_model: "Having a look at the model",
   save_model: "Saving the model",
   list_computers: "Checking the other computer",

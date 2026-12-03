@@ -29,7 +29,7 @@ export function open(host: HTMLElement, payload: ModelPayload, opts: ViewerOpts 
   }
 }
 export type CamState = { pos: [number, number, number]; target: [number, number, number] };
-export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; assembly?: boolean; room?: boolean };
+export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean };
 
 const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
@@ -267,7 +267,9 @@ export class Viewer3D {
     this.draw();
     this.root.dataset.ready = "1";
     this.marks = analyseParts(payload, this.built).parts.map(p => p.mark);
-    if (opts.focusMark) this.lightPart(opts.focusMark);
+    const piece = opts.focusPiece ? new Set(payload.arrangement?.pieces.find((p) => p.name === opts.focusPiece)?.parts) : null;
+    if (opts.focusMark) this.lightParts((n) => String(this.marks[n]) === opts.focusMark && (opts.focusIndex === undefined || opts.focusIndex === n));
+    else if (piece?.size) this.lightParts((n) => piece.has(this.parts[n].id)); // a piece of an arrangement, by its name
     if (opts.assembly) {
       const span = Math.max(...this.built.bbox.max.map((v, i) => v - this.built.bbox.min[i]));
       this.parts.forEach((p, i) => { if (p.apart.length() === 0) p.apart.set(0, 0, (i + 1) * span / 3); });
@@ -289,10 +291,10 @@ export class Viewer3D {
     opts.onState?.();
   }
 
-  private lightPart(mark: string) {
+  private lightParts(lights: (n: number) => boolean) {
     const lit: string[] = [];
     this.parts.forEach((p, n) => {
-      const on = String(this.marks[n]) === mark && (this.opts.focusIndex === undefined || this.opts.focusIndex === n);
+      const on = lights(n);
       if (on) lit.push(p.id);
       p.mesh.castShadow = on;
       p.mesh.receiveShadow = on;
@@ -658,7 +660,8 @@ export class Viewer3D {
         const point = V(box.min).add(V(box.max)).multiplyScalar(0.5).add(p.group.position).project(this.camera);
         if (point.z >= 1) return;
         const x = (point.x + 1) * this.overlay.width / this.ovScale / 2, y = (1 - point.y) * this.overlay.height / this.ovScale / 2;
-        ctx.fillStyle = "#fff"; ctx.fillRect(x - 13, y - 12, 26, 22); ctx.fillStyle = "#222"; ctx.fillText(String(this.marks[i]), x, y + 4);
+        const mark = String(this.marks[i]), w = Math.max(26, ctx.measureText(mark).width + 10); // three figures fit too
+        ctx.fillStyle = "#fff"; ctx.fillRect(x - w / 2, y - 12, w, 22); ctx.fillStyle = "#222"; ctx.fillText(mark, x, y + 4);
       });
     }
   }

@@ -97,7 +97,8 @@ export function describeItem(item: Item): string {
       return `a sketch: ${item.title}, ${count(dims)} ${dims === 1 ? "dimension" : "dimensions"} [item ${item.id}]`;
     }
     case "model": {
-      const p = item.payload;
+      const p = item.payload, arr = p.arrangement;
+      if (arr) return `an arrangement of ${count(arr.pieces.length)} saved models (${arr.pieces.map((x) => x.name).join(", ")})${arr.base ? ` on a ${Math.round(arr.base.size[0])} × ${Math.round(arr.base.size[1])} base` : ""}: ${item.title}, ${count(p.parts.length)} parts [item ${item.id}]`;
       const made = p.made_by ? `, made by the ${p.made_by.recipe} recipe with ${JSON.stringify(p.made_by.params)}` : "";
       return `a 3D model: ${item.title}, ${count(p.parts.length)} ${p.parts.length === 1 ? "part" : "parts"}${made} [item ${item.id}]`;
     }

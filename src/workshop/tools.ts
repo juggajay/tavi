@@ -1,5 +1,6 @@
 import { optimise } from "../shared/cutting/optimiser.js";
 import { roomView } from "./room.js";
+import { CHANGES, arrangeModels, askOnePiece, changeArrangement } from "./arrange.js";
 import { type SdkMcpToolDefinition, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { TurnCtx, TurnInfo } from "../brain/turn.js";
@@ -35,10 +36,17 @@ export function showCutList(turn: TurnInfo, model: Model) {
   showTable(turn, { title: `${model.title}: totals`, columns: ["Material", "Section", "Total", "Units"], rows: list.totals.map(t => [t.material, t.section, String(Math.round(t.total * 1000) / 1000), t.unit]) });
   return list;
 }
-export function showPart(turn: TurnInfo, model: Model, ref: string) {
+export function showPart(turn: TurnInfo, model: Model, ref: string): { model: string; piece?: string; mark?: string; parts: string[]; size: string; item: string } {
+  // a piece of an arrangement, by its name: all its parts lit
+  const piece = model.payload.arrangement?.pieces.find(p => p.name.toLowerCase() === ref.trim().toLowerCase());
+  if (piece) {
+    const item = createItem(turn, { kind: "model", title: model.title, payload: model.payload, source: `Piece view: ${piece.name}` });
+    publishItem(item, turn);
+    return { model: model.title, piece: piece.name, parts: piece.parts, size: `${piece.size.map(v => Math.round(v * 10) / 10).join(" × ")} mm (length × width × height)`, item: item.id };
+  }
   const list = makeCutList(model.payload, model.title);
   const row = list.rows.find(r => r.mark === ref.trim()) ?? list.rows.find(r => r.name.toLowerCase() === ref.trim().toLowerCase() || r.parts.some(i => model.payload.parts[i].name.toLowerCase() === ref.trim().toLowerCase()));
-  if (!row) throw new Error(`Choose a mark or name from the cut list: ${list.rows.map(r => `${r.mark} ${r.name}`).join(", ")}.`);
+  if (!row) throw new Error(`Choose ${model.payload.arrangement ? `a piece (${model.payload.arrangement.pieces.map(p => p.name).join(", ")}), or ` : ""}a mark or name from the cut list: ${list.rows.map(r => `${r.mark} ${r.name}`).join(", ")}.`);
   const named = row.mark === ref.trim() || row.name.toLowerCase() === ref.trim().toLowerCase() ? [] : row.parts.filter(i => model.payload.parts[i].name.toLowerCase() === ref.trim().toLowerCase());
   if (named.length > 1) throw new Error("That name is used by several pieces. Use their mark to show the group.");
   const parts = named.length ? named : row.parts;
@@ -47,6 +55,7 @@ export function showPart(turn: TurnInfo, model: Model, ref: string) {
   return { model: model.title, mark: row.mark, parts: parts.map(i => model.payload.parts[i].id), size: `${row.thickness} × ${row.width} × ${row.length} mm`, item: item.id };
 }
 export function showAssembly(turn: TurnInfo, model: Model) {
+  if (model.payload.arrangement) throw new Error(askOnePiece(model, "Assembly view works on one model at a time"));
   const item = createItem(turn, { kind: "model", title: model.title, payload: model.payload, source: "Assembly view" });
   publishItem(item, turn);
   return { item: item.id, model: model.title, parts_order: model.payload.parts.map(p => p.name), message: "Use Next part together to put it back in the order its parts were given." };
@@ -57,6 +66,7 @@ export type LayoutArgs = { item?: string; pieces?: z.infer<typeof namedPiece>[];
 export function layoutInputs(turn: TurnInfo, a: LayoutArgs): { title: string; requests: CuttingInput[]; cutList?: ReturnType<typeof makeCutList> } {
   const model = a.pieces?.length ? null : workshopModel(turn, a.item), list = model ? makeCutList(model.payload, model.title) : undefined;
   const pieces: Piece[] = list ? list.rows.flatMap(r => r.parts.map((part, n) => ({ id: `${r.mark}:${n + 1}`, mark: r.mark, material: r.material, thickness: r.thickness, width: r.width, length: r.length, grain: r.grains[n] === "none" ? "none" as const : r.grains[n] === "width" ? "width" as const : "length" as const }))) : (a.pieces ?? []).flatMap((p, i) => Array.from({ length: p.quantity }, (_, n) => ({ ...p, id: `${p.mark}:${i}:${n + 1}` })));
+  if (model?.payload.arrangement && pieces.length > 120) throw new Error(askOnePiece(model, `That arrangement has ${pieces.length} pieces to cut and a cutting layout takes 120 at most`));
   if (!pieces.length || pieces.length > 120) throw new Error("Choose 1 to 120 pieces.");
   if (list?.rows.some(r => r.grains.includes("thickness"))) throw new Error("The grain needs a separate cutting request for these parts. Use the cut list and the drawing.");
   const groups = new Map<string, { mode: CuttingInput["mode"]; pieces: Piece[] }>();
@@ -117,18 +127,33 @@ export function planCutting(ctx: TurnCtx, a: LayoutArgs, solve = optimise) {
     }) }));
 }
 
+const base = z.object({ length: z.number(), width: z.number(), thickness: z.number().optional() });
+const at = z.array(z.number()).describe("[x, y] or [x, y, z] in mm: where the lowest corner of the piece's footprint goes once it is turned, and its underside");
+const turned = z.number().describe("Degrees anticlockwise seen from above");
+
 // Test calls may show cards, but their file and stock paths never persist.
 export const workshopTools = (ctx: TurnCtx): SdkMcpToolDefinition<any>[] => {
   if (ctx.test) ctx = { ...ctx, turn: { ...ctx.turn, persist: false } };
   return [
   tool("assembly_view", "Open a saved model pulled apart, with its drawing marks and steps back together in the original part order. Give its item or exact name, or use the model on screen.", { item: z.string().optional() }, async a => attempt(() => showAssembly(ctx.turn, workshopModel(ctx.turn, a.item)))),
-  tool("room_view", "Open a saved model on the phone with See it in the room lit. Needs an iPhone or iPad; point at the floor and tap to place. Pinching does not resize it.", { item: z.string().optional() }, async a => attempt(() => roomView(ctx.turn, a.item))),
-  tool("cut_list", "Show a saved model's cut list with the same marks as its shop drawing. Give its item or exact name, or use the model on screen. file makes a real workbook.", { item: z.string().optional(), file: z.boolean().optional() }, async a => attempt(async () => {
+  tool("room_view", "Open a saved model on the phone with See it in the room lit. Needs an iPhone or iPad; point at the floor and tap to place. Pinching does not resize it. An arrangement goes down as one object, with its base's outline on the floor.", { item: z.string().optional() }, async a => attempt(() => roomView(ctx.turn, a.item))),
+  tool("arrange_models", "Put several saved models together in one view at their real sizes, on a flat base if asked. It is saved and shown as one item, and See it in the room places it as one object. Sizes in mm, z up; the front is low y and the left is low x. " +
+    "turn is in degrees anticlockwise seen from above. at is where the lowest corner of the piece's footprint goes once it is turned (its least x and y), and z where its underside goes, 0 unless given, standing on the base. " +
+    "Example: a model 6000 long in x and 90 deep in y, with turn 90 and at [0, 0], runs along y: it covers x 0 to 90 and y 0 to 6000. " +
+    "base: its top is at z 0 and its corner at [0, 0], length along x, width along y, thickness 100 unless given. Up to 16 pieces and 400 parts. " +
+    "The result gives each piece's size, its footprint's corners after turning, the x, y and z it covers, and any overlaps or anything past the base. Check these against what was asked before you speak.",
+    { title: z.string().max(120), base: base.optional(), pieces: z.array(z.object({ item: z.string().describe("A saved model: its item id or exact name"), name: z.string().optional().describe("What to call the piece, such as Left; default the model's title"), at, turn: turned.optional() })) },
+    async a => attempt(() => arrangeModels(ctx.turn, a))),
+  tool("change_arrangement", "Change an arrangement made by arrange_models: give its item or exact name, or use the one on screen. It is shown again in the old one's place with the same facts. Changes run in order, each naming a piece by its name: " +
+    "move (at, and turn if given), turn (it keeps the lowest corner of its footprint where it was), swap (item: another saved model in its place), remove, add (item, name, at, turn), base (base sets or changes it; no base takes it away), and refresh (the newest saved model with the piece's model's title; no piece refreshes them all). at and turn work as in arrange_models.",
+    { item: z.string().optional(), changes: z.array(z.object({ action: z.enum(CHANGES), piece: z.string().optional(), at: at.optional(), turn: turned.optional(), item: z.string().optional(), name: z.string().optional(), base: base.optional() })) },
+    async a => attempt(() => changeArrangement(ctx.turn, a))),
+  tool("cut_list", "Show a saved model's cut list with the same marks as its shop drawing; for an arrangement, every piece's parts without the base. Give its item or exact name, or use the model on screen. file makes a real workbook.", { item: z.string().optional(), file: z.boolean().optional() }, async a => attempt(async () => {
     const model = workshopModel(ctx.turn, a.item), list = showCutList(ctx.turn, model);
     const file = a.file ? await makeOfficeFile(ctx.turn, "spreadsheet", { name: `${model.title} cut list`, sheets: [{ name: "Parts", title: model.title, columns: CUT_COLUMNS.map((name, n) => ({ name, kind: n === 1 || (n >= 3 && n <= 5) ? "number" : "words" })), rows: list.rows.map(r => [r.mark, r.quantity, r.name, r.thickness, r.width, r.length, r.material, r.grain, r.note]) }, { name: "Totals", title: `${list.pieces} pieces`, columns: ["Material", "Section", "Total", "Units"].map(name => ({ name, kind: name === "Total" ? "number" : "words" })), rows: list.totals.map(t => [t.material, t.section, t.total, t.unit]) }] }) : undefined;
     return { ...list, ...(file ? { file } : {}) };
   })),
-  tool("show_part", "Open a saved model with a part mark or exact name lit and the other parts faded. Returns its finished size.", { item: z.string().optional(), part: z.string().min(1).max(80) }, async a => attempt(() => showPart(ctx.turn, workshopModel(ctx.turn, a.item), a.part))),
+  tool("show_part", "Open a saved model with a part mark or exact name lit and the other parts faded, or an arrangement with one piece lit by its name. Returns its finished size.", { item: z.string().optional(), part: z.string().min(1).max(80) }, async a => attempt(() => showPart(ctx.turn, workshopModel(ctx.turn, a.item), a.part))),
   tool("part_labels", "Make an A4 PDF of one label for every piece. Print at actual size. small has 21, medium 14, large 8 labels per sheet.", { item: z.string().optional(), size: z.enum(["small", "medium", "large"]).default("medium") }, async a => attempt(async () => {
     const model = workshopModel(ctx.turn, a.item), list = makeCutList(model.payload, model.title);
     return keepWorkshopFile(ctx.turn, `${model.title} labels`, labelsPdf(list, a.size, localDay()));

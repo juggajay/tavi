@@ -4,7 +4,7 @@
 // coordinates that run with the grain (long grain on the faces, end grain on the ends, cut faces included), and the
 // sharp edges to outline.
 import type { ModelMaterial, ModelPart, ModelPayload } from "../protocol.js";
-import { type Axis, type Box3, type V3, type Xf, AXES, apply, applyDir, boxSize, boxesOverlap, dot, emptyBox, grow, seeded, sub, xf } from "./math.js";
+import { type Axis, type Box3, type V3, type Xf, AXES, apply, applyDir, boxSize, boxesOverlap, compose, dot, emptyBox, grow, seeded, sub, xf } from "./math.js";
 import { type Poly, normalAt, subtract, volumeOf } from "./csg.js";
 import { solidPolys } from "./solids.js";
 
@@ -75,7 +75,8 @@ export function buildPart(part: ModelPart, opts: { mesh?: boolean } = {}): Built
     if (v < VOL_TOL) cutEffects.push({ cut: i + 1, problem: "removes the whole part" });
   });
   const grain = part.grain ?? longestAxis(boxSize(stockBox));
-  const frame = xf(part.rot, part.at);
+  // in an arrangement its piece's place comes after its own: one placement after the other, so no angles are combined
+  const frame = part.place ? compose(xf([0, 0, part.place.turn], part.place.at), xf(part.rot, part.at)) : xf(part.rot, part.at);
   const placed = polys.map((p) => placePoly(frame, p));
   const out: BuiltPart = {
     id: part.id,

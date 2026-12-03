@@ -21,7 +21,7 @@ function waitForDevice(client: string): Promise<boolean | null> {
     listeners.add(receive); waiting.set(client, listeners);
   });
 }
-export async function roomView(turn: TurnInfo, ref?: string) {
+export async function roomView(turn: TurnInfo, ref?: string): Promise<{ item?: string; message: string }> {
   const client = turn.origin && "client" in turn.origin ? clientById(turn.origin.id) : undefined;
   if (!client || client.kind !== "phone" || devices.get(client.id) === false) return { message: "See it in the room needs an iPhone or iPad." };
   const model = workshopModel(turn, ref);
@@ -31,6 +31,9 @@ export async function roomView(turn: TurnInfo, ref?: string) {
   const ready = devices.has(client.id) ? null : waitForDevice(client.id);
   publishItem(item, turn);
   if (ready && await ready !== true) return { message: "See it in the room needs a working model viewer on an iPhone or iPad." };
+  // An arrangement is one file, so it goes down as one object: slide and turn it until it sits where it should.
+  const arranged = model.payload.arrangement;
+  if (arranged) return { item: item.id, message: `Tap See it in the room and then its picture link; point at the floor and tap to place. It goes down as one object: slide and turn it until ${arranged.base ? "the outline on the floor lines up with the real edges" : "it sits where it should"}. Pinching does not resize it.` };
   return { item: item.id, message: "Tap See it in the room and then its picture link; point at the floor and tap to place, and pinching does not resize it." };
 }
 

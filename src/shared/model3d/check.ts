@@ -164,38 +164,53 @@ export function contains(polys: Poly[], p: V3): boolean {
   return hits % 2 === 1;
 }
 
+/** Which piece of an arrangement each part is in (-1: the base, or not in one); null for an ordinary model. */
+export function pieceOfParts(m: ModelPayload): number[] | null {
+  if (!m.arrangement) return null;
+  const at = new Map<string, number>();
+  m.arrangement.pieces.forEach((pc, n) => pc.parts.forEach((id) => at.set(id, n)));
+  return m.parts.map((p) => at.get(p.id) ?? -1);
+}
+/** A part's name for the checks: in an arrangement, with its piece ("Upright 3 in Left"). */
+export const partLabels = (m: ModelPayload, piece = pieceOfParts(m)) => m.parts.map((p, i) => (piece && piece[i] >= 0 ? `${p.name} in ${m.arrangement!.pieces[piece[i]].name}` : p.name));
+
 export function checkModel(m: ModelPayload, built?: BuiltModel): ModelFacts {
   const t0 = performance.now();
   const b = built ?? buildModel(m);
   const parts = b.parts;
+  // an arrangement: each piece was checked when it was made and pieces may stand apart, so only parts of different
+  // pieces (and the base) are compared, for overlaps alone
+  const piece = pieceOfParts(m), label = partLabels(m, piece);
   const clashes: ModelFacts["clashes"] = [];
+  const pairs: [number, number][] = [];
   const touching = parts.map(() => false);
-  const tris = parts.map((p) => trisOf(p.polys));
+  const tris = piece ? [] : parts.map((p) => trisOf(p.polys));
   for (let i = 0; i < parts.length; i++)
     for (let j = i + 1; j < parts.length; j++) {
       const A = parts[i],
         B = parts[j];
-      if (!A.polys.length || !B.polys.length) continue;
+      if (!A.polys.length || !B.polys.length || (piece && piece[i] >= 0 && piece[i] === piece[j])) continue;
       let clash = false;
       if (boxesOverlap(A.bbox, B.bbox, 1e-6)) {
         const both = intersect(A.polys, B.polys);
         const v = volumeOf(both);
         if (v > CLASH_MM3) {
           clash = true;
-          clashes.push({ a: A.name, b: B.name, overlap_mm3: Math.round(v), overlap_size_mm: r1v(boxSize(polysBox(both))) });
+          clashes.push({ a: label[i], b: label[j], overlap_mm3: Math.round(v), overlap_size_mm: r1v(boxSize(polysBox(both))) });
+          pairs.push([i, j]);
         }
       }
-      if (clash || (boxesOverlap(A.bbox, B.bbox, -TOUCH_MM) && near(tris[i], tris[j], TOUCH_MM))) touching[i] = touching[j] = true;
+      if (!piece && (clash || (boxesOverlap(A.bbox, B.bbox, -TOUCH_MM) && near(tris[i], tris[j], TOUCH_MM)))) touching[i] = touching[j] = true;
     }
   const cuts: ModelFacts["cuts"] = [];
-  for (const p of parts) for (const e of p.cutEffects) cuts.push({ part: p.name, cut: e.cut, problem: e.problem });
+  parts.forEach((p, i) => p.cutEffects.forEach((e) => cuts.push({ part: label[i], cut: e.cut, problem: e.problem })));
   return {
     size_mm: Number.isFinite(b.bbox.min[0]) ? r1v(boxSize(b.bbox)) : [0, 0, 0],
-    parts: parts.map((p) => ({ id: p.id, name: p.name, size_mm: r1v(p.size), volume_cm3: Math.round(p.volume / 100) / 10 })),
+    parts: parts.map((p, i) => ({ id: p.id, name: label[i], size_mm: r1v(p.size), volume_cm3: Math.round(p.volume / 100) / 10 })),
     clashes,
-    floating: parts.length > 1 ? parts.filter((p, i) => !touching[i] && p.polys.length).map((p) => p.name) : [],
+    floating: parts.length > 1 && !piece ? parts.filter((p, i) => !touching[i] && p.polys.length).map((p) => p.name) : [],
     cuts,
-    ...fixingProblems(m, b, clashes),
+    ...fixingProblems(m, b, clashes, pairs),
     ms: Math.round(performance.now() - t0 + b.ms),
   };
 }
@@ -254,12 +269,13 @@ function onPolygon(q: V3, pts: V3[], n: V3, tol: number) {
  * face where they meet (not along it, not inside one piece); a hole that reaches another part carried on into it; solid
  * parts not overlapping (an interference), by more than a whisker; a hole with nothing in it, when the model has fixings.
  */
-export function fixingProblems(m: ModelPayload, b: BuiltModel, clashes: ModelFacts["clashes"]): { errors: string[]; warnings: string[] } {
+export function fixingProblems(m: ModelPayload, b: BuiltModel, clashes: ModelFacts["clashes"], pairs?: [number, number][]): { errors: string[]; warnings: string[] } {
   const errors: string[] = [];
   const warnings: string[] = [];
   const parts = b.parts;
   const fix = m.parts.map((p, i) => isFixingPart(p, parts[i].size));
-  const name = (i: number) => m.parts[i].name;
+  const labels = partLabels(m);
+  const name = (i: number) => labels[i];
   const the = (i: number) => `the ${name(i).charAt(0).toLowerCase()}${name(i).slice(1)}`;
   const contactArea = new Map<string, Contact | null>();
   const contact = (i: number, j: number) => {
@@ -349,12 +365,11 @@ export function fixingProblems(m: ModelPayload, b: BuiltModel, clashes: ModelFac
     });
   });
   // solid parts overlapping: an interference (a fixing in its hole is fine; that was checked above)
-  for (const c of clashes) {
-    const ia = m.parts.findIndex((p) => p.name === c.a),
-      ib = m.parts.findIndex((p) => p.name === c.b);
-    if (ia < 0 || ib < 0 || fix[ia] || fix[ib]) continue;
+  clashes.forEach((c, n) => {
+    const [ia, ib] = pairs?.[n] ?? [m.parts.findIndex((p) => p.name === c.a), m.parts.findIndex((p) => p.name === c.b)];
+    if (ia < 0 || ib < 0 || fix[ia] || fix[ib]) return;
     const depth = Math.min(...c.overlap_size_mm);
     if (c.overlap_mm3 > 50 && depth > 0.5) errors.push(`${the(ia).charAt(0).toUpperCase()}${the(ia).slice(1)} and ${the(ib)} overlap: about ${Math.round(depth)} mm into each other (${c.overlap_size_mm.map((v) => Math.round(v)).join(" x ")} mm).`);
-  }
+  });
   return { errors: [...new Set(errors)], warnings: [...new Set(warnings)] };
 }

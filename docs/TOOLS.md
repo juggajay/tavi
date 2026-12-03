@@ -179,6 +179,8 @@ Calculations with stated inputs and sources.
 | `proposal_sheet` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
 | `assembly_view` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
 | `room_view` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
+| `arrange_models` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
+| `change_arrangement` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
 | `cut_list` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
 | `show_part` | [src/workshop/tools.ts](../src/workshop/tools.ts) |
 | `part_labels` | [src/workshop/tools.ts](../src/workshop/tools.ts) |

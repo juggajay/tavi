@@ -31,7 +31,8 @@ export function pullApart(built: BuiltModel): BuiltModel {
 
 /** Draw only the requested views, keeping the same part numbers in every picture. */
 export function modelLineViews(model: ModelPayload, views?: readonly LookView[], built = buildModel(model)): ModelLinePicture[] {
-  const want = views ?? (model.parts.length > 1 ? ["front", "side", "iso", "apart"] : ["front", "side", "top", "iso"]);
+  // an arrangement: a plan from the top to check where each piece sits, and a three-quarter view
+  const want = views ?? (model.arrangement ? ["top", "iso"] : model.parts.length > 1 ? ["front", "side", "iso", "apart"] : ["front", "side", "top", "iso"]);
   const selected = [...new Set(want)].filter((v) => v !== "apart" || model.parts.length > 1).slice(0, 4);
   const { parts } = analyseParts(model, built);
   const marks = parts.map((p) => p.mark);
@@ -86,6 +87,8 @@ function viewSvg(lines: ViewLines, marks: number[], title: string): string {
   const labels: Box[] = [];
   const leaders: { a: P2; b: P2 }[] = [];
   for (const mark of new Set(marks.filter((m) => m > 0))) {
+    // three figures need a wider circle, and a wider clear space round it
+    const r = mark > 99 ? 16 : 12, half = r + 2;
     const candidates = edges.filter((e) => e.part >= 0 && marks[e.part] === mark)
       .map((e): P2 => [(e.a[0] + e.b[0]) / 2, (e.a[1] + e.b[1]) / 2])
       .sort((a, b) => Math.hypot(b[0] - WIDTH / 2, b[1] - HEIGHT / 2) - Math.hypot(a[0] - WIDTH / 2, a[1] - HEIGHT / 2));
@@ -94,14 +97,14 @@ function viewSvg(lines: ViewLines, marks: number[], title: string): string {
       for (const distance of [30, 50, 70]) {
         for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0.707, 0.707], [-0.707, 0.707], [0.707, -0.707], [-0.707, -0.707]]) {
           const b: P2 = [a[0] + ux * distance, a[1] + uy * distance];
-          const box: Box = [b[0] - 14, b[1] - 14, b[0] + 14, b[1] + 14];
+          const box: Box = [b[0] - half, b[1] - half, b[0] + half, b[1] + half];
           const start: P2 = [a[0] + ux * 2, a[1] + uy * 2];
-          const end: P2 = [b[0] - ux * 14, b[1] - uy * 14];
+          const end: P2 = [b[0] - ux * half, b[1] - uy * half];
           if (box[0] < 20 || box[1] < 50 || box[2] > WIDTH - 20 || box[3] > HEIGHT - 20) continue;
           if (labels.some((other) => boxesHit(box, other, 6) || segHitsBox(start, end, other))) continue;
           if (edges.some((e) => segHitsBox(e.a, e.b, box) || crosses(start, end, e.a, e.b))) continue;
           if (leaders.some((e) => segHitsBox(e.a, e.b, box) || crosses(start, end, e.a, e.b))) continue;
-          out.push(`<path d="M${number(a[0])},${number(a[1])} L${number(end[0])},${number(end[1])}" fill="none" stroke="#555" stroke-width="1"/>`, `<circle cx="${number(b[0])}" cy="${number(b[1])}" r="12" fill="white" stroke="#222"/>`, `<text x="${number(b[0])}" y="${number(b[1] + 5)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="15">${mark}</text>`);
+          out.push(`<path d="M${number(a[0])},${number(a[1])} L${number(end[0])},${number(end[1])}" fill="none" stroke="#555" stroke-width="1"/>`, `<circle cx="${number(b[0])}" cy="${number(b[1])}" r="${r}" fill="white" stroke="#222"/>`, `<text x="${number(b[0])}" y="${number(b[1] + 5)}" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="15">${mark}</text>`);
           labels.push(box);
           leaders.push({ a, b: end });
           placed = true;

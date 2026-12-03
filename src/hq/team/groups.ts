@@ -11,7 +11,7 @@ export const toolGroups = [
   { id: "files", name: "Files", what: "Read files and scans in the folders you've allowed, make Office files, and type up recordings with an installed speech engine." },
   { id: "reference", name: "Reference books", what: "Find and read the reference books you've added." },
   { id: "calc", name: "Calculators", what: "Work out numbers and check calculations." },
-  { id: "model", name: "3D models", what: "Make, check and show 3D models, cut lists, labels, stock, cutting layouts and room views." },
+  { id: "model", name: "3D models", what: "Make, check and show 3D models, several models together, cut lists, labels, stock, cutting layouts and room views." },
   { id: "shop", name: "Detailed drawings", what: "Prepare and check detailed drawings." },
   { id: "computers", name: "Other computers", what: "Find and read allowed files on your paired computers." },
   { id: "brainlink", name: "The Brain", what: "Ask The Brain questions and read its results." },

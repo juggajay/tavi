@@ -1322,6 +1322,8 @@ const updater = createUpdater({
     !teamBusy() && voiceState === "off" && !callForTest && !table?.on && !typer.classList.contains("open") && !padIsOpen && !approvalUp() && shareMenu.hidden && !$("pick").classList.contains("open") && anim.state !== "thinking" && anim.state !== "speaking",
   save: () => (savePinPlace(), state.open && state.set.length ? placeOf(onScreen()) : null), // a pin keeps where he left it too
 });
+// a part of the app that would not load (the 3D viewer, say) usually means a newer build is live: ask now
+for (const missing of ["vite:preloadError", "tavi:part-missing"]) addEventListener(missing, () => void updater.unknownKind());
 type Reopen = { item_ids: string[]; idx: number; view: ViewState | null; camera: CamPlace | null; sheet?: number };
 /** Just updated: what was up comes back where it was (the sheet, the zoom), fetched from the computer. */
 async function reopenAfterUpdate(r: Reopen | null) {

@@ -4,7 +4,7 @@ export type WorkKind = "dots" | "search" | "page" | "pencil" | "globe" | "screen
 const groups: [WorkKind, string[]][] = [
   ["search", ["search", "WebSearch", "search_drawings", "find_on_sheet", "search_files", "search_email", "recall", "search_history", "find_on_computer", "look_now", "search_x"]],
   ["page", ["read_file", "read_file_region", "view_file", "read_sheet", "view_drawing", "schedule_rows", "read_email", "read_reference", "read_from_computer", "word_template_places", "look_at_model", "show_note", "show_table", "show_drawing"]],
-  ["pencil", ["draft_email", "make_word_file", "make_spreadsheet", "make_shop_drawing", "show_model", "joint_model", "remember", "update_profile", "change_pantry", "propose_lesson"]],
+  ["pencil", ["draft_email", "make_word_file", "make_spreadsheet", "make_shop_drawing", "show_model", "joint_model", "arrange_models", "change_arrangement", "remember", "update_profile", "change_pantry", "propose_lesson"]],
   ["globe", ["read", "WebFetch", "browser_task", "travel_time", "connection_look", "connection_tools", "connections"]],
   ["screen", ["list_computers", "list_computer_folder", "bring_from_computer", "name_computer"]],
 ];

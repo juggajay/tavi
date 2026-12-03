@@ -24,6 +24,7 @@ import { randomUUID } from "node:crypto";
 import { drawingAccess, fileAccess, itemAccess, mayUseDrawing } from "../hq/ownership.js";
 import { db } from "../store/db.js";
 import type { DocRow } from "../files/library.js";
+import { askOnePiece } from "../workshop/arrange.js";
 
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
 const err = (message: string) => json({ error: message });
@@ -102,6 +103,7 @@ export async function makeShopDrawing(turn: TurnInfo, a: MakeArgs) {
   if (!model || model.kind !== "model") return { error: "Make the 3D model first (joint_model or show_model), or say which model; a shop drawing is drawn from one." };
   const refusal = itemAccess(turn, model);
   if (refusal) return { error: refusal };
+  if (model.payload.arrangement) return { error: askOnePiece(model, "Shop drawings work on one model at a time") };
   if (!prev) prev = allDrawings().find((d) => d.model_item === model.id && mayUseDrawing(turn, d)) ?? null;
   if (prev) { const refusal = drawingAccess(turn, prev); if (refusal) return { error: refusal }; }
   // what a drawing needs that the model doesn't say: asked for once, together

@@ -11,15 +11,17 @@ type Kept = { selected: string | null };
 
 function typing(): boolean {
   const at = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
-  if (at && /^(INPUT|TEXTAREA)$/.test(at.tagName) && at.value?.trim()) return true;
-  return [...document.querySelectorAll<HTMLTextAreaElement>("textarea")].some(box => box.value.trim());
+  if (at && /^(INPUT|TEXTAREA)$/.test(at.tagName) && !at.disabled && at.value?.trim()) return true;
+  // a box he cannot type in (an answered card's words) is not him typing
+  return [...document.querySelectorAll<HTMLTextAreaElement>("textarea:not(:disabled)")].some(box => box.value.trim());
 }
 const updater = createUpdater({
   kind: "desktop",
   safe: () => {
     const s = useStore.getState();
     return !s.call && !s.modal && !typing() && !document.fullscreenElement
-      && !document.querySelector(".modal-root, .safety-popover, .team-menu, .approval-card")
+      // only a card still waiting for his OK holds it back: an answered one stays in the conversation for good
+      && !document.querySelector(".modal-root, .safety-popover, .team-menu, .approval-card.is-waiting")
       && !Object.values(s.computers).some(computer => (computer as { controlledBy?: string | null } | undefined)?.controlledBy);
   },
   save: (): Kept => ({ selected: useStore.getState().selected }),
@@ -36,6 +38,9 @@ export function startSelfUpdate() {
   setInterval(() => void checkScreens(), 60_000);
   addEventListener("focus", () => void checkScreens());
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void checkScreens(); });
+  // A part of the screens that would not load (the 3D viewer, say) usually means newer screens were built: ask now.
+  addEventListener("vite:preloadError", () => void checkScreens());
+  addEventListener("tavi:part-missing", () => void checkScreens());
   // Just reloaded for newer screens: go back to the conversation that was showing, once the team has loaded.
   const kept = takeReopen<Kept>();
   if (kept?.selected) {

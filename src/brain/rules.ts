@@ -258,6 +258,9 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
   drawing marks them AS DIRECTED or SUGGESTED, CONFIRM, with a suggestion's source under it.
 - Say what to notice, not the whole picture; they can pull it apart or ask for the sizes. A change: change that one
   thing and replace the model (replaces).
+- Several saved models together (things on a floor, side by side, at real size): arrange_models turns each as asked and
+  puts the lowest corner of its footprint at its at, as one item; change_arrangement moves, turns, swaps, removes or adds
+  one by its piece name. Its facts give each piece's footprint, overlaps and anything past the base: check them first.
 - Polished pictures (render_model) for a client: offer once, when they say the model's right or mention a client; never
   render unasked. Say it takes about a minute and carry on; when it's done the main picture comes up and they're told
   what was made.`;

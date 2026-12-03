@@ -6,6 +6,9 @@ import { z } from "zod";
 import { outlineProblem } from "../shared/model3d/solids.js";
 
 export const MAX_PARTS = 60;
+/** Several saved models in one view (arrange_models): its pieces, and its parts with its base. */
+export const MAX_PIECES = 16;
+export const MAX_ARRANGED_PARTS = 400;
 export const MAX_CUTS = 24;
 export const MAX_DIMS = 40;
 export const MAX_COORD = 50_000;
@@ -51,13 +54,22 @@ export const PART = z.object({
   rot: deg.optional(),
   grain: axis.optional(),
   apart: v3.optional(),
+  place: z.object({ turn: n, at: v3 }).optional(),
+});
+
+const ARRANGEMENT = z.object({
+  base: z.object({ size: z.tuple([pos, pos, pos]), part: z.string().max(MAX_NAME) }).optional(),
+  pieces: z
+    .array(z.object({ name: z.string().min(1).max(MAX_NAME), item: z.string().max(200), title: z.string().max(200), at: v3, turn: n, size: v3, parts: z.array(z.string().max(MAX_NAME)).min(1).max(MAX_ARRANGED_PARTS) }))
+    .min(1, "an arrangement needs one piece at least")
+    .max(MAX_PIECES, `an arrangement takes ${MAX_PIECES} pieces at most`),
 });
 
 export const DIM = z.object({ a: v3, b: v3, text: z.string().max(MAX_NAME, `text is ${MAX_NAME} characters at most`).optional(), part: z.string().max(MAX_NAME).optional(), show: z.enum(["together", "apart"], { error: 'show is "together" or "apart"' }).optional() });
 
 export const MODEL = z
   .object({
-    parts: z.array(PART).min(1, "a model needs at least one part").max(MAX_PARTS, `a model takes ${MAX_PARTS} parts at most`),
+    parts: z.array(PART).min(1, "a model needs at least one part").max(MAX_ARRANGED_PARTS, `an arrangement takes ${MAX_ARRANGED_PARTS} parts at most`),
     dims: z.array(DIM).max(MAX_DIMS, `a model takes ${MAX_DIMS} sizes at most`).optional(),
     note: z.string().max(MAX_NOTE, `the note is ${MAX_NOTE} characters at most`).optional(),
     made_by: z.object({ recipe: z.string().max(MAX_NAME), params: z.record(z.string(), z.union([z.number(), z.string().max(200), z.boolean()])) }).optional(),
@@ -69,13 +81,30 @@ export const MODEL = z
         joints: z.array(z.object({ parts: z.array(z.string().max(MAX_NAME)).min(1).max(4), kind: z.string().max(60), fixing: z.string().max(60).optional(), by: z.enum(["owner", "assistant"]), rules: z.array(z.string().max(40)).max(6).optional() })).max(30).optional(),
       })
       .optional(),
+    arrangement: ARRANGEMENT.optional(),
   })
   .superRefine((m, ctx) => {
+    // an ordinary model keeps to its 60 parts; only the arrangement tools make the larger kind
+    if (!m.arrangement && m.parts.length > MAX_PARTS) ctx.addIssue({ code: "custom", path: ["parts"], message: `a model takes ${MAX_PARTS} parts at most` });
     const ids = new Set<string>();
     m.parts.forEach((p, i) => {
       if (ids.has(p.id)) ctx.addIssue({ code: "custom", path: ["parts", i, "id"], message: `"${p.id}" is used by two parts; each part needs its own id` });
+      if (p.place && !m.arrangement) ctx.addIssue({ code: "custom", path: ["parts", i, "place"], message: "place is set only in an arrangement" });
       ids.add(p.id);
     });
+    if (m.arrangement) {
+      const used = new Set<string>(), names = new Set<string>(), base = m.arrangement.base?.part;
+      if (base && !ids.has(base)) ctx.addIssue({ code: "custom", path: ["arrangement", "base", "part"], message: `there's no part "${base}"` });
+      m.arrangement.pieces.forEach((pc, i) => {
+        if (names.has(pc.name.toLowerCase())) ctx.addIssue({ code: "custom", path: ["arrangement", "pieces", i, "name"], message: `two pieces are called "${pc.name}"` });
+        names.add(pc.name.toLowerCase());
+        for (const id of pc.parts) {
+          if (!ids.has(id) || id === base) ctx.addIssue({ code: "custom", path: ["arrangement", "pieces", i, "parts"], message: `there's no part "${id}"` });
+          else if (used.has(id)) ctx.addIssue({ code: "custom", path: ["arrangement", "pieces", i, "parts"], message: `"${id}" is in two pieces` });
+          used.add(id);
+        }
+      });
+    }
     (m.dims ?? []).forEach((d, i) => {
       if (d.part && !ids.has(d.part)) ctx.addIssue({ code: "custom", path: ["dims", i, "part"], message: `there's no part "${d.part}"` });
       if (Math.hypot(d.b[0] - d.a[0], d.b[1] - d.a[1], d.b[2] - d.a[2]) < 1e-6) ctx.addIssue({ code: "custom", path: ["dims", i], message: "its two ends are the same point" });
@@ -84,8 +113,9 @@ export const MODEL = z
 
 /** Null when the model is fine; otherwise one plain sentence about the first thing wrong, naming the part. */
 export function modelProblem(p: unknown): string | null {
-  const m = p as { parts?: unknown[]; dims?: unknown[] };
-  if (Array.isArray(m?.parts) && m.parts.length > MAX_PARTS) return `That's ${m.parts.length} parts; a model takes ${MAX_PARTS} at most. Leave out the small bits that don't change how it goes together.`;
+  const m = p as { parts?: unknown[]; dims?: unknown[]; arrangement?: unknown };
+  if (Array.isArray(m?.parts) && m.arrangement && m.parts.length > MAX_ARRANGED_PARTS) return `That's ${m.parts.length} parts; an arrangement takes ${MAX_ARRANGED_PARTS} at most. Leave a piece out or use simpler models.`;
+  if (Array.isArray(m?.parts) && !m.arrangement && m.parts.length > MAX_PARTS) return `That's ${m.parts.length} parts; a model takes ${MAX_PARTS} at most. Leave out the small bits that don't change how it goes together.`;
   if (Array.isArray(m?.dims) && m.dims.length > MAX_DIMS) return `That's ${m.dims.length} sizes; a model takes ${MAX_DIMS} at most. Keep the ones that matter.`;
   const r = MODEL.safeParse(p);
   if (r.success) return null;

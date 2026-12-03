@@ -40,6 +40,8 @@ export function factsFor(f: ModelFacts) {
 
 /** Show a model: checked against the limits first (a plain reason back if not), then the checks; replaces swaps one. */
 export function showModel(turn: TurnInfo, a: { title: string; payload: ModelPayload; replaces?: string; apart?: boolean }, via = "show_model"): { item: ModelItem; facts: ModelFacts } | { error: string } {
+  // only the arrangement tools put saved models together, so this stays one model of 60 parts at most
+  if (a.payload.arrangement || (a.payload.parts ?? []).some((p) => p?.place)) return { error: "show_model makes one model at a time. To put saved models together, or to change an arrangement, use arrange_models or change_arrangement." };
   const problem = modelProblem(a.payload);
   if (problem) return { error: problem };
   if (a.replaces) {
@@ -226,9 +228,10 @@ export const modelTools = (ctx: TurnCtx) =>
       ),
       tool(
         "look_at_model",
-        "See the model you made. With an app showing it, the usual two pictures are a three-quarter view and the same pulled apart. " +
-          "Without an app, or after 8 seconds with no answer, line drawings are made here: front, side, iso (three-quarter) and apart " +
-          "(top instead of apart for one part). views: front, side, top, iso, apart; hero and back also work; at most 4. " +
+        "See the model you made. With an app showing it, the usual two pictures are a three-quarter view and the same pulled apart " +
+          "(an arrangement: three-quarter and from the top). Without an app, or after 8 seconds with no answer, line drawings are made " +
+          "here: front, side, iso (three-quarter) and apart (top instead of apart for one part; top and iso for an arrangement). " +
+          "views: front, side, top, iso, apart; hero and back also work; at most 4. " +
           "Use it after building or changing a model, before saying it is ready: check overall size, every part present, nothing floating " +
           "or passing through another part. No item: the model on their screen.",
         { item: z.string().optional(), views: z.array(z.enum([...SHOTS, "iso"])).min(1).max(4).optional() },
@@ -238,7 +241,7 @@ export const modelTools = (ctx: TurnCtx) =>
           const checked = checkModel(m.payload);
           const facts = factsFor(checked);
           const client = clientShowing(m.id, screenOf(ctx.turn).clientId);
-          const want = (views ?? ["hero", "apart"]).map((view) => view === "iso" ? "hero" : view) as ModelShot[];
+          const want = (views ?? (m.payload.arrangement ? ["hero", "top"] : ["hero", "apart"])).map((view) => view === "iso" ? "hero" : view) as ModelShot[];
           let pics = client ? await askPictures(m.id, client, want) : null;
           if (!pics) {
             const note = (client ? "The app showing it didn't send pictures within 8 seconds. " : "No phone or PC app is showing that model right now. ") +
@@ -290,7 +293,7 @@ export const modelTools = (ctx: TurnCtx) =>
       ),
     ],
     // Showing and looking only read. Saving and rendering write files: on a test turn only in dev (the dev data folder).
-    ["list_joints", "joint_model", "show_model", "look_at_model", "assembly_view", "room_view", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
+    ["list_joints", "joint_model", "show_model", "look_at_model", "assembly_view", "room_view", "arrange_models", "change_arrangement", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
   );
 
 /** Rendering, and the proposal page (Stage 9.6b): background jobs in Blender, added to the model tools. */

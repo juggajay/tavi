@@ -44,7 +44,7 @@ export function ApprovalCard({ card }: { card: Card }) {
     } catch (err) { setError(err instanceof Error ? err.message : "Nothing was sent. Please try again."); }
     finally { setBusy(false); }
   };
-  return <section className="approval-card" aria-label={card.title}>
+  return <section className={`approval-card${waiting ? " is-waiting" : ""}`} aria-label={card.title}>
     <b>{card.title}</b>
     {email && <p className="approval-summary">Send “{subjectValue}” to {(approval?.to ?? payload?.to ?? []).join(", ")}.</p>}
     {waiting ? <div className="button-row"><button className="btn btn--primary" disabled={busy} onClick={() => void decide("approve")}>Approve</button><button className="btn btn--secondary" disabled={busy} onClick={() => void decide("reject")}>Don't</button></div> : <p role="status">{card.state === "approved" ? "Approved" : card.state === "declined" ? "Not approved" : "This one is no longer waiting for your OK."}</p>}

@@ -36,7 +36,9 @@ export function makeCutList(model: ModelPayload, title: string) {
   });
   const pieces = rows.reduce((n, r) => n + r.quantity, 0);
   const volume = rows.reduce((n, r) => n + r.volume, 0);
-  const checks = [second("Cut list pieces", pieces, model.parts.length, "count"), second("Cut list volume", volume, built.parts.reduce((n, p) => n + p.volume, 0), "number")];
+  // an arrangement's base is left out (analyseParts gives it no mark): every other part is counted
+  const base = model.arrangement?.base?.part, counted = built.parts.filter((p) => p.id !== base);
+  const checks = [second("Cut list pieces", pieces, counted.length, "count"), second("Cut list volume", volume, counted.reduce((n, p) => n + p.volume, 0), "number")];
   requireSecond(checks);
   const totals = new Map<string, { material: string; section: string; unit: "m" | "m²"; total: number }>();
   for (const r of rows) {

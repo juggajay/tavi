@@ -33,7 +33,8 @@ export function modelView(host: HTMLElement, itemId: string, payload: ModelPaylo
     dead = false;
   const ready = import("../model3d-viewer/viewer").then(
     (m) => (dead ? null : (v = m.open(host, payload, { ...opts, itemId }))),
-    () => ((host.firstChild!.textContent = "I couldn't load the 3D viewer."), null),
+    // usually the app is still on screens from before an update: say what fixes it, and ask the app to check
+    () => ((host.firstChild!.textContent = "I couldn't load the 3D viewer. Close the app fully and open it again."), dispatchEvent(new Event("tavi:part-missing")), null),
   );
   const later =
     <K extends "zoomIn" | "zoomOut" | "zoomBy" | "setView">(k: K) =>

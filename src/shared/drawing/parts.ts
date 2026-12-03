@@ -251,8 +251,10 @@ export function analyseParts(m: ModelPayload, built: BuiltModel): { parts: PartI
   };
   const sig = (p: PartInfo) => `${p.label}|${shape(p)}`;
   const groups = new Map<string, PartInfo[]>();
+  // an arrangement's base is the floor it stands on, not a part to number, cut or label
+  const base = m.arrangement?.base?.part;
   for (const p of infos) {
-    if (!built.parts[p.index].polys.length) continue;
+    if (!built.parts[p.index].polys.length || m.parts[p.index].id === base) continue;
     const k = sig(p);
     groups.set(k, [...(groups.get(k) ?? []), p]);
   }
