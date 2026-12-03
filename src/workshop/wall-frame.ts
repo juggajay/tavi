@@ -12,6 +12,7 @@
 import { z } from "zod";
 import type { Dim3, ModelMaterial, ModelPart, ModelPayload, RecipeValue, Vec3 } from "../shared/protocol.js";
 import { MAX_DIMS, MAX_WALL_PARTS, WALL_RECIPE } from "../store/model.js";
+import { ROOF_STYLE } from "./roof-input.js";
 
 export const MIN_GAP = 20; // a stud on the set-out closer than this to another one is left out
 export const MIN_BAY = 100; // a bay narrower than this gets no nogging (a stub between two close studs)
@@ -65,6 +66,8 @@ export const STYLE = z.object({
   sill_trimmer: MEMBER.optional(),
   width_is: z.enum(["clear", "between_jambs"], { error: 'width_is is "clear" or "between_jambs"' }).optional(),
   lintels: z.array(z.object({ up_to: num(1, 12000), size: SEC, pieces: whole(1, 6).optional(), on: z.enum(["edge", "flat"]).optional() })).max(12, "takes 12 rows at most").optional(),
+  // the job's roof members, for the roof maker (roof-frame.ts); a wall doesn't read them
+  roof: ROOF_STYLE.optional(),
 });
 export const WALL = z.object({
   tag: TAG,

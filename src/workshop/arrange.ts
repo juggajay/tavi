@@ -9,8 +9,9 @@
 import type { TurnInfo } from "../brain/turn.js";
 import type { Dim3, Item, ModelPart, ModelPayload, PlanLine } from "../shared/protocol.js";
 import { buildModel } from "../shared/model3d/build.js";
-import { type Box3, type V3, boxSize, emptyBox, grow, rotation, shiftBox } from "../shared/model3d/math.js";
-import { MAX_ARRANGED_PARTS, MAX_COORD, MAX_NAME, MAX_PIECES, WALL_RECIPE, modelProblem } from "../store/model.js";
+import { intersect, volumeOf } from "../shared/model3d/csg.js";
+import { type Box3, type V3, boxSize, boxesOverlap, emptyBox, grow, rotation, shiftBox } from "../shared/model3d/math.js";
+import { MAX_ARRANGED_PARTS, MAX_COORD, MAX_NAME, MAX_PIECES, ROOF_RECIPE, WALL_RECIPE, modelProblem } from "../store/model.js";
 import { createItem, findItems, getItem, publishItem } from "../store/items.js";
 import { itemAccess, mayUseItem } from "../hq/ownership.js";
 import { workshopModel } from "./tools.js";
@@ -154,8 +155,37 @@ function meetingsOf(names: string[], foot: P2[][], sizes: V3[], zs: [number, num
   return out;
 }
 
+/**
+ * A roof sits over its walls, so their boxes always overlap: a roof piece is checked by its members' real shapes
+ * instead. Each pair of a roof member and another piece's part that truly run into each other (more than a whisker:
+ * touching, a rafter's birdsmouth on a plate, isn't), by the pieces, with how far.
+ */
+function roofOverlaps(payload: ModelPayload, roofs: boolean[]) {
+  const pcs = payload.arrangement!.pieces, built = buildModel(payload);
+  const at = new Map<string, number>();
+  pcs.forEach((pc, n) => pc.parts.forEach((id) => at.set(id, n)));
+  const idx = payload.parts.map((p) => at.get(p.id) ?? -1);
+  const found = new Map<string, { a: string; b: string; by_mm: number[] }>();
+  built.parts.forEach((A, i) => {
+    if (idx[i] < 0 || !roofs[idx[i]] || !A.polys.length) return;
+    built.parts.forEach((Bp, j) => {
+      if (j === i || idx[j] === idx[i] || !Bp.polys.length || (idx[j] >= 0 && roofs[idx[j]] && j < i)) return;
+      if (!boxesOverlap(A.bbox, Bp.bbox, 0.5)) return;
+      const both = intersect(A.polys, Bp.polys);
+      if (volumeOf(both) <= 50) return;
+      const b = emptyBox();
+      for (const p of both) for (const v of p.v) grow(b, v);
+      const size = boxSize(b);
+      if (Math.min(...size) <= 0.5) return;
+      const k = `${idx[i]}|${idx[j]}`;
+      if (!found.has(k)) found.set(k, { a: pcs[idx[i]].name, b: idx[j] >= 0 ? pcs[idx[j]].name : "the base", by_mm: size.map(r1) });
+    });
+  });
+  return [...found.values()];
+}
+
 /** What the bot checks its placing against without a picture: sizes, footprints, overlaps and anything past the base. */
-export function arrangementFacts(made: ReturnType<typeof assemble>, walls: boolean[] = []) {
+export function arrangementFacts(made: ReturnType<typeof assemble>, walls: boolean[] = [], roofs: boolean[] = []) {
   const { payload, boxes, all, moves } = made, arr = payload.arrangement!, base = arr.base?.size;
   const span = (b: Box3, k: number) => [r1(b.min[k]), r1(b.max[k])];
   // the corners of each model's own footprint once turned, from its own first corner along its length
@@ -168,10 +198,12 @@ export function arrangementFacts(made: ReturnType<typeof assemble>, walls: boole
   const overlaps: { a: string; b: string; by_mm: number[] }[] = [];
   for (let i = 0; i < boxes.length; i++)
     for (let j = i + 1; j < boxes.length; j++) {
+      if (roofs[i] || roofs[j]) continue;
       const by = [0, 1, 2].map((k) => Math.min(boxes[i].max[k], boxes[j].max[k]) - Math.max(boxes[i].min[k], boxes[j].min[k]));
       // boxes square to the plan can overlap where turned footprints don't (two walls at 45 degrees): those don't count
       if (by.every((v) => v > 0.5) && overlapDepth(foot[i], foot[j]) > 0.5) overlaps.push({ a: arr.pieces[i].name, b: arr.pieces[j].name, by_mm: by.map(r1) });
     }
+  if (roofs.some(Boolean)) overlaps.push(...roofOverlaps(payload, roofs));
   const meetings = walls.some(Boolean) ? meetingsOf(arr.pieces.map((p) => p.name), foot, arr.pieces.map((p) => p.size), boxes.map((b) => [b.min[2], b.max[2]]), walls) : [];
   const alone = arr.pieces.filter((p, n) => walls[n] && walls.filter(Boolean).length > 1 && !meetings.some((m) => m.a === p.name || m.b === p.name)).map((p) => p.name);
   const odd = meetings.filter((m) => m.how === "overlap" || m.how === "gap" || m.how === "corners only");
@@ -179,7 +211,8 @@ export function arrangementFacts(made: ReturnType<typeof assemble>, walls: boole
   if (base)
     arr.pieces.forEach((pc, n) => {
       const b = boxes[n];
-      for (const [side, by] of [["left", -b.min[0]], ["right", b.max[0] - base[0]], ["front", -b.min[1]], ["back", b.max[1] - base[1]], ["down into the base", -b.min[2]]] as const) if (by > 0.5) past.push({ piece: pc.name, side, by_mm: r1(by) });
+      // (a roof's eaves are meant to hang past the slab)
+      for (const [side, by] of [["left", -b.min[0]], ["right", b.max[0] - base[0]], ["front", -b.min[1]], ["back", b.max[1] - base[1]], ["down into the base", -b.min[2]]] as const) if (by > 0.5 && (!roofs[n] || side === "down into the base")) past.push({ piece: pc.name, side, by_mm: r1(by) });
     });
   const clear = base ? "No pieces overlap and nothing hangs past the base." : "No pieces overlap.";
   return {
@@ -277,8 +310,10 @@ function newPiece(turn: TurnInfo, a: PieceArg, pieces: Piece[], n: number): Piec
   if (given.length > MAX_NAME) throw new Error(`${label.slice(0, MAX_NAME)}...: a piece's name is ${MAX_NAME} characters at most.`);
   const line = a.line === undefined || a.line === null ? undefined : lineOf(a.line, label);
   if (line && ((a.at !== undefined && a.at !== null) || (a.turn !== undefined && a.turn !== null))) throw new Error(`${label}: give at and turn, or line, not both.`);
-  const at = line ? ([0, 0, 0] as V3) : atOf(a.at, label), turnBy = line ? 0 : turnOf(a.turn, label);
   const m = sourceModel(turn, text(a.item), label);
+  // (a roof made on this arrangement's walls was made where it goes: with no at, it goes there)
+  const own = !line && (a.at === undefined || a.at === null) ? ownPlace(m) : null;
+  const at = line ? ([0, 0, 0] as V3) : own ?? atOf(a.at, label), turnBy = line || own ? 0 : turnOf(a.turn, label);
   let name = given || m.title.slice(0, MAX_NAME);
   const taken = (s: string) => pieces.some((p) => p.name.toLowerCase() === s.toLowerCase());
   if (!given) for (let k = 2; taken(name); k++) name = `${m.title.slice(0, MAX_NAME - String(k).length - 1)} ${k}`;
@@ -287,6 +322,17 @@ function newPiece(turn: TurnInfo, a: PieceArg, pieces: Piece[], n: number): Piec
   return line ? placeOnLine(pc, line, label) : pc;
 }
 const isWall = (pc: Piece) => { if (pc.line) return true; const m = getItem(pc.item); return m?.kind === "model" && m.payload.made_by?.recipe === WALL_RECIPE; };
+const isRoof = (pc: Piece) => { const m = getItem(pc.item); return m?.kind === "model" && m.payload.made_by?.recipe === ROOF_RECIPE; };
+/**
+ * Where a model made on an arrangement's own plan goes (a roof made on its walls, roof-frame.ts: its parts are already
+ * where the walls are): the lowest corner of its own box, unturned. Null for any other model.
+ */
+export function ownPlace(m: Model): V3 | null {
+  const params = m.payload.made_by?.params as { site?: unknown } | undefined;
+  if (m.payload.made_by?.recipe !== ROOF_RECIPE || !params?.site) return null;
+  const b = buildModel(m.payload).bbox;
+  return Number.isFinite(b.min[0]) ? [b.min[0], b.min[1], b.min[2]] : null;
+}
 
 /** Check the whole arrangement, save it as a model and show it (in the old one's place when it changed one). */
 function present(turn: TurnInfo, title: string, pieces: Piece[], base: V3 | undefined, replaces?: string, notes: string[] = []) {
@@ -302,7 +348,7 @@ function present(turn: TurnInfo, title: string, pieces: Piece[], base: V3 | unde
   if (problem) throw new Error(problem);
   const item = createItem(turn, { kind: "model", title: title.slice(0, 120) || "Arrangement", source: `Arrangement of ${pieces.length} ${pieces.length === 1 ? "model" : "models"}`, payload: made.payload }) as Model;
   publishItem(item, turn, true, true, replaces);
-  return { shown: item.title, item: item.id, ...arrangementFacts(made, pieces.map(isWall)), ...(notes.length ? { notes } : {}) };
+  return { shown: item.title, item: item.id, ...arrangementFacts(made, pieces.map(isWall), pieces.map(isRoof)), ...(notes.length ? { notes } : {}) };
 }
 
 export function arrangeModels(turn: TurnInfo, a: { title?: unknown; base?: BaseArg | null; pieces?: unknown }) {
@@ -312,6 +358,12 @@ export function arrangeModels(turn: TurnInfo, a: { title?: unknown; base?: BaseA
   const pieces: Piece[] = [];
   a.pieces.forEach((p, n) => pieces.push(newPiece(turn, (p ?? {}) as PieceArg, pieces, n + 1)));
   return present(turn, text(a.title), pieces, base);
+}
+
+/** A roof made on the walls goes back where its own frame puts it (its eaves may have grown or shrunk). */
+function inPlace(pc: Piece, m: Model) {
+  const own = ownPlace(m);
+  if (own) ((pc.at = own), (pc.turn = 0));
 }
 
 /** The newest saved model with the piece's model's title this bot may use, or the very item it came from. */
@@ -366,6 +418,7 @@ export function changeArrangement(turn: TurnInfo, a: { item?: string; changes?: 
       const m = sourceModel(turn, text(c.item), pc.name), made = shaped(m, keyOf(pc), pc.name);
       Object.assign(pc, { item: m.id, title: m.title, size: made.size, parts: made.parts });
       if (pc.line) placeOnLine(pc, { line: pc.line }, pc.name, notes);
+      else inPlace(pc, m);
     } else if (action === "remove") {
       const pc = find(c.piece, "remove");
       if (pieces.length === 1) throw new Error(`${pc.name} is the only piece, and an arrangement needs one at least.`);
@@ -383,6 +436,7 @@ export function changeArrangement(turn: TurnInfo, a: { item?: string; changes?: 
         }
         Object.assign(pc, { item: m.id, title: m.title, size: made.size, parts: made.parts });
         if (pc.line) placeOnLine(pc, { line: pc.line }, pc.name, notes);
+        else inPlace(pc, m);
       }
     } else throw new Error(`"${action || "nothing"}" isn't a change. Use ${words([...CHANGES])}.`);
   }

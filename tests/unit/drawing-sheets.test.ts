@@ -17,12 +17,12 @@ const input = (t: (typeof TEST_PIECES)[number], extra: Partial<SetInput> = {}): 
   number: drawingNumber(jobCode(t.project), 3),
   revision: "P1",
   status: "PRELIMINARY",
-  revisions: [{ rev: "P1", date: "13.11.26", text: "Preliminary issue", by: "LH" }],
+  revisions: [{ rev: "P1", date: "13.11.26", text: "Preliminary issue", by: "AB" }],
   company: "Test Joinery",
   companyLine: "Sydney NSW",
   project: t.project,
   client: t.client,
-  drawn: "LH",
+  drawn: "AB",
   date: "13.11.26",
   ...extra,
 });
@@ -126,7 +126,7 @@ assert.equal(nextRevision("B", "PRELIMINARY"), "C", "once issued it stays letter
 assert.equal(statusFrom("mark it for approval"), "FOR APPROVAL");
 assert.equal(statusFrom("issue it for construction"), "FOR CONSTRUCTION");
 // the status and revision show in the title block, and the revision table's last row matches
-const issued = makeSet(input(TEST_PIECES[0], { status: "FOR APPROVAL", revision: "A", revisions: [{ rev: "P1", date: "12.11.26", text: "Preliminary issue", by: "LH" }, { rev: "A", date: "13.11.26", text: "Issued for approval", by: "LH" }] }));
+const issued = makeSet(input(TEST_PIECES[0], { status: "FOR APPROVAL", revision: "A", revisions: [{ rev: "P1", date: "12.11.26", text: "Preliminary issue", by: "AB" }, { rev: "A", date: "13.11.26", text: "Issued for approval", by: "AB" }] }));
 assert.ok(checkSet(issued).find((c) => c.id === "A3")!.ok);
 assert.ok(issued.sheets[0].prims.some((p) => p.t === "text" && p.s === "FOR APPROVAL"));
 

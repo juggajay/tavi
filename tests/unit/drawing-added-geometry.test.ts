@@ -9,7 +9,7 @@ import { text } from "../../src/shared/drawing/render.js";
 
 const input = (id: string, extra: Partial<SetInput> = {}): SetInput => {
   const t = TEST_PIECES.find((t) => t.id === id) ?? TEST_PIECES[0];
-  return { model: t.payload, title: t.title, number: "TST-SD-001", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "19.11.26", text: "First issue", by: "LH" }], project: t.project, client: t.client, drawn: "LH", date: "19.11.26", materials: t.materials, finish: t.finish, ...extra };
+  return { model: t.payload, title: t.title, number: "TST-SD-001", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "19.11.26", text: "First issue", by: "AB" }], project: t.project, client: t.client, drawn: "AB", date: "19.11.26", materials: t.materials, finish: t.finish, ...extra };
 };
 const passes = (s: ReturnType<typeof makeSet>) => {
   const checks = checkSet(s, { dxf: readDxf(setDxf(s)) });

@@ -1,4 +1,4 @@
-import { optimise } from "../shared/cutting/optimiser.js";
+import { MAX_LAYOUT_PIECES, optimise } from "../shared/cutting/optimiser.js";
 import { roomView } from "./room.js";
 import { CHANGES, arrangeModels, askOnePiece, changeArrangement } from "./arrange.js";
 import { type SdkMcpToolDefinition, tool } from "@anthropic-ai/claude-agent-sdk";
@@ -6,7 +6,8 @@ import { z } from "zod";
 import type { TurnCtx, TurnInfo } from "../brain/turn.js";
 import type { Item } from "../shared/protocol.js";
 import { createItem, findItems, getItem, publishItem } from "../store/items.js";
-import { itemAccess, isLead, mayUseItem } from "../hq/ownership.js";
+import { itemAccess, isLead, mayUseDrawing, mayUseItem } from "../hq/ownership.js";
+import { allDrawings, revisionsOf } from "../store/shopdrawings.js";
 import { screenOf, showTable } from "../brain/showTools.js";
 import { makeOfficeFile } from "../office/service.js";
 import { CUT_COLUMNS, cutCells, makeCutList, sheetMaterial } from "./cut-list.js";
@@ -20,6 +21,7 @@ import { keepWorkshopFile } from "./files.js";
 import { localDay } from "../time.js";
 import { wallTools } from "./wall-tools.js";
 import { latticeTools } from "./lattice-tools.js";
+import { roofTools } from "./roof-tools.js";
 import { MAX_ARRANGED_PARTS, MAX_PIECES } from "../store/model.js";
 
 type Model = Extract<Item, { kind: "model" }>;
@@ -33,11 +35,28 @@ export function workshopModel(turn: TurnInfo, ref?: string): Model {
   const refusal = itemAccess(turn, model); if (refusal) throw new Error(refusal);
   return model;
 }
+/**
+ * The materials as the newest issued shop drawing of this very model names them (its number and revision in words for
+ * the answer); materials null when that revision names none, so its parts are TBC as on the drawing. No drawing: null,
+ * and the cut list keeps the model's own materials.
+ */
+export function drawnMaterials(turn: TurnInfo, model: Model): { materials: Record<string, string> | null; from: string; short: string } | null {
+  const d = allDrawings().find(x => x.model_item === model.id && mayUseDrawing(turn, x));
+  const last = d ? revisionsOf(d.id).at(-1) : undefined;
+  if (!d || !last) return null;
+  const materials = last.input.materials && Object.keys(last.input.materials).length ? last.input.materials : null;
+  return { materials, from: `Materials as named on shop drawing ${d.number} revision ${last.rev}${materials ? "" : ", which names none, so TBC"}. The model's own material is only its colour.`, short: `materials as on shop drawing ${d.number} revision ${last.rev}` };
+}
+/** A model's cut list, its materials named as its newest issued shop drawing names them (from: which one). */
+export function cutListOf(turn: TurnInfo, model: Model) {
+  const drawn = drawnMaterials(turn, model);
+  return { list: makeCutList(model.payload, model.title, drawn ? drawn.materials : undefined), from: drawn?.from, short: drawn?.short };
+}
 export function showCutList(turn: TurnInfo, model: Model) {
-  const list = makeCutList(model.payload, model.title);
-  showTable(turn, { title: `${model.title}: cut list`, columns: CUT_COLUMNS, rows: list.rows.map(cutCells), note: `${list.pieces} pieces. Checked a second way: piece count and finished solid volume. Shaped parts need the drawing.` });
+  const { list, from, short } = cutListOf(turn, model);
+  showTable(turn, { title: `${model.title}: cut list`, columns: CUT_COLUMNS, rows: list.rows.map(cutCells), note: `${list.pieces} pieces. Checked a second way: piece count and finished solid volume. Shaped parts need the drawing.${from ? ` ${from}` : ""}` });
   showTable(turn, { title: `${model.title}: totals`, columns: ["Material", "Section", "Total", "Units"], rows: list.totals.map(t => [t.material, t.section, String(Math.round(t.total * 1000) / 1000), t.unit]) });
-  return list;
+  return { ...list, ...(from ? { materials_from: from, materials_short: short! } : {}) };
 }
 export function showPart(turn: TurnInfo, model: Model, ref: string): { model: string; piece?: string; mark?: string; parts: string[]; size: string; item: string } {
   // a piece of an arrangement, by its name: all its parts lit
@@ -64,26 +83,64 @@ export function showAssembly(turn: TurnInfo, model: Model) {
   return { item: item.id, model: model.title, parts_order: model.payload.parts.map(p => p.name), message: "Use Next part together to put it back in the order its parts were given." };
 }
 const size = z.number().finite().positive().max(50000);
-const namedPiece = z.object({ mark: z.string().min(1).max(20), quantity: z.number().int().min(1).max(120), material: z.string().min(1).max(60), thickness: size, width: size, length: size, grain: z.enum(["length", "width", "none"]).default("length") });
+const namedPiece = z.object({ mark: z.string().min(1).max(20), quantity: z.number().int().min(1).max(MAX_LAYOUT_PIECES), material: z.string().min(1).max(60), thickness: size, width: size, length: size, grain: z.enum(["length", "width", "none"]).default("length") });
 export type LayoutArgs = { item?: string; pieces?: z.infer<typeof namedPiece>[]; blade?: number; trim?: number; use_stock?: boolean; lengths?: number[]; sheets?: [number, number][]; allow_turning?: boolean; mode?: "lengths" | "sheets" };
-export function layoutInputs(turn: TurnInfo, a: LayoutArgs): { title: string; requests: CuttingInput[]; cutList?: ReturnType<typeof makeCutList> } {
-  const model = a.pieces?.length ? null : workshopModel(turn, a.item), list = model ? makeCutList(model.payload, model.title) : undefined;
-  const pieces: Piece[] = list ? list.rows.flatMap(r => r.parts.map((part, n) => ({ id: `${r.mark}:${n + 1}`, mark: r.mark, material: r.material, thickness: r.thickness, width: r.width, length: r.length, grain: r.grains[n] === "none" ? "none" as const : r.grains[n] === "width" ? "width" as const : "length" as const }))) : (a.pieces ?? []).flatMap((p, i) => Array.from({ length: p.quantity }, (_, n) => ({ ...p, id: `${p.mark}:${i}:${n + 1}` })));
-  if (model?.payload.arrangement && pieces.length > 120) throw new Error(askOnePiece(model, `That arrangement has ${pieces.length} pieces to cut and a cutting layout takes 120 at most`));
-  if (!pieces.length || pieces.length > 120) throw new Error("Choose 1 to 120 pieces.");
+/** Material names match whatever their capitals and spacing ("Western red cedar", "WESTERN RED CEDAR"). */
+const sameName = (m: string) => m.trim().replace(/\s+/g, " ").toLowerCase();
+export function layoutInputs(turn: TurnInfo, a: LayoutArgs): { title: string; requests: CuttingInput[]; cutList?: ReturnType<typeof makeCutList>; materialsFrom?: string } {
+  const model = a.pieces?.length ? null : workshopModel(turn, a.item);
+  // (a model's parts named as its newest issued shop drawing names them; its own material still says sheet or length)
+  const drawn = model ? cutListOf(turn, model) : null, list = drawn?.list;
+  const kinds = new Map<string, string>();
+  const pieces: Piece[] = list ? list.rows.flatMap(r => r.parts.map((part, n) => {
+    kinds.set(`${r.mark}:${n + 1}`, r.kind);
+    return { id: `${r.mark}:${n + 1}`, mark: r.mark, material: r.material, thickness: r.thickness, width: r.width, length: r.length, grain: r.grains[n] === "none" ? "none" as const : r.grains[n] === "width" ? "width" as const : "length" as const };
+  })) : (a.pieces ?? []).flatMap((p, i) => Array.from({ length: p.quantity }, (_, n) => ({ ...p, id: `${p.mark}:${i}:${n + 1}` })));
+  if (model?.payload.arrangement && pieces.length > MAX_LAYOUT_PIECES) throw new Error(askOnePiece(model, `That arrangement has ${pieces.length} pieces to cut and a cutting layout takes ${MAX_LAYOUT_PIECES} at most`));
+  if (!pieces.length || pieces.length > MAX_LAYOUT_PIECES) throw new Error(`Choose 1 to ${MAX_LAYOUT_PIECES} pieces.`);
   if (list?.rows.some(r => r.grains.includes("thickness"))) throw new Error("The grain needs a separate cutting request for these parts. Use the cut list and the drawing.");
+  const kindOf = (p: Piece) => kinds.get(p.id) ?? p.material;
   const groups = new Map<string, { mode: CuttingInput["mode"]; pieces: Piece[] }>();
   for (const p of pieces) {
-    const mode = a.mode ?? (sheetMaterial(p.material) ? "sheets" : "lengths"), key = `${mode}:${p.material}:${p.thickness}:${mode === "lengths" ? p.width : ""}`;
+    // (parts whose material is still TBC are kept apart by the model's own material: never steel with timber)
+    const mode = a.mode ?? (sheetMaterial(kindOf(p)) ? "sheets" : "lengths"), key = `${mode}:${sameName(p.material)}${p.material === "TBC" ? `:${kindOf(p)}` : ""}:${p.thickness}:${mode === "lengths" ? p.width : ""}`;
     const group = groups.get(key) ?? { mode, pieces: [] }; group.pieces.push(p); groups.set(key, group);
   }
   const hand = a.use_stock === false ? [] : stockOnHand();
   const requests = [...groups.values()].map(g => {
     const p = g.pieces[0];
-    const buy: Stock[] = (g.mode === "lengths" ? (a.lengths ?? [2400, 3000, 3600, 4200, 4800, 5400, 6000]).map(length => [length, p.width]) : a.sheets ?? [[2400, 1200]]).map(([length, width], n) => ({ id: `buy-${n + 1}`, material: p.material, thickness: p.thickness, length, width, count: 1, offcut: false, grain: p.material === "mdf" || p.grain === "none" ? "none" : "length" }));
-    return { mode: g.mode, pieces: g.pieces, onHand: hand.filter(s => s.mode === g.mode && s.material === p.material && s.thickness === p.thickness && (g.mode === "sheets" || s.width === p.width)), buy, blade: a.blade ?? 3, trim: a.trim ?? 0, allowTurning: a.allow_turning ?? false };
+    const buy: Stock[] = (g.mode === "lengths" ? (a.lengths ?? [2400, 3000, 3600, 4200, 4800, 5400, 6000]).map(length => [length, p.width]) : a.sheets ?? [[2400, 1200]]).map(([length, width], n) => ({ id: `buy-${n + 1}`, material: p.material, thickness: p.thickness, length, width, count: 1, offcut: false, grain: kindOf(p) === "mdf" || p.grain === "none" ? "none" : "length" }));
+    return { mode: g.mode, pieces: g.pieces, onHand: hand.filter(s => s.mode === g.mode && sameName(s.material) === sameName(p.material) && s.thickness === p.thickness && (g.mode === "sheets" || s.width === p.width)), buy, blade: a.blade ?? 3, trim: a.trim ?? 0, allowTurning: a.allow_turning ?? false };
   });
-  return { title: model?.title ?? "Named pieces", requests, ...(list ? { cutList: list } : {}) };
+  return { title: model?.title ?? "Named pieces", requests, ...(list ? { cutList: list } : {}), ...(drawn?.from ? { materialsFrom: drawn.from } : {}) };
+}
+
+/**
+ * One way to cut in plain words and numbers, for the bot to say as it is: what to buy (each stock size and how many),
+ * the total, what comes from stock on hand, the pieces' own total, the waste and each usable offcut. Every figure is
+ * worked out here from the proved layout.
+ */
+export function buyingOf(input: CuttingInput, layout: Layout, id: string) {
+  const lengths = input.mode === "lengths", r1 = (v: number) => Math.round(v * 10) / 10, m = (mm: number) => Math.round(mm) / 1000, m2 = (mm2: number) => Math.round(mm2 / 1e4) / 100;
+  const s0 = input.buy[0] ?? input.pieces[0];
+  const sizeOf = (s: { length: number; width: number }) => lengths ? s.length : `${s.length} × ${s.width}`;
+  const count = <T,>(xs: T[], key: (x: T) => string) => { const out = new Map<string, { x: T; count: number }>(); for (const x of xs) { const k = key(x); out.set(k, { x, count: (out.get(k)?.count ?? 0) + 1 }); } return [...out.values()]; };
+  const bought = layout.boards.filter(b => b.source === "buy").map(b => b.stock);
+  const buy = count(bought, s => `${s.length}:${s.width}`).sort((p, q) => q.x.length - p.x.length || q.x.width - p.x.width).map(({ x, count }) => lengths ? { length_mm: x.length, count } : { sheet_mm: `${x.length} × ${x.width}`, count });
+  const hand = count(layout.boards.filter(b => b.source === "hand").map(b => b.stock), s => `${s.length}:${s.width}:${s.offcut}`).map(({ x, count }) => ({ ...(lengths ? { length_mm: x.length } : { sheet_mm: `${x.length} × ${x.width}` }), count, offcut: x.offcut }));
+  const offcuts = count(layout.offcuts, o => `${o.length}:${o.width}`).sort((p, q) => q.x.length * q.x.width - p.x.length * p.x.width).map(({ x, count }) => lengths ? { length_mm: r1(x.length), count } : { size_mm: `${r1(x.length)} × ${r1(x.width)}`, count });
+  const area = (xs: { length: number; width: number }[]) => xs.reduce((n, s) => n + s.length * s.width, 0);
+  const boughtTotal = lengths ? `${m(bought.reduce((n, s) => n + s.length, 0))} m` : `${m2(area(bought))} m²`;
+  const piecesTotal = lengths ? `${m(input.pieces.reduce((n, p) => n + p.length, 0))} m` : `${m2(area(input.pieces))} m²`;
+  const what = `${s0.material} ${s0.thickness}${lengths ? ` × ${s0.width}` : " mm sheet"}`;
+  const say = `${buy.length ? `Buy ${buy.map(b => `${b.count} × ${"length_mm" in b ? b.length_mm : b.sheet_mm}`).join(", ")} (${bought.length} ${lengths ? (bought.length === 1 ? "length" : "lengths") : (bought.length === 1 ? "sheet" : "sheets")}, ${boughtTotal})` : "Nothing to buy"} of ${what}${hand.length ? `, using ${hand.reduce((n, h) => n + h.count, 0)} from stock on hand` : ""}; ${r1(layout.wastePercent)}% left as offcuts, trims and blade waste; ${offcuts.length ? `${offcuts.reduce((n, o) => n + o.count, 0)} usable offcuts` : "no usable offcuts"}.`;
+  return {
+    option: layout.aim, layout: id, claim: layout.claim, material: s0.material,
+    ...(lengths ? { section_mm: `${s0.thickness} × ${s0.width}` } : { thickness_mm: s0.thickness }),
+    buy, bought_count: bought.length, bought_total: boughtTotal,
+    from_stock_on_hand: hand, pieces: input.pieces.length, pieces_total: piecesTotal,
+    waste_percent: r1(layout.wastePercent), usable_offcuts: offcuts, set_ups: layout.setups, in_words: say,
+  };
 }
 export function recordCut(ctx: TurnCtx, id: string, apply: boolean) {
   askedStockTurn(ctx);
@@ -118,16 +175,24 @@ export function recordCut(ctx: TurnCtx, id: string, apply: boolean) {
   } catch (e) { db.exec("ROLLBACK"); throw e; }
   return { layout: id, changed: true, ...showStock(ctx, changes) };
 }
+/** What is cut from each stock piece, a line each: "Stock 3, buy 12 × 25 × 4200: 4 at 1924.7, 4 at 1924.7" (mark at size). */
+export function stockLines(layout: Layout, mode: CuttingInput["mode"]) {
+  return layout.boards.map((b, i) => `Stock ${i + 1}, ${b.source === "buy" ? "buy" : b.stock.offcut ? "offcut on hand" : "on hand"} ${b.stock.thickness} × ${b.stock.width} × ${b.stock.length}: ${b.pieces.map(p => `${p.id.split(":")[0]} at ${mode === "lengths" ? p.length : `${p.length} × ${p.width}${p.turned ? " turned" : ""}`}`).join(", ")}`);
+}
 export function planCutting(ctx: TurnCtx, a: LayoutArgs, solve = optimise) {
-    const { title, requests, cutList } = layoutInputs(ctx.turn, a);
+    const { title, requests, cutList, materialsFrom } = layoutInputs(ctx.turn, a);
     let all: { input: CuttingInput; layouts: Layout[] }[];
     try { all = requests.map(input => ({ input, layouts: provedLayouts(input, solve) })); }
     catch (e) { if (cutList) showCutList(ctx.turn, workshopModel(ctx.turn, a.item)); else showTable(ctx.turn, { title: "Cut list", columns: ["Mark", "Size mm", "Material"], rows: requests.flatMap(r => r.pieces.map(p => [p.mark, `${p.thickness} × ${p.width} × ${p.length}`, p.material])) }); return { error: e instanceof Error && e.message ? e.message : "The layout could not be proved. Use the cut list instead.", cut_list: cutList ?? requests.flatMap(r => r.pieces) }; }
-    return all.map(({ input, layouts }) => ({ mode: input.mode, alternatives: layouts.map(layout => {
-      const id = newId("layout");
-      if (ctx.turn.persist) db.prepare("INSERT INTO workshop_layouts(id,bot,input_json,layout_json) VALUES (?,?,?,?)").run(id, ctx.turn.bot ?? null, JSON.stringify(input), JSON.stringify(layout));
-      return { id, ...showLayout(ctx.turn, input, layout, title) };
-    }) }));
+    return all.map(({ input, layouts }) => {
+      // (each way to cut: its card and its kept record; then, first in the answer, what it means to buy, in plain fields)
+      const alternatives = layouts.map(layout => {
+        const id = newId("layout");
+        if (ctx.turn.persist) db.prepare("INSERT INTO workshop_layouts(id,bot,input_json,layout_json) VALUES (?,?,?,?)").run(id, ctx.turn.bot ?? null, JSON.stringify(input), JSON.stringify(layout));
+        return { id, ...showLayout(ctx.turn, input, layout, title) };
+      });
+      return { mode: input.mode, buying: layouts.map((layout, i) => buyingOf(input, layout, alternatives[i].id)), ...(materialsFrom ? { materials_from: materialsFrom } : {}), alternatives };
+    });
 }
 
 const base = z.object({ length: z.number(), width: z.number(), thickness: z.number().optional() });
@@ -155,24 +220,29 @@ export const workshopTools = (ctx: TurnCtx): SdkMcpToolDefinition<any>[] => {
     { item: z.string().optional(), changes: z.array(z.object({ action: z.enum(CHANGES), piece: z.string().optional(), at: at.optional(), turn: turned.optional(), line: line.optional(), item: z.string().optional(), name: z.string().optional(), base: base.optional() })) },
     async a => attempt(() => changeArrangement(ctx.turn, a))),
   ...wallTools(ctx),
+  ...roofTools(ctx),
   ...latticeTools(ctx),
-  tool("cut_list", "Show a saved model's cut list with the same marks as its shop drawing; for an arrangement, every piece's parts without the base. Give its item or exact name, or use the model on screen. file makes a real workbook.", { item: z.string().optional(), file: z.boolean().optional() }, async a => attempt(async () => {
-    const model = workshopModel(ctx.turn, a.item), list = showCutList(ctx.turn, model);
-    const file = a.file ? await makeOfficeFile(ctx.turn, "spreadsheet", { name: `${model.title} cut list`, sheets: [{ name: "Parts", title: model.title, columns: CUT_COLUMNS.map((name, n) => ({ name, kind: n === 1 || (n >= 3 && n <= 5) ? "number" : "words" })), rows: list.rows.map(r => [r.mark, r.quantity, r.name, r.thickness, r.width, r.length, r.material, r.grain, r.note]) }, { name: "Totals", title: `${list.pieces} pieces`, columns: ["Material", "Section", "Total", "Units"].map(name => ({ name, kind: name === "Total" ? "number" : "words" })), rows: list.totals.map(t => [t.material, t.section, t.total, t.unit]) }] }) : undefined;
+  tool("cut_list", "Show a saved model's cut list with the same marks as its shop drawing; for an arrangement, every piece's parts without the base. Once a shop drawing has been issued from the model, each part's material is named as its newest revision names it (materials_from says which). Give its item or exact name, or use the model on screen. file makes a real workbook.", { item: z.string().optional(), file: z.boolean().optional() }, async a => attempt(async () => {
+    const model = workshopModel(ctx.turn, a.item), { materials_short: short, ...list } = showCutList(ctx.turn, model);
+    const file = a.file ? await makeOfficeFile(ctx.turn, "spreadsheet", { name: `${model.title} cut list`, sheets: [{ name: "Parts", title: model.title, columns: CUT_COLUMNS.map((name, n) => ({ name, kind: n === 1 || (n >= 3 && n <= 5) ? "number" : "words" })), rows: list.rows.map(r => [r.mark, r.quantity, r.name, r.thickness, r.width, r.length, r.material, r.grain, r.note]) }, { name: "Totals", title: `${list.pieces} pieces${short ? `, ${short}` : ""}`.slice(0, 200), columns: ["Material", "Section", "Total", "Units"].map(name => ({ name, kind: name === "Total" ? "number" : "words" })), rows: list.totals.map(t => [t.material, t.section, t.total, t.unit]) }] }) : undefined;
     return { ...list, ...(file ? { file } : {}) };
   })),
   tool("show_part", "Open a saved model with a part mark or exact name lit and the other parts faded, or an arrangement with one piece lit by its name. Returns its finished size.", { item: z.string().optional(), part: z.string().min(1).max(80) }, async a => attempt(() => showPart(ctx.turn, workshopModel(ctx.turn, a.item), a.part))),
-  tool("part_labels", "Make an A4 PDF of one label for every piece. Print at actual size. small has 21, medium 14, large 8 labels per sheet.", { item: z.string().optional(), size: z.enum(["small", "medium", "large"]).default("medium") }, async a => attempt(async () => {
-    const model = workshopModel(ctx.turn, a.item), list = makeCutList(model.payload, model.title);
-    return keepWorkshopFile(ctx.turn, `${model.title} labels`, labelsPdf(list, a.size, localDay()));
+  tool("part_labels", "Make an A4 PDF of one label for every piece. Print at actual size. small has 21, medium 14, large 8 labels per sheet. Materials are named as on the cut list.", { item: z.string().optional(), size: z.enum(["small", "medium", "large"]).default("medium") }, async a => attempt(async () => {
+    const model = workshopModel(ctx.turn, a.item), { list, from } = cutListOf(ctx.turn, model);
+    return { ...(await keepWorkshopFile(ctx.turn, `${model.title} labels`, labelsPdf(list, a.size, localDay()))), ...(from ? { materials_from: from } : {}) };
   })),
   tool("stock_on_hand", "Show the lengths, sheets and offcuts the owner has recorded.", {}, async () => attempt(() => showStock(ctx))),
   tool("set_stock", "Change stock only when the owner asked on this turn. count zero removes a line. For a cut layout, first propose its changes with apply false; apply true records that it was cut, once, only when the owner said so.", { lines: z.array(STOCK_LINE).max(100).optional(), cut_layout: z.string().optional(), apply: z.boolean().default(false) }, async a => attempt(() => {
     if (!!a.cut_layout === !!a.lines?.length) throw new Error("Give stock lines or one cut layout.");
     return a.cut_layout ? recordCut(ctx, a.cut_layout, a.apply) : changeStock(ctx, a.lines!);
   })),
-  tool("cutting_layout", "Show one card per proved way to cut, with buying, stock drawings, usable offcuts and sheet cutting order. Use a model or named pieces, using matching offcuts and stock on hand before buying. Sizes are millimetres; blade defaults to 3 and trim to zero, stated on screen. Leave lengths and sheets out unless the owner named the sizes they can buy: it then chooses among the common lengths from 2.4 to 6 m, or 2400 by 1200 sheets, and buys the smallest that does the job. Sheet cuts run edge to edge. Nothing changes stock until the owner says it was cut.", { item: z.string().optional(), pieces: z.array(namedPiece).max(120).optional(), mode: z.enum(["lengths", "sheets"]).optional(), blade: z.number().finite().min(0).max(20).optional(), trim: z.number().finite().min(0).max(100).optional(), lengths: z.array(size).min(1).max(20).optional(), sheets: z.array(z.tuple([size, size])).min(1).max(20).optional(), use_stock: z.boolean().optional(), allow_turning: z.boolean().optional() }, async a => attempt(() => {
-    return planCutting(ctx, a);
+  tool("cutting_layout", `Show one card per proved way to cut, with buying, stock drawings, usable offcuts and sheet cutting order. Use a model (up to ${MAX_LAYOUT_PIECES} pieces, a whole lattice at once) or named pieces, using matching offcuts and stock on hand before buying. Sizes are millimetres; blade defaults to 3 and trim to zero, stated on screen. Leave lengths and sheets out unless the owner named the sizes they can buy: it then chooses among the common lengths from 2.4 to 6 m, or 2400 by 1200 sheets, and buys the smallest that does the job. Sheet cuts run edge to edge. A model with a shop drawing has its materials named as the drawing names them. ` +
+    "The answer gives, for each material and section, buying: each way to cut with what to buy (each length or sheet and how many), the total bought, what comes from stock on hand, the waste percentage and every usable offcut, worked out from the proved layout. Say the totals from there; never add them up yourself or with a command. Each way's stock lists what is cut from each stock piece. Nothing changes stock until the owner says it was cut.", { item: z.string().optional(), pieces: z.array(namedPiece).max(MAX_LAYOUT_PIECES).optional(), mode: z.enum(["lengths", "sheets"]).optional(), blade: z.number().finite().min(0).max(20).optional(), trim: z.number().finite().min(0).max(100).optional(), lengths: z.array(size).min(1).max(20).optional(), sheets: z.array(z.tuple([size, size])).min(1).max(20).optional(), use_stock: z.boolean().optional(), allow_turning: z.boolean().optional() }, async a => attempt(() => {
+    const planned = planCutting(ctx, a);
+    // (the bot reads the buying and a line per stock piece; the cutting tree of every stock piece stays on the cards and
+    // in the kept layout: a 120-piece job's whole tree ran to about 140 KB of answer)
+    return Array.isArray(planned) ? planned.map(g => ({ mode: g.mode, buying: g.buying, ...(g.materials_from ? { materials_from: g.materials_from } : {}), alternatives: g.alternatives.map(l => ({ id: l.id, aim: l.aim, claim: l.claim, stock: stockLines(l, g.mode) })) })) : planned;
   })),
 ];
 };

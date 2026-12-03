@@ -36,7 +36,7 @@ export type DrawingRev = {
   date: string;
   model: ModelPayload;
   input: { title: string; finish?: string; notes?: string[]; materials?: Record<string, string>; views?: ExtraView[]; additions?: Added[]; frames?: FrameWall[]; by?: string };
-  sheets: { title: string; aspect: number; details?: string[]; asked?: { id: string; label: string }[]; views?: { id: string; title: string }[] }[];
+  sheets: { title: string; aspect: number; details?: string[]; asked?: { id: string; label: string }[]; views?: { id: string; title: string }[]; tables?: string[] }[];
   pdf: string;
   dxf: string;
   parts_dir: string;

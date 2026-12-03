@@ -70,7 +70,7 @@ const DEFS = {
   /** Blender for polished renders (Stage 9.6b): its folder or blender.exe. Empty: the newest under Program Files. */
   "blender.path": { schema: z.string().max(500), def: "", raw: true },
   /** Shop drawings' title block (Stage 12): the business name, one line under it, and a logo (a PNG or JPEG's path), all
-   *  optional and set by talking (12.10); and the initials for "drawn" and the revision table (else LH). */
+   *  optional and set by talking (12.10); and the initials for "drawn" and the revision table (else a dash). */
   "drawings.company": { schema: z.string().max(80), def: "", raw: true },
   "drawings.company_line": { schema: z.string().max(80), def: "", raw: true },
   "drawings.logo": { schema: z.string().max(500), def: "", raw: true },

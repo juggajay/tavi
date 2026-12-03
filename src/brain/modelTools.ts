@@ -295,7 +295,7 @@ export const modelTools = (ctx: TurnCtx) =>
       ),
     ],
     // Showing and looking only read. Saving and rendering write files: on a test turn only in dev (the dev data folder).
-    ["list_joints", "joint_model", "show_model", "look_at_model", "assembly_view", "room_view", "arrange_models", "change_arrangement", "check_walls", "make_wall_frame", "change_wall_frame", "wall_styles", "make_lattice", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
+    ["list_joints", "joint_model", "show_model", "look_at_model", "assembly_view", "room_view", "arrange_models", "change_arrangement", "check_walls", "make_wall_frame", "change_wall_frame", "wall_styles", "check_roof", "make_roof_frame", "change_roof_frame", "make_lattice", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
   );
 
 /** Rendering, and the proposal page (Stage 9.6b): background jobs in Blender, added to the model tools. */

@@ -190,7 +190,7 @@ const scarf = (members: [number, number][], params: Record<string, unknown>) => 
 // spacing; a section across it through a bolt; every code check passes
 {
   const t = TEST_PIECES.find((x) => x.id === "scarf")!;
-  const set = makeSet({ model: t.payload, title: t.title, number: "CLO-SD-008", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "14.11.26", text: "Preliminary issue", by: "LH" }], project: t.project, client: t.client, drawn: "LH", date: "14.11.26", materials: { ...t.materials }, finish: t.finish });
+  const set = makeSet({ model: t.payload, title: t.title, number: "CLO-SD-008", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "14.11.26", text: "Preliminary issue", by: "AB" }], project: t.project, client: t.client, drawn: "AB", date: "14.11.26", materials: { ...t.materials }, finish: t.finish });
   assert.equal(set.joints.types.length, 1);
   const jd = set.details[0];
   assert.equal(jd.views[0].role, "section");

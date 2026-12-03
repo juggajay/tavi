@@ -114,32 +114,67 @@ export type RoofIn = {
 
 const ASSUME = "Lengths are along the set-out line, from the ridge's or hip's centre line (in plan) to the outside of the wall plate; the eave adds the overhang measured level.";
 
+/**
+ * A common rafter's figures from its run (level, from the outside of the wall plate to the ridge's centre line) and its
+ * pitch: the plain numbers roof_calc says and the roof frame maker (src/workshop/roof-frame.ts) builds from, so both use
+ * the one piece of maths. overhang: the eave, level; depth: the rafter's depth; seat: the birdsmouth's level seat (usually
+ * the plate's width); ridge: the ridge's thickness. A birdsmouth's heel sits on the outside top corner of the plate, so
+ * the set-out line runs through it.
+ */
+export function commonRafter(run: number, pitch: number, o: { overhang?: number; depth?: number; seat?: number; ridge?: number } = {}) {
+  const c = Math.cos(pitch * RAD),
+    s = Math.sin(pitch * RAD),
+    t = Math.tan(pitch * RAD);
+  const D = o.depth,
+    seat = o.seat;
+  return {
+    /** rise to the ridge's centre line, on the set-out line */
+    rise: run * t,
+    /** along the set-out line, the plate's outside to the ridge's centre line */
+    length: run / c,
+    /** the same with the level eave */
+    overall: (run + (o.overhang ?? 0)) / c,
+    /** the plumb cut to the rafter's edge, and the bevel off square (the seat cut is the pitch to the edge) */
+    plumbToEdge: 90 - pitch,
+    bevel: pitch,
+    /** the same angles as a rise on a run of 1000 (a framing square set at this on the tongue and 1000 on the blade) */
+    risePer1000: t * 1000,
+    /** taken off the set-out length at the top for half the ridge's thickness */
+    ridgeOff: o.ridge ? o.ridge / 2 / c : 0,
+    /** the rafter's depth measured plumb */
+    plumbDepth: D ? D / c : null,
+    /** the birdsmouth: its plumb cut's height (seat × tan pitch), its depth square to the rafter (seat × sin pitch), the
+     *  rafter left above the plate measured plumb at the heel, and the share of the rafter's depth cut away */
+    bird: D && seat ? { seat, plumb: seat * t, square: seat * s, hap: D / c - seat * t, frac: (seat * s) / D } : null,
+  };
+}
+
 /** A common rafter: lengths, cuts, the birdsmouth, the ridge deduction. Shared by all three kinds. */
 function common(run: number, pitch: number, a: RoofIn, label: string) {
-  const c = Math.cos(pitch * RAD);
-  const rise = run * Math.tan(pitch * RAD);
   const o = opt(a.overhang_mm, "overhang_mm", true) ?? 0;
-  const steps: string[] = [];
-  const L = run / c;
-  steps.push(`${label}: run ${fmt(mm(run))} at ${deg(pitch)}: rise ${fmt(mm(rise))} (run × tan pitch); length ${fmt(mm(L))} (run ÷ cos pitch).`);
-  if (o) steps.push(`With the ${fmt(o)} eave (level): ${fmt(mm((run + o) / c))} overall.`);
-  steps.push(`Cuts: plumb ${deg(90 - pitch)} to the rafter's edge (bevel ${deg(pitch)} off square); seat (level) ${deg(pitch)} to the edge.`);
   const ridge = opt(a.ridge_thickness_mm, "ridge_thickness_mm");
-  if (ridge) steps.push(`Ridge ${ridge} thick: take ${r1(ridge / 2 / c)} off the length at the top (half the ridge, level, ÷ cos pitch).`);
   const D = opt(a.rafter_depth_mm, "rafter_depth_mm");
   const seat = opt(a.seat_mm, "seat_mm");
+  const f = commonRafter(run, pitch, { overhang: o, depth: D, seat, ridge });
+  const rise = f.rise;
+  const steps: string[] = [];
+  const L = f.length;
+  steps.push(`${label}: run ${fmt(mm(run))} at ${deg(pitch)}: rise ${fmt(mm(rise))} (run × tan pitch); length ${fmt(mm(L))} (run ÷ cos pitch).`);
+  if (o) steps.push(`With the ${fmt(o)} eave (level): ${fmt(mm(f.overall))} overall.`);
+  steps.push(`Cuts: plumb ${deg(f.plumbToEdge)} to the rafter's edge (bevel ${deg(f.bevel)} off square); seat (level) ${deg(pitch)} to the edge.`);
+  if (ridge) steps.push(`Ridge ${ridge} thick: take ${r1(f.ridgeOff)} off the length at the top (half the ridge, level, ÷ cos pitch).`);
   let bird: { seat: number; plumb: number; square: number; hap: number; frac: number } | null = null;
   if (D) {
     const s = seat ?? 0;
-    const plumbDepth = D / c;
-    if (s) {
-      bird = { seat: s, plumb: s * Math.tan(pitch * RAD), square: s * Math.sin(pitch * RAD), hap: plumbDepth - s * Math.tan(pitch * RAD), frac: (s * Math.sin(pitch * RAD)) / D };
+    const plumbDepth = f.plumbDepth!;
+    if (s && f.bird) {
+      bird = f.bird;
       steps.push(
         `Birdsmouth on a ${s} seat: plumb cut ${r1(bird.plumb)} high (seat × tan pitch), ${r1(bird.square)} deep square to the rafter (seat × sin pitch, ${Math.round(bird.frac * 100)}% of its ${D} depth); ${r1(bird.hap)} of rafter left above the plate, measured plumb (depth ÷ cos pitch − the plumb cut).`,
       );
     } else steps.push(`The ${D} rafter measures ${r1(plumbDepth)} plumb (depth ÷ cos pitch). Give the seat (the plate's width) for the birdsmouth.`);
   }
-  return { rise, length: L, overall: (run + o) / c, steps, bird, o };
+  return { rise, length: L, overall: f.overall, steps, bird, o };
 }
 
 export function roofCalc(a: RoofIn): CalcResult {

@@ -3,7 +3,7 @@
 // view's linework placed at a scale with its dimensions and notes kept clear of it; free space on a sheet in 2 mm cells.
 import type { ViewLines } from "./hlr.js";
 import { type DimSpec, type Extent, Occupied, bestSide, leaderNote, placeDim } from "./dims.js";
-import { type Box, DASH, type DimMeta, type P2, type Prim, TH, type Text, type ViewMeta, W, segHitsBox, textBox } from "./prims.js";
+import { type Box, DASH, type DimMeta, type P2, type Prim, TH, type Text, type ViewMeta, W, segHitsBox, textBox, textWidth } from "./prims.js";
 import { type Break, type HatchStyle, type Placement, breakSymbol, drawLines, text, toPage, viewTitle } from "./render.js";
 
 /**
@@ -386,11 +386,14 @@ export function titleUnder(b: Block, v: ViewMeta, id: string, title: string, sca
   const below = Math.min(v.box[1], ...own.filter((o) => o[0] < cx + w / 2 + 1 && cx - w / 2 - 1 < o[2]).map((o) => o[1]));
   // and lower still if a neighbour's sizes or markers are in the way; never inside another view
   const others = [...b.prims.filter((p) => !(p.t === "line" && p.layer === "HATCH")).map(primBox), ...b.views.filter((o) => o.id !== v.id).map((o) => o.box)];
-  const subH = sub ? 4 : 0;
+  // (sub: words under the title, a line each where it says "\n"; as wide as they are, so they don't land on a neighbour)
+  const subs = sub ? sub.split("\n") : [];
+  const subH = subs.length ? 4 + (subs.length - 1) * 3.6 : 0;
+  const subW = Math.max(0, ...subs.map((s) => 10.9 + textWidth(s, TH.note) + 0.5));
   // (a title on more than one line reaches up by its extra lines: t.box[3], else 0)
   let y = below - 4 - Math.max(0, t.box[3]);
   let x = cx - w / 2;
-  const at = (xx: number, yy: number): Box => [xx - 1, yy + t.box[1] - 1 - subH, xx + w + 1, yy + t.box[3] + 1];
+  const at = (xx: number, yy: number): Box => [xx - 1, yy + t.box[1] - 1 - subH, xx + Math.max(w, subW) + 1, yy + t.box[3] + 1];
   const hits = (box: Box) => others.some((o) => o[0] < box[2] && box[0] < o[2] && o[1] < box[3] && box[1] < o[3]);
   let found = false;
   for (let guard = 0; guard < 30; guard++) {
@@ -413,5 +416,5 @@ export function titleUnder(b: Block, v: ViewMeta, id: string, title: string, sca
   }
   const moved = moveBlock({ ...emptyBlock(), prims: t.prims }, x, y);
   addPrims(b, moved.prims);
-  if (sub) addPrims(b, [text([x + 10.9, y - (t.box[3] - t.box[1]) - 1.2], sub, TH.note, { base: "top", role: "title", view: v.id })]);
+  subs.forEach((s, k) => addPrims(b, [text([x + 10.9, y - (t.box[3] - t.box[1]) - 1.2 - k * 3.6], s, TH.note, { base: "top", role: "title", view: v.id })]));
 }

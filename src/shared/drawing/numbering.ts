@@ -10,7 +10,7 @@ export function jobCode(project: string, client = ""): string {
   const words = `${project} ${client}`.toUpperCase().replace(/[^A-Z\s]/g, " ").split(/\s+/).filter(Boolean);
   const skip = new Set(["THE", "A", "AN", "AND", "OF", "FOR", "MR", "MRS", "MS", "DR", "JOB", "PROJECT"]);
   const w = words.find((x) => !skip.has(x) && x.length >= 3) ?? words[0] ?? "";
-  return (w.slice(0, 3) || "LH").padEnd(3, "X");
+  return (w.slice(0, 3) || "JOB").padEnd(3, "X");
 }
 
 /** "HOU-SD-003": the job code, SD for shop drawing, and the running number in that job. */

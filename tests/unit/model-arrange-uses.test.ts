@@ -111,8 +111,11 @@ const big = getItem(arrangeModels(turn, { title: "Sixteen", pieces: Array.from({
 const bigArrangeMs = ms(t0);
 const four = timing(big.payload);
 assert.equal(four.parts, 400);
-// Past 120 pieces a cutting layout says, in one sentence, to ask on one piece's own model.
-assert.throws(() => layoutInputs(turn, { item: big.id, use_stock: false }), /^Error: That arrangement has 400 pieces to cut and a cutting layout takes 120 at most, so ask for that on one piece's own model, such as Panel 1 \(item itm_\w+\)\.$/);
+// A cutting layout takes 400 pieces (it took 120 before 4 December): these 400 go in one request; past 400 it says, in
+// one sentence, to ask on one piece's own model.
+assert.equal(layoutInputs(turn, { item: big.id, use_stock: false }).requests.reduce((n, r) => n + r.pieces.length, 0), 400);
+const bigger = getItem(arrangeModels(turn, { title: "Seventeen", pieces: Array.from({ length: 17 }, (_, i) => ({ item: tall.id, name: `Panel ${i + 1}`, at: [(i % 5) * 2500, Math.floor(i / 5) * 1000] })) }).item) as Model;
+assert.throws(() => layoutInputs(turn, { item: bigger.id, use_stock: false }), /^Error: That arrangement has 425 pieces to cut and a cutting layout takes 400 at most, so ask for that on one piece's own model, such as Panel 1 \(item itm_\w+\)\.$/);
 assert.equal(hundred.parts, 97);
 assert.ok(four.check < 20_000 && four.build < 20_000, JSON.stringify(four));
 console.log(`Arrangement uses: 121 parts: arranged ${arrangeMs} ms, cut list ${cutMs} ms, cutting layout ${layoutMs} ms, line drawings ${lineMs} ms, checks ${checkMs} ms, Blender file ${fileMs} ms. ` +

@@ -68,6 +68,16 @@ export const FRAME: Box = [20, 10, 410, 287];
 export const COL_X = 318; // the right-hand column
 export const AREA: Box = [26, 24, COL_X - 6, 281]; // where views go (the strip below holds the scale bar)
 
+/**
+ * "SHEET n" for a slat schedule, in words laid out before the sheets are numbered (the parts schedule's row, the typical
+ * slat's note): one word, so it never breaks between SHEET and its number, as wide as "SHEET" and two figures or more
+ * (two marks the font doesn't have, each measured as a figure, round the family's number), filled in once the sheets
+ * are numbered (fi: the family's index).
+ */
+const SHEET_MARK = "\uE000";
+const slatSheetToken = (fi: number) => `SHEET${SHEET_MARK}${fi + 1}${SHEET_MARK}`;
+const SHEET_TOKEN = new RegExp(`SHEET${SHEET_MARK}(\\d+)${SHEET_MARK}`, "g");
+
 /** Section letters skip I, O and Q, and G (the general arrangement's views are G1 to G4). */
 const LETTERS = "ABCDEFHJKLMNPRSTUVWXYZ".split("");
 
@@ -78,23 +88,37 @@ export const MATERIAL: Record<ModelMaterial, string> = { pine: "PINE", hardwood:
  * label, a word of its name, its kind from the model, or "all"; not said, TBC (12.10: never the model's "HARDWOOD").
  */
 export function materialOf(materials: Record<string, string> | undefined, p: { label: string; name: string; material: ModelMaterial }): string {
-  if (!materials) return "TBC";
+  return materialSaid(materials, p)?.toUpperCase() ?? "TBC";
+}
+
+/** Words for metal: an "all" that says one of these is meant for the metal parts too. */
+const METAL = /\b(STEEL|STAINLESS|GALV\w*|ZINC|IRON|ALUMIN\w*|BRASS|BRONZE|COPPER|METAL)\b/i;
+
+/**
+ * The words the owner gave for a part's material, as he wrote them (spaces tidied), by the same matching as the drawing
+ * (materialOf, which sets them in capitals); null when nothing he said names it. A part the model says is steel (a rod,
+ * a screw, a bracket) isn't renamed by "all" ("everything Western red cedar" is the timber): only an entry naming it,
+ * its kind ("steel") or an "all" that is itself a metal changes it, and otherwise it's steel, as the model says.
+ */
+export function materialSaid(materials: Record<string, string> | undefined, p: { label: string; name: string; material: ModelMaterial }): string | null {
+  if (!materials) return null;
   const norm = (x: string) => x.toUpperCase().replace(/[^A-Z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
   const one = (x: string) => x.replace(/(?<=[A-Z]{3})(ES|S)$/, "");
   const es = Object.entries(materials)
-    .map(([k, v]) => [norm(k), v.trim().replace(/\s+/g, " ").toUpperCase()] as const)
+    .map(([k, v]) => [norm(k), v.trim().replace(/\s+/g, " ")] as const)
     .filter(([, v]) => v);
   const label = norm(p.label),
     name = norm(p.name),
     words = name.split(" ").map(one);
   const kinds: Record<string, string[]> = { ply: ["PLY", "PLYWOOD"], mdf: ["MDF"], steel: ["STEEL", "METAL"], hardwood: ["HARDWOOD", "TIMBER"], pine: ["PINE", "SOFTWOOD", "TIMBER"], oak: ["OAK", "TIMBER"], walnut: ["WALNUT", "TIMBER"], concrete: ["CONCRETE"], plain: [] };
-  return (
+  const named =
     es.find(([k]) => k === label || one(k) === label || k === name)?.[1] ??
     es.find(([k]) => k.split(" ").map(one).every((w) => words.includes(w)))?.[1] ??
-    es.find(([k]) => kinds[p.material]?.includes(k))?.[1] ??
-    es.find(([k]) => ["ALL", "EVERYTHING", "REST", "THE REST", "OTHERS"].includes(k) || k === "")?.[1] ??
-    "TBC"
-  );
+    es.find(([k]) => kinds[p.material]?.includes(k))?.[1];
+  if (named) return named;
+  const all = es.find(([k]) => ["ALL", "EVERYTHING", "REST", "THE REST", "OTHERS"].includes(k) || k === "")?.[1];
+  if (!all) return null;
+  return p.material === "steel" && !METAL.test(all) ? "Steel" : all;
 }
 
 /** Boards with no grain to show: melamine and laminate faced, MDF and particleboard (a veneered one has grain). */
@@ -689,7 +713,8 @@ function scheduleBlock(ctx: Ctx, maxW: number): Block {
     const fam = inFamily.get(mk.mark);
     if (fam) {
       if (fam.marks[0] !== mk.mark) return [];
-      return [[groupId(fam.marks.map((m) => ctx.marks[m - 1])), fam.label.toUpperCase(), String(fam.parts.length), code ?? spec, mm(p.T), mm(p.W), "VARIES", "LENGTHS AND END CUTS IN THE SLAT SCHEDULE"]];
+      // (its sheet is known once the sheets are numbered: room is kept for it, and it's filled in then)
+      return [[groupId(fam.marks.map((m) => ctx.marks[m - 1])), fam.label.toUpperCase(), String(fam.parts.length), code ?? spec, mm(p.T), mm(p.W), "VARIES", `LENGTHS AND END CUTS IN THE SLAT SCHEDULE, ${slatSheetToken(ctx.families.indexOf(fam))}`]];
     }
     const note = [workNote(p, ctx), ctx.partNotes.get(mk.mark) ?? "", ctx.notDrawn.get(mk.mark) ?? ""].filter(Boolean).join(", ");
     return [[String(mk.mark), mk.label, String(mk.qty), code ?? spec, p.round ? `Ø${mm(p.T)}` : mm(p.T), p.round ? "–" : mm(p.W), mm(p.L), note || "–"]];
@@ -844,7 +869,9 @@ function partPlan(ctx: Ctx, mk: Mark, scale: number, maxW: number, group: Mark[]
   }
   if (p.round) leaders.push({ at: [p.L * 0.3, p.W], s: `Ø${mm(p.W)}` });
   const qty = group.reduce((t, m) => t + m.qty, 0);
-  const title = `${andList(group.map((m) => m.label))}, ${qty} REQ'D`;
+  // a lattice's typical slat says so in its title: which number it is, and how many of that one
+  const fam = ctx.families.find((f) => f.typical === mk.mark);
+  const title = fam ? `TYPICAL ${fam.label.toUpperCase()} (NO. ${groupId(group)} SHOWN, ${qty} REQ'D)` : `${andList(group.map((m) => m.label))}, ${qty} REQ'D`;
   const faceV: ViewBuild = { id: `p${mk.mark}`, lines: face, min: face.min, max: face.max, scale, dims: faceDims, kind: "part", title, mark: mk.mark, ...(group.length > 1 ? { marks: group.map((m) => m.mark) } : {}), leaders };
   // a long plain member is broken rather than shrunk
   const endW = hasEnds ? p.T * k + 22 : 0;
@@ -872,10 +899,10 @@ function partPlan(ctx: Ctx, mk: Mark, scale: number, maxW: number, group: Mark[]
   // bubble, its gap and a millimetre either side)
   const bubble = 14;
   const titleW = textWidth(title, TH.head, true) + bubble > maxW ? Math.max(40, Math.min(maxW - bubble, Math.max(maxW / 2, paperSize(faceV)[0] + endW))) : undefined;
-  // a lattice's typical slat: its end cuts under its title (the slat schedule has every slat's)
-  const typical = ctx.families.some((f) => f.typical === mk.mark);
-  const ec = typical ? endCuts(p) : null;
-  const extra = ec ? `TYPICAL SLAT, ENDS CUT ${ec[0] === ec[1] ? `${ec[0]} BOTH ENDS` : `${ec[0]} AND ${ec[1]}`} OFF SQUARE` : undefined;
+  // a lattice's typical slat: its end cuts under its title, and where every other slat's length and end cuts are (the
+  // slat schedule's sheet, filled in once the sheets are numbered)
+  const ec = fam ? endCuts(p) : null;
+  const extra = ec && fam ? `ENDS CUT ${ec[0] === ec[1] ? `${ec[0]} BOTH ENDS` : `${ec[0]} AND ${ec[1]}`} OFF SQUARE\nOTHERS AS SLAT SCHEDULE, ${slatSheetToken(ctx.families.indexOf(fam))}` : undefined;
   return { mk, group, scale, views, ...(tag ? { tag } : {}), ...(grain !== undefined && !grainless(spec) ? { grain } : {}), ...(titleW ? { titleW } : {}), ...(extra ? { extra } : {}) };
 }
 
@@ -1081,7 +1108,12 @@ export function grainArrow(a: P2, b: P2, view?: string): Prim[] {
   ];
 }
 
-export function column(sheet: { notes: string[]; legend: string[]; abbrev: string[]; materials: [string, string][]; grain: boolean }, inp: SetInput, sheetNo: number, of: number, subtitle: string, scaleText: string): { prims: Prim[]; logoAt: [number, number, number, number]; fits: boolean } {
+/**
+ * The right-hand column: notes, legend, revisions, checked and approved, and the title block. shorten false: the
+ * revisions keep two lines each even when the notes then have no room (fits false), for a sheet that can move its
+ * materials key out of the column first.
+ */
+export function column(sheet: { notes: string[]; legend: string[]; abbrev: string[]; materials: [string, string][]; grain: boolean }, inp: SetInput, sheetNo: number, of: number, subtitle: string, scaleText: string, shorten = true): { prims: Prim[]; logoAt: [number, number, number, number]; fits: boolean } {
   const x0 = COL_X,
     x1 = FRAME[2],
     pad = 3,
@@ -1172,32 +1204,48 @@ export function column(sheet: { notes: string[]; legend: string[]; abbrev: strin
   out.push(L([x0, ca1 - 8.5], [x1, ca1 - 8.5]), L([mid, cTop], [mid, ca1]));
   out.push(L([x0, ca1], [x1, ca1], W.visible));
   // --- revisions: oldest at the top, the newest (the title block's) last ---
+  // A description is never cut mid-word: a long one runs onto a second line (its row grows), and one that won't go in
+  // two ends at a whole word with "..."; when the notes above have no room for that, each goes on one line, ended the
+  // same way (most: the lines a description may take)
   const revs = inp.revisions.slice(-5);
-  const rh = 5;
-  const rTop = ca1 + rh * (revs.length + 1) + 7;
+  const rh = 5,
+    lineStep = 3.6;
   const rc = [x0, x0 + 11, x0 + 30, x1 - 11, x1];
-  out.push(T([tx, rTop - 1.6], "REVISIONS", TH.head, { base: "top", bold: true }));
-  const hy = rTop - 7;
-  out.push(L([x0, hy], [x1, hy], W.visible));
-  ["REV", "DATE", "DESCRIPTION", "BY"].forEach((h, i) => out.push(T([rc[i] + 1.5, hy - rh / 2], h, TH.note, { base: "middle", bold: true })));
-  out.push(L([x0, hy - rh], [x1, hy - rh]));
-  revs.forEach((r, i) => {
-    const y = hy - rh * (i + 1);
-    if (i) out.push(L([x0, y], [x1, y]));
-    [r.rev, r.date, r.text.toUpperCase(), r.by.toUpperCase()].forEach((v, k) => {
-      let s = v;
-      while (textWidth(s, TH.note) > rc[k + 1] - rc[k] - 2.5 && s.length > 3) s = s.slice(0, -1);
-      out.push(T([rc[k] + 1.5, y - rh / 2], s, TH.note, { base: "middle" }));
+  const revTable = (most: 1 | 2): { prims: Prim[]; rTop: number } => {
+    const o: Prim[] = [];
+    const descs = revs.map((r) => wholeWords(r.text.toUpperCase(), TH.note, rc[3] - rc[2] - 2.5, most));
+    const heights = descs.map((d) => rh + (d.length - 1) * lineStep);
+    const rTop = ca1 + rh + heights.reduce((a, c) => a + c, 0) + 7;
+    o.push(T([tx, rTop - 1.6], "REVISIONS", TH.head, { base: "top", bold: true }));
+    const hy = rTop - 7;
+    o.push(L([x0, hy], [x1, hy], W.visible));
+    ["REV", "DATE", "DESCRIPTION", "BY"].forEach((h, i) => o.push(T([rc[i] + 1.5, hy - rh / 2], h, TH.note, { base: "middle", bold: true })));
+    o.push(L([x0, hy - rh], [x1, hy - rh]));
+    let y = hy - rh;
+    revs.forEach((r, i) => {
+      if (i) o.push(L([x0, y], [x1, y]));
+      const mid = y - heights[i] / 2;
+      [r.rev, r.date, "", r.by.toUpperCase()].forEach((v, k) => {
+        if (k === 2) {
+          descs[i].forEach((l, n) => o.push(T([rc[k] + 1.5, mid + ((descs[i].length - 1) / 2 - n) * lineStep], l, TH.note, { base: "middle" })));
+          return;
+        }
+        let s = v;
+        while (textWidth(s, TH.note) > rc[k + 1] - rc[k] - 2.5 && s.length > 3) s = s.slice(0, -1);
+        o.push(T([rc[k] + 1.5, mid], s, TH.note, { base: "middle" }));
+      });
+      y -= heights[i];
     });
-  });
-  for (let i = 1; i < 4; i++) out.push(L([rc[i], hy], [rc[i], ca1]));
-  out.push(L([x0, rTop + 1.5], [x1, rTop + 1.5], W.visible));
+    for (let i = 1; i < 4; i++) o.push(L([rc[i], hy], [rc[i], ca1]));
+    o.push(L([x0, rTop + 1.5], [x1, rTop + 1.5], W.visible));
+    return { prims: o, rTop };
+  };
   // --- notes, numbered, from the top; then the legend ---
   // Laid out, then measured: if it would run into the revisions below, again closer (Stage 21: lines closed up, the
   // abbreviations on one line), and again with the legend's swatches two to a row, until it fits; a long materials list
-  // on a parts schedule sheet ran into the REVISIONS heading when the room was only estimated. Still too long: the one
-  // that runs over least, and fits false (the sheet then puts the materials in its drawing space)
-  const floor = rTop + 3;
+  // on a parts schedule sheet ran into the REVISIONS heading when the room was only estimated. Then, if shortening is
+  // allowed, with each revision's description on one line. Still too long: the one that runs over least, and fits false
+  // (the sheet then puts the materials in its drawing space)
   const lay = (level: 0 | 1 | 2): { prims: Prim[]; y: number } => {
     const o: Prim[] = [];
     const lineH = level ? 3.4 : 3.9,
@@ -1268,10 +1316,47 @@ export function column(sheet: { notes: string[]; legend: string[]; abbrev: strin
     }
     return { prims: o, y };
   };
-  const tries = ([0, 1, 2] as const).map((lv) => lay(lv));
-  const laid = tries.find((r) => r.y >= floor) ?? tries.reduce((a, b) => (b.y > a.y ? b : a));
-  out.push(...laid.prims);
-  return { prims: out, logoAt, fits: laid.y >= floor };
+  const levels = ([0, 1, 2] as const).map((lv) => lay(lv));
+  const tries = ((shorten ? [2, 1] : [2]) as (1 | 2)[]).flatMap((most) => {
+    const table = revTable(most);
+    // (3 clear above the REVISIONS heading)
+    return levels.map((l) => ({ table, l, over: table.rTop + 3 - l.y }));
+  });
+  const laid = tries.find((r) => r.over <= 0) ?? tries.reduce((a, b) => (b.over < a.over ? b : a));
+  out.push(...laid.table.prims, ...laid.l.prims);
+  return { prims: out, logoAt, fits: laid.over <= 0 };
+}
+
+/**
+ * Words set in a width on at most `most` lines, never cut mid-word: what won't go ends at a whole word with "...". Only
+ * a single word wider than a whole line is cut inside it, as nothing else would go.
+ */
+export function wholeWords(s: string, h: number, width: number, most: number): string[] {
+  const words = s.split(/\s+/).filter(Boolean);
+  const fits = (x: string) => textWidth(x, h) <= width;
+  const cut = (w: string) => {
+    let x = w;
+    while (x.length > 1 && !fits(`${x}...`)) x = x.slice(0, -1);
+    return `${x}...`;
+  };
+  const out: string[] = [];
+  let i = 0;
+  while (i < words.length && out.length < most) {
+    let line = "";
+    while (i < words.length && fits(line ? `${line} ${words[i]}` : words[i])) line = line ? `${line} ${words[i++]}` : words[i++];
+    if (!line) {
+      out.push(cut(words[i]));
+      break;
+    }
+    if (out.length === most - 1 && i < words.length) {
+      // the last line, with more to come: as many whole words as go with "..." after them
+      const ws = line.split(" ");
+      while (ws.length > 1 && !fits(`${ws.join(" ")}...`)) ws.pop();
+      line = fits(`${ws.join(" ")}...`) ? `${ws.join(" ")}...` : cut(ws[0]);
+    }
+    out.push(line);
+  }
+  return out.length ? out : [""];
 }
 
 /**
@@ -1617,10 +1702,12 @@ export function makeSet(inp: SetInput): DrawingSet {
   //     can say which have none: a bought fixing (a bolt, a screw: its size is in the schedule and on the joint's
   //     detail), or a part that can't go on a sheet of its own at any scale (drawn in the arrangement only). A part
   //     never stops the set being made. ---
-  const partItems: { blocks: Block[]; base: number }[] = [];
+  const partItems: { blocks: Block[]; base: number; name?: string }[] = [];
   // alike slats that are separate parts (a lattice from the lattice maker): one view of the panel, one typical slat, a
   // slat schedule; a panel cut into slats as one part: named, and its schedule row says its slats aren't parts
   ctx.families = slatFamilies(parts, marks, built, (i) => boughtFixing(parts[i], inp.model.parts[i].name));
+  // (each family's slat schedule, to find its sheet once the sheets are numbered)
+  const slatScheds: Block[] = [];
   const familyOf = new Map<number, SlatFamily>();
   for (const f of ctx.families) for (const m of f.marks) familyOf.set(m, f);
   for (const mk of marks) {
@@ -1630,7 +1717,9 @@ export function makeSet(inp: SetInput): DrawingSet {
   for (const [fi, f] of ctx.families.entries()) {
     const pv = panelView(built, parts, f, `S${fi + 1}`, `${f.label}, ${f.layers.length === 2 ? "TWO LAYERS" : "ONE LAYER"}`, areaW, areaH * 0.9, [5, 10, 20, 50, BIG_SCALE]);
     if (pv) partItems.push({ blocks: [pv], base: 0 });
-    partItems.push({ blocks: [slatSchedule(parts, marks, f, areaW)], base: 0 });
+    slatScheds[fi] = slatSchedule(parts, marks, f, areaW);
+    // (named, so the sheet's title and the drawing index say a slat schedule is on it)
+    partItems.push({ blocks: [slatScheds[fi]], base: 0, name: "SLAT SCHEDULE" });
   }
   {
     const groups = new Map<string, Mark[]>();
@@ -1766,7 +1855,7 @@ export function makeSet(inp: SetInput): DrawingSet {
   pages.push(best.page);
   // --- the rest: a long schedule, views off the arrangement, part views (the same part under different names drawn
   //     once), the details; each at a few scales, so a sheet can be filled at the largest that fits (12.10) ---
-  type Item = { variants: Block[]; cur: number; kind: "schedule" | "part" | "detail" | "ga"; order: number };
+  type Item = { variants: Block[]; cur: number; kind: "schedule" | "part" | "detail" | "ga"; order: number; name?: string };
   const items: Item[] = [];
   if (!schedOnGA) items.push({ variants: [sched], cur: 0, kind: "schedule", order: items.length });
   for (const e of best.extra) items.push({ variants: [e], cur: 0, kind: "ga", order: items.length });
@@ -1782,7 +1871,7 @@ export function makeSet(inp: SetInput): DrawingSet {
     const own = vs.map((b, i) => ({ b, i })).filter((x) => blockW(x.b) <= areaW * 0.6 && blockH(x.b) <= areaH * 0.55).pop()?.i ?? 0;
     items.push({ variants: vs, cur: own, kind: "ga", order: items.length });
   }
-  for (const v of partItems) items.push({ variants: v.blocks, cur: v.base, kind: "part", order: items.length });
+  for (const v of partItems) items.push({ variants: v.blocks, cur: v.base, kind: "part", order: items.length, ...(v.name ? { name: v.name } : {}) });
   const blk = (i: number) => items[i].variants[items[i].cur];
   const titledIn = (b: Block) => b.views.filter((v) => v.title).length;
   const titledOf = (pg: number[]) => pg.reduce((t, i) => t + titledIn(blk(i)), 0);
@@ -1949,7 +2038,7 @@ export function makeSet(inp: SetInput): DrawingSet {
   enlarge();
   rebalance();
   // laid out from the top left, then the whole group centred on the sheet
-  const nameOf = (it: Item) => (it.kind === "schedule" ? "PARTS SCHEDULE" : it.kind === "part" ? "PARTS" : it.kind === "detail" ? "DETAILS" : it.variants[0].views[0]?.kind === "iso" ? "EXPLODED VIEW" : (it.variants[0].views.map((v) => v.title).join(" AND ") || "ELEVATIONS"));
+  const nameOf = (it: Item) => (it.name ? it.name : it.kind === "schedule" ? "PARTS SCHEDULE" : it.kind === "part" ? "PARTS" : it.kind === "detail" ? "DETAILS" : it.variants[0].views[0]?.kind === "iso" ? "EXPLODED VIEW" : (it.variants[0].views.map((v) => v.title).join(" AND ") || "ELEVATIONS"));
   const subtitleOf = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} AND ${names[names.length - 1]}` : names[0]);
   if (onGA.length) {
     const pos = gaPlace(onGA, sheetsL.length ? 5 : 8)!;
@@ -2015,7 +2104,10 @@ export function makeSet(inp: SetInput): DrawingSet {
       bl.b.markers.forEach((m) => markSheet.set(m.letter, i + 1));
     }),
   );
-  const fillToken = (s: string) => s.replace(/^#([DG])([A-Z]{1,2})$/, (_, w: string, l: string) => String((w === "D" ? detailSheet : markSheet).get(l) ?? "–"));
+  // and each slat schedule's sheet, for the words that point to it (slatSheetToken)
+  const slatSheet = slatScheds.map((sb) => pages.findIndex((pg) => pg.blocks.some((bl) => bl.b === sb)) + 1);
+  const fillToken = (s: string) =>
+    s.replace(/^#([DG])([A-Z]{1,2})$/, (_, w: string, l: string) => String((w === "D" ? detailSheet : markSheet).get(l) ?? "–")).replace(SHEET_TOKEN, (_, n: string) => `SHEET ${slatSheet[Number(n) - 1] || "–"}`);
   let logoAt: [number, number, number, number] = [0, 0, 0, 0];
   const sheets: Sheet[] = pages.map((pg, i) => {
     const prims: Prim[] = [];
@@ -2026,7 +2118,7 @@ export function makeSet(inp: SetInput): DrawingSet {
     for (const bl of pg.blocks) {
       const mb = moveBlock(bl.b, bl.x, bl.y);
       meta.blocks.push(mb.box);
-      prims.push(...mb.prims.map((p) => (p.t === "text" && p.s.startsWith("#") ? { ...p, s: fillToken(p.s) } : p)));
+      prims.push(...mb.prims.map((p) => (p.t === "text" && (p.s.startsWith("#") || p.s.includes(SHEET_MARK)) ? { ...p, s: fillToken(p.s) } : p)));
       meta.views.push(...mb.views);
       meta.dims.push(...mb.dims);
       meta.balloons.push(...mb.balloons);
@@ -2042,7 +2134,16 @@ export function makeSet(inp: SetInput): DrawingSet {
     meta.scaleText = !scales.length ? "N/A" : scales.length === 1 ? `1:${scales[0]}` : "AS SHOWN";
     const onSched = pg.blocks.some((bl) => bl.b === sched);
     if (onSched) meta.schedule = marks.map((mk) => ({ mark: mk.mark, qty: mk.qty, T: mk.first.T, W: mk.first.W, L: mk.first.L, material: spec(mk.first), ...(ctx.notDrawn.has(mk.mark) ? { note: ctx.notDrawn.get(mk.mark) } : {}) }));
-    if (jsched && pg.blocks.some((bl) => bl.b === jsched)) meta.jointSchedule = joints.types.map((t) => ({ detail: t.letter, places: t.insts.length, kind: t.kind }));
+    const onJoints = !!jsched && pg.blocks.some((bl) => bl.b === jsched);
+    if (onJoints) meta.jointSchedule = joints.types.map((t) => ({ detail: t.letter, places: t.insts.length, kind: t.kind }));
+    // the tables on the sheet, for a bot to say where each is without looking at the pictures
+    const slatsHere = ctx.families.filter((_, fi) => pg.blocks.some((bl) => bl.b === slatScheds[fi]));
+    meta.tables = [
+      ...(i === 0 && pg.subtitle.startsWith("COVER") ? ["DRAWING INDEX"] : []),
+      ...(onSched ? ["PARTS SCHEDULE"] : []),
+      ...slatsHere.map((f) => `SLAT SCHEDULE (${f.label.toUpperCase()}: ${f.parts.length} SLATS, EACH LENGTH WITH ITS COUNT AND END CUTS)`),
+      ...(onJoints ? ["JOINT SCHEDULE"] : []),
+    ];
     prims.push({ t: "poly", pts: [[FRAME[0], FRAME[1]], [FRAME[2], FRAME[1]], [FRAME[2], FRAME[3]], [FRAME[0], FRAME[3]]], closed: true, w: W.border, layer: "BORDER" });
     if (scales.length) prims.push(...scaleBar([AREA[0], FRAME[1] + 4], main));
     // one rule for the grain where it covers every part: a general note (the arrows show it on each part too)
@@ -2059,9 +2160,10 @@ export function makeSet(inp: SetInput): DrawingSet {
     const used = new Set([...legend].filter((k) => k.startsWith("mat:")).map((k) => k.slice(4)));
     const mats = [...code.entries()].filter(([, c]) => onSched || used.has(c)).map(([m, c]) => [c, m] as [string, string]);
     const hatches = [...legend].filter((k) => k in LEGEND_LABEL);
-    let col = column({ notes, legend: hatches, abbrev, materials: mats, grain: legend.has("grain") }, inp, i + 1, of, pg.subtitle, meta.scaleText);
+    // (with a materials key, the revisions keep their two lines while the key can go elsewhere instead)
+    let col = column({ notes, legend: hatches, abbrev, materials: mats, grain: legend.has("grain") }, inp, i + 1, of, pg.subtitle, meta.scaleText, !mats.length);
     // no room in the column for the materials: their key goes in the drawing space where it's free (bottom right first),
-    // and the column keeps the rest
+    // and the column keeps the rest; no free space for it either, the column as best it can be
     if (!col.fits && mats.length) {
       const key = materialsKey(mats, 120);
       const space = new Space(AREA);
@@ -2076,7 +2178,7 @@ export function makeSet(inp: SetInput): DrawingSet {
         prims.push(...moveBlock({ ...emptyBlock(), prims: key.prims }, dx, dy).prims);
         meta.blocks.push([key.box[0] + dx, key.box[1] + dy, key.box[2] + dx, key.box[3] + dy]);
         col = column({ notes, legend: hatches, abbrev, materials: [], grain: legend.has("grain") }, inp, i + 1, of, pg.subtitle, meta.scaleText);
-      }
+      } else col = column({ notes, legend: hatches, abbrev, materials: mats, grain: legend.has("grain") }, inp, i + 1, of, pg.subtitle, meta.scaleText);
     }
     logoAt = col.logoAt;
     prims.push(...col.prims);

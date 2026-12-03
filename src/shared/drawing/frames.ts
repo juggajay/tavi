@@ -21,9 +21,11 @@ import { type HatchStyle, type Placement, scaleBar, text, toPage } from "./rende
 import { type Block, type ViewBuild, addPrims, blockH, blockW, emptyBlock, gapHatch, key, merge, moveBlock, placeView, r1, titleUnder } from "./blocks.js";
 import { AREA, COL_X, FRAME, type DrawingSet, type SetInput, column, materialOf, materialTag, tagSize } from "./sheets.js";
 import { MEETS, type Resolved, buildWall, memberText, parseWall, resolveWall } from "../../workshop/wall-frame.js";
+import { type RoofInfo, frameRoofs, roofPages } from "./roof-sheets.js";
 
-/** A wall to draw: its piece in an arrangement (null for a wall on its own) and the values it was made from. */
-export type FrameWall = { piece: string | null; params: Record<string, unknown> };
+/** A wall (or a roof, kind "roof") to draw: its piece in an arrangement (null for one on its own) and the values it was
+ *  made from. */
+export type FrameWall = { piece: string | null; params: Record<string, unknown>; kind?: "wall" | "roof" };
 export type FrameSetInput = SetInput & { frames: FrameWall[] };
 /** A frame drawing that can't be made, in one plain sentence. */
 export class FrameError extends Error {}
@@ -52,9 +54,9 @@ export type FrameWallInfo = {
   sheet?: number;
   view?: string;
 };
-export type FrameInfo = { walls: FrameWallInfo[]; others: { name: string; corners: P2[] }[]; base?: [number, number]; plan?: { sheet: number; view: string; scale: number }; skewed: string[] };
-/** What a frame sheet shows, for the checks (frame-checks.ts). */
-export type FrameSheet = { kind: "plan" | "elevation" | "schedule"; wall?: string; view?: string; table?: { mark: number; qty: number }[]; tags?: string[]; sized?: boolean };
+export type FrameInfo = { walls: FrameWallInfo[]; roofs: RoofInfo[]; others: { name: string; corners: P2[] }[]; base?: [number, number]; plan?: { sheet: number; view: string; scale: number }; skewed: string[] };
+/** What a frame sheet shows, for the checks (frame-checks.ts). A roof's sheets (roof-sheets.ts) say which roof. */
+export type FrameSheet = { kind: "plan" | "elevation" | "schedule" | "roof-plan" | "roof-section" | "roof-rafters" | "roof-schedule"; wall?: string; roof?: string; view?: string; table?: { mark: number; qty: number }[]; lengths?: { mark: number; L: number }[]; tags?: string[]; sized?: boolean };
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const words = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} AND ${xs.at(-1)}` : (xs[0] ?? ""));
@@ -150,7 +152,7 @@ export function joinSegments(segs: [P2, P2][], part = 0): Chain[] {
   }
   return out;
 }
-const rectSegs = (u0: number, v0: number, u1: number, v1: number): [P2, P2][] => [[[u0, v0], [u1, v0]], [[u1, v0], [u1, v1]], [[u1, v1], [u0, v1]], [[u0, v1], [u0, v0]]];
+export const rectSegs = (u0: number, v0: number, u1: number, v1: number): [P2, P2][] => [[[u0, v0], [u1, v0]], [[u1, v0], [u1, v1]], [[u1, v1], [u0, v1]], [[u0, v1], [u0, v0]]];
 
 /* ---------------- small drawing pieces ---------------- */
 
@@ -176,7 +178,7 @@ function markPrims(c: P2, r: number, tip: P2, mark: number, view: string): Prim[
 }
 
 /** The first free spot for a mark beside one of its members (page boxes), nearest the given point first. */
-function placeMark(occ: Occupied, rects: Box[], mark: number, view: string, near: P2): { prims: Prim[]; at: P2; tip: P2 } | null {
+export function placeMark(occ: Occupied, rects: Box[], mark: number, view: string, near: P2): { prims: Prim[]; at: P2; tip: P2 } | null {
   const r = Math.max(2.3, textWidth(String(mark), TH.note, true) / 2 + 0.8);
   const order = [...rects].sort((a, b) => Math.hypot((a[0] + a[2]) / 2 - near[0], (a[1] + a[3]) / 2 - near[1]) - Math.hypot((b[0] + b[2]) / 2 - near[0], (b[1] + b[3]) / 2 - near[1]));
   const tipOf = (R: Box, t: number): P2 => (R[2] - R[0] >= R[3] - R[1] ? [R[0] + t * (R[2] - R[0]), (R[1] + R[3]) / 2] : [(R[0] + R[2]) / 2, R[1] + t * (R[3] - R[1])]);
@@ -212,7 +214,7 @@ function placeMark(occ: Occupied, rects: Box[], mark: number, view: string, near
 }
 
 /** A table: a title over it, a header row, a row each; numbers centred, words from the left; the last column wraps. */
-function tableBlock(title: string, head: string[], rows: string[][], words: boolean[], maxW = AREA[2] - AREA[0]): Block {
+export function tableBlock(title: string, head: string[], rows: string[][], words: boolean[], maxW = AREA[2] - AREA[0]): Block {
   const b = emptyBlock();
   const h = TH.note, rowH = 4.8, titleH = 7, last = head.length - 1;
   const widths = head.map((hd, i) => Math.max(textWidth(hd, h, true), ...rows.map((r) => Math.max(...r[i].split("\n").map((l) => textWidth(l, h, i === 0))))) + 3);
@@ -250,7 +252,7 @@ function tableBlock(title: string, head: string[], rows: string[][], words: bool
 }
 
 /** A few lines of notes as a block (when the column has no room for them). */
-function notesBlock(title: string, notes: string[], width: number): Block {
+export function notesBlock(title: string, notes: string[], width: number): Block {
   const b = emptyBlock();
   const prims: Prim[] = [text([0, -TH.head], title, TH.head, { bold: true, layer: "NOTES", role: "title" })];
   let y = -TH.head - 4.5;
@@ -269,7 +271,7 @@ function notesBlock(title: string, notes: string[], width: number): Block {
 /* ---------------- running sizes ---------------- */
 
 /** Running sizes along the bottom, from an origin (a small circle, labelled): a value at each station, reading up. */
-function runningBelow(b: Block, occ: Occupied, pl: Placement, bottom: number, origin: number, stations: number[], label: string, keyOf: (a: number, b: number) => string, chain: string): DimMeta[] {
+export function runningBelow(b: Block, occ: Occupied, pl: Placement, bottom: number, origin: number, stations: number[], label: string, keyOf: (a: number, b: number) => string, chain: string): DimMeta[] {
   const X = (u: number) => pl.ox + u * pl.k, view = pl.view, y = bottom - FIRST, ox = X(origin);
   const st = [...new Set(stations.map(r3))].filter((s) => Math.abs(s - origin) > 0.5).sort((a, c) => Math.abs(a - origin) - Math.abs(c - origin));
   if (!st.length) return [];
@@ -674,10 +676,10 @@ function crowded(b: Block) {
 
 /* ---------------- sheets ---------------- */
 
-type Page = { blocks: { b: Block; x: number; y: number }[]; subtitle: string; notes: string[]; legend: string[]; scale: number; frame: FrameSheet; schedule?: SheetMeta["schedule"] };
+export type Page = { blocks: { b: Block; x: number; y: number }[]; subtitle: string; notes: string[]; legend: string[]; scale: number; frame: FrameSheet; schedule?: SheetMeta["schedule"] };
 
 /** Blocks side by side with their tops level (across), or one above another each centred, as one block. */
-function join(bs: (Block | null)[], across: boolean, gap = 9): Block {
+export function join(bs: (Block | null)[], across: boolean, gap = 9): Block {
   const out = emptyBlock(), list = bs.filter((b): b is Block => !!b && Number.isFinite(b.box[0]));
   const width = Math.max(0, ...list.map(blockW));
   let at = 0;
@@ -687,12 +689,12 @@ function join(bs: (Block | null)[], across: boolean, gap = 9): Block {
   }
   return out;
 }
-const AREA_W = AREA[2] - AREA[0], AREA_H = AREA[3] - AREA[1];
-const fitsArea = (b: Block) => blockW(b) <= AREA_W && blockH(b) <= AREA_H;
+export const AREA_W = AREA[2] - AREA[0], AREA_H = AREA[3] - AREA[1];
+export const fitsArea = (b: Block) => blockW(b) <= AREA_W && blockH(b) <= AREA_H;
 /** A block put in the middle of the drawing area. */
-const centre = (b: Block) => ({ b, x: (AREA[0] + AREA[2]) / 2 - (b.box[0] + b.box[2]) / 2, y: (AREA[1] + AREA[3]) / 2 - (b.box[1] + b.box[3]) / 2 });
+export const centre = (b: Block) => ({ b, x: (AREA[0] + AREA[2]) / 2 - (b.box[0] + b.box[2]) / 2, y: (AREA[1] + AREA[3]) / 2 - (b.box[1] + b.box[3]) / 2 });
 /** The first arrangement that fits the drawing area. */
-const firstFit = (tries: Block[]) => tries.find(fitsArea) ?? null;
+export const firstFit = (tries: Block[]) => tries.find(fitsArea) ?? null;
 
 const memberRows = (marks: [number, number][], info: (mark: number) => PartInfo) => marks.map(([mark, qty]) => {
   const p = info(mark);
@@ -703,21 +705,23 @@ const memberRows = (marks: [number, number][], info: (mark: number) => PartInfo)
 export function makeFrameSet(inp: FrameSetInput): DrawingSet {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const m = inp.model, built = buildModel(m), { parts, marks } = analyseParts(m, built);
-  const walls = frameWalls(m, inp.frames, parts);
-  if (!walls.length) throw new FrameError("There are no wall frames to draw.");
+  const walls = frameWalls(m, inp.frames.filter((f) => f.kind !== "roof"), parts);
+  const roofs = frameRoofs(m, inp.frames.filter((f) => f.kind === "roof"), parts);
+  if (!walls.length && !roofs.length) throw new FrameError("There are no wall frames or roofs to draw.");
   neighbours(walls);
   const arr = m.arrangement;
-  const wallPieces = new Set(walls.map((w) => w.piece));
+  // (a roof gets sheets of its own, so it isn't an outline on the frame plan)
+  const wallPieces = new Set([...walls.map((w) => w.piece), ...roofs.map((r) => r.piece)]);
   const others = (arr?.pieces ?? []).filter((pc) => !wallPieces.has(pc.name)).map((pc) => {
     const idx = pc.parts.map((id) => m.parts.findIndex((p) => p.id === id));
     const pts = idx.flatMap((i) => (built.parts[i]?.polys.length ? [built.parts[i].bbox.min, built.parts[i].bbox.max] : []));
     const bx = boxOf(pts.map((p) => [p[0], p[1]] as P2));
     return { name: pc.name, corners: [[bx[0], bx[1]], [bx[2], bx[1]], [bx[2], bx[3]], [bx[0], bx[3]]] as P2[] };
   });
-  const info: FrameInfo = { walls, others, ...(arr?.base ? { base: [arr.base.size[0], arr.base.size[1]] as [number, number] } : {}), skewed: walls.filter((w) => !square(w)).map((w) => w.tag) };
+  const info: FrameInfo = { walls, roofs, others, ...(arr?.base ? { base: [arr.base.size[0], arr.base.size[1]] as [number, number] } : {}), skewed: walls.filter((w) => !square(w)).map((w) => w.tag) };
   const firstOf = new Map<number, PartInfo>(marks.map((mk) => [mk.mark, mk.first]));
   const spec = (p: PartInfo) => materialOf(inp.materials, p);
-  const timber = [...new Set(walls.flatMap((w) => w.members.map((mb) => spec(parts[mb.index]))))];
+  const timber = [...new Set([...walls.flatMap((w) => w.members.map((mb) => spec(parts[mb.index]))), ...roofs.flatMap((r) => r.members.map((mb) => spec(parts[mb.index])))])];
   const standing = [
     "ALL DIMENSIONS IN MILLIMETRES. DO NOT SCALE FROM THIS DRAWING.",
     "VERIFY ALL DIMENSIONS ON SITE BEFORE FABRICATION.",
@@ -727,9 +731,10 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
     ...(inp.notes ?? []).map((n) => n.toUpperCase()),
   ];
   // does a list of notes go in the right-hand column without running into the revisions?
-  // (as the column sets them out when it's tight: 3.4 a line, 0.5 between notes; its legend 6.5 a row)
+  // (as the column sets them out when it's tight: 3.4 a line, 0.5 between notes; its legend 6.5 a row; beside the
+  // revisions at their full two lines, so notes that would shorten them go in a block on the sheet instead)
   const fits = (notes: string[], legend: string[]) => {
-    const col = column({ notes, legend, abbrev: [], materials: [], grain: false }, inp, 1, 1, "WALL W1 FRAME", "1:50").prims;
+    const col = column({ notes, legend, abbrev: [], materials: [], grain: false }, inp, 1, 1, "WALL W1 FRAME", "1:50", false).prims;
     const rev = col.find((p): p is Text => p.t === "text" && p.s === "REVISIONS");
     if (!rev) return true;
     const room = FRAME[3] - 4 - (rev.at[1] + 1.6 + 3), width = FRAME[2] - COL_X - 6;
@@ -783,7 +788,7 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
     w.view = view;
   });
   // ---- the member schedule for the whole arrangement: a row a mark, the walls it's in ----
-  if (arr) {
+  if (arr && walls.length) {
     const used = new Map<number, Map<string, number>>();
     for (const w of walls) for (const mb of w.members) {
       const per = used.get(mb.mark) ?? new Map<string, number>();
@@ -810,6 +815,10 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
       const marksHere = pair.flat().map((r) => Number(r[0]));
       pages.push({ blocks: [centre(got)], subtitle: n > 1 ? `MEMBER SCHEDULE ${s / 2 + 1} OF ${n}` : "MEMBER SCHEDULE", notes: [...standing, "QTY IS FOR THE WHOLE SET; WALLS SAYS HOW MANY GO IN EACH WALL. SECTIONS ARE DEPTH x THICKNESS, LENGTHS ARE CUT LENGTHS.", `PART MARKS ARE THE 3D MODEL'S PART NUMBERS IN ${inp.title.toUpperCase()}.`], legend: [], scale: 1, frame: { kind: "schedule", table: marksHere.map((mark) => ({ mark, qty: [...used.get(mark)!.values()].reduce((a, c) => a + c, 0) })) }, schedule: marksHere.map((mark) => ({ mark, qty: [...used.get(mark)!.values()].reduce((a, c) => a + c, 0), T: firstOf.get(mark)!.T, W: firstOf.get(mark)!.W, L: firstOf.get(mark)!.L, material: spec(firstOf.get(mark)!) })) });
     }
+  }
+  // ---- each roof: its plan, its section with the eave detail, its rafters, its schedule (roof-sheets.ts) ----
+  for (const R of roofs) pages.push(...roofPages(R, { standing, split, firstOf, spec, title: inp.title, inArrangement: !!arr }));
+  if (arr && walls.length) {
     // ---- the plan first, with the sheet list ----
     const of = pages.length + 1;
     const list = [["1", inp.number, "FRAME PLAN AND SHEET LIST", inp.revision], ...pages.map((pg, i) => [String(i + 2), inp.number, pg.subtitle, inp.revision])];
@@ -821,6 +830,7 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
       ...(info.base ? [`THE BASE (${mm(info.base[0])} x ${mm(info.base[1])}) IS THE THIN OUTLINE.`] : []),
       ...(others.length ? [`${words(others.map((o) => o.name.toUpperCase()))} ${others.length === 1 ? "IS" : "ARE"} NOT A WALL FRAME: OUTLINE ONLY, NO ELEVATION.`] : []),
       ...(info.skewed.length ? [`${words(info.skewed)} ${info.skewed.length === 1 ? "IS" : "ARE"} NOT SQUARE TO THE PLAN: SEE ${info.skewed.length === 1 ? "ITS ELEVATION" : "THEIR ELEVATIONS"} FOR SIZES.`] : []),
+      ...(roofs.length ? [`THE ROOF${roofs.length > 1 ? "S" : ""} (${words(roofs.map((r) => r.tag))}) ${roofs.length > 1 ? "ARE" : "IS"} NOT DRAWN ON THIS PLAN: SEE ${roofs.length > 1 ? "THEIR" : "ITS"} OWN SHEETS.`] : []),
     ];
     // the largest scale it goes at with its openings sized and nothing crowded; else the walls' ends only (the openings
     // sized on the elevations); else the first that goes, for the checks to say what's wrong
@@ -871,6 +881,8 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
   sheets.forEach((sh) => {
     const w = walls.find((x) => x.tag === sh.meta.frame?.wall && sh.meta.frame?.kind === "elevation");
     if (w) w.sheet = sh.meta.sheet;
+    const r = roofs.find((x) => x.tag === sh.meta.frame?.roof);
+    if (r) r.sheets.push(sh.meta.sheet);
   });
   const ms = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
   return { model: m, sheets, parts, marks, built, ms, logoAt, joints: { insts: [], types: [], buttsInScheduleOnly: false }, details: [], extras: [], frames: info };

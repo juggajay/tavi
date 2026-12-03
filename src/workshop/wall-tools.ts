@@ -13,6 +13,7 @@ import { mayUseItem } from "../hq/ownership.js";
 import { showModel } from "../brain/modelTools.js";
 import { showTable } from "../brain/showTools.js";
 import { type OpeningInput, type Override, type WallInput, type WallMade, type WallStyle, MEETS, WallError, buildWall, makeWallFrame, memberText, parseStyle, parseWall, resolveWall, words } from "./wall-frame.js";
+import { ROOF_MEMBERS_TOOL, type RoofStyle } from "./roof-input.js";
 import { workshopModel } from "./tools.js";
 
 type Model = Extract<Item, { kind: "model" }>;
@@ -32,7 +33,7 @@ export function getStyle(name: string): WallStyle | null {
   }
 }
 export const styleNames = () => (db.prepare("SELECT value FROM settings WHERE key LIKE ? ORDER BY key").all(`${KEY}%`) as { value: string }[]).flatMap((r) => { try { return [String(JSON.parse(r.value).name)]; } catch { return []; } });
-const noStyle = (name: string) => { const all = styleNames(); return `There's no framing style "${name}". ${all.length ? `The styles are ${words(all)}.` : "None is saved yet: save one with save_wall_style."}`; };
+export const noStyle = (name: string) => { const all = styleNames(); return `There's no framing style "${name}". ${all.length ? `The styles are ${words(all)}.` : "None is saved yet: save one with save_wall_style."}`; };
 
 /** Save a style: the values given replace those saved under its name, the rest stay; remove takes values out. */
 export function saveStyle(a: Record<string, unknown> & { remove?: unknown }) {
@@ -41,7 +42,13 @@ export function saveStyle(a: Record<string, unknown> & { remove?: unknown }) {
   if (!name) throw new WallError("Give the style a name, such as the job's name.");
   const old = getStyle(name);
   const merged: Record<string, unknown> = { ...(old ?? {}), ...given, name: old?.name ?? name };
-  for (const k of Array.isArray(remove) ? remove : []) if (k !== "name") delete merged[String(k)];
+  // the roof's members are one group: those given replace the saved ones of the same name, the rest stay
+  if (old?.roof && given.roof && typeof given.roof === "object") merged.roof = { ...old.roof, ...(given.roof as object) };
+  for (const k of Array.isArray(remove) ? remove : []) {
+    const key = String(k);
+    if (key.startsWith("roof.") && merged.roof && typeof merged.roof === "object") delete (merged.roof as Record<string, unknown>)[key.slice(5)];
+    else if (key !== "name") delete merged[key];
+  }
   const style = parseStyle(merged);
   setSetting(KEY + name.toLowerCase(), JSON.stringify(style));
   return { saved: style.name, replaced: !!old, style: styleFacts(style), note: "A style holds only what you were told. Every wall made with it says where each size came from." };
@@ -64,8 +71,28 @@ export function styleFacts(s: WallStyle) {
     ["width_is", s.width_is && (s.width_is === "clear" ? "the clear hole between the jack studs" : "between the jamb studs")],
     ["lintels", s.lintels?.length ? [...s.lintels].sort((p, q) => p.up_to - q.up_to).map((x) => `up to ${x.up_to}: ${memberText(x)}`).join("; ") : undefined],
     ["material", s.material],
+    ["roof", s.roof && roofWords(s.roof)],
   ];
   return { name: s.name, ...Object.fromEntries(set.filter(([, v]) => v !== undefined)) };
+}
+/** A style's roof members in words, each as given. */
+function roofWords(r: RoofStyle) {
+  const sz = (x?: number[]) => (x ? `${x[0]} x ${x[1]}` : "");
+  const opt = <T>(v: T | false | undefined, f: (x: T) => string) => (v === false ? "none" : v === undefined ? undefined : f(v));
+  const parts: [string, string | undefined][] = [
+    ["rafters", r.rafters && [sz(r.rafters.size), r.rafters.spacing ? `at ${r.rafters.spacing} centres` : "", r.rafters.set_out_from ? `from the ${r.rafters.set_out_from}` : ""].filter(Boolean).join(" ")],
+    ["ridge", r.ridge && sz(r.ridge.size)],
+    ["eave overhang", r.eave_overhang === undefined ? undefined : String(r.eave_overhang)],
+    ["tails", r.tail_cut],
+    ["birdsmouth seat", r.seat === undefined ? undefined : String(r.seat)],
+    ["verge", r.verge && [r.verge.overhang !== undefined ? `${r.verge.overhang} overhang` : "", r.verge.fly_rafter ? `fly rafter ${sz(r.verge.fly_rafter.size)}` : "", r.verge.outriggers ? `outriggers ${sz(r.verge.outriggers.size)}${r.verge.outriggers.spacing ? ` at ${r.verge.outriggers.spacing}` : ""}` : ""].filter(Boolean).join(", ")],
+    ["ceiling joists", opt(r.ceiling_joists, (x) => `${sz(x.size)}${x.beside_rafters ? " beside every rafter" : x.spacing ? ` at ${x.spacing}` : ""}`)],
+    ["collar ties", opt(r.collar_ties, (x) => `${sz(x.size)}${x.height !== undefined ? `, ${x.height} above the plate` : ""}${x.every ? `, every ${x.every === 1 ? "pair" : `${x.every} pairs`}` : ""}`)],
+    ["gable studs", opt(r.gable_studs, (x) => `${sz(x.size)}${x.spacing ? ` at ${x.spacing}` : ""}`)],
+    ["battens", opt(r.battens, (x) => `${sz(x.size)}${x.spacing ? ` at ${x.spacing}` : ""}`)],
+    ["fascia", opt(r.fascia, (x) => sz(x.size))],
+  ];
+  return parts.filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => `${k}: ${v}`).join("; ");
 }
 
 /* ---------------- the wall as given to a tool ---------------- */
@@ -328,7 +355,8 @@ const styleShape = {
   sill_trimmer: member.optional(),
   width_is: z.enum(["clear", "between_jambs"]).optional(),
   lintels: z.array(z.object({ up_to: n, size: sec, pieces: n.optional(), on: z.enum(["edge", "flat"]).optional() })).optional().describe("by clear opening width: [{ up_to: 1200, size: [140, 45], pieces: 2, on: 'edge' }, ...]; a wider opening is refused"),
-  remove: z.array(z.string()).optional().describe("values to take out of the saved style"),
+  roof: z.object(ROOF_MEMBERS_TOOL).optional().describe("the job's roof members, as make_roof_frame takes them (rafters, ridge, overhangs, tail cut, joists, ties, studs, battens, fascia); each given replaces the saved one of the same name"),
+  remove: z.array(z.string()).optional().describe("values to take out of the saved style (roof.<name> for a roof member)"),
 };
 const change = z.object({
   action: z.enum(WALL_CHANGES),
@@ -356,7 +384,7 @@ export const wallTools = (ctx: TurnCtx): SdkMcpToolDefinition<any>[] => [
     wallShape, async (a) => attempt(() => makeWall(ctx.turn, a))),
   tool("change_wall_frame", "Change a wall made by make_wall_frame and make it again in the old one's place: give its item or exact name, or use the one on screen. Changes run in order: set (any of the wall's values), add_opening, change_opening (move or resize it by tag), remove_opening, style (switch to a saved style as it is now, or none), override (his own change to one member: move a stud by mm along the wall, double a stud, remove a stud or nogging, or add a stud at a point) and drop_override (by its number). His own changes stay with the wall and are done again every time it is made; one that no longer fits is said, not dropped. The result says which members were added, removed or moved, and whether the wall is a piece in an arrangement.",
     { item: z.string().optional(), changes: z.array(change) }, async (a) => attempt(() => changeWall(ctx.turn, a))),
-  tool("save_wall_style", "Save a framing style: the values a set of walls shares (stud size and spacing, set-out end, plates, noggings, corner make-up, jamb and jack studs, sill trimmer, and a lintel table by opening width). Only what he said or the drawings give: a new style holds no sizes until you put them in, and you never add one he didn't give. Values given replace the saved ones of the same name; the rest stay. A wall's own values win over its style.",
+  tool("save_wall_style", "Save a framing style: the values a job's walls share (stud size and spacing, set-out end, plates, noggings, corner make-up, jamb and jack studs, sill trimmer, and a lintel table by opening width), and in roof the members its roofs share (rafters, ridge, overhangs, tail cut, joists, ties, gable studs, battens, fascia) for make_roof_frame. Only what he said or the drawings give: a new style holds no sizes until you put them in, and you never add one he didn't give. Values given replace the saved ones of the same name; the rest stay. A wall's or roof's own values win over its style.",
     styleShape, async (a) => attempt(() => saveStyle(a))),
   tool("wall_styles", "The saved framing styles: with no name, their names; with a name, that style's values in words.", { name: z.string().optional() }, async (a) => attempt(() => {
     if (!text(a.name)) return { styles: styleNames() };

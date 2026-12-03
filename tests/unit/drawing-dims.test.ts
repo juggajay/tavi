@@ -12,7 +12,7 @@ import { JOINT_NAMES, runRecipe } from "../../src/shared/model3d/recipes/index.j
 import type { ModelPayload } from "../../src/shared/protocol.js";
 
 const set = (model: ModelPayload, title: string) =>
-  makeSet({ model, title, number: "TST-SD-001", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "13.11.26", text: "Preliminary issue", by: "LH" }], company: "Test Joinery", project: "Tests", client: "Nobody", drawn: "LH", date: "13.11.26" });
+  makeSet({ model, title, number: "TST-SD-001", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "13.11.26", text: "Preliminary issue", by: "AB" }], company: "Test Joinery", project: "Tests", client: "Nobody", drawn: "AB", date: "13.11.26" });
 
 const models: { title: string; payload: ModelPayload }[] = [...SAMPLE_MODELS.map((s) => ({ title: s.title, payload: s.payload as ModelPayload })), ...JOINT_NAMES.map((n) => ({ title: n, payload: (runRecipe(n, {}) as { payload: ModelPayload }).payload }))];
 for (const m of models) {

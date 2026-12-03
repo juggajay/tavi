@@ -194,6 +194,9 @@ Calculations with stated inputs and sources.
 | `save_wall_style` | [src/workshop/wall-tools.ts](../src/workshop/wall-tools.ts) |
 | `wall_styles` | [src/workshop/wall-tools.ts](../src/workshop/wall-tools.ts) |
 | `make_lattice` | [src/workshop/lattice-tools.ts](../src/workshop/lattice-tools.ts) |
+| `check_roof` | [src/workshop/roof-tools.ts](../src/workshop/roof-tools.ts) |
+| `make_roof_frame` | [src/workshop/roof-tools.ts](../src/workshop/roof-tools.ts) |
+| `change_roof_frame` | [src/workshop/roof-tools.ts](../src/workshop/roof-tools.ts) |
 
 ## shop
 

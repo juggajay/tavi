@@ -43,7 +43,7 @@ export const setTestDetails = (patch: typeof testDetails) => Object.assign(testD
 export function companyDetails(test = false): DrawingDetails {
   const s = { ...getSettings(), ...(test ? testDetails : {}) };
   const logoPath = s["drawings.logo"].trim();
-  return { name: s["drawings.company"].trim(), line: s["drawings.company_line"].trim(), logo: readLogo(logoPath), logoPath, drawn: s["drawings.drawn_by"].trim() || "LH" };
+  return { name: s["drawings.company"].trim(), line: s["drawings.company_line"].trim(), logo: readLogo(logoPath), logoPath, drawn: s["drawings.drawn_by"].trim() || "–" };
 }
 
 /** A logo file: a PNG or JPEG (by its first bytes), else nothing. */
@@ -113,7 +113,7 @@ export async function makeRevision(a: MakeArgs): Promise<Made> {
     number,
     revision: rev,
     status,
-    revisions: [...history.map((r) => ({ rev: r.rev, date: r.date, text: r.text, by: r.input.by ?? "LH" })), { rev, date, text, by: co.drawn }],
+    revisions: [...history.map((r) => ({ rev: r.rev, date: r.date, text: r.text, by: r.input.by ?? "–" })), { rev, date, text, by: co.drawn }],
     ...(co.name ? { company: co.name } : {}),
     ...(co.line ? { companyLine: co.line } : {}),
     project: a.project,
@@ -177,7 +177,7 @@ export async function makeRevision(a: MakeArgs): Promise<Made> {
     // "take the last one off" know which they're looking at)
     sheets: set.sheets.map((s, i) => {
       const asked = set.extras.filter((x) => x.sheet === i + 1).map((x) => ({ id: x.id, label: x.label }));
-      return { title: s.meta.title, aspect: 420 / 297, views: s.meta.views.map((v) => ({ id: v.id, title: v.title })), details: [...new Set(s.meta.views.flatMap((v) => (v.group ? [v.group] : [])))], ...(asked.length ? { asked } : {}) };
+      return { title: s.meta.title, aspect: 420 / 297, views: s.meta.views.map((v) => ({ id: v.id, title: v.title })), ...(s.meta.tables ? { tables: s.meta.tables } : {}), details: [...new Set(s.meta.views.flatMap((v) => (v.group ? [v.group] : [])))], ...(asked.length ? { asked } : {}) };
     }),
     pdf: pdfPath,
     dxf: dxfPath,
@@ -213,7 +213,7 @@ export async function previewSet(a: PreviewArgs): Promise<Preview> {
     number: prev?.number ?? "PREVIEW",
     revision: "–",
     status: prev?.status ?? ("PRELIMINARY" as ShopDrawingStatus),
-    revisions: [...history.map((r) => ({ rev: r.rev, date: r.date, text: r.text, by: r.input.by ?? "LH" })), { rev: "–", date, text: "Preview, not issued", by: co.drawn }],
+    revisions: [...history.map((r) => ({ rev: r.rev, date: r.date, text: r.text, by: r.input.by ?? "–" })), { rev: "–", date, text: "Preview, not issued", by: co.drawn }],
     project: a.project,
     client: a.client,
     ...(co.name ? { company: co.name } : {}),

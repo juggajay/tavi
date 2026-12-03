@@ -185,6 +185,8 @@ export type SheetMeta = {
   /** The joint schedule (19.2.5), on the sheet it's on: each joint type's detail letter (null: in the schedule only),
    *  its places, its kind. */
   jointSchedule?: { detail: string | null; places: number; kind: string }[];
+  /** The tables on the sheet, in words ("PARTS SCHEDULE", "SLAT SCHEDULE (...)", "JOINT SCHEDULE", "DRAWING INDEX"). */
+  tables?: string[];
   fields: Record<string, string>;
   revisions: { rev: string; date: string; text: string; by: string }[];
   notes: string[];

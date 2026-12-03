@@ -3,6 +3,8 @@ import type { CuttingInput, Layout, CutNode, Rect } from "./types.js";
 // Only the data types are shared. No packing, splitting or summary code is used here.
 export function checkLayout(a: CuttingInput, layout: Layout): { ok: boolean; problems: string[] } {
   const problems: string[] = [], seen = new Set<string>(), stocks = new Map<string, number>(), expected = new Map(a.pieces.map(p => [p.id, p]));
+  // (a material's name matches whatever its capitals and spacing)
+  const same = (x: string, y: string) => x.trim().replace(/s+/g, " ").toLowerCase() === y.trim().replace(/s+/g, " ").toLowerCase();
   const close = (x: number, y: number) => Number.isFinite(x) && Number.isFinite(y) && Math.abs(x - y) <= 1e-6;
   const equal = (r: Rect, s: Rect) => close(r.x, s.x) && close(r.y, s.y) && close(r.length, s.length) && close(r.width, s.width);
   const free: Layout["offcuts"] = [];
@@ -25,7 +27,7 @@ export function checkLayout(a: CuttingInput, layout: Layout): { ok: boolean; pro
     if (trim) order.push(`Stock ${index + 1}: trim ${trim} mm at ${a.mode === "lengths" ? "each end" : "each edge"}.`);
     let nodes = 0;
     const walk = (n: CutNode, region: Rect) => {
-      if (++nodes > 1000) { problems.push("Too many cuts to prove."); return; }
+      if (++nodes > 5000) { problems.push("Too many cuts to prove."); return; }
       if (!equal(n, region) || ![n.x, n.y, n.length, n.width].every(Number.isFinite) || n.length <= 0 || n.width <= 0) { problems.push("A cut stops short of an edge or leaves its stock."); return; }
       if (n.split) {
         if (n.piece) problems.push("A piece is also marked as a cut.");
@@ -54,7 +56,7 @@ export function checkLayout(a: CuttingInput, layout: Layout): { ok: boolean; pro
       seen.add(p.id);
       if (!original) continue;
       if (!equal(p, fromTree.get(p.id) ?? { x: NaN, y: NaN, length: NaN, width: NaN })) problems.push("A piece disagrees with its cutting order.");
-      if (!close(p.length, p.turned ? original.width : original.length) || !close(p.width, p.turned ? original.length : original.width) || original.material !== b.stock.material || original.thickness !== b.stock.thickness) problems.push("A piece has the wrong size or material.");
+      if (!close(p.length, p.turned ? original.width : original.length) || !close(p.width, p.turned ? original.length : original.width) || !same(original.material, b.stock.material) || original.thickness !== b.stock.thickness) problems.push("A piece has the wrong size or material.");
       if (a.mode === "lengths" && p.turned) problems.push("A length was turned.");
       if (!a.allowTurning && original.grain !== "none" && b.stock.grain !== "none" && ((original.grain === "length" ? !p.turned : p.turned) !== (b.stock.grain === "length"))) problems.push("A piece breaks its grain rule.");
       if (p.x < inner.x - 1e-6 || p.y < inner.y - 1e-6 || p.x + p.length > inner.x + inner.length + 1e-6 || p.y + p.width > inner.y + inner.width + 1e-6) problems.push("A piece sits outside its trims.");
@@ -76,7 +78,7 @@ export function checkLayout(a: CuttingInput, layout: Layout): { ok: boolean; pro
   if (JSON.stringify(order) !== JSON.stringify(layout.order) || setups.size !== layout.setups) problems.push("The cutting order or set-ups disagree with the cuts.");
   if (layout.claim === "fewest possible") {
     const size = a.buy[0];
-    if (a.pieces.length > 12 || a.buy.length !== 1 || a.onHand.some(s => s.length !== size.length || s.width !== size.width || s.material !== size.material || s.thickness !== size.thickness || s.grain !== size.grain)) problems.push("This job cannot claim a complete search.");
+    if (a.pieces.length > 12 || a.buy.length !== 1 || a.onHand.some(s => s.length !== size.length || s.width !== size.width || !same(s.material, size.material) || s.thickness !== size.thickness || s.grain !== size.grain)) problems.push("This job cannot claim a complete search.");
   }
   return { ok: !problems.length, problems: [...new Set(problems)] };
 }

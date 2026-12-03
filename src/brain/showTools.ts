@@ -330,7 +330,7 @@ export function listShown(turn: TurnInfo) {
   publishItem(item, turn);
   // models made by a recipe carry the sizes used, so one can be changed by talking ("make the tenon 10 longer")
   // (a wall frame's whole description is long: change_wall_frame reads it from the item)
-  const models = items.flatMap((i) => (i.kind === "model" ? [{ item: i.id, title: i.title, made_by: i.payload.made_by?.recipe === "wall_frame" ? { recipe: "wall_frame" } : i.payload.made_by }] : []));
+  const models = items.flatMap((i) => (i.kind === "model" ? [{ item: i.id, title: i.title, made_by: i.payload.made_by?.recipe === "wall_frame" || i.payload.made_by?.recipe === "roof_frame" ? { recipe: i.payload.made_by.recipe } : i.payload.made_by }] : []));
   return { item, count: items.length, models };
 }
 

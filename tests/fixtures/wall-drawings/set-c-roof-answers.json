@@ -1,0 +1,86 @@
+{
+  "set": "C",
+  "file": "set-c-roof.pdf",
+  "note": "Invented test data. A made-up skillion store, its roof sheet only, as the sheet states it. The walls are described by numbers.",
+  "units": "millimetres",
+  "project": "TEST BUILDING C - SKILLION STORE",
+  "sheet": {
+    "number": "C-01",
+    "title": "ROOF FRAMING PLAN AND SECTION"
+  },
+  "revision": "A",
+  "roof": {
+    "tag": "R1",
+    "kind": "skillion",
+    "low_side": "south (front) wall",
+    "high_side": "north (back) wall",
+    "outline": {
+      "length": 4800,
+      "width": 3000
+    },
+    "low_plate_height": 2400,
+    "high_plate_height": 2913,
+    "plate_width": 90,
+    "pitch_deg": 10,
+    "rafters": {
+      "size": [
+        190,
+        45
+      ],
+      "spacing": 600,
+      "set_out_from": "start",
+      "set_out_words": "from the west end"
+    },
+    "eave_overhang": 450,
+    "high_overhang": 300,
+    "tail_cut": "plumb",
+    "verge_overhang": 0,
+    "fascia": [
+      185,
+      25
+    ],
+    "member_notes": [
+      [
+        "Pitch",
+        "10 degrees, falling to the south"
+      ],
+      [
+        "Rafters",
+        "190 x 45 MGP10 at 600 centres, set out from the west end; birdsmouth on both walls"
+      ],
+      [
+        "Low wall plate",
+        "2400 above FFL, 90 wide"
+      ],
+      [
+        "High wall plate",
+        "2913 above FFL, 90 wide"
+      ],
+      [
+        "Overhangs",
+        "450 low side, 300 high side, level from the frame to the rafter end; tails plumb; flush at the sides"
+      ],
+      [
+        "Fascia",
+        "185 x 25 to the low and high sides"
+      ],
+      [
+        "Not in this set",
+        "Battens, roofing, tie-downs and bracing"
+      ]
+    ]
+  },
+  "drawn": {
+    "rafter_centres_from_west_end": [
+      600,
+      1200,
+      1800,
+      2400,
+      3000,
+      3600,
+      4200
+    ],
+    "commons": 7,
+    "end_rafters": 2
+  }
+}

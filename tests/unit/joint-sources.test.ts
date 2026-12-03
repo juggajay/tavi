@@ -20,7 +20,7 @@ import { stopRenderWorkers } from "../../src/drawings/engine.js";
 import type { ModelDesign, ModelPayload } from "../../src/shared/protocol.js";
 
 const drawn = (m: ModelPayload) => {
-  const set = makeSet({ model: m, title: "Test piece", number: "TST-SD-001", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "15.11.26", text: "Preliminary issue", by: "LH" }], project: "Tests", client: "Nobody", drawn: "LH", date: "15.11.26", materials: { all: "Tas oak, DAR" } });
+  const set = makeSet({ model: m, title: "Test piece", number: "TST-SD-001", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "15.11.26", text: "Preliminary issue", by: "AB" }], project: "Tests", client: "Nobody", drawn: "AB", date: "15.11.26", materials: { all: "Tas oak, DAR" } });
   return { set, texts: set.sheets.flatMap((sh) => sh.prims.filter((p): p is Text => p.t === "text").map((p) => p.s)), notes: set.sheets[0].meta.notes };
 };
 const recipe = (name: string, input: Record<string, unknown>) => {

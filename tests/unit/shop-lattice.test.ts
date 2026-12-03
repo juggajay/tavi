@@ -17,7 +17,7 @@ import { plainRefusal } from "../../src/brain/shopTools.js";
 import { makeLattice } from "../../src/workshop/lattice.js";
 import type { ModelDesign, ModelPart, ModelPayload } from "../../src/shared/protocol.js";
 
-const input = (model: ModelPayload, extra: Partial<SetInput> = {}): SetInput => ({ model, title: "Sample lattice", number: "SAM-SD-003", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "04.12.26", text: "Preliminary issue", by: "LH" }], project: "Sample job", client: "Sample client", drawn: "LH", date: "04.12.26", ...extra });
+const input = (model: ModelPayload, extra: Partial<SetInput> = {}): SetInput => ({ model, title: "Sample lattice", number: "SAM-SD-003", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "04.12.26", text: "Preliminary issue", by: "AB" }], project: "Sample job", client: "Sample client", drawn: "AB", date: "04.12.26", ...extra });
 const passes = (s: ReturnType<typeof makeSet>, what: string, skip: string[] = []) => {
   const cs = checkSet(s).filter((c) => c.id !== "A16" && !skip.includes(c.id));
   assert.ok(cs.every((c) => c.ok), `${what}:\n${summary(cs)}`);
@@ -122,8 +122,11 @@ const cutModel = (design?: ModelDesign): ModelPayload => ({ parts: [...frame(), 
   assert.ok(all.some((t) => t === "SLAT 30 X 10, TWO LAYERS"));
   const n = lat.facts.layers.map((l) => l.slats).join(" \\+ ");
   assert.ok(all.some((t) => new RegExp(`^30 x 10 SLATS AT 60 CRS \\(30 CLEAR\\), 36\\.9° AND 143\\.1°, ${n} SLATS$`).test(t)), "the panel's words");
-  assert.ok(all.some((t) => /^TYPICAL SLAT, ENDS CUT 53\.1° AND 36\.9° OFF SQUARE$/.test(t)));
-  const typ = s.sheets.flatMap((sh) => sh.meta.views.map((v) => ({ v, dims: sh.meta.dims }))).find((x) => x.v.kind === "part" && x.v.title?.startsWith("SLAT 30 X 10 "));
+  // (the typical slat says it's the typical one, and where the others are: fix of 4 December)
+  const slatSheet = s.sheets.find((sh) => sh.meta.tables?.some((t) => t.startsWith("SLAT SCHEDULE")))!.meta.sheet;
+  assert.ok(all.some((t) => /^ENDS CUT 53\.1° AND 36\.9° OFF SQUARE$/.test(t)));
+  assert.ok(all.includes(`OTHERS AS SLAT SCHEDULE, SHEET ${slatSheet}`));
+  const typ = s.sheets.flatMap((sh) => sh.meta.views.map((v) => ({ v, dims: sh.meta.dims }))).find((x) => x.v.kind === "part" && x.v.title?.startsWith("TYPICAL SLAT 30 X 10 (NO. "));
   assert.ok(typ, "the typical slat has a view");
   assert.equal(slats.filter((m) => s.sheets.some((sh) => sh.meta.views.some((v) => v.id === `p${m.mark}`))).length, 1, "one slat drawn, the typical one");
   const L = s.marks.find((m) => typ.v.id === `p${m.mark}`)!.first.L;

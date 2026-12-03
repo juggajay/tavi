@@ -78,8 +78,9 @@ function describeModelPick(pick: ScreenPick, m: ModelPick, item: ModelItem): str
   const piece = named ?? found?.piece;
   const source = piece ? getItem(piece.item) : null;
   const wall = piece ? source?.kind === "model" && source.payload.made_by?.recipe === WALL_RECIPE : payload.made_by?.recipe === WALL_RECIPE;
+  const roof = piece ? source?.kind === "model" && source.payload.made_by?.recipe === "roof_frame" : payload.made_by?.recipe === "roof_frame";
   const what = piece ? `piece ${piece.name}` : "the model";
-  const from = piece ? ` (made from item ${piece.item} "${piece.title}"${wall ? ", a wall frame: change it with change_wall_frame on that item, then bring it into this set with change_arrangement refresh" : ""})` : wall ? " (a wall frame: change it with change_wall_frame)" : "";
+  const from = piece ? ` (made from item ${piece.item} "${piece.title}"${wall ? ", a wall frame: change it with change_wall_frame on that item, then bring it into this set with change_arrangement refresh" : roof ? ", a roof frame: change it with change_roof_frame on that item, then bring it into this set with change_arrangement refresh" : ""})` : wall ? " (a wall frame: change it with change_wall_frame)" : roof ? " (a roof frame: change it with change_roof_frame)" : "";
   const partWords = (id: string) => {
     const p = byId.get(id)!, size = sizeWords(buildPart(p).size), own = piece && source?.kind === "model" ? source.payload.parts[piece.parts.indexOf(id)]?.id : undefined;
     return `${p.name} (part ${id}${own && own !== id ? `; its own id in ${piece!.name}'s model is ${own}` : ""}${size ? `, ${size}` : ""})`;
@@ -168,6 +169,7 @@ export function describeItem(item: Item): string {
       const p = item.payload, arr = p.arrangement;
       if (arr) return `an arrangement of ${count(arr.pieces.length)} saved models (${arr.pieces.map((x) => x.name).join(", ")})${arr.base ? ` on a ${Math.round(arr.base.size[0])} × ${Math.round(arr.base.size[1])} base` : ""}: ${item.title}, ${count(p.parts.length)} parts [item ${item.id}]`;
       // a wall frame keeps its whole description; the screen line names it, and change_wall_frame reads the rest
+      if (p.made_by?.recipe === "roof_frame") return `a roof frame: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_roof_frame; change it with change_roof_frame) [item ${item.id}]`;
       if (p.made_by?.recipe === "lattice") return `a lattice: ${item.title}, ${count(p.parts.length)} slats, ${p.note ?? ""} (made by make_lattice; change it with make_lattice and item) [item ${item.id}]`;
       if (p.made_by?.recipe === "wall_frame") return `a wall frame: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_wall_frame; change it with change_wall_frame) [item ${item.id}]`;
       const made = p.made_by ? `, made by the ${p.made_by.recipe} recipe with ${JSON.stringify(p.made_by.params)}` : "";

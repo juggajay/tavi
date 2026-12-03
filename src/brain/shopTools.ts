@@ -6,7 +6,7 @@ import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { DEV } from "../dev.js";
 import { createItem, findItems, getItem, publishItem, touchItem, updateItem } from "../store/items.js";
-import { WALL_RECIPE } from "../store/model.js";
+import { ROOF_RECIPE, WALL_RECIPE } from "../store/model.js";
 import { FrameError, type FrameWall } from "../shared/drawing/frames.js";
 import { type Drawing, allDrawings, drawingByNumber, getDrawing, getRevision, revisionsOf, setRevisionItem } from "../store/shopdrawings.js";
 import { companyDetails, fileNameFor, makeRevision, payloadFor, previewSet, readLogo, setTestDetails, sheetPicture } from "../drawings/shop.js";
@@ -95,18 +95,28 @@ export type MakeArgs = { model?: string; drawing?: string; title?: string; proje
 
 type ModelItem = Extract<Item, { kind: "model" }>;
 const isWall = (m: Item | null): m is ModelItem => m?.kind === "model" && m.payload.made_by?.recipe === WALL_RECIPE && !m.payload.arrangement;
+const isRoof = (m: Item | null): m is ModelItem => m?.kind === "model" && m.payload.made_by?.recipe === ROOF_RECIPE && !m.payload.arrangement;
 
 /**
- * The wall values a frame drawing is drawn from: a wall frame's own, or each wall piece's in an arrangement (from the
- * saved wall it was placed from). Empty for anything else. A piece whose wall has been changed since it was placed (a
- * newer wall of the same name that differs) is refused: the drawing would not agree with the newest wall.
+ * The wall and roof values a frame drawing is drawn from: a wall frame's or roof's own, or each wall or roof piece's in
+ * an arrangement (from the saved model it was placed from). Empty for anything else. A piece whose wall or roof has been
+ * changed since it was placed (a newer one of the same name that differs) is refused: the drawing would not agree with
+ * the newest one.
  */
 export function frameWallsOf(model: ModelItem, turn?: TurnInfo): { walls: FrameWall[]; others: string[] } | { error: string } {
   const p = model.payload;
-  if (!p.arrangement) return isWall(model) ? { walls: [{ piece: null, params: p.made_by!.params as Record<string, unknown> }], others: [] } : { walls: [], others: [] };
+  if (!p.arrangement) return isWall(model) ? { walls: [{ piece: null, params: p.made_by!.params as Record<string, unknown> }], others: [] } : isRoof(model) ? { walls: [{ piece: null, params: p.made_by!.params as Record<string, unknown>, kind: "roof" }], others: [] } : { walls: [], others: [] };
   const walls: FrameWall[] = [], others: string[] = [];
   for (const pc of p.arrangement.pieces) {
     const it = getItem(pc.item);
+    const roof = isRoof(it) ? (it as ModelItem) : null;
+    if (roof) {
+      const shape = (m: ModelItem) => JSON.stringify(m.payload.parts.map((q) => [q.id, q.stock, q.at ?? null]));
+      const newer = findItems(pc.title, 500).filter((i): i is ModelItem => isRoof(i) && i.title.toLowerCase() === pc.title.toLowerCase() && i.created_at > roof.created_at && (!turn || mayUseItem(turn, i)));
+      if (newer.some((n) => shape(n) !== shape(roof))) return { error: `${pc.name} has been changed since it was put in the arrangement. Bring the change in first (change_arrangement with refresh on ${pc.name}), then make the drawings again, so they agree with the model.` };
+      walls.push({ piece: pc.name, params: roof.payload.made_by!.params as Record<string, unknown>, kind: "roof" });
+      continue;
+    }
     if (!isWall(it)) {
       // a wall whose own saved model is gone can't be read: said, never drawn as an outline
       const names = new Set(pc.parts.map((id) => p.parts.find((q) => q.id === id)?.name));
@@ -126,18 +136,35 @@ export function frameWallsOf(model: ModelItem, turn?: TurnInfo): { walls: FrameW
 function frameResult(set: DrawingSet, others: string[], materials: boolean) {
   const f = set.frames!, n = set.sheets.length;
   const els = set.sheets.filter((s) => s.meta.frame?.kind === "elevation").map((s) => `${s.meta.frame!.wall} at ${s.meta.scaleText}`);
-  const assumed = [...new Set(f.walls.flatMap((w) => w.r.assumed.map((x) => `${w.tag}: ${x}`)))];
+  const assumed = [...new Set([...f.walls.flatMap((w) => w.r.assumed.map((x) => `${w.tag}: ${x}`)), ...f.roofs.flatMap((r) => r.made.geom.r.assumed.map((x) => `${r.tag}: ${x}`))])];
+  const wallWords = els.length ? `${f.plan ? `the frame plan at 1:${f.plan.scale} with the sheet list, ` : ""}${els.length === 1 ? "the wall" : `${els.length} walls`} seen from outside with every member marked and sized (${els.join(", ")})${f.plan ? ", and the member schedule for the whole set" : ", with its member table"}` : "";
+  const roofWords = f.roofs.map((r) => `roof ${r.tag}'s plan with its rafter centres, its section with an eave detail, each kind of rafter laid flat with every cut and angle, and its member schedule`).join("; ");
   return {
     sheets: set.sheets.map((s) => s.meta.title.replace(/^.* – /, "")),
-    drew: `${n} ${n === 1 ? "sheet" : "sheets"}: ${f.plan ? `the frame plan at 1:${f.plan.scale} with the sheet list, ` : ""}${els.length === 1 ? "the wall" : `${els.length} walls`} seen from outside with every member marked and sized (${els.join(", ")})${f.plan ? ", and the member schedule for the whole set" : ", with its member table"}`,
+    drew: `${n} ${n === 1 ? "sheet" : "sheets"}: ${[wallWords, roofWords].filter(Boolean).join("; and ")}`,
     ...(others.length ? { not_drawn: `${others.join(", ")} ${others.length === 1 ? "is" : "are"} on the plan as an outline only: not a wall frame, so no elevation` } : {}),
     assumed: [...(materials ? [] : ["timber not given (to be confirmed, on the sheets)"]), "bracing, tie-downs and fixings aren't drawn", ...assumed],
-    checks: "Every check on the sheets passed: no writing over writing or lines, every chain adds up, every size measures the model at the stated scale, the plan and the elevations agree, and every mark matches its table and the 3D model's part numbers.",
-    say: "It's on their screen. Look at the sheets (look_at_drawing) before you call it done. Then say in a sentence or two what you drew and what you assumed, and that the drawings and the 3D model come from the same wall values. If a wall changes, change it, bring it into the arrangement (change_arrangement refresh), then make_shop_drawing with drawing: its number and a one-line change. Never say it's checked, certified or structurally adequate.",
+    checks: `Every check on the sheets passed: no writing over writing or lines, every chain adds up, every size measures the model at the stated scale${f.walls.length ? ", the plan and the elevations agree, and every mark matches its table and the 3D model's part numbers" : ""}${f.roofs.length ? `${f.walls.length ? "; " : ", "}the roof's schedule counts and lengths, rafter centres and angles are the model's` : ""}.`,
+    say: `It's on their screen. Look at the sheets (look_at_drawing) before you call it done. Then say in a sentence or two what you drew and what you assumed, and that the drawings and the 3D model come from the same ${f.roofs.length && !f.walls.length ? "roof" : f.roofs.length ? "wall and roof" : "wall"} values. If a wall or roof changes, change it, bring it into the arrangement (change_arrangement refresh), then make_shop_drawing with drawing: its number and a one-line change. Never say it's checked, certified or structurally adequate.`,
   };
 }
 
 const FRAMES_ONLY = "This is a frame drawing, drawn straight from the walls' values, so added views, sizes and notes aren't available on it. Change the wall instead, then reissue it with make_shop_drawing.";
+
+type SheetWords = { title: string; views?: { id: string; title: string }[]; tables?: string[] };
+/**
+ * What each sheet holds, in words a bot can answer "where's the slat schedule?" from without the pictures: its title,
+ * its titled views and its tables (parts, slat and joint schedules, the drawing index). A revision kept before the
+ * tables were recorded gives its views only.
+ */
+export function sheetsHold(sheets: SheetWords[]): string[] {
+  return sheets.map((s, i) => {
+    const views = (s.views ?? []).filter((v) => v.title).map((v) => `${v.id} ${v.title.toLowerCase()}`);
+    const tables = s.tables ? ` Tables: ${s.tables.length ? s.tables.map((t) => t.toLowerCase()).join("; ") : "none"}.` : "";
+    return `${i + 1}: ${s.title.replace(/^.* – /, "")}. Views: ${views.length ? views.join("; ") : "none"}.${tables}`;
+  });
+}
+const setSheets = (set: DrawingSet): SheetWords[] => set.sheets.map((s) => ({ title: s.meta.title, views: s.meta.views, ...(s.meta.tables ? { tables: s.meta.tables } : {}) }));
 const isFrameDrawing = (d: Drawing) => !!revisionsOf(d.id).at(-1)?.input.frames?.length;
 
 /** The model's materials that don't say what they really are (species, grade, treatment): "hardwood", "pine", "ply"... */
@@ -161,7 +188,7 @@ export async function makeShopDrawing(turn: TurnInfo, a: MakeArgs) {
   const found = modelId ? getItem(modelId) : null;
   if (!found || found.kind !== "model") return { error: "Make the 3D model first (joint_model or show_model), or say which model; a shop drawing is drawn from one." };
   let model: ModelItem = found;
-  const frameLike = (m: ModelItem) => m.payload.made_by?.recipe === WALL_RECIPE || !!m.payload.arrangement;
+  const frameLike = (m: ModelItem) => m.payload.made_by?.recipe === WALL_RECIPE || m.payload.made_by?.recipe === ROOF_RECIPE || !!m.payload.arrangement;
   // a frame drawing reissued from its own drawing: the newest wall or arrangement of that name (a change replaces it)
   if (fromPrev && frameLike(model)) {
     const was = model;
@@ -244,13 +271,17 @@ export async function makeShopDrawing(turn: TurnInfo, a: MakeArgs) {
   };
   const fixings = notDrawn.filter((u) => u.note === NOT_DRAWN.fixing).map((u) => u.mark);
   const tooBig = notDrawn.filter((u) => u.note === NOT_DRAWN.big).map((u) => u.mark);
+  // where each table is (a slat schedule for a lattice), by sheet
+  const tableAt = (t: string) => made.set.sheets.filter((s) => s.meta.tables?.some((x) => x.startsWith(t))).map((s) => s.meta.sheet);
+  const slatAt = tableAt("SLAT SCHEDULE");
   return {
     shown: it.id,
     number: made.drawing.number,
     revision: made.rev.rev,
     status: made.drawing.status,
     sheets: made.set.sheets.map((s) => s.meta.title.replace(/^.* – /, "")),
-    drew: `${made.set.sheets.length} sheets: a general arrangement${ga ? ` at 1:${ga.scale}` : ""}, ${made.set.marks.length - notDrawn.length} part views${sections.length ? `, ${sections.length === 1 ? "a section" : `${sections.length} sections`} through the joints (${sections.join(", ")})` : ""}, the parts schedule`,
+    on_each_sheet: sheetsHold(setSheets(made.set)),
+    drew: `${made.set.sheets.length} sheets: a general arrangement${ga ? ` at 1:${ga.scale}` : ""}, ${made.set.marks.length - notDrawn.length} part views${sections.length ? `, ${sections.length === 1 ? "a section" : `${sections.length} sections`} through the joints (${sections.join(", ")})` : ""}, the parts schedule (sheet ${tableAt("PARTS SCHEDULE").join(", ")})${slatAt.length ? `, the slat schedule with every slat's length and end cuts (sheet ${slatAt.join(", ")})` : ""}`,
     // (left out of the answer when there are none: JSON drops what's undefined)
     fixings: fixings.length ? `Part${fixings.length > 1 ? "s" : ""} ${named(fixings)} ${fixings.length > 1 ? "are bought fixings" : "is a bought fixing"}: in the parts schedule with ${fixings.length > 1 ? "their sizes" : "its size"} and in the joint details, with no part view of ${fixings.length > 1 ? "their" : "its"} own.` : undefined,
     not_drawn_alone: tooBig.length ? `Part${tooBig.length > 1 ? "s" : ""} ${named(tooBig)} ${tooBig.length > 1 ? "are" : "is"} too big to draw on a sheet of ${tooBig.length > 1 ? "their" : "its"} own at any scale, so ${tooBig.length > 1 ? "they are" : "it is"} drawn in the general arrangement only, and the parts schedule says so. Tell them that.` : undefined,
@@ -275,7 +306,7 @@ export function showShopDrawing(turn: TurnInfo, a: { query?: string; rev?: strin
     const kept = rev.item_id ? getItem(rev.item_id) : null;
     if (kept) { const refusal = itemAccess(turn, kept); if (refusal) return { error: refusal }; }
     const it = itemFor(turn, d, rev.rev);
-    return { shown: it.id, number: d.number, revision: rev.rev, latest: revs.at(-1)!.rev, revisions: revs.map((r) => `${r.rev} ${r.date} ${r.text}`), status: rev.status };
+    return { shown: it.id, number: d.number, revision: rev.rev, latest: revs.at(-1)!.rev, revisions: revs.map((r) => `${r.rev} ${r.date} ${r.text}`), status: rev.status, on_each_sheet: sheetsHold(rev.sheets) };
   }
   // the list, by job, with each drawing's revisions; a row opens its newest
   const all = (a.query && found.length ? found : allDrawings()).filter((d) => mayUseDrawing(turn, d)).slice(0, 60);
@@ -577,7 +608,7 @@ export async function removeDrawingView(turn: TurnInfo, a: { drawing?: string; v
   // what each is called on the drawing now
   let set: DrawingSet;
   try {
-    set = makeSet({ model: last.model, title: last.input.title, number: d.number, revision: last.rev, status: last.status, revisions: [{ rev: last.rev, date: last.date, text: last.text, by: "LH" }], project: d.project, client: d.client, drawn: "LH", date: last.date, views });
+    set = makeSet({ model: last.model, title: last.input.title, number: d.number, revision: last.rev, status: last.status, revisions: [{ rev: last.rev, date: last.date, text: last.text, by: "–" }], project: d.project, client: d.client, drawn: "–", date: last.date, views });
   } catch (e) {
     const refusal = plainRefusal(e);
     if (refusal) return { error: refusal };
@@ -726,7 +757,7 @@ export async function previewShopDrawing(turn: TurnInfo, a: PreviewArgs) {
   const m = modelMeant(turn, a.model, a.drawing);
   if ("error" in m) return { error: m.error };
   const { item, d } = m;
-  const frameLike = item.payload.made_by?.recipe === WALL_RECIPE || !!item.payload.arrangement;
+  const frameLike = item.payload.made_by?.recipe === WALL_RECIPE || item.payload.made_by?.recipe === ROOF_RECIPE || !!item.payload.arrangement;
   let frames: FrameWall[] = [];
   if (frameLike) {
     const fw = frameWallsOf(item, turn);
@@ -761,6 +792,7 @@ export async function previewShopDrawing(turn: TurnInfo, a: PreviewArgs) {
   return {
     preview_of: d ? `${d.number}, now at revision ${d.rev}` : "a drawing not made yet",
     sheets: p.set.sheets.map((s, i) => `${i + 1}: ${s.meta.title.replace(/^.* – /, "")} (${s.meta.views.filter((v) => v.title).map((v) => `${v.id} ${v.title.toLowerCase()}`).join(", ")})`),
+    tables: p.set.sheets.flatMap((s) => (s.meta.tables ?? []).map((t) => `sheet ${s.meta.sheet}: ${t.toLowerCase()}`)),
     checks: p.failed.length ? p.failed.map((c) => `${c.id}: ${c.why.slice(0, 3).join("; ")}`) : "Every check passed.",
     would_issue: p.refused ? `No: make_shop_drawing would refuse it, because ${p.refused}.` : "Yes.",
     note: `Nothing was issued or kept and no revision was used; ${d ? `${d.number} is still at ${d.rev}` : "no drawing number was taken"}. These are ${p.pictures.length} of its ${n} sheets; ask for others with sheets.`,
@@ -833,11 +865,14 @@ export const shopTools = (ctx: TurnCtx) =>
           "id (default: the one on their screen). It needs who it's for, the job and what it's made of: give what you know " +
           "from the conversation; if it says what's missing, ask only what you can't tell, in one question. To reissue after changing the model: change the model (replaces), then call this again with " +
           "drawing: its number and change: one line saying what changed ('Top 50 wider'); that makes the next revision and " +
-          "keeps the earlier one. Look at the sheets (look_at_drawing) before you say it's done. A wall frame (make_wall_frame) or an " +
+          "keeps the earlier one. Its answer says what each sheet holds (on_each_sheet: its views and tables, such as a " +
+          "lattice's slat schedule). Look at the sheets (look_at_drawing) before you say it's done. A wall frame (make_wall_frame) or an " +
           "arrangement of them gets frame drawings instead, drawn from the same wall values as the model: the frame plan with " +
           "the sheet list, each wall seen from outside with its set-out, openings, levels and marked members, and the member " +
-          "schedule. A piece that isn't a wall frame is an outline on the plan only. After a wall changes, bring it into the " +
-          "arrangement (change_arrangement refresh), then reissue with drawing: its number.",
+          "schedule. A roof frame (make_roof_frame), alone or in the arrangement with its walls, gets its own sheets: the roof " +
+          "plan with the rafter centres, a section with an eave detail, each kind of rafter with its cuts and angles, and its " +
+          "member schedule. A piece that isn't a wall or roof frame is an outline on the plan only. After a wall or roof " +
+          "changes, bring it into the arrangement (change_arrangement refresh), then reissue with drawing: its number.",
         {
           model: z.string().optional(),
           drawing: z.string().optional().describe("The number of a drawing this is the next revision of"),
@@ -896,7 +931,8 @@ export const shopTools = (ctx: TurnCtx) =>
             if (png) pics.push({ n, png });
           }
           if (!pics.length) return err("The sheets couldn't be drawn just now.");
-          const titles = pics.map((p) => `sheet ${p.n} of ${rev.sheets.length}: ${rev.sheets[p.n - 1]?.title ?? ""}. Views: ${rev.sheets[p.n - 1]?.views?.map((v) => `${v.id} ${v.title}`).join(", ") ?? "reissue this drawing to list its view names"}. Additions: ${addedText(rev.input.additions ?? [], p.n)}`.trim());
+          const tablesOn = (n: number) => (rev.sheets[n - 1]?.tables ? ` Tables: ${rev.sheets[n - 1].tables!.join(", ") || "none"}.` : "");
+          const titles = pics.map((p) => `sheet ${p.n} of ${rev.sheets.length}: ${rev.sheets[p.n - 1]?.title ?? ""}. Views: ${rev.sheets[p.n - 1]?.views?.map((v) => `${v.id} ${v.title}`).join(", ") ?? "reissue this drawing to list its view names"}.${tablesOn(p.n)} Additions: ${addedText(rev.input.additions ?? [], p.n)}`.trim());
           return {
             content: [
               { type: "text" as const, text: `${d.number} revision ${rev.rev}, ${titles.join("; ")}${box ? ` (closer: ${box.join(", ")})` : ""}. Look for what a maker would need and can't find.` },

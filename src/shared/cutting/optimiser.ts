@@ -2,6 +2,8 @@ import type { Board, CutNode, CuttingInput, Layout, Piece, Rect, Stock } from ".
 
 const leaves = (n: CutNode): CutNode[] => n.split ? [...leaves(n.split.first), ...(n.split.second ? leaves(n.split.second) : [])] : n.piece ? [] : [n];
 const area = (r: Pick<Rect, "length" | "width">) => r.length * r.width;
+// Material names match whatever their capitals and spacing ("Western red cedar" on hand, "WESTERN RED CEDAR" drawn).
+const same = (x: string, y: string) => x.trim().replace(/s+/g, " ").toLowerCase() === y.trim().replace(/s+/g, " ").toLowerCase();
 function orientations(p: Piece, stock: Stock, a: CuttingInput) {
   return [false, ...(a.mode === "sheets" ? [true] : [])].filter(turned => {
     if (a.mode === "lengths") return !turned && p.width === stock.width;
@@ -32,7 +34,7 @@ function place(b: Board, n: CutNode, p: Piece, turned: boolean, a: CuttingInput,
   b.pieces.push({ id: p.id, turned, x: leaf.x, y: leaf.y, length, width });
 }
 function fits(b: Board, p: Piece, a: CuttingInput) {
-  if (b.stock.material !== p.material || b.stock.thickness !== p.thickness) return [];
+  if (!same(b.stock.material, p.material) || b.stock.thickness !== p.thickness) return [];
   return leaves(b.tree).flatMap(n => orientations(p, b.stock, a).filter(t => (t ? p.width : p.length) <= n.length + 1e-7 && (t ? p.length : p.width) <= n.width + 1e-7).map(turned => ({ n, turned })));
 }
 function summary(boards: Board[], a: CuttingInput, claim: Layout["claim"] = "a good layout"): Layout {
@@ -110,7 +112,7 @@ function smallestThatFits(layout: Layout, a: CuttingInput): Layout {
 // A single stock size may include matching pieces already on hand.
 function oneStockSize(a: CuttingInput) {
   const s = a.buy[0];
-  return a.buy.length === 1 && a.onHand.every(h => h.length === s.length && h.width === s.width && h.thickness === s.thickness && h.material === s.material && h.grain === s.grain);
+  return a.buy.length === 1 && a.onHand.every(h => h.length === s.length && h.width === s.width && h.thickness === s.thickness && same(h.material, s.material) && h.grain === s.grain);
 }
 function stockPool(a: CuttingInput) {
   return a.onHand.flatMap(s => Array.from({ length: Math.min(s.count, a.pieces.length) }, (_, n) => board(s, "hand", n, a))).sort((x, y) => Number(y.stock.offcut) - Number(x.stock.offcut) || x.stock.id.localeCompare(y.stock.id) || x.number - y.number);
@@ -207,8 +209,15 @@ function exactSheets(a: CuttingInput): Layout | null {
   }
   return summary(boards, a, "fewest possible");
 }
+/**
+ * The most pieces one cutting layout takes: a whole lattice model (MAX_LATTICE_PARTS, 400) at once. Measured on this
+ * PC (December 2026): 124 pieces in about 40 ms, 250 in about 110 ms, 400 in about 0.3 s, with 300 pieces of stock on
+ * hand too; the checker under 10 ms. The solver stays quick past this (1,000 pieces in about 1.3 s); the limit is
+ * what a card and a bot's answer can sensibly carry.
+ */
+export const MAX_LAYOUT_PIECES = 400;
 export function optimise(a: CuttingInput): Layout[] {
-  if (!a.pieces.length || a.pieces.length > 120 || !a.buy.length || a.onHand.reduce((n, s) => n + s.count, 0) > 300) throw new Error("Use 1 to 120 pieces, a buying size, and at most 300 stock pieces.");
+  if (!a.pieces.length || a.pieces.length > MAX_LAYOUT_PIECES || !a.buy.length || a.onHand.reduce((n, s) => n + s.count, 0) > 300) throw new Error(`Use 1 to ${MAX_LAYOUT_PIECES} pieces, a buying size, and at most 300 stock pieces.`);
   if (![a.blade, a.trim].every(v => Number.isFinite(v) && v >= 0)) throw new Error("Blade and trim need to be zero or more.");
   for (const s of [...a.pieces, ...a.buy, ...a.onHand]) if (![s.length, s.width, s.thickness].every(v => Number.isFinite(v) && v > 0 && v <= 50000)) throw new Error("Every size needs to be above zero and at most 50,000 mm.");
   // With several buying sizes, each size is also tried on its own; every candidate then has its bought stock cut down

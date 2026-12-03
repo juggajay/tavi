@@ -27,7 +27,7 @@ type Model = Extract<Item, { kind: "model" }>;
 const turn = newTurn();
 const tools = workshopTools({ ...newTurnCtx(), turn });
 const call = async (name: string, args: Record<string, unknown>) => JSON.parse(((await tools.find((t) => t.name === name)!.handler(args, {})) as { content: { text: string }[] }).content[0].text);
-const input = (model: Model, frames: FrameWall[]) => ({ model: model.payload, frames, title: model.title, number: "SAM-SD-001", revision: "P1", status: "PRELIMINARY" as const, revisions: [{ rev: "P1", date: "03.12.26", text: "Preliminary issue", by: "LH" }], project: "Sample framing job", client: "Sample client", drawn: "LH", date: "03.12.26", materials: { all: "MGP10 pine" } });
+const input = (model: Model, frames: FrameWall[]) => ({ model: model.payload, frames, title: model.title, number: "SAM-SD-001", revision: "P1", status: "PRELIMINARY" as const, revisions: [{ rev: "P1", date: "03.12.26", text: "Preliminary issue", by: "AB" }], project: "Sample framing job", client: "Sample client", drawn: "AB", date: "03.12.26", materials: { all: "MGP10 pine" } });
 
 /** The page's text, as a PDF reader finds it: every string shown on each page. */
 function pdfText(pdf: Uint8Array): string[][] {

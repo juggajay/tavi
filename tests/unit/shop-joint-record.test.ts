@@ -58,7 +58,7 @@ try {
   assert.deepEqual(m.payload.parts, parts, "the model's parts are unchanged");
   assert.deepEqual(m.payload.design, { by: "owner", joints: [{ parts: ["Stile", "Bottom rail"], kind: "each half 15 deep", name: "corner halving", fixing: "glued", by: "owner" }] });
   // the drawing made from it now says it
-  const t = makeSet({ model: m.payload, title: "T", number: "S-1", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "04.12.26", text: "P", by: "LH" }], project: "S", client: "S", drawn: "LH", date: "04.12.26" }).joints.types[0];
+  const t = makeSet({ model: m.payload, title: "T", number: "S-1", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "04.12.26", text: "P", by: "AB" }], project: "S", client: "S", drawn: "AB", date: "04.12.26" }).joints.types[0];
   assert.deepEqual([t.name, t.words, t.fixNote, t.by], ["CORNER HALVING", "EACH HALF 15 DEEP", "GLUED", "owner"]);
 
   // 2. by its parts: a change to who chose it keeps the name; leaving the fixing out keeps it; an empty one clears it

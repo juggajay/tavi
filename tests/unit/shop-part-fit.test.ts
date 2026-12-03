@@ -15,7 +15,7 @@ import { showModel } from "../../src/brain/modelTools.js";
 import { makeShopDrawing, shopTools } from "../../src/brain/shopTools.js";
 import type { ModelPart, ModelPayload } from "../../src/shared/protocol.js";
 
-const input = (model: ModelPayload): SetInput => ({ model, title: "Sample piece", number: "SAM-SD-001", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "04.12.26", text: "Preliminary issue", by: "LH" }], project: "Sample job", client: "Sample client", drawn: "LH", date: "04.12.26" });
+const input = (model: ModelPayload): SetInput => ({ model, title: "Sample piece", number: "SAM-SD-001", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "04.12.26", text: "Preliminary issue", by: "AB" }], project: "Sample job", client: "Sample client", drawn: "AB", date: "04.12.26" });
 const passes = (s: ReturnType<typeof makeSet>, what: string) => {
   const cs = checkSet(s).filter((c) => c.id !== "A16");
   assert.ok(cs.every((c) => c.ok), `${what}:\n${summary(cs)}`);

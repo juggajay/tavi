@@ -1,0 +1,142 @@
+{
+  "set": "A",
+  "file": "set-a-roof.pdf",
+  "note": "Invented test data. The roof the made-up Set A drawings show on sheet A-06, as the sheet states it.",
+  "units": "millimetres",
+  "project": "TEST BUILDING A - GARDEN STUDIO",
+  "sheet": {
+    "number": "A-06",
+    "title": "ROOF FRAMING PLAN AND SECTION"
+  },
+  "revision": "A",
+  "roof": {
+    "tag": "R1",
+    "kind": "gable",
+    "bears_on": [
+      "W1",
+      "W3"
+    ],
+    "gable_end_walls": [
+      "W4",
+      "W2"
+    ],
+    "outline": {
+      "length": 6000,
+      "width": 4000
+    },
+    "plate_height": 2700,
+    "plate_width": 90,
+    "pitch_deg": 25,
+    "rafters": {
+      "size": [
+        140,
+        45
+      ],
+      "spacing": 600,
+      "set_out_from": "start",
+      "set_out_words": "from the west end (the outside face of W4)"
+    },
+    "ridge": [
+      190,
+      45
+    ],
+    "eave_overhang": 450,
+    "tail_cut": "plumb",
+    "verge_overhang": 300,
+    "fly_rafter": [
+      140,
+      45
+    ],
+    "outriggers": {
+      "size": [
+        70,
+        35
+      ],
+      "spacing": 600
+    },
+    "ceiling_joists": {
+      "size": [
+        90,
+        45
+      ],
+      "beside_rafters": true
+    },
+    "collar_ties": {
+      "size": [
+        90,
+        45
+      ],
+      "height": 600,
+      "every": 2
+    },
+    "gable_studs": {
+      "size": [
+        90,
+        45
+      ],
+      "spacing": 600
+    },
+    "fascia": [
+      185,
+      25
+    ],
+    "member_notes": [
+      [
+        "Pitch",
+        "25 degrees, gable, ridge east-west on the centre line"
+      ],
+      [
+        "Rafters",
+        "140 x 45 MGP10 at 600 centres, set out from the west end; birdsmouth on W1 and W3"
+      ],
+      [
+        "Ridge",
+        "190 x 45 MGP10, run out to the fly rafters"
+      ],
+      [
+        "Eaves",
+        "450 overhang, measured level from the frame to the rafter end; tails cut plumb"
+      ],
+      [
+        "Gable ends",
+        "300 overhang to the outside of the fly rafter; fly rafter 140 x 45; outriggers 70 x 35 at 600"
+      ],
+      [
+        "Ceiling joists",
+        "90 x 45 MGP10 beside every common rafter, bearing on W1 and W3"
+      ],
+      [
+        "Collar ties",
+        "90 x 45 MGP10 at every second rafter pair, underside 600 above the top plate"
+      ],
+      [
+        "Gable studs",
+        "90 x 45 MGP10 at 600 centres from the ridge line, on W2 and W4"
+      ],
+      [
+        "Fascia",
+        "185 x 25 to the eaves"
+      ],
+      [
+        "Not in this set",
+        "Battens, roofing, tie-downs and bracing"
+      ]
+    ]
+  },
+  "drawn": {
+    "rafter_centres_from_west_end": [
+      600,
+      1200,
+      1800,
+      2400,
+      3000,
+      3600,
+      4200,
+      4800,
+      5400
+    ],
+    "commons_each_side": 9,
+    "end_rafters_each_side": 2,
+    "ridge_length": 6600
+  }
+}

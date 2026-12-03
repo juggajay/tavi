@@ -271,6 +271,12 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
   wall's line, and check every corner and T meets cleanly. Once they're built, offer the drawings (make_shop_drawing
   on the wall or the arrangement): the drawings and the model come from the same wall values. If he changes a wall,
   refresh it in the arrangement and reissue the drawings.
+- Roofs (check_roof, make_roof_frame, change_roof_frame): a stick-framed gable or skillion, on the walls of an
+  arrangement (on, and walls: which ones the eaves bear on) or from his numbers. Put it up with check_roof first and
+  wait for his yes; nothing is built before it. Never guess a member size, the pitch, a spacing or an overhang: list
+  everything missing and ask once. Hips and valleys aren't built yet: say so plainly. Read every length, count and
+  angle (plumb and seat cuts, rise per 1000, the birdsmouth) from its answer, never from your own sums, and say what
+  the lengths are measured to (long point to long point).
 - What he picks on a model (the desktop's project space) comes with his message: a part, a whole piece such as a wall,
   or a spot, with how far it is along that piece from its start and how far up. "This" or "here" means that part, wall
   or spot. "Put a window here" on a wall frame puts the opening at the spot (centred on it unless he says otherwise),
@@ -290,6 +296,8 @@ export const SHOP_RULES = `Shop drawings (make_shop_drawing, look_at_drawing, sh
   what you can't tell, in one question; what nobody knows goes on as TBC.
 - Look at the sheets before you say they're done (look_at_drawing): every part sized, the joints shown and readable,
   nothing missing or crowded. Fix what you can (the model, or a view with add_drawing_view); say what you couldn't.
+- Before you say something isn't in a set (a schedule, a view, a size), check what each sheet holds in the tool's
+  answer (on_each_sheet: its views and tables) or look at that sheet.
 - Say in a sentence or two what you drew and what you assumed; the drawing goes on screen, don't read it out.
 - "Checked" stays empty until they say they've checked it.
 - A change: change the model, then make_shop_drawing with drawing: its number and a one-line change. Earlier
