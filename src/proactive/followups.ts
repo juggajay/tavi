@@ -211,6 +211,8 @@ export type Answer = "done" | "already_done" | "not_yet" | "later" | "stop_askin
 export function answerFollowUp(id: string, answer: Answer, opts: { when?: string; note?: string } = {}, now = new Date()) {
   const c = db.prepare("SELECT * FROM commitments WHERE id = ?").get(id) as FollowUp | undefined;
   if (!c) throw new Error(`No commitment ${id}`);
+  const asked = db.prepare("SELECT id, trigger FROM proactive_log WHERE item_id = ? AND answer IS NULL ORDER BY asked_at DESC, rowid DESC LIMIT 1").get(id) as { id: string; trigger: string } | undefined;
+  const answeredStage = asked?.trigger ?? c.stage;
   let status = c.status;
   let next: string | null = c.next_check_at;
   let stage = c.stage;
@@ -218,7 +220,7 @@ export function answerFollowUp(id: string, answer: Answer, opts: { when?: string
   let outcome = c.outcome ?? null;
   const event = c.event_at ? parseLocal(c.event_at) : null;
   if (answer === "done" || answer === "already_done") {
-    if (stage !== "after" && AFTER_KINDS.has(c.kind ?? "") && c.ask_after && event && event > now) {
+    if (answeredStage !== "after" && AFTER_KINDS.has(c.kind ?? "") && c.ask_after && event && event > now) {
       stage = "after"; // e.g. inspection booked: still ask how it went afterwards
       next = nextWindow(event).toISOString();
     } else {
@@ -242,9 +244,7 @@ export function answerFollowUp(id: string, answer: Answer, opts: { when?: string
   db.prepare(
     "UPDATE commitments SET status = ?, next_check_at = ?, stage = ?, muted = ?, outcome = ?, last_answer = ?, updated_at = ?, done_at = CASE WHEN ? = 'done' THEN ? ELSE done_at END WHERE id = ?",
   ).run(status, next, stage, muted, outcome, answer, nowIso(), status, nowIso(), id);
-  db.prepare(
-    "UPDATE proactive_log SET answer = ?, answered_at = ? WHERE id = (SELECT id FROM proactive_log WHERE item_id = ? AND answer IS NULL ORDER BY asked_at DESC LIMIT 1)",
-  ).run(answer, nowIso(), id);
+  if (asked) db.prepare("UPDATE proactive_log SET answer = ?, answered_at = ? WHERE id = ?").run(answer, nowIso(), asked.id);
   audit("user", status === "done" ? "commitment.done" : "followup.answered", id, { title: c.title, answer, note: opts.note });
   return { status, next_check_at: next, muted: !!muted };
 }

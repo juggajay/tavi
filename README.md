@@ -134,11 +134,13 @@ subscription allows; Tavi cannot promise a model or a limit stays as it is today
 
 Get the code with Git (the green **Code** button on this repository's page shows the address to
 clone), into an ordinary folder you can write to, and open a terminal in that folder. Then one
-command does the rest, and it is safe to run again at any point:
+command does the rest, and it is safe to run again at any point. First download the engine
+installer from https://hermes-agent.nousresearch.com/install.sh, save it as
+`scripts/setup/hermes-installer.sh`, and read and review it before running setup:
 
 ```powershell
 node scripts/tavi.mjs setup --check    # only looks, changes nothing
-node scripts/tavi.mjs setup            # installs
+node scripts/tavi.mjs setup --engine-installer scripts/setup/hermes-installer.sh
 ```
 
 [INSTALL.md](INSTALL.md) is the full guide: what to have ready, what each step does and how long

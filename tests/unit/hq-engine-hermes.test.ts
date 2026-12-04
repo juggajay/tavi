@@ -55,7 +55,8 @@ const gateway = await fakeHermes();
 const mcp: HermesMcpServers = (id, o) => Object.fromEntries(o.servers.map((name) => [name, {
   url: `${o.baseUrl}/bots/${id}/${name}`, headers: { Authorization: `Bearer ${o.token}` }, timeout: 600, connect_timeout: 30,
 }]));
-const options = { guard, busy: () => busy, teamGatewayUrl: gateway.url, gatewayUrl: (bot: Bot) => `${gateway.url}/p/${bot.id}`, toolboxBaseUrl: "http://172.22.160.1:3090", allServers: ["drawings", "calc"], hermesMcpServers: mcp, startupMs: 100, pollMs: 5, requestTimeoutMs: 50, firstByteMs: 80 };
+// The restart checks deliberately keep an answering stream open while preparing changed settings.
+const options = { guard, busy: () => busy, teamGatewayUrl: gateway.url, gatewayUrl: (bot: Bot) => `${gateway.url}/p/${bot.id}`, toolboxBaseUrl: "http://172.22.160.1:3090", allServers: ["drawings", "calc"], hermesMcpServers: mcp, startupMs: 100, pollMs: 5, requestTimeoutMs: 50, firstByteMs: 80, inactivityMs: 10000 };
 let engine = new HermesEngine(options);
 const starts = () => calls.filter((c) => c.endsWith("/start")).length;
 const stops = () => calls.filter((c) => c.endsWith("/stop")).length;

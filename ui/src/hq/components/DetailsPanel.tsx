@@ -6,7 +6,7 @@ import { ComputerViewer } from "./ComputerViewer";
 import { EngineMenu } from "./EngineSettings";
 import { Icon } from "./Icon";
 import { changeComputer, useComputer, computerWords } from "../lib/computer";
-import { BotAvatarFor } from "../avatar/BotAvatar";
+import { BotAvatarFor } from "../avatar/BotAvatarFor";
 import { ScreenCard } from "./details/ScreenCard";
 import { Upcoming } from "./details/Upcoming";
 import { Tasks, Library } from "./details/Resources";

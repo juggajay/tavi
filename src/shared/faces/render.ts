@@ -20,7 +20,7 @@ const crowns: Record<string, [number, number, number]> = {
   "pond-pals/turtle": [39, 47, 8], "game-cupboard/gamepad": [30, 31, 8], "odd-company/pocket-yeti": [34, 31, 8],
 };
 export function faceFinish(shape: string, id: string, body = faceDrawing(shape)) {
-  const [x, y, rx] = crowns[shape] ?? crowns.pebble;
+  const [x, y, rx] = Object.hasOwn(crowns, shape) ? crowns[shape] : crowns.pebble;
   const rim = shape === "pebble" ? "M75 63C71.5 71 64 75 55 76" : body;
   return `<g data-finish="" clip-path="url(#${id}-clip)"><ellipse data-highlight="" cx="${x}" cy="${y}" rx="${rx}" ry="4.5" fill="#fff" opacity=".32" transform="rotate(-28 ${x} ${y})"/><path data-rim="" d="${rim}" transform="${shape === "pebble" ? "" : "translate(-1.5 -1.5)"}" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" opacity=".14"/></g>`;
 }

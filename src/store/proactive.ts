@@ -156,20 +156,27 @@ export type Memory = { id: string; kind: string; subject: string; fact: string; 
 export function remember(m: { kind: "user" | "person" | "project" | "preference"; subject: string; fact: string; replaces?: string; source?: string; valid_until?: string }) {
   const id = newId("mem");
   const ts = nowIso();
-  db.prepare("INSERT INTO memories (id, kind, subject, fact, source, status, created_at, updated_at, valid_until) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)").run(
-    id,
-    m.kind,
-    m.subject,
-    m.fact,
-    m.source ?? "user said",
-    ts,
-    ts,
-    iso(m.valid_until),
-  );
-  if (m.replaces) {
-    db.prepare("UPDATE memories SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE id = ? AND status = 'active'").run(id, ts, m.replaces);
+  db.exec("BEGIN");
+  try {
+    db.prepare("INSERT INTO memories (id, kind, subject, fact, source, status, created_at, updated_at, valid_until) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?)").run(
+      id,
+      m.kind,
+      m.subject,
+      m.fact,
+      m.source ?? "user said",
+      ts,
+      ts,
+      iso(m.valid_until),
+    );
+    if (m.replaces) {
+      db.prepare("UPDATE memories SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE id = ? AND status = 'active'").run(id, ts, m.replaces);
+    }
+    audit("brain", "memory.saved", id, { kind: m.kind, subject: m.subject, fact: m.fact, replaces: m.replaces });
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
   }
-  audit("brain", "memory.saved", id, { kind: m.kind, subject: m.subject, fact: m.fact, replaces: m.replaces });
   return id;
 }
 

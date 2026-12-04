@@ -7,7 +7,7 @@ import { earlier } from "../shared/earlier.js";
 //   (email, documents, drawings, the web) are held until the user says yes.
 // Hard rules (approvals, permissions, never sending on its own) live in code, never in these files.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DATA_DIR, db, newId, nowIso } from "../store/db.js";
 import { audit } from "../store/log.js";
@@ -22,6 +22,19 @@ export const SOUL_CAP = 5000;
 export const USER_CAP = 4000;
 // "Life" is home, family, interests, places and routines, as far as the owner chooses to share them.
 export const USER_SECTIONS = ["Basics", "Work", "People", "Life", "How to talk to them", "Follow-ups"] as const;
+
+/** A short write or failed flush must leave the last complete profile in place. */
+function writeProfile(file: string, text: string) {
+  const pending = `${file}.${newId("save")}.tmp`;
+  const fd = openSync(pending, "wx", 0o600);
+  try {
+    writeFileSync(fd, text, "utf8");
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(pending, file);
+}
 
 const STARTER_SOUL = `# Personality
 <!-- The user owns this file. The assistant can suggest changes, but nothing here changes until the user taps yes.
@@ -72,8 +85,8 @@ const OLD_STARTERS = new Set([
 
 export function ensureProfile() {
   mkdirSync(PROFILE_DIR, { recursive: true });
-  if (!existsSync(SOUL_PATH) || OLD_STARTERS.has(createHash("sha256").update(readFileSync(SOUL_PATH, "utf8")).digest("hex"))) writeFileSync(SOUL_PATH, STARTER_SOUL);
-  if (!existsSync(USER_PATH)) writeFileSync(USER_PATH, renderUser(new Map(USER_SECTIONS.map((s) => [s, []]))));
+  if (!existsSync(SOUL_PATH) || OLD_STARTERS.has(createHash("sha256").update(readFileSync(SOUL_PATH, "utf8")).digest("hex"))) writeProfile(SOUL_PATH, STARTER_SOUL);
+  if (!existsSync(USER_PATH)) writeProfile(USER_PATH, renderUser(new Map(USER_SECTIONS.map((s) => [s, []]))));
   else addMissingSections();
 }
 
@@ -92,7 +105,7 @@ function addMissingSections() {
     else text = `${text.replace(/\s*$/, "")}${eol}${eol}## ${s}${eol}`;
   });
   text = text.replace("Capped at 3,000 characters.", "Capped at 4,000 characters.");
-  if (text !== before) writeFileSync(USER_PATH, text);
+  if (text !== before) writeProfile(USER_PATH, text);
 }
 ensureProfile();
 
@@ -172,13 +185,13 @@ export function screen(text: string): string | null {
 
 /* ---------------- USER.md: sections of dated lines ---------------- */
 
-type Line = { text: string; date: string; source: string };
+type Line = { text: string; date: string; source: string; at: number };
 type UserModel = Map<string, Line[]>;
 
 function parseUser(md: string): UserModel {
   const model: UserModel = new Map(USER_SECTIONS.map((s) => [s, [] as Line[]]));
   let section: string | null = null;
-  for (const raw of md.split(/\r?\n/)) {
+  for (const [at, raw] of md.split(/\r?\n/).entries()) {
     const h = /^##\s+(.+?)\s*$/.exec(raw);
     if (h) {
       section = h[1];
@@ -186,14 +199,14 @@ function parseUser(md: string): UserModel {
       continue;
     }
     const l = /^-\s+(.*?)\s*(?:\((\d{4}-\d{2}-\d{2})\s*·\s*([^)]*)\))?\s*$/.exec(raw);
-    if (l && section) model.get(section)!.push({ text: l[1], date: l[2] ?? "", source: (l[3] ?? "").trim() });
+    if (l && section) model.get(section)!.push({ text: l[1], date: l[2] ?? "", source: (l[3] ?? "").trim(), at });
   }
   return model;
 }
 
 /** Every line of USER.md with its section, for the desktop Memory page. */
 export function userLines() {
-  return [...parseUser(readUser())].flatMap(([section, lines]) => lines.map((l) => ({ section, ...l })));
+  return [...parseUser(readUser())].flatMap(([section, lines]) => lines.map(({ text, date, source }) => ({ section, text, date, source })));
 }
 
 function renderUser(model: UserModel): string {
@@ -220,25 +233,33 @@ export type WriteTrust = { trust: "user" | "external"; source: string };
 
 /** Work out the new USER.md for an edit, without writing it. Throws with a plain-English reason if it can't. */
 function plan(op: ProfileOp, source: string): { next: string; section?: string; old?: string; neu?: string } {
-  const model = parseUser(readUser());
+  const md = readUser();
+  const model = parseUser(md);
+  const lines = md.split(/\r?\n/);
+  const eol = md.includes("\r\n") ? "\r\n" : "\n";
+  const dated = (text: string) => `- ${text} (${today()} · ${source})`;
   if (op.op === "add") {
     const text = (op.text ?? "").trim();
     const section = USER_SECTIONS.find((s) => s.toLowerCase() === (op.section ?? "").trim().toLowerCase());
     if (!section) throw new Error(`Section must be one of: ${USER_SECTIONS.join(", ")}.`);
     if (!text) throw new Error("Nothing to add.");
-    model.get(section)!.push({ text, date: today(), source });
-    return { next: renderUser(model), section, neu: text };
+    const at = lines.findIndex((line) => /^##\s+(.+?)\s*$/.exec(line)?.[1] === section);
+    if (at < 0) return { next: `${md}${md.endsWith(eol) ? "" : eol}${eol}## ${section}${eol}${dated(text)}${eol}`, section, neu: text };
+    const nextSection = lines.findIndex((line, i) => i > at && /^##\s+/.test(line));
+    let insertAt = nextSection < 0 ? lines.length : nextSection;
+    while (insertAt > at + 1 && !lines[insertAt - 1].trim()) insertAt--;
+    lines.splice(insertAt, 0, dated(text));
+    return { next: lines.join(eol), section, neu: text };
   }
   const hit = findLine(model, op.match ?? "");
-  const lines = model.get(hit.section)!;
   if (op.op === "remove") {
-    lines.splice(hit.index, 1);
-    return { next: renderUser(model), section: hit.section, old: hit.line.text };
+    lines.splice(hit.line.at, 1);
+    return { next: lines.join(eol), section: hit.section, old: hit.line.text };
   }
   const text = (op.text ?? "").trim();
   if (!text) throw new Error("A patch needs the new text for the line.");
-  lines[hit.index] = { text, date: today(), source };
-  return { next: renderUser(model), section: hit.section, old: hit.line.text, neu: text };
+  lines[hit.line.at] = dated(text);
+  return { next: lines.join(eol), section: hit.section, old: hit.line.text, neu: text };
 }
 
 function logChange(c: { target: "SOUL.md" | "USER.md" | "memory"; op: string; section?: string; old?: string; neu?: string; source: string; trust: "user" | "external"; status: "applied" | "held" }) {
@@ -280,7 +301,7 @@ export function editUser(op: ProfileOp, who: WriteTrust): { status: "applied" | 
     const id = logChange({ target: "USER.md", op: op.op, section: p.section, old: p.old ?? op.match, neu: p.neu, source: who.source, trust: "external", status: "held" });
     return { status: "held", id };
   }
-  writeFileSync(USER_PATH, next);
+  writeProfile(USER_PATH, next);
   const id = logChange({ target: "USER.md", op: op.op, section: p.section, old: p.old, neu: p.neu, source: who.source, trust: "user", status: "applied" });
   bus.emit("profile", { file: "USER.md" });
   return { status: "applied", id };
@@ -328,7 +349,7 @@ export function decideHeld(id: string, yes: boolean) {
       const p = plan({ op: h.op as ProfileOp["op"], section: h.section ?? undefined, text: h.new ?? undefined, match: h.old ?? undefined }, `confirmed (${h.source})`);
       const next = p.next;
       if (next.length > USER_CAP) throw new Error(`USER.md is full (${USER_CAP} characters). Remove or merge something first.`);
-      writeFileSync(USER_PATH, next);
+      writeProfile(USER_PATH, next);
       bus.emit("profile", { file: "USER.md" });
     }
   }
@@ -344,7 +365,7 @@ export function saveSoul(text: string, source: string) {
   if (INVISIBLE.test(t)) throw new Error("It contains invisible characters.");
   const old = readSoul();
   if (old === t) return;
-  writeFileSync(SOUL_PATH, t);
+  writeProfile(SOUL_PATH, t);
   logChange({ target: "SOUL.md", op: "replace", old, neu: t, source, trust: "user", status: "applied" });
   bus.emit("profile", { file: "SOUL.md" });
 }
@@ -355,7 +376,7 @@ export function saveUserFile(text: string, source: string) {
   if (INVISIBLE.test(t)) throw new Error("It contains invisible characters.");
   const old = readUser();
   if (old === t) return;
-  writeFileSync(USER_PATH, t);
+  writeProfile(USER_PATH, t);
   logChange({ target: "USER.md", op: "replace", old, neu: t, source, trust: "user", status: "applied" });
   bus.emit("profile", { file: "USER.md" });
 }

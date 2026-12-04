@@ -388,6 +388,7 @@ export function buildWall(r: Resolved): WallMade {
   if (r.nog.heights.length && nd > D + EPS) refuse(`${tag}: the ${r1(nd)} noggings are deeper than the ${r1(D)} studs.`);
   const blocks = ops.flatMap((p) => [{ x0: p.o.a, x1: p.o.b, z0: p.o.sill, z1: p.o.head }, { x0: p.ls, x1: p.le, z0: p.o.head, z1: p.o.head + p.lUp }, ...(p.o.sillM ? [{ x0: p.o.a, x1: p.o.b, z0: p.o.sill - p.sUp, z1: p.o.sill }] : [])]);
   const [ny0, ny1] = yOf(nd);
+  const nogRows = new Map<string, number>();
   let nogCount = 0;
   [...r.nog.heights].sort((p, q) => p - q).forEach((h, ri) => {
     const lo = h - nt / 2 - (r.nog.staggered ? nt / 2 : 0), hi = h + nt / 2 + (r.nog.staggered ? nt / 2 : 0);
@@ -404,7 +405,11 @@ export function buildWall(r: Resolved): WallMade {
       if (!free(shift)) shift = 0;
       if (!free(shift)) continue;
       bay++;
-      flats.push({ id: `n${ri + 1}-${p.id}`.slice(0, 40), name: "Nogging", kind: "nogging", x0, x1, y0: ny0, y1: ny1, z0: r3(z0 + shift), z1: r3(z1 + shift) });
+      const nog = { id: `n${ri + 1}-${p.id}`.slice(0, 40), name: "Nogging", kind: "nogging" as const, x0, x1, y0: ny0, y1: ny1, z0: r3(z0 + shift), z1: r3(z1 + shift) };
+      const overlap = flats.find((f) => f.kind === "nogging" && nog.x0 < f.x1 - EPS && nog.x1 > f.x0 + EPS && nog.z0 < f.z1 - EPS && nog.z1 > f.z0 + EPS);
+      if (overlap) refuse(`${tag}: the nogging rows at ${r1(nogRows.get(overlap.id)!)} and ${r1(h)} overlap; move one row farther apart.`);
+      flats.push(nog);
+      nogRows.set(nog.id, h);
       nogCount++;
     }
   });

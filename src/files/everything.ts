@@ -17,6 +17,7 @@ import { dims } from "../reference/pages.js";
 import { isTextRef } from "../reference/design.js";
 import { DRAWINGS_DIR } from "../drawings/library.js";
 import { REMOTE_DIR } from "./library.js";
+import { readSourceSync, readState } from "./reader.js";
 import type { Item, ItemKind } from "../shared/protocol.js";
 
 export type GroupId = "drawings" | "shop" | "models" | "sketches" | "photos" | "documents" | "books" | "guides" | "made" | "remote" | "uploads";
@@ -325,6 +326,12 @@ function textHits(ws: string[]): Map<string, Hit> {
   }
   for (const r of run<{ book_id: string; page: number; snip: string }>("SELECT book_id, page, snippet(ref_fts, 3, '', '', '…', 8) AS snip FROM ref_fts WHERE ref_fts MATCH ? ORDER BY rank LIMIT 5000"))
     if (!hits.has(r.book_id)) hits.set(r.book_id, { n: r.page - 1, where: `page ${r.page}${r.snip ? `: “${r.snip.trim()}”` : ""}` });
+  for (const r of run<{ file: string; page: number; snip: string }>("SELECT file, page, snippet(file_read_fts, 2, '', '', '…', 8) AS snip FROM file_read_fts WHERE file_read_fts MATCH ? ORDER BY rank LIMIT 5000")) {
+    const src = readSourceSync(r.file);
+    if (!src || readState(r.file)?.stamp !== src.stamp) continue;
+    const id = src.kind === "pdf" ? `dwg_${r.file}` : r.file;
+    if (!hits.has(id)) hits.set(id, { n: Math.max(0, r.page - 1), where: `page ${r.page}${r.snip ? `: “${r.snip.trim()}”` : ""}` });
+  }
   return hits;
 }
 
@@ -492,7 +499,10 @@ async function itemOf(e: Entry, n: number, rev?: string): Promise<{ made: Made |
     const pages = d.parts > 1 ? { pages: { n: part + 1, total: d.parts, unit: d.type === "xlsx" ? ("sheet" as const) : ("part" as const) } } : {};
     if (p.grid_json) {
       const [head, ...rest] = JSON.parse(p.grid_json) as string[][];
-      return { made: { kind: "table", title: e.name, source: [source, p.label].filter(Boolean).join(" · "), payload: { columns: (head ?? []).slice(0, 12).map(String), rows: rest.slice(0, 200).map((r) => r.slice(0, 12).map(String)), note: rest.length > 200 ? `First 200 of ${rest.length} rows.` : undefined } }, ...pages };
+      const columns = (head ?? []).slice(0, 12).map(String);
+      const rows = rest.slice(0, 200).map((r) => r.slice(0, 12).map(String));
+      if (columns.every((c) => c.length <= 80) && rows.every((r) => r.every((c) => c.length <= 500)))
+        return { made: { kind: "table", title: e.name, source: [source, p.label].filter(Boolean).join(" · "), payload: { columns, rows, note: rest.length > 200 ? `First 200 of ${rest.length} rows.` : undefined } }, ...pages };
     }
     return { made: { kind: "doc", title: e.name, source, payload: { file_id: d.id, name: d.name, part_label: p.label ?? "", text: p.text.slice(0, 200_000), more: part + 1 < d.parts } }, ...pages };
   }

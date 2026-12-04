@@ -30,6 +30,8 @@ import { DATA_DIR, db, nowIso } from "../store/db.js";
 import { DEV, devAllows } from "../dev.js";
 import { DIST, appFile, serveApp, pageHeaders, entryPage } from "./static.js";
 import { tryFastPath } from "./fastpath.js";
+import { TYPED_MAX, TYPED_TOO_LONG } from "../shared/typed.js";
+import { appendRow } from "../hq/rows.js";
 import { bareGreeting } from "./greeting.js";
 import { getDoc, startFileWatcher } from "../files/library.js";
 import { startFileReader } from "../files/reader.js";
@@ -129,6 +131,8 @@ const voiceOrigin = (): Origin => {
 /* ---------- conversation state for one voice session (the call itself: voiceCall.ts) ---------- */
 const live = {
   sideband: undefined as Sideband | undefined,
+  generation: 0,
+  setup: undefined as AbortController | undefined,
   recent: [] as string[], // short rolling context: "User: …" / "Assistant: …"
 };
 
@@ -206,6 +210,7 @@ function draftPayload(v: ApprovalView, status: DraftPayload["status"] = "pending
     account: v.account,
     to: v.to,
     cc: v.cc,
+    bcc: v.bcc ?? [],
     subject: v.subject,
     body: v.body,
     summary: v.kind === "email" ? `Email to ${v.to.join(", ")}` : v.subject,
@@ -577,6 +582,9 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, carrie
 }
 
 function endLive(usage?: unknown, reason?: string) {
+  live.generation++;
+  live.setup?.abort();
+  live.setup = undefined;
   call.end(usage, reason);
   live.sideband?.close();
   live.sideband = undefined;
@@ -1026,15 +1034,28 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/session") {
       if (!sameOrigin(req)) return send(res, 403, { error: "origin not allowed" });
       if (!openaiKey()) return send(res, 503, { error: "No OpenAI key yet. Add OPENAI_API_KEY to .env and restart." });
+      const generation = live.generation;
       const { sdp, client_id, bot, mic_ms, ice_ms } = JSON.parse(await readBody(req));
+      if (generation !== live.generation) return send(res, 409, { error: "That call has ended." });
       if (typeof sdp !== "string" || !sdp.startsWith("v=")) return send(res, 400, { error: "missing SDP offer" });
       voiceOwner = typeof client_id === "string" && /^[\w-]{1,64}$/.test(client_id) ? client_id : null;
       callBot = hq?.pick("", typeof bot === "string" ? bot : undefined).bot.id;
       endLive();
+      const pendingSetup = new AbortController();
+      live.setup = pendingSetup;
       callVoiceBot = callBot;
       const asked = Date.now();
       const onCall = hq?.pick("", callBot).bot;
-      const session = await createLiveSession(openaiKey(), sdp, onCall?.voice ?? VOICE, process.env.LH_V3 === "1" && onCall ? { name: onCall.name } : undefined);
+      let session;
+      try {
+        session = await createLiveSession(openaiKey(), sdp, onCall?.voice ?? VOICE, process.env.LH_V3 === "1" && onCall ? { name: onCall.name } : undefined, pendingSetup.signal);
+      } catch (error) {
+        if (pendingSetup.signal.aborted) return send(res, 409, { error: "That call has ended." });
+        throw error;
+      } finally {
+        if (live.setup === pendingSetup) live.setup = undefined;
+      }
+      if (pendingSetup.signal.aborted) return send(res, 409, { error: "That call has ended." });
       console.log(`[live] session ${session.id} created`);
       // How long the call took to set up, for when a start feels slow: the microphone and the device's own network
       // check (timed on the device), then the voice service making the session.
@@ -1051,11 +1072,13 @@ const server = createServer(async (req, res) => {
       if (table.on) muteCallVoice(true); // a round table already on: the call's voice is muted from the start (18.1)
       sb.attach().then(
         () => {
+          if (live.sideband !== sb) return;
           console.log("[live] sideband attached");
           // a round table already on (started by typing): the voice hands everything over while it lasts (Stage 17)
           if (table.on) sb.send({ type: "session.instructions.append", delegation_id: null, content: TABLE_VOICE_LINE(table.state().names) });
         },
         (err) => {
+          if (live.sideband !== sb) return;
           console.error("[live] sideband attach failed:", err.message);
           toAll({ type: "live", state: "degraded", message: "Voice connected, but I can't hear its requests. Restart the session." });
         },
@@ -1391,119 +1414,138 @@ wss.on("connection", (ws) => {
     } catch {
       return;
     }
-    hq?.seen();
-    if (msg.type === "hello") {
-      const kind = msg.client === "phone" || msg.client === "desktop" ? (msg.client as ClientKind) : null;
-      if (msg.v !== 2 || !kind || typeof msg.id !== "string" || !/^[\w-]{1,64}$/.test(msg.id)) return;
-      // The Tavi apps say hello twice: the shared socket code first, then again with hq: true to ask for the team's
-      // live updates. The second one used to be dropped here as a repeat, so nothing reached the screen until a reload
-      // (the owner's first message to Pebble). A repeat hello may still ask for team updates; it changes nothing else.
-      if (me.v === 2) { if (msg.hq === true) hq?.attach(ws); return; }
-      Object.assign(me, { v: 2, kind, id: msg.id });
-      if (msg.hq === true) hq?.attach(ws);
-      if (kind === "phone" && !getSetting("phone_seen")) setSetting("phone_seen", nowIso()); // a first-run step done
-      if (!greeted) {
-        clearTimeout(v1Greeting);
-        greeted = true;
-        greet(ws, 2, kind);
-      } else {
-        ws.send(JSON.stringify({ type: "hello", v: 2, voiceReady: !!openaiKey(), notice: null, name: assistantName(), settings: settingsFor(kind), dev: DEV, first_run: neverSpoken(), ...opening(), build: uiBuild(kind) }));
-      }
-      return;
-    }
-    if (msg.type === "seen" && Array.isArray((msg as { ids?: unknown }).ids)) {
-      markSeen(((msg as { ids: unknown[] }).ids).filter((x): x is string => typeof x === "string").slice(0, 50));
-      return;
-    }
-    if (msg.type === "decide" && typeof msg.id === "string" && typeof msg.nonce === "string" && (msg.decision === "approve" || msg.decision === "reject")) {
-      void decide(msg.id, msg.nonce, msg.decision);
-      return;
-    }
-    if (msg.type === "screen" && me.v === 2) {
-      const item_id = typeof msg.item_id === "string" ? msg.item_id.slice(0, 64) : null;
-      const model = msg.model as ScreenState["model"] | undefined;
-      const pad_drawing = checkedPad(msg.pad, msg.pad_drawing);
-      me.screen = {
-        item_id,
-        view: msg.view as ScreenState["view"],
-        stack_depth: Number(msg.stack_depth) || 0,
-        page_index: Number(msg.page_index) || 0,
-        page_count: Number(msg.page_count) || 0,
-        ...(msg.pad === true ? { pad: true } : {}),
-        ...(pad_drawing ? { pad_drawing } : {}),
-        ...(checkedPick(msg.pick, item_id) ? { pick: checkedPick(msg.pick, item_id)! } : {}),
-        ...(model && typeof model === "object" ? { model: { apart: model.apart === true, sizes: model.sizes === true } } : {}),
-        // the pages beside it and a model's camera (13.2), only in the shapes the apps send
-        ...(Array.isArray(msg.set) ? { set: (msg.set as unknown[]).filter((x): x is string => typeof x === "string" && /^itm_\w{1,40}$/.test(x)).slice(0, 20) } : {}),
-        ...(cameraOf(msg.camera) ? { camera: cameraOf(msg.camera)! } : {}),
-      };
-      return;
-    }
-    if (msg.type === "cancel") {
-      if (typeof msg.job_id === "string") cancelJob(msg.job_id, "user");
-      return;
-    }
-    // The round table (Stage 17): a line it asked this app to say has been said, the owner cut in, or End was tapped.
-    if (me.v === 2 && typeof msg.type === "string" && /^table_(played|cut|end)$/.test(msg.type)) {
-      table.client({ ...msg, client_id: me.id });
-      return;
-    }
-    if (msg.type === "revise" && me.v === 2 && typeof msg.id === "string" && typeof msg.nonce === "string") {
-      const change = { subject: typeof msg.subject === "string" ? msg.subject.slice(0, 500) : undefined, body: typeof msg.body === "string" ? msg.body.slice(0, 50_000) : undefined };
-      try {
-        reviseEmailApproval(msg.id, msg.nonce, change);
-      } catch (err) {
-        ws.send(JSON.stringify({ type: "outcome", outcome: { approvalId: msg.id, status: "refused", message: err instanceof Error ? err.message : String(err) } }));
-      }
-      return;
-    }
-    if (msg.type === "typed" && typeof msg.text === "string" && msg.text.trim()) {
-      const text = msg.text.trim().slice(0, 2000);
-      const test = (msg as { test?: unknown }).test === true;
-      const requestId = typeof msg.request_id === "string" ? msg.request_id.slice(0, 64) : undefined;
-      const typedJob = createJob("ask", "typed", text);
-      logConversation("user", test ? "test" : "typed", text, typedJob);
-      if (!test) remember(`User (typed): ${text}`); // the voice's short-term context never sees test lines
-      const origin: Origin = { client: me.kind, id: me.id };
-      if (me.v === 2 && !test) {
-        const fast = await tryFastPath(text, me.id, origin, process.env.LH_V3 === "1" ? hq?.pick(text, typeof msg.bot === "string" ? msg.bot : undefined).bot.id : undefined);
-        if (fast) {
-          toAll({ type: "brain", phase: "done", spoken: fast.spoken, source: "typed", job_id: null, request_id: requestId, origin, fast: true }, null);
-          logConversation("assistant", "typed", fast.spoken, typedJob);
-          db.prepare("UPDATE jobs SET status = 'done', result = ?, updated_at = ? WHERE id = ?").run(JSON.stringify({ spoken: fast.spoken, fast: fast.did }), new Date().toISOString(), typedJob);
-          audit("user", "fast_path", null, { text, did: fast.did });
-          return;
+    let typedJob: string | undefined;
+    try {
+      hq?.seen();
+      if (msg.type === "hello") {
+        const kind = msg.client === "phone" || msg.client === "desktop" ? (msg.client as ClientKind) : null;
+        if (msg.v !== 2 || !kind || typeof msg.id !== "string" || !/^[\w-]{1,64}$/.test(msg.id)) return;
+        // The Tavi apps say hello twice: the shared socket code first, then again with hq: true to ask for the team's
+        // live updates. The second one used to be dropped here as a repeat, so nothing reached the screen until a reload
+        // (the owner's first message to Pebble). A repeat hello may still ask for team updates; it changes nothing else.
+        if (me.v === 2) { if (msg.hq === true) hq?.attach(ws); return; }
+        Object.assign(me, { v: 2, kind, id: msg.id });
+        if (msg.hq === true) hq?.attach(ws);
+        if (kind === "phone" && !getSetting("phone_seen")) setSetting("phone_seen", nowIso()); // a first-run step done
+        if (!greeted) {
+          clearTimeout(v1Greeting);
+          greeted = true;
+          greet(ws, 2, kind);
+        } else {
+          ws.send(JSON.stringify({ type: "hello", v: 2, voiceReady: !!openaiKey(), notice: null, name: assistantName(), settings: settingsFor(kind), dev: DEV, first_run: neverSpoken(), ...opening(), build: uiBuild(kind) }));
         }
-      }
-      // The round table (Stage 17): on, or these words bring the guest in (the v2 apps only: they can show it).
-      if (me.v === 2 && table.wants(text)) {
-        // (dev only, voice_test: the screens' checks stand in for a call, so the lines are said as on a real one)
-        table.typed(text, { origin, clientId: me.id, test, jobId: typedJob, asVoice: DEV && (msg as { voice_test?: unknown }).voice_test === true });
         return;
       }
-      // Photos sent with these words (Stage 8.4): only ids of pictures it holds; anything else is ignored.
-      const sentWith = (Array.isArray(msg.files) ? (msg.files as unknown[]) : [])
-        .filter((f): f is string => typeof f === "string" && /^doc_[a-f0-9]{16}$/.test(f))
-        .slice(0, 4)
-        .map((f) => getDoc(f))
-        .filter((d) => d?.type === "image");
-      // Their own sketch carries its sizes in words as well as its picture.
-      const isSketch = (d: (typeof sentWith)[number]) => !!d?.meta_json && /"kind":"sketch"/.test(d.meta_json);
-      const photos = sentWith.filter((d) => !isSketch(d)).map((d) => d!.id);
-      const sketches = sentWith.filter(isSketch).map((d) => {
-        const meta = JSON.parse(d!.meta_json!) as { drawing_words?: string };
-        return `their own sketch ${d!.id}, ${meta.drawing_words ?? "drawn by hand (not to scale)"}`;
-      });
-      const parts = [
-        ...(photos.length ? [`${photos.length === 1 ? "photo" : "photos"} ${photos.join(", ")}`] : []),
-        ...sketches,
-      ];
-      const withPhotos = parts.length ? `\n\nSent with this message: ${parts.join("; ")} (look with view_file).` : "";
-      const request = `Context:\n${buildContext(text, me.v === 2 ? describeScreen(me.id) : undefined)}\n\nRecent conversation:\n${RECENT}${withPhotos}\n\nThe user typed: "${text}"`;
-      db.prepare("UPDATE jobs SET request = ? WHERE id = ?").run(request, typedJob);
-      void askBrain({ request, said: text, source: "typed", test, origin, requestId, jobId: typedJob, bot: typeof msg.bot === "string" ? msg.bot : undefined }).then((res) => {
+      if (msg.type === "seen" && Array.isArray((msg as { ids?: unknown }).ids)) {
+        markSeen(((msg as { ids: unknown[] }).ids).filter((x): x is string => typeof x === "string").slice(0, 50));
+        return;
+      }
+      if (msg.type === "decide" && typeof msg.id === "string" && typeof msg.nonce === "string" && (msg.decision === "approve" || msg.decision === "reject")) {
+        void decide(msg.id, msg.nonce, msg.decision);
+        return;
+      }
+      if (msg.type === "screen" && me.v === 2) {
+        const item_id = typeof msg.item_id === "string" ? msg.item_id.slice(0, 64) : null;
+        const model = msg.model as ScreenState["model"] | undefined;
+        const pad_drawing = checkedPad(msg.pad, msg.pad_drawing);
+        me.screen = {
+          item_id,
+          view: msg.view as ScreenState["view"],
+          stack_depth: Number(msg.stack_depth) || 0,
+          page_index: Number(msg.page_index) || 0,
+          page_count: Number(msg.page_count) || 0,
+          ...(msg.pad === true ? { pad: true } : {}),
+          ...(pad_drawing ? { pad_drawing } : {}),
+          ...(checkedPick(msg.pick, item_id) ? { pick: checkedPick(msg.pick, item_id)! } : {}),
+          ...(model && typeof model === "object" ? { model: { apart: model.apart === true, sizes: model.sizes === true } } : {}),
+          // the pages beside it and a model's camera (13.2), only in the shapes the apps send
+          ...(Array.isArray(msg.set) ? { set: (msg.set as unknown[]).filter((x): x is string => typeof x === "string" && /^itm_\w{1,40}$/.test(x)).slice(0, 20) } : {}),
+          ...(cameraOf(msg.camera) ? { camera: cameraOf(msg.camera)! } : {}),
+        };
+        return;
+      }
+      if (msg.type === "cancel") {
+        if (typeof msg.job_id === "string") cancelJob(msg.job_id, "user");
+        return;
+      }
+      // The round table (Stage 17): a line it asked this app to say has been said, the owner cut in, or End was tapped.
+      if (me.v === 2 && typeof msg.type === "string" && /^table_(played|cut|end)$/.test(msg.type)) {
+        table.client({ ...msg, client_id: me.id });
+        return;
+      }
+      if (msg.type === "revise" && me.v === 2 && typeof msg.id === "string" && typeof msg.nonce === "string") {
+        const change = { subject: typeof msg.subject === "string" ? msg.subject.slice(0, 500) : undefined, body: typeof msg.body === "string" ? msg.body.slice(0, 50_000) : undefined, request_id: typeof msg.request_id === "string" ? msg.request_id.slice(0, 64) : undefined };
+        try {
+          reviseEmailApproval(msg.id, msg.nonce, change);
+        } catch (err) {
+          ws.send(JSON.stringify({ type: "outcome", outcome: { approvalId: msg.id, status: "refused", message: err instanceof Error ? err.message : String(err) } }));
+        }
+        return;
+      }
+      if (msg.type === "typed" && typeof msg.text === "string" && msg.text.trim()) {
+        const text = msg.text.trim();
+        if (text.length > TYPED_MAX) throw new Error(TYPED_TOO_LONG);
+        const test = (msg as { test?: unknown }).test === true;
+        const requestId = typeof msg.request_id === "string" ? msg.request_id.slice(0, 64) : undefined;
+        const picked = process.env.LH_V3 === "1" ? hq?.pick(text, typeof msg.bot === "string" ? msg.bot : undefined).bot : undefined;
+        if (process.env.LH_V3 === "1" && !picked) throw new Error("The bot team is not available.");
+        typedJob = createJob("ask", "typed", text);
+        logConversation("user", test ? "test" : "typed", text, typedJob);
+        if (!test) remember(`User (typed): ${text}`); // the voice's short-term context never sees test lines
+        const origin: Origin = { client: me.kind, id: me.id };
+        if (me.v === 2 && !test) {
+          const fast = await tryFastPath(text, me.id, origin, picked?.id);
+          if (fast) {
+            if (picked) {
+              for (const body of [{ kind: "message", from: "owner", text, via: "typed" }, { kind: "message", from: "bot", text: fast.spoken, via: "typed" }] as const) {
+                const row = appendRow(picked.id, picked.generation, body);
+                hq!.publish({ type: "hq_row", row });
+              }
+            }
+            toAll({ type: "brain", phase: "done", spoken: fast.spoken, source: "typed", job_id: null, request_id: requestId, origin, fast: true }, null);
+            logConversation("assistant", "typed", fast.spoken, typedJob);
+            db.prepare("UPDATE jobs SET status = 'done', result = ?, updated_at = ? WHERE id = ?").run(JSON.stringify({ spoken: fast.spoken, fast: fast.did }), new Date().toISOString(), typedJob);
+            audit("user", "fast_path", null, { text, did: fast.did });
+            if (me.v === 2) ws.send(JSON.stringify({ type: "typed_delivery", request_id: requestId, status: "accepted" }));
+            return;
+          }
+        }
+        // The round table (Stage 17): on, or these words bring the guest in (the v2 apps only: they can show it).
+        if (me.v === 2 && table.wants(text)) {
+          // (dev only, voice_test: the screens' checks stand in for a call, so the lines are said as on a real one)
+          table.typed(text, { origin, clientId: me.id, test, jobId: typedJob, asVoice: DEV && (msg as { voice_test?: unknown }).voice_test === true });
+          return;
+        }
+        // Photos sent with these words (Stage 8.4): only ids of pictures it holds; anything else is ignored.
+        const sentWith = (Array.isArray(msg.files) ? (msg.files as unknown[]) : [])
+          .filter((f): f is string => typeof f === "string" && /^doc_[a-f0-9]{16}$/.test(f))
+          .slice(0, 4)
+          .map((f) => getDoc(f))
+          .filter((d) => d?.type === "image");
+        // Their own sketch carries its sizes in words as well as its picture.
+        const isSketch = (d: (typeof sentWith)[number]) => !!d?.meta_json && /"kind":"sketch"/.test(d.meta_json);
+        const photos = sentWith.filter((d) => !isSketch(d)).map((d) => d!.id);
+        const sketches = sentWith.filter(isSketch).map((d) => {
+          const meta = JSON.parse(d!.meta_json!) as { drawing_words?: string };
+          return `their own sketch ${d!.id}, ${meta.drawing_words ?? "drawn by hand (not to scale)"}`;
+        });
+        const parts = [
+          ...(photos.length ? [`${photos.length === 1 ? "photo" : "photos"} ${photos.join(", ")}`] : []),
+          ...sketches,
+        ];
+        const withPhotos = parts.length ? `\n\nSent with this message: ${parts.join("; ")} (look with view_file).` : "";
+        const request = `Context:\n${buildContext(text, me.v === 2 ? describeScreen(me.id) : undefined)}\n\nRecent conversation:\n${RECENT}${withPhotos}\n\nThe user typed: "${text}"`;
+        db.prepare("UPDATE jobs SET request = ? WHERE id = ?").run(request, typedJob);
+        const answer = askBrain({ request, said: text, source: "typed", test, origin, requestId, jobId: typedJob, bot: picked?.id ?? (typeof msg.bot === "string" ? msg.bot : undefined) });
+        if (me.v === 2) ws.send(JSON.stringify({ type: "typed_delivery", request_id: requestId, status: "accepted" }));
+        const res = await answer;
         if (res && !test) remember(`Assistant (backend result): ${res.spoken}`);
-      });
+      }
+    } catch (err) {
+      if (msg?.type !== "typed") return;
+      const message = err instanceof Error ? err.message : "Couldn't send that message. Try again.";
+      if (typedJob) failJob(typedJob, message);
+      try { if (me.v === 2) ws.send(JSON.stringify({ type: "typed_delivery", request_id: typeof msg.request_id === "string" ? msg.request_id.slice(0, 64) : undefined, status: "rejected", message })); } catch { /* The phone has disconnected. */ }
     }
   });
   ws.on("close", () => {

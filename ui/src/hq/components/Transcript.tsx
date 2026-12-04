@@ -6,7 +6,7 @@ import { Markdown } from "./Markdown";
 import { ThinkingBlock, duration } from "./ActivityLine";
 import { ApprovalCard } from "./cards/Cards";
 import { Icon } from "./Icon";
-import { BotAvatarFor } from "../avatar/BotAvatar";
+import { BotAvatarFor } from "../avatar/BotAvatarFor";
 type Message = Extract<Row["body"], { kind: "message" }>;
 function isWorkEndingNotice(body: Row["body"]) {
   return body.kind === "notice" && !body.action && /: (?:I stopped at this job's|Stopped)/.test(body.text);

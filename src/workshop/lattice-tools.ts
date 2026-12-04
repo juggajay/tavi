@@ -21,11 +21,13 @@ export function makeLatticeModel(turn: TurnInfo, a: Record<string, unknown>) {
   let replaces: string | undefined;
   let host: { payload: ModelPayload; title: string } | null = null;
   let drop: string[] = [];
+  let oldTag: string | undefined;
   if (typeof item === "string" && item.trim()) {
     if (typeof into === "string" && into.trim()) throw new LatticeError("Give item to change a lattice, or into to put a new one in a frame; not both.");
     const old = workshopModel(turn, item);
     if (old.payload.made_by?.recipe !== LATTICE_RECIPE) throw new LatticeError(`"${old.title}" wasn't made by make_lattice, so it can't be changed as a lattice. Make it with make_lattice first.`);
     input = { ...(old.payload.made_by.params as Record<string, unknown>), ...given };
+    oldTag = String(old.payload.made_by.params.tag);
     replaces = old.id;
     host = old;
   } else if (typeof into === "string" && into.trim()) {
@@ -44,8 +46,8 @@ export function makeLatticeModel(turn: TurnInfo, a: Record<string, unknown>) {
   if (host) {
     // the frame's own parts stay as they are: all but this lattice's old slats and the parts it replaces
     // (a tag is letters, numbers, dots and dashes: only a dot means something in a pattern)
-    const slat = new RegExp(`^${made.input.tag.replace(/\./g, "\\.")}-[12]-[pn]\\d+$`);
-    const keep = host.payload.parts.filter((p) => !slat.test(p.id) && !drop.includes(p.id));
+    const slat = oldTag === undefined ? null : new RegExp(`^${oldTag.replace(/\./g, "\\.")}-[12]-[pn]\\d+$`);
+    const keep = host.payload.parts.filter((p) => !slat?.test(p.id) && !drop.includes(p.id));
     const clash = keep.find((p) => made.payload.parts.some((q) => q.id === p.id));
     if (clash) throw new LatticeError(`The model already has a part "${clash.id}"; give the lattice another tag.`);
     // (a lattice on its own, changed: all of it made again, its sizes too; who chose its joints stays)

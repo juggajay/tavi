@@ -1,0 +1,26 @@
+import "../isolate.js";
+import assert from "node:assert/strict";
+import { db } from "../../src/store/db.js";
+import { addChannel, deliverDue, queueNotification } from "../../src/proactive/notify.js";
+
+const queue = (color: string) => queueNotification({ title: `${color} finding`, spoken: `The made-up ${color} finding.`, priority: "urgent", source: "test:overlap" });
+const firstId = queue("violet");
+let release!: () => void;
+const held = new Promise<void>(resolve => { release = resolve; });
+let enter!: () => void;
+const entered = new Promise<void>(resolve => { enter = resolve; });
+const delivered: string[] = [];
+addChannel(async notice => { delivered.push(notice.id); enter(); await held; });
+const first = deliverDue();
+await entered;
+const secondId = queue("amber");
+const second = deliverDue();
+release();
+await first;
+await second;
+assert.deepEqual(delivered, [firstId, secondId], "each notice is delivered once, including notices queued during delivery");
+assert.equal((db.prepare("SELECT count(*) n FROM conversation_log WHERE channel = 'proactive'").get() as { n: number }).n, 2);
+for (const id of delivered) assert.equal((db.prepare("SELECT status FROM notifications WHERE id = ?").get(id) as { status: string }).status, "delivered");
+await deliverDue();
+assert.equal(delivered.length, 2, "completed notices stay delivered");
+console.log("Overlapping delivery and conversation entries: passed");

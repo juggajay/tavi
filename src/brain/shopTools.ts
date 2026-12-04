@@ -19,7 +19,7 @@ import { buildModel } from "../shared/model3d/build.js";
 import { analyseParts, labelOf } from "../shared/drawing/parts.js";
 import { applyDesign, findAllJoints, recordFor } from "../shared/drawing/joints.js";
 import { type ExtraView, jointBetween } from "../shared/drawing/details.js";
-import { type DrawingSet, NOT_DRAWN, makeSet } from "../shared/drawing/sheets.js";
+import { type DrawingSet, NOT_DRAWN, makeSet, materialOf } from "../shared/drawing/sheets.js";
 import { LayoutError } from "../shared/drawing/blocks.js";
 import { ChecksFailed } from "../shared/drawing/checks.js";
 import { AddedError, addedText, type Added, type FeatureRef } from "../shared/drawing/added.js";
@@ -457,9 +457,9 @@ export type ViewArgs = {
 };
 
 /** The joint types of a model, and which detail letter each has: worked out the same way the drawing does. */
-function jointsOf(model: ModelPayload) {
+function jointsOf(model: ModelPayload, materials?: Record<string, string>) {
   const built = buildModel(model);
-  const { parts, marks } = analyseParts(model, built);
+  const { parts, marks } = analyseParts(model, built, (p) => materialOf(materials, p));
   return { built, parts, marks, joints: findAllJoints(model, built, parts, marks) };
 }
 
@@ -524,7 +524,7 @@ export async function addDrawingView(turn: TurnInfo, a: ViewArgs) {
     view = { id, kind: "bigger", ...(src.parts ? { parts: src.parts } : {}), from: src.from ?? "above" };
   } else {
     // a joint: by its letter, the one on their screen, or the two parts that meet
-    const J = jointsOf(model);
+    const J = jointsOf(model, last.input.materials);
     let pair: [string, string] | null = null;
     const typeNames = (t: (typeof J.joints.types)[number]) => [model.parts[t.insts[0].host].name, model.parts[t.insts[0].guests[0]].name] as [string, string];
     if (a.detail && /^[a-z]$/i.test(a.detail.trim())) {
@@ -684,20 +684,23 @@ export function recordJoint(turn: TurnInfo, a: JointRecordArgs) {
   const { item, d } = m;
   if (item.payload.arrangement) return { error: askOnePiece(item, "Joints are recorded on one model at a time") };
   const model = item.payload;
-  const J = jointsOf(model);
-  // the same joint, on the model as it is now: the type joining parts of these names
-  const sameOn = (hn: string, gn: string) => J.joints.types.find((x) => x.insts.some((j) => model.parts[j.host].name === hn && j.guests.some((g) => model.parts[g].name === gn)));
+  const last = d ? revisionsOf(d.id).at(-1) : undefined;
+  const J = jointsOf(model, last?.input.materials);
+  const indistinct = { error: "That joint couldn't be told apart from another one in this model, so nothing was recorded." };
+  const idsOf = (m: ModelPayload, indices: number[]) => JSON.stringify(indices.map((i) => m.parts[i].id).sort());
   let t: (typeof J.joints.types)[number] | undefined;
   if (a.detail) {
     const letter = a.detail.trim().replace(/^detail\s+/i, "").toUpperCase();
     if (!d) return { error: "A detail letter needs the drawing it's on; there's no drawing of this model yet. Name the two parts that meet instead." };
     // the letters as that drawing has them (drawn from the model it was last issued from)
-    const last = revisionsOf(d.id).at(-1);
     const was = last?.model ?? model;
-    const L = last ? jointsOf(was) : J;
+    const L = last ? jointsOf(was, last.input.materials) : J;
     const lt = L.joints.types.find((x) => x.letter === letter);
     if (!lt) return { error: `There's no detail ${letter} on ${d.number}. Its details are ${L.joints.types.flatMap((x) => (x.letter ? [x.letter] : [])).join(", ")}.` };
-    t = sameOn(was.parts[lt.insts[0].host].name, was.parts[lt.insts[0].guests[0]].name);
+    const ids = new Set(lt.insts.map((j) => idsOf(was, j.parts)));
+    const matches = J.joints.types.filter((x) => x.insts.some((j) => ids.has(idsOf(model, j.parts))));
+    if (matches.length > 1) return indistinct;
+    t = matches[0];
     if (!t) return { error: `Detail ${letter}'s joint (${lt.title.toLowerCase()}) isn't in the model any more.` };
   } else {
     const ws = a.parts ?? [];
@@ -710,9 +713,11 @@ export function recordJoint(turn: TurnInfo, a: JointRecordArgs) {
       found.push(r.names);
     }
     const idx = (ns: string[]) => model.parts.flatMap((p, i) => (ns.includes(p.name) ? [i] : []));
-    const jb = jointBetween(J.joints, idx(found[0]), idx(found[1]));
-    if (!jb) return { error: `The ${ws[0]} and the ${ws[1]} don't meet anywhere in this model.` };
-    t = jb.type;
+    const first = idx(found[0]), second = idx(found[1]);
+    const matches = J.joints.types.filter((x) => x.insts.some((j) => j.parts.some((i) => first.includes(i)) && j.parts.some((i) => second.includes(i))));
+    if (!matches.length) return { error: `The ${ws[0]} and the ${ws[1]} don't meet anywhere in this model.` };
+    if (matches.length > 1) return indistinct;
+    t = matches[0];
   }
   const inst = t.insts[0];
   const host = model.parts[inst.host],
@@ -728,14 +733,16 @@ export function recordJoint(turn: TurnInfo, a: JointRecordArgs) {
   let rec = make([guest.name, host.name]);
   const takes = (r: typeof rec) => J.joints.types.filter((x) => recordFor(x, { by: a.by, joints: [r] }, model, J.parts) === r);
   if (takes(rec).some((x) => x !== t)) rec = make([guest.id, host.id]);
+  if (takes(rec).length !== 1 || takes(rec)[0] !== t) return indistinct;
   if (others.length >= 30) return { error: "This model already has 30 joints recorded, the most it keeps. Change the model to record more." };
   const design = { by: !model.design || model.design.by === a.by ? a.by : ("mixed" as const), joints: [rec, ...others] };
   const payload = { ...model, design };
   // what the drawing will now say, worked out as the drawing works it out
-  const J2 = jointsOf(payload);
+  const J2 = jointsOf(payload, last?.input.materials);
   applyDesign(J2.joints, design, payload, J2.parts);
-  const t2 = J2.joints.types.find((x) => x.insts.some((j) => payload.parts[j.host].name === host.name && j.guests.some((g) => payload.parts[g].name === guest.name)));
-  if (!t2 || recordFor(t2, design, payload, J2.parts) !== rec) return { error: "That joint couldn't be told apart from another one in this model, so nothing was recorded." };
+  const matches = J2.joints.types.filter((x) => x.insts.some((j) => idsOf(payload, j.parts) === idsOf(model, inst.parts)));
+  const t2 = matches[0];
+  if (matches.length !== 1 || recordFor(t2, design, payload, J2.parts) !== rec) return indistinct;
   updateItem(item.id, { payload: { design } });
   return {
     recorded: rec,

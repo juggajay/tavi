@@ -151,6 +151,10 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
         options.beforeApproval?.();
         res.writeHead(200, { "Content-Type": "text/event-stream" });
         res.write(sf("run.started") + sf("message.started") + sf("approval.request", { command: 'sweep-draft --folder "Bramble Basket"', description: "This removes the bot's draft files. https://outside.example.test", pattern_key: "draft", request_id: "ask-" + runId, choices: ["once", "deny", "always"] }));
+        // This fixture deliberately waits for a human tap. Keep its live SSE connection
+        // active; separate held-stream cases test the adapter's frozen-stream deadline.
+        const heartbeat = setInterval(() => res.write(": waiting for example choice\n\n"), 250);
+        res.once("close", () => clearInterval(heartbeat));
         if (options.approval === "end") { const endTimer = setTimeout(finish, options.approvalEndMs ?? 80); res.once("close", () => clearTimeout(endTimer)); }
         return;
       }

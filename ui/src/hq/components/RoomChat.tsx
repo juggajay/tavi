@@ -3,7 +3,7 @@ import { useState } from "react";
 import { request } from "../lib/api";
 import { useStore, reportError } from "../store";
 import { Markdown } from "./Markdown";
-import { BotAvatarFor } from "../avatar/BotAvatar";
+import { BotAvatarFor } from "../avatar/BotAvatarFor";
 export function RoomChat() {
   const { room, bots, transcripts, safety } = useStore();
   const [text, edit] = useState(""), [busy, setBusy] = useState(false), [sent, setSent] = useState<string[]>([]);

@@ -116,11 +116,11 @@ type Used = { day: string; posts: number };
 type Hold = { day: string; took: number; trimmed: boolean };
 const setting = (key: string) => (db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined)?.value;
 const keep = (key: string, value: string) => db.prepare("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
-function usedOn(now: Date): Used {
+function usedOn(now: Date, includeNewer = false): Used {
   const day = localDay(now);
   try {
     const saved = JSON.parse(setting(USED) ?? "null") as Used | null;
-    if (saved?.day === day && Number.isInteger(saved.posts) && saved.posts >= 0) return saved;
+    if (saved && (saved.day === day || includeNewer && saved.day > day) && Number.isInteger(saved.posts) && saved.posts >= 0) return saved;
   } catch { /* only this file writes it; an unreadable count is a new day's */ }
   return { day, posts: 0 };
 }
@@ -133,6 +133,7 @@ export const hasXKey = () => !!db.prepare("SELECT 1 FROM secrets WHERE name = ?"
 /** Hold back the posts before asking X, so two requests at once cannot pass the allowance between them. Fewer than
  *  `least` left is a refusal, with `why` saying what the least is for. */
 function reserve(want: number, now: Date, least = SMALLEST, why = `X's smallest search is ${SMALLEST} posts`): Hold {
+  if (usedOn(now, true).day > localDay(now)) throw new XRefused("The clock is behind the saved X usage day. Check the clock and try again.", "clock");
   const a = xAllowance(now);
   if (a.left_today < Math.max(1, least)) throw new XRefused(`Today's X allowance is used up: ${a.read_today} of ${a.allowance} posts read${a.left_today ? `, and ${why}` : ""}. It starts again at midnight, ${zone()} time. The owner can change the allowance in File and travel settings on the PC.`, "allowance");
   const took = Math.min(want, a.left_today), day = localDay(now);
@@ -141,7 +142,7 @@ function reserve(want: number, now: Date, least = SMALLEST, why = `X's smallest 
 }
 /** Count what X actually returned in place of what was held back. A hold from a day that has ended is left alone. */
 function settle(hold: Hold, read: number, now: Date) {
-  const u = usedOn(now);
+  const u = usedOn(now, true);
   if (u.day === hold.day) saveUsed({ day: u.day, posts: Math.max(0, u.posts - hold.took + read) });
 }
 
@@ -226,7 +227,7 @@ const Post = z.object({ id: z.string().regex(/^\d{1,19}$/), text: z.string(), au
   public_metrics: z.record(z.string(), z.number()).optional(), referenced_tweets: z.array(z.object({ type: z.string(), id: z.string().optional() })).optional(),
   conversation_id: z.string().regex(/^\d{1,19}$/).optional(), note_tweet: z.object({ text: z.string() }).optional() });
 const User = z.object({ id: z.string().regex(/^\d{1,19}$/), username: z.string().regex(/^\w{1,15}$/), name: z.string().optional(), verified: z.boolean().optional(), protected: z.boolean().optional() });
-const Reply = z.object({ data: z.union([z.array(z.unknown()), z.record(z.string(), z.unknown())]).optional(),
+const Reply = z.object({ data: z.union([z.array(z.unknown()), z.record(z.string(), z.unknown())]).optional(), errors: z.array(z.unknown()).optional(),
   includes: z.object({ users: z.array(z.unknown()).optional(), tweets: z.array(z.unknown()).optional(), posts: z.array(z.unknown()).optional() }).optional() });
 export type XPost = z.infer<typeof Post>;
 export type XUser = z.infer<typeof User>;
@@ -239,10 +240,12 @@ const posts = (v: unknown) => (Array.isArray(v) ? v : v ? [v] : []).flatMap((p) 
 export function readPosts(body: unknown, author?: XUser) {
   const reply = Reply.safeParse(body);
   if (!reply.success) throw new XRefused(UNREADABLE, "unreadable");
+  const main = posts(reply.data.data);
+  if (reply.data.errors?.length && !main.length) throw new XRefused("X could not do this search just now. Try again later.", "errors");
   const users = new Map((reply.data.includes?.users ?? []).flatMap((u) => { const p = readUser(u); return p ? [[p.id, p] as const] : []; }));
   if (author) users.set(author.id, author);
   const inc = reply.data.includes;
-  return { main: posts(reply.data.data), related: posts([...(inc?.tweets ?? []), ...(inc?.posts ?? [])]), users };
+  return { main, related: posts([...(inc?.tweets ?? []), ...(inc?.posts ?? [])]), users };
 }
 /** One post as a bot reads it: compact, its time in the owner's zone, its address on X, and its whole text if X sent it. */
 export function shapePost(p: XPost, users: Map<string, XUser>, limit = 1200, author?: XUser) {
@@ -289,11 +292,11 @@ export async function withX<T extends object>(ctx: TurnCtx, deps: XDeps, parent:
   const timer = setTimeout(stop, deps.timeoutMs ?? 30_000), safety = setInterval(() => { if (!open()) stop(); }, 100);
   let total = 0, calls = 0;
   const get: XCall["get"] = async (url, want, least = SMALLEST, opts = {}) => {
-    const hold = reserve(want, now, least, opts.why);
+    const requestedAt = clock(), hold = reserve(want, requestedAt, least, opts.why);
     let read = 0;
     try {
       calls++;
-      const body = await ask(url(hold.took), secret, controller.signal, deps.fetch ?? fetch, now, opts.notFound);
+      const body = await ask(url(hold.took), secret, controller.signal, deps.fetch ?? fetch, requestedAt, opts.notFound);
       read = (opts.counted ?? postsIn)(body); total += read;
       return { body, read, took: hold.took, trimmed: hold.trimmed };
     } finally { settle(hold, read, clock()); }

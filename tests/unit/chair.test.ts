@@ -224,7 +224,7 @@ function table(o: { rounds?: number; pebble?: (task: PebbleTask, n: number) => s
   await t.chair.settled();
   assert.equal(t.flow(), "O P(start) T");
   assert.equal(t.chair.brief, "He's weighing up a second ute against hiring one.");
-  assert.equal(t.chair.lines[1].text, "Tim's here, and I've filled him in.");
+  assert.equal(t.chair.lines[1].text, "Tim's here, and I've prepared the brief.");
   assert.equal(t.calls.at(-1)!.task, "first");
   const quiet = table({ pebble: () => "He wants a second opinion; the topic will come." });
   quiet.chair.begin("Pebble, bring in Tim");

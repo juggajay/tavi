@@ -20,14 +20,15 @@ export const cutCells = (r: CutRow) => [r.mark, String(r.quantity), r.name, Stri
 export const sheetMaterial = (m: string) => m === "ply" || m === "mdf";
 /** materials: the materials a shop drawing of this model was issued with, to name each part as it does. */
 export function makeCutList(model: ModelPayload, title: string, materials?: Record<string, string> | null) {
-  const built = buildModel(model), analysed = analyseParts(model, built);
+  const namedMaterial = (p: { label: string; name: string; material: ModelMaterial }) => materials === undefined ? p.material : materialSaid(materials ?? undefined, p) ?? "TBC";
+  const built = buildModel(model), analysed = analyseParts(model, built, namedMaterial);
   const rows: CutRow[] = analysed.marks.map(mark => {
     const p = mark.first;
     const grains = [...new Set(mark.parts.map(i => analysed.parts[i].grain))];
     return {
       mark: String(mark.mark), quantity: mark.qty, name: mark.label,
       thickness: p.T, width: p.W, length: p.L,
-      material: materials === undefined ? p.material : materialSaid(materials ?? undefined, p) ?? "TBC", kind: p.material,
+      material: namedMaterial(p), kind: p.material,
       grain: grains.length > 1 ? "grain varies, see the drawing" : p.grain === 0 ? "grain along the length" : p.grain === 2 ? "grain across the width" : p.grain === 1 ? "grain through the thickness" : "no grain",
       grains: mark.parts.map(i => analysed.parts[i].grain === 0 ? "length" : analysed.parts[i].grain === 2 ? "width" : analysed.parts[i].grain === 1 ? "thickness" : "none"),
       note: mark.parts.some(i => model.parts[i].stock.type !== "box" || !!model.parts[i].cuts?.length) ? "shaped, see the drawing" : "",

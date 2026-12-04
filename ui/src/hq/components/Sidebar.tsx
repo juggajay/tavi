@@ -1,6 +1,6 @@
 // Adapted from Bot HQ (MIT), github.com/nickvasilescu/bot-hq
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { BotAvatarFor } from "../avatar/BotAvatar";
+import { BotAvatarFor } from "../avatar/BotAvatarFor";
 import { useStore, set, selectBot, startBotSetup } from "../store";
 import { fixtureMode, fixtureItems } from "../dev/fixtures";
 import { Icon } from "./Icon";

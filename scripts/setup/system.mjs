@@ -3,6 +3,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync, rmSync, readdirSync
 import { freemem, totalmem } from 'node:os';
 import path from 'node:path';
 import { freePort, stopSupervisor, safeOutput, sleep } from '../tavi-supervise.mjs';
+import { dataPath } from './install.mjs';
 
 export function execute(program, args, { cwd, env = process.env, input = '', timeout = 1800000 } = {}) {
   return new Promise((resolve, reject) => {
@@ -135,7 +136,18 @@ foreach($sid in @($who,(New-Object Security.Principal.SecurityIdentifier 'S-1-5-
         env: { ...process.env, TAVI_DATA_DIR: config.folder }, windowsHide: true, detached: true, stdio: 'ignore' });
       await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); }); child.unref();
     },
-    stop: () => stopSupervisor(config.folder),
+    async stop() {
+      await (adapters.stopSupervisor || stopSupervisor)(config.folder);
+      // A lost keeper record does not prove its children have stopped. Inspect the listeners without starting anything.
+      for (const [port, host] of [[config.port, '127.0.0.1'], [3090, '0.0.0.0'], [3091, '127.0.0.1']]) {
+        if (!await (adapters.freePort || freePort)(port, host))
+          throw new Error('Tavi could not confirm that it stopped. A program still uses its ports. Run status and check the keeper log before trying again.');
+      }
+      // An answering app also rules out success if a listener check races with a surviving process.
+      try { await request('/api/health'); }
+      catch { return; }
+      throw new Error('Tavi still answers, but its keeper could not stop it. Run status and check the keeper log before trying again.');
+    },
     async live() {
       const result = [];
       let health, hq;
@@ -154,9 +166,20 @@ foreach($sid in @($who,(New-Object Security.Principal.SecurityIdentifier 'S-1-5-
       return { rows: result, hq, health, engines };
     },
     async waitLive() {
-      const until = Date.now() + 180000;
+      // Cold starts include every safety probe and can take more than five minutes.
+      const until = Date.now() + 10 * 60 * 1000;
+      let nextNotice = Date.now() + 30000;
       let result;
-      do { result = await this.live(); if (result.rows.every(row => row.ok)) return result; await sleep(1000); } while (Date.now() < until);
+      do {
+        result = await this.live();
+        if (result.rows.every(row => row.ok)) return result;
+        if (Date.now() >= nextNotice) {
+          print('Tavi is still starting. Waiting for the app, safety switch and engines.');
+          nextNotice = Date.now() + 30000;
+        }
+        await sleep(1000);
+      } while (Date.now() < until);
+      print('Tavi has not finished starting after ten minutes. Run status and read the logs before trying again.');
       return result;
     },
     async phone() {
@@ -169,18 +192,24 @@ foreach($sid in @($who,(New-Object Security.Principal.SecurityIdentifier 'S-1-5-
     async removeDesktop() {
       const folder = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'tavi-desktop');
       const file = path.join(folder, 'Uninstall Tavi.exe');
+      let owner;
+      try { owner = JSON.parse(readFileSync(path.join(folder, 'resources', 'tavi-owner.json'), 'utf8')); } catch {}
+      if (typeof owner?.root !== 'string' || path.resolve(owner.root).toLowerCase() !== path.resolve(root).toLowerCase()) {
+        print('The installed Windows app belongs to another project, or its owner cannot be checked. It was kept.'); return;
+      }
       if (existsSync(file)) await run(file, ['/S']);
-      // Only this app's own per-user entry is removed.
-      await ps("foreach($name in @('Tavi','tavi-desktop')) { Remove-ItemProperty -LiteralPath HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run -Name $name -ErrorAction SilentlyContinue }");
+      // An older Run entry is removed only when its command names this project.
+      await ps(`$key='HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
+$marker='${root.replaceAll("'", "''")}'.Replace('/','\\').TrimEnd('\\')+'\\'
+foreach($name in @('Tavi','tavi-desktop')) {
+  $command=Get-ItemPropertyValue -LiteralPath $key -Name $name -ErrorAction SilentlyContinue
+  if ($command -and $command.Replace('/','\\').IndexOf($marker,[StringComparison]::OrdinalIgnoreCase) -ge 0) { Remove-ItemProperty -LiteralPath $key -Name $name }
+}`);
     },
     async unregister() { await run('wsl.exe', ['--unregister', config.run.distro]); },
     async removeData() {
-      const folder = path.resolve(config.folder), relative = path.relative(root, folder);
-      if (!relative || relative.startsWith('..') || path.isAbsolute(relative) || ['src', 'ui', 'scripts', 'box', 'desktop', 'tests', 'public', 'docs', 'node_modules'].includes(relative.split(path.sep)[0]))
-        throw new Error('Automatic data removal is limited to a separate folder inside this project. Remove an outside data folder yourself after reviewing it.');
-      for (let current = folder; current !== root; current = path.dirname(current)) {
-        if (existsSync(current) && lstatSync(current).isSymbolicLink()) throw new Error('Data removal refuses a file link.');
-      }
+      const folder = path.resolve(config.folder);
+      dataPath(root, folder);
       rmSync(folder, { recursive: true, force: true });
     },
     async logs() {

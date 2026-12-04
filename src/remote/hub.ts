@@ -66,6 +66,7 @@ function accept(ws: WebSocket) {
     } catch {
       return line ? undefined : refuse(ws);
     }
+    if (!m || typeof m !== "object" || Array.isArray(m)) return line ? undefined : refuse(ws);
     if (!line) {
       clearTimeout(helloWait);
       const c = m.type === "hello" ? checkSecret(m.name, m.secret) : null;

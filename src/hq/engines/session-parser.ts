@@ -76,7 +76,7 @@ export class SessionParser {
         case "run.cancelled": case "run.interrupted": this.ending = [stopped()]; break;
         case "error": this.ending ??= [failure(words(p.message), undefined, this.now)]; break;
         case "done":
-          for (const [step, open] of this.calls) for (const id of open) out.push({ type: "tool", phase: "end", id, name: step, ok: true });
+          for (const [step, open] of this.calls) for (const id of open) out.push({ type: "tool", phase: "end", id, name: step, ok: !!this.ending?.some(e => e.type === "done") });
           this.calls.clear();
           out.push(...(this.ending ?? [failure("", undefined, this.now)])); this.terminal = true; break;
         default: this.note(`event ${frame.event}`);

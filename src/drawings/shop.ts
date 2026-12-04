@@ -258,7 +258,7 @@ export function payloadFor(d: Drawing, r: DrawingRev, openAt?: number): ShopDraw
     client: d.client,
     model_item: d.model_item,
     sheets: r.sheets,
-    revisions: (upTo.length ? upTo : [r]).map((x) => ({ rev: x.rev, date: x.date, text: x.text, status: x.status })),
+    revisions: (upTo.length ? upTo : [r]).slice(-60).map((x) => ({ rev: x.rev, date: x.date, text: x.text, status: x.status })),
     pdf: `/api/shopdrawings/${d.id}/${r.rev}/file.pdf`,
     dxf: `/api/shopdrawings/${d.id}/${r.rev}/file.dxf`,
     ...(openAt ? { open_at: openAt } : {}),

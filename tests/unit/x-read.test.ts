@@ -255,6 +255,8 @@ try {
   assert.equal(olderRefused(TOMORROW), false);
   await search({ since: "2026-06-01" }, { now: () => TOMORROW });
   assert.equal(last().url.pathname, "/2/tweets/search/all", "the next day X is asked again");
+  // The following scenario uses NOW again. Reset its usage fixture before moving the clock back.
+  db.prepare("DELETE FROM settings WHERE key = 'x:used'").run();
   await assert.rejects(search({ since: "2026-06-01" }, { fetch: fakeX(json(forbidden, 403)) }), (e: Error) => e.message === NO_OLDER);
   saveXSetup({ key: KEY });
   assert.equal(olderRefused(NOW), false, "a key typed again may belong to an account that can search further back");

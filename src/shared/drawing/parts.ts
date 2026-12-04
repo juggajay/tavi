@@ -179,8 +179,81 @@ function classify(lo: boolean[], hi: boolean[], len: number, hole: boolean, size
   return "pocket";
 }
 
+/** The boundary of each finished planar surface, without CSG subdivision edges. */
+function surfaceBoundaries(polys: Poly[]): [V3, V3][][] {
+  type Line = { a: V3; d: V3; origin: number[]; axis: number; events: Map<number, number> };
+  const planes = new Map<string, Line[]>();
+  // These tolerances only join numerically identical planes/lines. Identity itself is rounded to 0.05 mm below.
+  const key = (xs: number[], scale: number) => xs.map((v) => Math.round(v * scale)).join(",");
+  for (const p of polys) {
+    const pk = `${key(p.p.n, 1e5)}|${Math.round(p.p.w * 1e4)}`;
+    let lines = planes.get(pk);
+    if (!lines) planes.set(pk, lines = []);
+    for (let i = 0; i < p.v.length; i++) {
+      const a = p.v[i], b = p.v[(i + 1) % p.v.length];
+      const delta = b.map((v, j) => v - a[j]);
+      const longest = Math.max(...delta.map(Math.abs));
+      const axis = delta.findIndex((v) => Math.abs(v) >= longest * (1 - 1e-8));
+      if (Math.abs(delta[axis]) < 1e-7) continue;
+      const d = delta.map((v) => v / delta[axis]) as V3;
+      const origin = a.map((v, j) => v - d[j] * a[axis]);
+      // Use a tolerance here, not a rounded hash: a subdivision line can lie exactly on a rounding boundary.
+      let line = lines.find((l) => l.axis === axis && d.every((v, j) => Math.abs(v - l.d[j]) < 1e-7)
+        && origin.every((v, j) => Math.abs(v - l.origin[j]) < 1e-5));
+      if (!line) lines.push(line = { a, d, origin, axis, events: new Map() });
+      const lo = Math.round(Math.min(a[axis], b[axis]) * 1e6) / 1e6;
+      const hi = Math.round(Math.max(a[axis], b[axis]) * 1e6) / 1e6;
+      const sign = delta[axis] > 0 ? 1 : -1;
+      line.events.set(lo, (line.events.get(lo) ?? 0) + sign);
+      line.events.set(hi, (line.events.get(hi) ?? 0) - sign);
+    }
+  }
+  return [...planes.values()].map((lines) => {
+    const edges: [V3, V3][] = [];
+    for (const { a, d, axis, events } of lines) {
+      const point = (t: number) => a.map((v, j) => v + d[j] * (t - a[axis])) as V3;
+      let winding = 0, start = 0;
+      for (const [t, change] of [...events].sort((a, b) => a[0] - b[0])) {
+        const next = winding + change;
+        if (!winding && next) start = t;
+        if (winding && !next && t - start > 1e-6) edges.push([point(start), point(t)]);
+        winding = next;
+      }
+    }
+    return edges;
+  }).filter((edges) => edges.length);
+}
+
+/** Translation-free finished boundary, canonical over the 48 signed axis permutations of a box. */
+function finishedShape(bp: BuiltPart): string {
+  // Always use the part's own frame: the drawing frame can depend on which way it sits in the assembly.
+  const own = transformPolys(bp.polys, invert(bp.frame));
+  const bounds = boxOf(own);
+  const local = transformPolys(own, { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: bounds.min.map((v) => -v) as V3 });
+  const surfaces = surfaceBoundaries(local);
+  const size = sizeOf(bounds);
+  const rounded = (v: number) => Math.round((v + 1e-8) * 20); // integer units of 0.05 mm
+  const dimensions = size.map(rounded);
+  const sorted = [...dimensions].sort((a, b) => a - b);
+  let best: string | undefined;
+  for (const axes of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    // Unequal axes have a unique order; equal dimensions must try every swap as well as every reflection.
+    if (axes.some((a, i) => dimensions[a] !== sorted[i])) continue;
+    for (let flip = 0; flip < 8; flip++) {
+      const point = (v: V3) => axes.map((a, i) => rounded(flip & (1 << i) ? size[a] - v[a] : v[a])).join(",");
+      const faces = surfaces.map((edges) => [...new Set(edges.map(([a, b]) => {
+        const ends = [point(a), point(b)].sort();
+        return ends[0] === ends[1] ? "" : ends.join(":");
+      }).filter(Boolean))].sort().join(";")).sort();
+      const signature = JSON.stringify([sorted, faces]);
+      if (best === undefined || signature < best) best = signature;
+    }
+  }
+  return best!;
+}
+
 /** Everything about the parts a drawing needs. */
-export function analyseParts(m: ModelPayload, built: BuiltModel): { parts: PartInfo[]; marks: Mark[] } {
+export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: (p: PartInfo) => string): { parts: PartInfo[]; marks: Mark[] } {
   const infos: PartInfo[] = [];
   built.parts.forEach((bp, index) => {
     const mp = m.parts[index];
@@ -289,18 +362,18 @@ export function analyseParts(m: ModelPayload, built: BuiltModel): { parts: PartI
       })(),
     });
   });
-  // the same part: same material, sizes, volume and features (mirror images count as the same; noted as a pair)
+  // The complete finished surface keeps hole/cut positions together under one symmetry, while ignoring placement,
+  // source stock that was cut away, cut order, and triangulation of prism caps or CSG faces.
+  const shapes = new Map<number, string>();
   const shape = (p: PartInfo) => {
+    const known = shapes.get(p.index);
+    if (known !== undefined) return known;
     const bp = built.parts[p.index];
-    const feats = p.features
-      .map((f) => `${f.kind}:${sizeOf(f.box).map((v) => Math.round(v)).join("x")}`)
-      .sort()
-      .join(",");
-    return `${p.material}|${Math.round(p.T)}|${Math.round(p.W)}|${Math.round(p.L)}|${Math.round(bp.volume / 10)}|${feats}`;
+    const named = (materialName?.(p) ?? p.material).trim().replace(/\s+/g, " ").toUpperCase();
+    const signature = `${p.material}|${named}|${finishedShape(bp)}`;
+    shapes.set(p.index, signature);
+    return signature;
   };
-  // a bought fixing (a screw, a bolt, a rod, a nail) is one part number for its size, whatever each is called: it's
-  // bought by size, not by the joint it holds (four screws named for four joints were four numbers, then a crowded
-  // arrangement had no room to number them)
   const bought = (p: PartInfo) => !p.features.length && (p.round || p.material === "steel") && /\b(screws?|bolts?|nuts?|washers?|nails?|rods?)\b/i.test(m.parts[p.index].name);
   const sig = (p: PartInfo) => (bought(p) ? `fixing|${shape(p)}` : `${p.label}|${shape(p)}`);
   const groups = new Map<string, PartInfo[]>();

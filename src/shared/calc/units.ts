@@ -40,8 +40,8 @@ export type Conversion = { original: string; mm: number; text: string };
 
 const AMOUNT = `(?:\\d+[\\s-]+\\d+[/⁄∕]\\d+|\\d+[/⁄∕]\\d+|\\d*[${VULGAR_CHARS}]|\\d+(?:\\.\\d+)?)`;
 // "in" alone only when no word follows it, so "3 in the morning" isn't a measurement
-const INCH = `(?:inches|inch|in\\.|in(?![ \\t]*[a-z])|"|″)`;
-const FOOT = `(?:feet|foot|ft\\.|ft\\b)`;
+const INCH = `(?:inches|inch|in\\.|in(?![ \\t]*[a-z])|"|″|”)`;
+const FOOT = `(?:feet|foot|ft\\.|ft\\b|'|′|’)`;
 // feet and inches together ("3 ft. 6 in."), or feet alone, or inches alone; "-" between a figure and its unit is allowed
 const FIGURE = new RegExp(`(?<![\\w/⁄.])(?:(${AMOUNT})\\s*-?\\s*${FOOT}\\s*(?:(${AMOUNT})\\s*-?\\s*${INCH})?|(${AMOUNT})\\s*-?\\s*${INCH})`, "gi");
 

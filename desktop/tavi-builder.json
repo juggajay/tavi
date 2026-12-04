@@ -3,6 +3,7 @@
   "productName": "Tavi",
   "extraMetadata": { "name": "tavi-desktop" },
   "files": ["main.js", "earlier.cjs", "preload.js", "starting.html", "app-config.json", "assets/tavi.ico", "assets/tavi-off.ico"],
+  "extraResources": [{ "from": "app-config.json", "to": "tavi-owner.json" }],
   "directories": { "output": "dist-tavi" },
   "win": { "target": "nsis", "icon": "assets/tavi.ico" },
   "nsis": {

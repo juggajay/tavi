@@ -14,11 +14,12 @@ import { canStop, cancelJob } from "../brain/tasks.js";
 import { formatLocal, parseLocal, partsIn } from "../time.js";
 import { describeControls } from "../proactive/followups.js";
 import type { Schedule } from "../proactive/schedule.js";
+import { validate as validateSchedule } from "../proactive/schedule.js";
 import { bus } from "../events.js";
 import type { Item } from "../shared/protocol.js";
 import { addFolder, ensureManagedFolder, folderFiles, folderProblem, folderSummaries, getDoc, getFolder, kindOf, MODELS_DIR, readOneFile, recentPictures, registerMadeFile, removeFolder, scanFolder, setFolder } from "../files/library.js";
 import { getItem } from "../store/items.js";
-import { deliverPicture, deliverSaved, saveWaiting, isModelUploadFormat } from "./modelLink.js";
+import { deliverPicture, claimSave, saveWaiting, isModelUploadFormat } from "./modelLink.js";
 import { deliverPadPicture, keepShown, padPictureKind, MAX_PAD_PICTURE_BYTES } from "./padLink.js";
 import { DRAWINGS_DIR, processQueue, scanForNew } from "../drawings/library.js";
 import { scanShelf, shelfSummary } from "../reference/library.js";
@@ -30,6 +31,8 @@ import { clearEverything, openSignIn, signedInSites, signOutSite } from "../brow
 import { createReadStream, createWriteStream, existsSync, mkdirSync } from "node:fs";
 import { rename, rm, writeFile, readFile, open as reserveFile } from "node:fs/promises";
 import path from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { readDrawing, MAX_DRAWING_BYTES } from "../store/pad-drawing.js";
 import { drawingWords, type Drawing } from "../shared/pad-drawing.js";
 import { checkSheetPaper } from "../store/pad-sheet.js";
@@ -42,6 +45,33 @@ function uniqueName(dir: string, name: string) {
     const p = path.join(dir, i === 1 ? name : `${base} (${i})${ext}`);
     if (!existsSync(p)) return p;
   }
+}
+
+/** Hold the destination before yielding, so simultaneous model saves cannot choose the same name. */
+async function reserveName(dir: string, name: string): Promise<string> {
+  const ext = path.extname(name), base = name.slice(0, name.length - ext.length);
+  for (let i = 1; ; i++) {
+    const candidate = path.join(dir, i === 1 ? name : `${base} (${i})${ext}`);
+    try { const held = await reserveFile(candidate, "wx"); await held.close(); return candidate; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  }
+}
+
+/** Pipeline owns error handling and backpressure from the first write through the final close. */
+async function writeUpload(source: Readable, tmp: string, check: (chunk: Buffer) => void) {
+  const checked = new Transform({ transform(chunk: Buffer, _encoding, done) {
+    try { check(chunk); done(null, chunk); }
+    catch (error) { done(error as Error); }
+  } });
+  const failed = (error: Error) => { checked.destroy(error); };
+  const closed = () => { if (!source.readableEnded) failed(new Error("The upload stopped before it finished.")); };
+  // Keep the HTTP request outside pipeline: a disk failure must still allow an error response.
+  const writing = pipeline(checked, createWriteStream(tmp));
+  source.once("error", failed);
+  source.once("close", closed);
+  source.pipe(checked);
+  try { await writing; }
+  finally { source.unpipe(checked); source.off("error", failed); source.off("close", closed); }
 }
 
 type H = {
@@ -130,18 +160,13 @@ export async function handlePictureUpload(req: IncomingMessage, res: ServerRespo
   const tmp = path.join(dir, `.${stem}.${randomUUID()}.part`);
   let size = 0;
   const head: Buffer[] = [];
-  const out = createWriteStream(tmp);
   try {
-    const chunks = picture ? [picture] : req;
-    for await (const chunk of chunks) {
-      size += (chunk as Buffer).length;
+    await writeUpload(picture ? Readable.from([picture]) : req, tmp, chunk => {
+      size += chunk.length;
       if (size > 50 * 1024 * 1024) throw new Error("That's over 50 MB.");
-      if (Buffer.concat(head).length < 16) head.push(chunk as Buffer);
-      if (!out.write(chunk)) await new Promise((r) => out.once("drain", r));
-    }
-    await new Promise<void>((r, j) => out.end((e?: Error) => (e ? j(e) : r())));
+      if (Buffer.concat(head).length < 16) head.push(chunk);
+    });
   } catch (e) {
-    out.destroy();
     await rm(tmp, { force: true });
     return h.send(res, 400, { error: e instanceof Error ? e.message : String(e) });
   }
@@ -222,6 +247,9 @@ export async function handleModelUpload(req: IncomingMessage, res: ServerRespons
   if (!item || item.kind !== "model") return h.send(res, 400, { error: "That isn't a model I showed." });
   const format = url.searchParams.get("format");
   if (!isModelUploadFormat(format)) return h.send(res, 400, { error: NOT_A_MODEL_FILE });
+  const r = url.searchParams.get("req");
+  const expired = () => h.send(res, 410, { error: "That save request has ended. Please ask to save again." });
+  if (r !== null && !saveWaiting(r, item.id)) return expired();
   let body: Buffer;
   try {
     body = await readAll(req, 50 * 1024 * 1024);
@@ -229,19 +257,42 @@ export async function handleModelUpload(req: IncomingMessage, res: ServerRespons
     return h.send(res, 400, { error: e instanceof Error ? e.message : String(e) });
   }
   if (!(format === "png" ? isPng(body) : format === "glb" ? isGlb(body) : format === "usdz" ? isRoomFile(body) : isStl(body))) return h.send(res, 400, { error: NOT_A_MODEL_FILE });
-  const p = partsIn(new Date());
-  const dir = path.join(MODELS_DIR, p.ymd);
-  mkdirSync(dir, { recursive: true });
-  const target = uniqueName(dir, `${fileNameOf(item.title)}.${format}`);
-  const tmp = `${target}.${process.pid}.part`;
-  await writeFile(tmp, body);
-  await rename(tmp, target);
-  const doc = format === "png" ? await readOneFile(target, { by: "assistant", kind: "model-picture", item: item.id }) : await registerMadeFile(target, { item: item.id, title: item.title });
-  audit("user", "model.saved", doc.id, { name: doc.name, size: body.length, item: item.id });
-  const out = { file: doc.id, name: doc.name, path: target };
-  const r = url.searchParams.get("req");
-  if (r && saveWaiting(r, item.id)) deliverSaved(r, out);
-  return h.send(res, 200, out);
+  const save = r !== null ? claimSave(r, item.id) : undefined;
+  if (r !== null && !save) return expired();
+  let target = "", tmp = "", kept = false;
+  try {
+    const p = partsIn(new Date());
+    const dir = path.join(MODELS_DIR, p.ymd);
+    mkdirSync(dir, { recursive: true });
+    target = await reserveName(dir, `${fileNameOf(item.title)}.${format}`);
+    tmp = `${target}.${randomUUID()}.part`;
+    await writeFile(tmp, body, { flag: "wx" });
+    if (save && !save.waiting()) return expired();
+    await rename(tmp, target);
+    if (save && !save.waiting()) return expired();
+    const doc = format === "png" ? await readOneFile(target, { by: "assistant", kind: "model-picture", item: item.id }) : await registerMadeFile(target, { item: item.id, title: item.title });
+    const out = { file: doc.id, name: doc.name, path: target };
+    if (save && !save.finish(out)) return expired();
+    kept = true;
+    audit("user", "model.saved", doc.id, { name: doc.name, size: body.length, item: item.id });
+    return h.send(res, 200, out);
+  } catch (e) {
+    save?.finish(null);
+    return h.send(res, 400, { error: e instanceof Error ? e.message : String(e) });
+  } finally {
+    if (tmp) await rm(tmp, { force: true });
+    if (target && !kept) {
+      // Indexing can itself cross the deadline. Remove only this upload's reserved file and rows.
+      const doc = db.prepare("SELECT id FROM docs WHERE path = ?").get(target) as { id: string } | undefined;
+      if (doc) {
+        db.prepare("DELETE FROM doc_fts WHERE doc_id = ?").run(doc.id);
+        db.prepare("DELETE FROM doc_parts WHERE doc_id = ?").run(doc.id);
+        db.prepare("DELETE FROM docs WHERE id = ?").run(doc.id);
+        bus.emit("files", {});
+      }
+      await rm(target, { force: true });
+    }
+  }
 }
 
 /** POST /api/v2/model/<item>/pictures?req=…&n=…&view=… (phone or PC): one picture the assistant asked to see. */
@@ -597,11 +648,21 @@ export async function handleV2(req: IncomingMessage, res: ServerResponse, url: U
       const r = getRoutine(routine[1]);
       if (!r) return h.send(res, 404, { error: "not found" }), true;
       const b = await json<{ enabled?: boolean; time?: string }>(req, h);
-      if (b.enabled !== undefined) setRoutineStatus(r.id, b.enabled ? "active" : "paused");
+      let schedule: Schedule | undefined;
       if (b.time) {
         const s = JSON.parse(r.schedule_json) as Schedule;
         if (s.kind === "once") return h.send(res, 400, { error: "A one-off routine has a date, not a time." }), true;
-        updateRoutine(r.id, { schedule: { ...s, time: b.time } as Schedule });
+        schedule = validateSchedule({ ...s, time: b.time } as Schedule);
+      }
+      db.exec("SAVEPOINT routine_edit");
+      try {
+        if (schedule) updateRoutine(r.id, { schedule });
+        if (b.enabled !== undefined) setRoutineStatus(r.id, b.enabled ? "active" : "paused");
+        db.exec("RELEASE routine_edit");
+      } catch (error) {
+        db.exec("ROLLBACK TO routine_edit");
+        db.exec("RELEASE routine_edit");
+        throw error;
       }
       bus.emit("activity");
       return h.send(res, 200, { ok: true }), true;
@@ -636,17 +697,13 @@ export async function handleV2(req: IncomingMessage, res: ServerResponse, url: U
       const target = uniqueName(dir, name);
       const tmp = `${target}.${process.pid}.part`;
       let size = 0;
-      const out = createWriteStream(tmp);
       try {
-        for await (const chunk of req) {
-          size += (chunk as Buffer).length;
+        await writeUpload(req, tmp, chunk => {
+          size += chunk.length;
           if (size > 50 * 1024 * 1024) throw new Error("That's over 50 MB. Put it in one of the folders I read instead.");
-          if (!out.write(chunk)) await new Promise((r) => out.once("drain", r));
-        }
-        await new Promise<void>((r, j) => out.end((e?: Error) => (e ? j(e) : r())));
+        });
         await rename(tmp, target);
       } catch (e) {
-        out.destroy();
         await rm(tmp, { force: true });
         throw e;
       }

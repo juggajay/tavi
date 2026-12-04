@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Live, TeamBot, Row } from "../types";
 import { usePresence } from "../lib/phrases";
-import { BotAvatarFor } from "../avatar/BotAvatar";
+import { BotAvatarFor } from "../avatar/BotAvatarFor";
 import { WorkActions } from "./WorkActions";
 import { Icon } from "./Icon";
 export function duration(ms: number) { const secs = Math.max(0, Math.floor(ms / 1000)); return secs >= 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${secs}s`; }

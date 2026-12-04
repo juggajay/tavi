@@ -42,6 +42,7 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
   spaceOn.current = inSpace;
   const [model3d, setModel3d] = useState<Viewer3D | null>(null), shown = useRef<Viewer3D | null>(null);
   const [modelState, setModelState] = useState({ apart: false, sizes: false });
+  const [modelError, setModelError] = useState<string | null>(null);
   const retired = useRef<{ view: Zoomable; el: HTMLElement } | null>(null);
   const report = useRef<() => void>(() => {});
   const picks = useRef<ReturnType<typeof createPicks> | null>(null);
@@ -94,18 +95,25 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
       const kept = spaceOn.current ? keptFor(item.id, useStore.getState().replaced)?.camera : undefined;
       const coming = retired.current;
       if (coming) el.classList.add("is-next");
-      shown.current = null; setModel3d(null);
+      shown.current = null; setModel3d(null); setModelError(null);
+      const finish = () => {
+        if (coming && retired.current === coming) (coming.view.destroy(), coming.el.remove(), (retired.current = null));
+        el.classList.remove("is-next");
+      };
       const open = document.createElement("button");
       open.type = "button"; open.className = "m3-btn m3-btn--go"; open.innerHTML = `${EXPAND}<span>Open project space</span>`;
       open.onclick = () => set({ space: true });
       const make = () => {
         view = modelView(el, item.id, item.payload, { source: item.source, title: item.title, ...(!kept && place?.camera ? { camera: place.camera } : {}), onView, actions: [open],
           onState: () => { const m = shown.current; if (m) (setModelState({ apart: m.apartOn, sizes: m.sizesOn }), report.current()); },
+          onError: message => {
+            if (dead) return;
+            finish(); setModelError(message);
+          },
           onReady: v => {
             if (dead) return;
             if (kept) v.setCameraState(kept, true);
-            if (coming && retired.current === coming) (coming.view.destroy(), coming.el.remove(), (retired.current = null));
-            el.classList.remove("is-next");
+            finish();
             shown.current = v; setModel3d(v); setModelState({ apart: v.apartOn, sizes: v.sizesOn }); report.current();
           } });
         viewer.current = view;
@@ -121,7 +129,7 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
       dead = true;
       cancelAnimationFrame(wait);
       if (view && place) place.save(view.getView(), item.kind === "model" ? (view as ModelView).camera() ?? null : null, sheet);
-      if (item.kind === "model" && view && spaceOn.current && alive.current) {
+      if (item.kind === "model" && view && shown.current && spaceOn.current && alive.current) {
         // the space keeps this one up until the next is ready, and remembers where it was looked at from
         if (shown.current) keep(item.id, { camera: shown.current.cameraState() });
         if (retired.current) (retired.current.view.destroy(), retired.current.el.remove());
@@ -145,12 +153,12 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
     document.addEventListener("keydown", key);
     return () => { document.removeEventListener("keydown", key); (before?.isConnected ? before : fallback)?.focus(); };
   }, []);
-  return <aside ref={pane} className="item-viewer" aria-label={inSpace ? `Project space: ${item?.title}` : "Item viewer"} aria-busy={inSpace && !model3d ? true : undefined}><header><span><b title={item?.title ?? preview?.entry.name}>{item?.title ?? preview?.entry.name ?? "File"}</b><small title={item?.source ?? preview?.entry.kind}>{item?.source ?? preview?.entry.kind}</small></span><div className="button-row">{zoomable && <><button className="icon-btn" aria-label="Zoom out" onClick={() => viewer.current?.zoomBy(1 / 1.6)}><Icon name="zoom_out" /></button><button className="link-btn" aria-label="Whole sheet" onClick={() => viewer.current?.zoomOut()}>{zoom}%</button><button className="icon-btn" aria-label="Zoom in" onClick={() => viewer.current?.zoomBy(1.6)}><Icon name="zoom_in" /></button></>}<button className="icon-btn" aria-label="Full screen" onClick={() => void pane.current?.requestFullscreen().catch(() => reportError(new Error("Full screen isn't available here.")))}><Icon name="full" /></button><button className="icon-btn" aria-label="Close viewer" onClick={close}><Icon name="close" /></button></div></header>
+  return <aside ref={pane} className="item-viewer" aria-label={inSpace ? `Project space: ${item?.title}` : "Item viewer"} aria-busy={inSpace && !model3d && !modelError ? true : undefined}><header><span><b title={item?.title ?? preview?.entry.name}>{item?.title ?? preview?.entry.name ?? "File"}</b><small title={item?.source ?? preview?.entry.kind}>{item?.source ?? preview?.entry.kind}</small></span><div className="button-row">{zoomable && <><button className="icon-btn" aria-label="Zoom out" onClick={() => viewer.current?.zoomBy(1 / 1.6)}><Icon name="zoom_out" /></button><button className="link-btn" aria-label="Whole sheet" onClick={() => viewer.current?.zoomOut()}>{zoom}%</button><button className="icon-btn" aria-label="Zoom in" onClick={() => viewer.current?.zoomBy(1.6)}><Icon name="zoom_in" /></button></>}<button className="icon-btn" aria-label="Full screen" onClick={() => void pane.current?.requestFullscreen().catch(() => reportError(new Error("Full screen isn't available here.")))}><Icon name="full" /></button><button className="icon-btn" aria-label="Close viewer" onClick={close}><Icon name="close" /></button></div></header>
     {zoomable ? <div ref={host} className="item-viewer-host sv-host" /> : <div className="item-content">{item ? <ItemContent item={item} onPick={picks.current.choose} /> : preview?.plain && <><h2>{preview.plain.badge}</h2><p>{preview.plain.what}</p><ul>{preview.plain.lines.map(line => <li key={line}>{line}</li>)}</ul></>}</div>}
     {item?.kind === "shopdrawing" && <footer className="button-row"><button className="btn btn--secondary btn--sm" disabled={sheet <= 1} aria-label="Previous sheet" onClick={() => changeSheet(sheet - 1)}>Previous</button><span>Sheet {sheet} of {item.payload.sheets.length}</span><button className="btn btn--secondary btn--sm" disabled={sheet >= item.payload.sheets.length} aria-label="Next sheet" onClick={() => changeSheet(sheet + 1)}>Next</button>{[ [item.payload.pdf, "PDF"], [item.payload.dxf, "DXF"] ].map(([href, label]) => <a key={label} href={safeLink(href)} download>{label}</a>)}</footer>}
     {preview?.pages && preview.turn && <footer className="button-row"><button className="btn btn--secondary btn--sm" disabled={preview.pages.n <= 1} onClick={() => preview.turn?.({ n: preview.pages!.n - 2 })}>Previous {preview.pages.unit}</button><span>{preview.pages.n} of {preview.pages.total}</span><button className="btn btn--secondary btn--sm" disabled={preview.pages.n >= preview.pages.total} onClick={() => preview.turn?.({ n: preview.pages!.n })}>Next {preview.pages.unit}</button></footer>}
     {preview?.actions && <MountedElement element={preview.actions} />}
-    {inSpace && item?.kind === "model" && <Suspense fallback={<div className="space-veil" role="status"><span>Loading the model</span></div>}><Space item={item} viewer={model3d} state={modelState} onPick={pickModel} /></Suspense>}
+    {inSpace && item?.kind === "model" && (modelError ? <div className="space-veil is-error" role="alert"><span>{modelError}</span><button className="space-btn" onClick={() => set({ space: false, spaceChip: null })}>Back to Tavi</button></div> : <Suspense fallback={<div className="space-veil" role="status"><span>Loading the model</span></div>}><Space item={item} viewer={model3d} state={modelState} onPick={pickModel} /></Suspense>)}
   </aside>;
 }
 function MountedElement({ element }: { element: HTMLElement }) {

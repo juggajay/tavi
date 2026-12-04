@@ -76,7 +76,8 @@ for (const failed of ['npm  ci --no-audit --no-fund', 'npm ui ci --no-audit --no
   const f = fixture(); f.fail(failed);
   if (failed) {
     await assert.rejects(install(f.root, f.config, options, f.ops, f.print), /Stopped at:/);
-    assert.equal(f.calls.at(-1), failed);
+    if (['autostart', 'start', 'live'].includes(failed)) assert.deepEqual(f.calls.slice(-2), [failed, 'stop']);
+    else assert.equal(f.calls.at(-1), failed);
     assert.equal(existsSync(path.join(f.folder, 'setup.lock')), false);
     const saved = readState(f.folder), completed = Object.keys(saved.done);
     f.calls.length = 0; f.fail('');

@@ -622,6 +622,7 @@ export async function prepareCopy(plan: CopyPlan): Promise<void> {
     const receipt = receiptRow ? JSON.parse(receiptRow.value) as { source: string; destination: string } : undefined;
     const unchanged = !!previous && receipt?.source === plan.sourceStamp && receipt.destination === contentStamp(previous, plan.previous);
     const sourceCounts = counts(db);
+    const sourceHistory = db.prepare("SELECT * FROM conversation_log WHERE role IN ('user','assistant','guest') AND channel NOT IN ('test','system') ORDER BY id DESC LIMIT 60").all().reverse() as RecordRow[];
     const kept = { bots: 0, conversations: 0, cards: 0 };
     let work: MergeReport;
     transaction(db, () => {
@@ -669,9 +670,13 @@ export async function prepareCopy(plan: CopyPlan): Promise<void> {
     if (!lead) throw new Error("The saved team has no lead bot.");
     let history = 0;
     transaction(db, () => {
-      const lines = db.prepare("SELECT * FROM conversation_log WHERE role IN ('user','assistant','guest') AND channel NOT IN ('test','system') ORDER BY id DESC LIMIT 60").all().reverse() as RecordRow[];
       const generation = lead.generation;
       const existing = db.prepare("SELECT * FROM bot_rows WHERE bot=? AND generation=? ORDER BY seq").all(lead.id, generation) as RecordRow[];
+      const represented = new Set((db.prepare("SELECT ts,body_json FROM bot_rows WHERE kind='message'").all() as RecordRow[]).map(row => {
+        const body = JSON.parse(String(row.body_json));
+        return JSON.stringify([row.ts, body.from, body.text, body.via]);
+      }));
+      const lines = sourceHistory.filter(line => !represented.has(JSON.stringify([line.ts, line.role === "user" ? "owner" : line.role === "guest" ? "other-bot" : "bot", line.text, line.channel]))).slice(-60);
       let seq = 0;
       let rev = Number((db.prepare("SELECT max(rev) n FROM bot_rows WHERE bot=?").get(lead.id) as { n: number | null }).n ?? 0);
       db.prepare("DELETE FROM bot_rows WHERE bot=? AND generation=?").run(lead.id, generation);

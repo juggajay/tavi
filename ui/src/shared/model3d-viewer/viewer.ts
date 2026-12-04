@@ -25,12 +25,13 @@ export function open(host: HTMLElement, payload: ModelPayload, opts: ViewerOpts 
     return new Viewer3D(host, payload, opts);
   } catch {
     host.innerHTML = '<p class="m3-cant">This screen can\'t show 3D.</p>';
+    opts.onError?.("This screen can't show 3D.");
     return null;
   }
 }
 export type CamState = { pos: [number, number, number]; target: [number, number, number] };
 /** actions: more buttons for the row under the model (the desktop's Open project space); onReady: the viewer, once drawn. */
-export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean; actions?: HTMLElement[]; onReady?: (v: Viewer3D) => void };
+export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean; actions?: HTMLElement[]; onReady?: (v: Viewer3D) => void; onError?: (message: string) => void };
 type P3 = [number, number, number];
 /** What the project space asks to see: parts lit (picked), one under the pointer, and parts hidden; the rest dim while any are lit. */
 export type SpaceLook = { lit?: number[]; hover?: number; hidden?: number[]; pick?: string; dim?: number; paper?: string };

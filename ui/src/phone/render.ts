@@ -263,7 +263,7 @@ export function renderDraft(rec: PageRec, ctx: RenderCtx) {
   const chip = live ? DRAFT_CHIP.pending : DRAFT_CHIP[p.status === "pending" ? "expired" : p.status];
   const email = p.operation === "email.send";
   const head = email
-    ? `<dl class="fields"><dt>To</dt><dd>${esc(p.to.join(", "))}${p.cc.length ? `<small>Cc ${esc(p.cc.join(", "))}</small>` : ""}</dd><dt>From</dt><dd>${esc(p.account)}</dd><dt>Subject</dt><dd class="subj" ${live ? 'contenteditable="true" spellcheck="true"' : ""}>${esc(p.subject)}</dd></dl>
+    ? `<dl class="fields"><dt>To</dt><dd>${esc(p.to.join(", "))}${p.cc.length ? `<small>Cc ${esc(p.cc.join(", "))}</small>` : ""}${p.bcc?.length ? `<small>Bcc ${esc(p.bcc.join(", "))}</small>` : ""}</dd><dt>From</dt><dd>${esc(p.account)}</dd><dt>Subject</dt><dd class="subj" ${live ? 'contenteditable="true" spellcheck="true"' : ""}>${esc(p.subject)}</dd></dl>
        <div class="body" ${live ? 'contenteditable="true" spellcheck="true"' : 'contenteditable="false"'}>${esc(p.body)}</div>
        <p class="edit-hint">${live ? "Tap the words to change them." : ""}</p>`
     : `<h2 class="ph">${esc(p.summary)}</h2><p class="ps">Using ${esc(p.account)}</p>${p.image ? `<img class="shot" src="${esc(p.image)}" alt="The page it's about to submit">` : ""}${rowsHtml(p.details)}`;

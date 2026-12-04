@@ -15,11 +15,12 @@ export function saveJson(file, value) {
   writeFileSync(file + '.new', JSON.stringify(value, null, 2) + '\n', { mode: 0o600 }); renameSync(file + '.new', file);
 }
 export function dataPath(root, folder) {
+  root = path.resolve(root); folder = path.resolve(folder);
   const relative = path.relative(root, folder);
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ||
-      ['src', 'ui', 'scripts', 'box', 'desktop', 'tests', 'docs', 'public', 'node_modules', '.git'].includes(relative.split(path.sep)[0]))
+      ['src', 'ui', 'scripts', 'box', 'desktop', 'tests', 'docs', 'public', 'node_modules', '.git'].includes(relative.split(path.sep)[0].toLowerCase()))
     throw new Error('Choose a separate data folder inside this project, such as data or data-v3.');
-  for (let current = folder; current !== root; current = path.dirname(current)) {
+  for (let current = folder; current.toLowerCase() !== root.toLowerCase(); current = path.dirname(current)) {
     if (existsSync(current) && lstatSync(current).isSymbolicLink()) throw new Error('The data folder and its parents must not be file links.');
   }
 }
@@ -66,7 +67,10 @@ export async function install(root, config, options, ops, print) {
     }
     installer = readFileSync(file);
   }
-  if (!state.done?.engine && !installer) throw new Error('Before setup can continue, have your helper obtain and read https://hermes-agent.nousresearch.com/install.sh. Save that public script in scripts/setup/hermes-installer.sh, then run setup --engine-installer scripts/setup/hermes-installer.sh. No sign-in is needed.');
+  const installerHash = installer ? createHash('sha256').update(installer).digest('hex') : state.engineInstallerHash;
+  const engineHash = createHash('sha256').update(installerHash || '').update(hashTree(root, ['box/install-hermes.sh']))
+    .update(checkBox).update(engineScript.toString()).digest('hex');
+  if (state.done?.engine !== engineHash && !installer) throw new Error('Before setup can continue, have your helper obtain and read https://hermes-agent.nousresearch.com/install.sh. Save that public script in scripts/setup/hermes-installer.sh, then run node scripts/tavi.mjs setup --engine-installer scripts/setup/hermes-installer.sh. No sign-in is needed.');
   // Check-only ends above: no folder, record, lock or program is made by it.
   mkdirSync(config.folder, { recursive: true, mode: 0o700 });
   const lock = path.join(config.folder, 'setup.lock');
@@ -114,8 +118,9 @@ export async function install(root, config, options, ops, print) {
     await step('base', 'Prepare the Linux space and install its safety files.', box, async () => {
       await ops.linux(installBase); await ops.terminateSpace();
     });
-    const engineHash = installer ? createHash('sha256').update(installer).digest('hex') : state.done.engine;
-    await step('engine', 'Install the pinned engine and its browser tools.', engineHash, () => ops.linux(engineScript(installer)));
+    await step('engine', 'Install the pinned engine and its browser tools.', engineHash, async () => {
+      await ops.linux(engineScript(installer)); state.engineInstallerHash = installerHash;
+    });
     await step('screens', 'Install the bot computers and their programs.', box, () => ops.linux(installScreens));
     // Tavi works without the look-up tools, so a download that fails today does not stop setup. The next run tries again.
     try { await step('lookups', 'Install the look-up tools for Reddit and YouTube at their fixed versions.', box, () => ops.linux(installLookups)); }
@@ -130,11 +135,17 @@ export async function install(root, config, options, ops, print) {
     delete state.done.running;
     let voiceReady = false;
     await step('running', 'Start the keeper and check the app, safety switch and engines.', JSON.stringify(config.run), async () => {
-      await ops.autostart();
-      await ops.start();
-      const live = await ops.waitLive();
-      voiceReady = live.health?.voiceReady === true;
-      if (!printChecks(live.rows, print)) throw new Error('Setup finished installing, but a live check failed. Read the logs and run doctor. Your data and safety level were kept.');
+      try {
+        await ops.autostart();
+        await ops.start();
+        const live = await ops.waitLive();
+        voiceReady = live.health?.voiceReady === true;
+        if (!printChecks(live.rows, print)) throw new Error('Setup finished installing, but a live check failed. Read the logs and run doctor. Your data and safety level were kept.');
+      } catch (error) {
+        try { await ops.stop(); }
+        catch (stopError) { throw new Error(`${error.message}\nStopping could not be confirmed: ${stopError.message}`); }
+        throw error;
+      }
     });
     print(`Tavi is ready at http://127.0.0.1:${config.port}/desktop. Open Subscriptions and sign in yourself, set your safety PIN, then try a message. Mode: ${config.run.mode}. Voice: ${voiceReady ? 'ready' : 'off; add your optional voice key if wanted'}.`);
     print(`Logs: ${path.join(config.folder, 'logs')}. Optional voice settings: ${config.voiceFile} (OPENAI_API_KEY=your-own-key). Setup never opens this file.`);

@@ -270,24 +270,24 @@ export function shownToday(now = new Date(), tz = getSettings()["time.zone"]): I
 /** Items matching the words (title, source, and the text inside), best match first; no words means the latest. */
 export function findItems(query = "", limit = 5): Item[] {
   const words = query.toLowerCase().split(/[^a-z0-9.-]+/).filter((w) => w.length > 1);
-  const all = recentItems(KEEP);
-  if (!words.length) return all.slice(0, limit);
+  if (!words.length) return recentItems(limit);
+  const all = (db.prepare("SELECT * FROM items ORDER BY shown_at DESC").all() as DbRow[]).map(fromRow);
   // A word in the title counts most, then the source, then anywhere inside; newer wins a tie.
-  const score = (i: Item, n: number) => {
+  const score = (i: Item) => {
     const title = i.title.toLowerCase();
     const source = i.source.toLowerCase();
     const body = JSON.stringify(i.payload).toLowerCase();
-    return words.reduce((t, w) => t + (title.includes(w) ? 3000 : source.includes(w) ? 2000 : body.includes(w) ? 1000 : 0), 0) - n;
+    return words.reduce((t, w) => t + (title.includes(w) ? 3000 : source.includes(w) ? 2000 : body.includes(w) ? 1000 : 0), 0);
   };
   return all
-    .map((i, n) => ({ i, score: score(i, n) }))
+    .map((i) => ({ i, score: score(i) }))
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
     .map((x) => x.i);
 }
 
-/** Keep every pinned item and the newest 500 others. */
+/** Keep models, sketches, every pinned item and the newest 500 ordinary answers. */
 function trim() {
-  db.prepare(`DELETE FROM items WHERE pinned_at IS NULL AND id NOT IN (SELECT id FROM items WHERE pinned_at IS NULL ORDER BY shown_at DESC LIMIT ${KEEP})`).run();
+  db.prepare(`DELETE FROM items WHERE pinned_at IS NULL AND kind NOT IN ('model', 'sketch') AND id NOT IN (SELECT id FROM items WHERE pinned_at IS NULL AND kind NOT IN ('model', 'sketch') ORDER BY shown_at DESC LIMIT ${KEEP})`).run();
 }

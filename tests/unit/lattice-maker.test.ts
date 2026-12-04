@@ -5,11 +5,13 @@
 // a model of its frame in place of a panel cut into slats, keeping the frame when it's changed. Made-up sizes.
 import "../isolate.js"; // first
 import assert from "node:assert/strict";
+import { test } from "node:test";
 import { makeLattice } from "../../src/workshop/lattice.js";
 import { newTurn, newTurnCtx } from "../../src/brain/turn.js";
 import { modelTools, showModel } from "../../src/brain/modelTools.js";
 import { makeLatticeModel } from "../../src/workshop/lattice-tools.js";
 import { getItem } from "../../src/store/items.js";
+import { modelProblem } from "../../src/store/model.js";
 import type { Item, ModelPart } from "../../src/shared/protocol.js";
 
 type Model = Extract<Item, { kind: "model" }>;
@@ -152,3 +154,37 @@ const base = { tag: "L1", run_in: 20, slat: { width: 30, thickness: 10 }, centre
   assert.throws(() => makeLatticeModel(turn, { item: frame.item.id, centres: 60 }), /wasn't made by make_lattice/);
 }
 console.log("lattice maker: counts and lengths by hand, refusals, ids, the tool");
+
+test("renaming and moving replaces old slats, on their own and inside a saved frame", () => {
+  const turn = newTurn();
+  const first = makeLatticeModel(turn, { tag: "Screen.1", opening: { width: 720, height: 480 }, run_in: 0, slat: { width: 36, thickness: 12 }, centres: 72, set_out: "corner_to_corner", layers: 1 });
+  const changed = makeLatticeModel(turn, { item: first.item, tag: "Screen.2", at: [1300, 0, 0] });
+  const saved = (getItem(changed.item) as Model).payload;
+  const expected = 2 * Math.floor((720 * 480 / Math.hypot(720, 480) + 18) / 72) + 1;
+  assert.equal(saved.parts.length, expected);
+  assert.equal(changed.parts, expected);
+  assert.ok(saved.parts.every((p) => p.id.startsWith("Screen.2-")));
+  const renamedAgain = makeLatticeModel(turn, { item: changed.item, tag: "Screen.3" });
+  assert.equal((getItem(renamedAgain.item) as Model).payload.parts.length, expected);
+
+  const hostPart: ModelPart = { id: "host", name: "Base rail", material: "pine", stock: { type: "box", size: [720, 36, 50] }, at: [0, 0, -50] };
+  const host = showModel(turn, { title: "Sample frame rail", payload: { parts: [hostPart] } });
+  assert.ok("item" in host);
+  const into = makeLatticeModel(turn, { into: host.item.id, tag: "Panel.1", opening: { width: 720, height: 480 }, run_in: 0, slat: { width: 36, thickness: 12 }, centres: 72, set_out: "corner_to_corner", layers: 1 });
+  const moved = makeLatticeModel(turn, { item: into.item, tag: "Panel.2", at: [0, 1, 0] });
+  const combined = (getItem(moved.item) as Model).payload;
+  assert.deepEqual(combined.parts.filter((p) => !p.id.startsWith("Panel.2-")), [hostPart]);
+  assert.equal(combined.parts.length, expected + 1);
+});
+
+test("a shallow-angle outline remains valid after neighbouring points round together", () => {
+  const m = made({ tag: "Shallow", opening: { width: 2999, height: 1715 }, run_in: 28, slat: { width: 12, thickness: 12 }, centres: 151, angle: 5, set_out: "centred", layers: 2 });
+  assert.equal(modelProblem(m.payload), null);
+  assert.equal(m.facts.parts, 26, "keep every real slat");
+  for (const p of m.payload.parts) {
+    assert.equal(p.stock.type, "prism");
+    if (p.stock.type !== "prism") assert.fail();
+    const pts = p.stock.points;
+    for (let i = 0; i < pts.length; i++) assert.notDeepEqual(pts[i], pts[(i + 1) % pts.length], `${p.id}: no collapsed edge, including the closing edge`);
+  }
+});

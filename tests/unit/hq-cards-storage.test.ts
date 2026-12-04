@@ -48,5 +48,5 @@ older.exec(MIGRATIONS[20]);
 assert.equal((older.prepare("SELECT scope FROM memories").get() as { scope: string }).scope, "lead");
 assert.equal((older.prepare("SELECT text FROM about_card").get() as { text: string }).text, "");
 older.close();
-assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 27);
+assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 29);
 console.log("job cards: checks, versions, putting back an old card, risky combinations and older notebooks pass");

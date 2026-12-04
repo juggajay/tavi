@@ -87,7 +87,7 @@ export async function main(args = process.argv.slice(2), supplied = {}) {
         }
         await ops.stop(); await ops.autostart(true); await ops.removeDesktop();
         if (options.erase) { await ops.unregister(); await ops.removeData(); }
-        else print(`The program and its sign-in entry were removed. Linux space ${config.run.distro} and data ${config.folder} were kept. To lose them permanently, use uninstall erase. Bot files, sign-ins, conversations and memory will be lost.`);
+        else print(`Uninstall finished. Any Windows app or sign-in entry reported as kept still remains. Linux space ${config.run.distro} and data ${config.folder} were kept. To lose them permanently, use uninstall erase. Bot files, sign-ins, conversations and memory will be lost.`);
         return 0;
       }
     }

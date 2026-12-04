@@ -15,13 +15,14 @@ import type { phoneLooks } from "./looks";
 import { elapsed, stepCount, stepJob, stepSummary } from "./progress";
 import { phoneWelcome } from "./onboarding";
 import { setOut } from "./words";
+import { TYPED_MAX, TYPED_TOO_LONG, type TypedResult } from "../../../../src/shared/typed";
 
 type TeamBot = Omit<Bot, "box">;
 type Safety = { level: SafetyLevel; until?: string | null; pinSet?: boolean };
 type State = { on: boolean; bots: TeamBot[]; live: Live[]; safety: Safety; guard: "up" | "down"; update?: { available: boolean; checked_at: string | null } };
 type Hooks = { gateway: Gateway; animator: Animator; voice: Voice; open: (item: Item) => void; approvals: Map<string, Approval>; line: (text: string) => void; say: (text: string) => void; fixtures: boolean;
   /** Send what was typed in the conversation, the same way the older typing field does (photos waiting go with it). */
-  typed: (text: string) => void;
+  typed: (text: string, requestId: string) => Promise<TypedResult>;
   /** The phone's photo picker, and how many photos are waiting to go with the next message. */
   photos: { pick: () => void; count: () => number } };
 type Work = { id: string; bot: string; title: string; since: string; doing?: string | null; steps?: number; observed?: boolean };
@@ -219,10 +220,18 @@ export function createTeamPhone(h: Hooks) {
     }
     caption();
     updateLive(); void loadRows(id);
-    if (mode === "conversation") conversation();
+    if (mode === "conversation") {
+      if (switched) conversation();
+      else {
+        find("h2").textContent = next.name;
+        find(".team-head-face").innerHTML = face(next.look);
+        panel.querySelector<HTMLTextAreaElement>(".team-compose textarea")!.placeholder = `Message ${next.name}`;
+        renderRows();
+      }
+    }
   }
   /** What he has just sent and the PC has not yet written back: shown at once, so he sees it went. */
-  const sending: { bot: string; text: string; at: number }[] = [];
+  const sending: { bot: string; text: string; at: number; requestId: string }[] = [];
   const LATE_MS = 8000;
   function merge(row: Row) {
     // his own words have arrived: the one waiting with the same words is the same message
@@ -290,12 +299,27 @@ export function createTeamPhone(h: Hooks) {
       });
     };
     footer.querySelector<HTMLButtonElement>(".team-photo")!.onclick = () => h.photos.pick();
-    footer.onsubmit = e => {
+    let submitting = false;
+    footer.onsubmit = async e => {
       e.preventDefault();
+      if (submitting) return;
       const text = input.value.trim(); if (!text) return; // photos on their own start nothing: they wait for the words
-      input.value = ""; grow(); following = true;
+      if (text.length > TYPED_MAX) return error(TYPED_TOO_LONG);
+      following = true;
       if (fixture) api.previewTyped({ type: "typed", bot: selected, text, request_id: crypto.randomUUID() } as ClientMessage);
-      else { sending.push({ bot: selected, text, at: Date.now() }); h.typed(text); renderRows(true); setTimeout(() => { if (mode === "conversation") renderRows(); }, LATE_MS + 50); }
+      else {
+        const pending = { bot: selected, text, at: Date.now(), requestId: crypto.randomUUID() };
+        sending.push(pending); submitting = true; renderRows(true);
+        let result: TypedResult;
+        try { result = await h.typed(text, pending.requestId); }
+        catch { result = { sent: false, error: "Couldn't send that message. Your draft is still here." }; }
+        finally { submitting = false; }
+        if (!result.sent) { const at = sending.indexOf(pending); if (at >= 0) sending.splice(at, 1); }
+        if (result.error) { if (selected === pending.bot && mode === "conversation") { renderRows(); error(result.error); } return; }
+        if (mode === "conversation" && selected === pending.bot) renderRows();
+        setTimeout(() => { if (mode === "conversation") renderRows(); }, LATE_MS + 50);
+      }
+      if (input.value.trim() === text) { input.value = ""; grow(); }
     };
     body.onscroll = () => { following = body.scrollHeight - body.scrollTop - body.clientHeight < 48; if (body.scrollTop < 12) void older(); };
     // Touching the words to read them puts the keyboard away, as a messages app does.
@@ -307,14 +331,14 @@ export function createTeamPhone(h: Hooks) {
   }
   async function older() {
     if (mode !== "conversation") return;
-    const id = selected, before = body.scrollHeight;
+    const id = selected;
     if (!historyLoaded && !fixture) {
       historyLoaded = true;
       try { const result = await request(`${path(id)}/rows?generation=${generations.get(id) ?? bot()?.generation ?? 1}&after=0`); if (selected !== id || mode !== "conversation") return; result.rows.forEach(merge); }
       catch { error("Couldn't load older words. Scroll up to try again."); historyLoaded = false; return; }
     }
     if (visibleRows >= (rows.get(id)?.length ?? 0)) return;
-    visibleRows += 50; renderRows(); body.scrollTop += body.scrollHeight - before;
+    visibleRows += 50; renderRows();
   }
   async function fresh(id: string) {
     show("New conversation", "fresh");
@@ -327,13 +351,24 @@ export function createTeamPhone(h: Hooks) {
   function renderRows(bottom = false) {
     const openEntries = new Set([...body.querySelectorAll<HTMLDetailsElement>("details[open]")].map(d => d.dataset.entry));
     const scroll = body.scrollTop;
-    const list = (rows.get(selected) ?? []).slice(-visibleRows);
+    const top = body.getBoundingClientRect().top;
+    const anchors = bottom || following ? [] : [...body.querySelectorAll<HTMLElement>("[data-row]")]
+      .filter(el => el.getBoundingClientRect().bottom > top)
+      .map(el => ({ key: el.dataset.row!, offset: el.getBoundingClientRect().top - top }));
+    const allRows = rows.get(selected) ?? [];
+    if (!bottom && !following) {
+      const first = body.querySelector<HTMLElement>("[data-row]")?.dataset.row;
+      const at = allRows.findIndex(r => `${r.generation}:${r.seq}` === first);
+      if (at >= 0) visibleRows = Math.max(visibleRows, allRows.length - at);
+    }
+    const list = allRows.slice(-visibleRows);
     const grouped = new Map<string, Row[]>();
     for (const row of list) { const job = stepJob(row); if (job) grouped.set(job, [...(grouped.get(job) ?? []), row]); }
     const shown = new Set<string>(); chips.clear();
     let html = "", lastAt = 0;
     for (let i = 0; i < list.length; i++) {
       const row = list[i], b = row.body;
+      const start = html.length;
       if (b.kind === "step") {
         const job = stepJob(row), key = job ? `job-${job}` : `steps-${row.seq}`;
         if (shown.has(key)) continue;
@@ -357,6 +392,7 @@ export function createTeamPhone(h: Hooks) {
       }
       else if (b.kind === "notice") html += `<aside class="team-notice"><p>${esc(b.text)}</p>${b.action === "sign_in" ? "<small>Sign in on the PC.</small>" : b.action === "open_switch" ? '<button data-switch>Open safety switch</button>' : ""}</aside>`;
       else html += `<button class="team-card team-card-row" data-ref="${esc(b.ref)}" data-card="${b.card}" ${b.card === "approval" && b.state && b.state !== "waiting" ? "disabled" : ""}><span class="team-card-ic">${b.card === "approval" ? okIcon : pageIcon}</span><span class="team-card-words"><small>${b.card === "approval" ? "Needs your OK" : "Page"}</small><b>${esc(b.title)}</b>${b.state && b.state !== "waiting" ? `<span>${esc(b.state)}</span>` : ""}</span><span class="team-card-go" aria-hidden="true">›</span></button>${b.card === "approval" && b.state === "waiting" ? `<div class="team-work-actions team-ok"><button data-decide="approve" data-approval="${esc(b.ref)}">Approve</button><button data-decide="reject" data-approval="${esc(b.ref)}">Don't</button></div>` : ""}`;
+      html = html.slice(0, start) + html.slice(start).replace(/^(<\w+)/, `$1 data-row="${row.generation}:${row.seq}"`);
     }
     const engineNotice = engineNotices.get(selected);
     if (engineNotice && !list.some(r => r.body.kind === "notice" && r.body.text === engineNotice)) html += `<aside class="team-notice"><p>${esc(engineNotice)}</p><small>Sign in on the PC.</small></aside>`;
@@ -369,6 +405,12 @@ export function createTeamPhone(h: Hooks) {
     if ((busy.length || waiting) && safety.level === "open" && guard === "up") html += `<p class="team-typing" role="status"><span class="team-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span data-typing>${esc(busy.length ? workText(busy[0]) : "Sending")}</span></p>`;
     body.innerHTML = html || `<p class="team-muted">Your conversation with ${esc(bot()?.name ?? "this bot")} will appear here.</p>`;
     body.scrollTop = bottom || following ? body.scrollHeight : scroll;
+    for (const anchor of anchors) {
+      const el = body.querySelector<HTMLElement>(`[data-row="${anchor.key}"]`);
+      if (!el) continue;
+      body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top - anchor.offset;
+      break;
+    }
     body.querySelectorAll<HTMLButtonElement>("[data-ref]").forEach(b => b.onclick = () => void openCard(b.dataset.ref!, b.dataset.card!));
     body.querySelectorAll<HTMLButtonElement>("[data-switch]").forEach(b => b.onclick = () => safetyPanel());
     body.querySelectorAll<HTMLButtonElement>("[data-decide]").forEach(b => b.onclick = () => {
@@ -570,6 +612,19 @@ export function createTeamPhone(h: Hooks) {
   let syncing = false;
   // Counts of what has arrived over the live link, so a state that was asked for earlier never replaces something newer.
   const seen = { bots: 0, safety: 0, live: new Map<string, number>() };
+  h.gateway.on("typed_delivery", m => {
+    const at = sending.findIndex(s => s.requestId === m.request_id);
+    if (at < 0) return;
+    const [pending] = sending.splice(at, 1);
+    if (mode === "conversation" && selected === pending.bot) {
+      renderRows();
+      if (m.status === "rejected") {
+        const input = panel.querySelector<HTMLTextAreaElement>(".team-compose textarea");
+        if (input && !input.value) { input.value = pending.text; input.dispatchEvent(new Event("input")); }
+        error(m.message || "Couldn't send that message. Try again.");
+      }
+    } else if (m.status === "rejected") h.line(m.message || "Couldn't send that message. Try again.");
+  });
   async function resync() {
     if (fixture || syncing || !bots.length) return;
     syncing = true;
@@ -589,7 +644,7 @@ export function createTeamPhone(h: Hooks) {
     } catch { /* The next rejoin tries again. */ } finally { syncing = false; }
   }
   h.gateway.on("hello", () => { if (bots.length) { void resync(); void loadRows(selected); } });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) void resync(); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { void resync(); void loadRows(selected); } });
   // Rejoin after a dropped line without changing the shared connection used by the older apps.
   let wasOpen = h.gateway.status === "open";
   setInterval(() => { const open = h.gateway.status === "open"; if (open && !wasOpen) hello(); wasOpen = open; if (!document.hidden) updateWorkTime(); }, 1000);

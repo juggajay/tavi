@@ -186,7 +186,12 @@ export function buildLattice(L: LatticeInput): LatticeMade {
       if (vspan < 1 || len < 1) continue;
       const id = `${L.tag}-${li + 1}-${k < 0 ? `n${-k}` : `p${k}`}`;
       if (len < w) shortOnes.push(`${id} (${r1(len)} long)`);
-      const pts = uv.map((p): [number, number] => [r3(p[0] - umin), r3(p[1])]);
+      const rounded = uv.map((p): [number, number] => [r3(p[0] - umin), r3(p[1])]);
+      // Rounding can collapse a near-corner edge, including the edge back to the first point.
+      const pts = rounded.filter((p, i) => {
+        const next = rounded[(i + 1) % rounded.length];
+        return p[0] !== next[0] || p[1] !== next[1];
+      });
       const org: P2 = [umin * d[0] + (o - w / 2) * n[0], umin * d[1] + (o - w / 2) * n[1]];
       parts.push({
         id,

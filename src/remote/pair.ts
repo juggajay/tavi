@@ -6,9 +6,12 @@
 //   npm run helper:unpair -- <name>
 //       Forgets it. If it's connected, the gateway drops its line within a few seconds.
 //
-// It uses the data folder the assistant uses (LH_DATA_DIR in dev). On the live PC the address is this PC's Tailscale
+// It reads the same run settings as the app before opening the pairing database. On the live PC the address is this PC's Tailscale
 // https name (read with `tailscale status`, which changes nothing), the same one the phone uses.
-import { pairHelper, unpairHelper } from "./pairing.js";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+// @ts-expect-error Shared configuration is plain JavaScript.
+import configuration from "../../scripts/setup/config.cjs";
 
 const [cmd, ...rest] = process.argv.slice(2);
 const flag = (n: string) => {
@@ -25,6 +28,11 @@ const gateway = flag("gateway");
 const name = rest[0];
 
 try {
+  const config = configuration.loadRun(process.env, path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.."));
+  process.env.LH_DATA_DIR = config.folder;
+  process.env.LH_V3_DATA = config.folder;
+  process.env.PORT = String(config.port);
+  const { pairHelper, unpairHelper } = await import("./pairing.js");
   if (!name || (cmd !== "pair" && cmd !== "unpair")) {
     console.log("Use: npm run helper:pair -- <name> [--out <folder>] [--gateway <address>] [--again]\n     npm run helper:unpair -- <name>");
     process.exit(1);

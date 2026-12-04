@@ -15,7 +15,7 @@ export function clientShowing(itemId: string, prefer?: string | null): string | 
 type Picture = { view: string; png: Buffer };
 type Waiter =
   | { kind: "pictures"; item: string; views: ModelShot[]; got: Map<number, Picture>; done: (p: Picture[] | null) => void; timer: ReturnType<typeof setTimeout> }
-  | { kind: "save"; item: string; done: (r: { file: string; name: string } | null) => void; timer: ReturnType<typeof setTimeout> };
+  | { kind: "save"; item: string; deadline: number; claimed?: boolean; done: (r: { file: string; name: string } | null) => void; timer: ReturnType<typeof setTimeout> };
 const waiting = new Map<string, Waiter>();
 const newReq = () => `req_${randomBytes(6).toString("hex")}`;
 
@@ -43,7 +43,7 @@ export function askSave(itemId: string, clientId: string, as: "picture" | "glb" 
   const req = newReq();
   return new Promise((resolve) => {
     const timer = setTimeout(() => (waiting.delete(req), resolve(null)), ms);
-    waiting.set(req, { kind: "save", item: itemId, done: (r) => (clearTimeout(timer), waiting.delete(req), resolve(r)), timer });
+    waiting.set(req, { kind: "save", item: itemId, deadline: Date.now() + ms, done: (r) => (clearTimeout(timer), waiting.delete(req), resolve(r)), timer });
     bus.emit("surface", { client_id: clientId, cmd: { cmd: "model_save", item_id: itemId, req, as, name } });
   });
 }
@@ -51,8 +51,24 @@ export function askSave(itemId: string, clientId: string, as: "picture" | "glb" 
 /** Whether a save request is still waiting (the upload route checks before keeping a file it was asked for). */
 export const saveWaiting = (req: string, itemId: string) => {
   const w = waiting.get(req);
-  return !!w && w.kind === "save" && w.item === itemId;
+  return !!w && w.kind === "save" && w.item === itemId && !w.claimed && Date.now() < w.deadline;
 };
+
+/** Only one upload can answer a save. Its original deadline also applies while disk work is pending. */
+export function claimSave(req: string, itemId: string) {
+  const w = waiting.get(req);
+  if (!w || w.kind !== "save" || w.item !== itemId || w.claimed || Date.now() >= w.deadline) return;
+  w.claimed = true;
+  return {
+    waiting: () => waiting.get(req) === w && Date.now() < w.deadline,
+    finish: (result: { file: string; name: string } | null) => {
+      if (waiting.get(req) !== w) return false;
+      const onTime = Date.now() < w.deadline;
+      w.done(onTime ? result : null);
+      return onTime;
+    },
+  };
+}
 
 export function deliverSaved(req: string, result: { file: string; name: string }) {
   const w = waiting.get(req);

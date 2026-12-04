@@ -49,6 +49,7 @@ export type ApprovalView = {
   account: string;
   to: string[];
   cc: string[];
+  bcc?: string[];
   subject: string;
   body: string;
   /** For actions: the exact input, as label/value rows. */
@@ -56,10 +57,11 @@ export type ApprovalView = {
   /** For browser go-aheads: a screenshot of the review page. */
   image?: string;
   expires_at: string;
+  revision?: { original_id: string; request_id: string };
 };
 
 export type ActionStatus = "pending" | "executing" | "accepted" | "verified" | "failed" | "unknown";
-export type Outcome = { approvalId: string; status: ActionStatus | "rejected" | "expired" | "refused"; message: string; providerRef?: string };
+export type Outcome = { approvalId: string; status: ActionStatus | "rejected" | "expired" | "refused"; message: string; providerRef?: string; terminal?: boolean };
 
 /** approval: a new one (replaces: the earlier approval it supersedes, after an edit). expired: timed out unanswered. */
 export type BrokerEvent =
@@ -114,7 +116,7 @@ export function saveDraft(d: { account: string; to: string[]; cc?: string[]; bcc
   return id;
 }
 
-export function requestEmailApproval(draftId: string, jobId?: string, opts: { replaces?: string } = {}): ApprovalView {
+export function requestEmailApproval(draftId: string, jobId?: string, opts: { replaces?: string; revision?: ApprovalView["revision"] } = {}): ApprovalView {
   const draft = loadDraft(draftId);
   if (!draft) throw new Error(`no draft ${draftId}`);
   const grant = grantFromDraft(draft);
@@ -126,6 +128,7 @@ export function requestEmailApproval(draftId: string, jobId?: string, opts: { re
   ).run(id, nonce, grant.operation, draftId, grant.account, canonical(grant), sha256(canonical(grant)), expires, jobId ?? null, nowIso());
   audit("broker", "approval.requested", id, { draft_id: draftId, account: grant.account, to: grant.to, subject: grant.subject, replaces: opts.replaces });
   const view = toView(id)!;
+  if (opts.revision) view.revision = opts.revision;
   emit({ type: "approval", approval: view, replaces: opts.replaces });
   return view;
 }
@@ -135,7 +138,7 @@ export function requestEmailApproval(draftId: string, jobId?: string, opts: { re
  * ("revised") and a new draft and approval take its place; recipients and account stay the same. Needs the nonce the
  * owner's screen holds, like decide().
  */
-export function reviseEmailApproval(id: string, nonce: string, change: { subject?: string; body?: string }): ApprovalView {
+export function reviseEmailApproval(id: string, nonce: string, change: { subject?: string; body?: string; request_id?: string }): ApprovalView {
   const a = db.prepare("SELECT id, nonce, operation, draft_id, status, expires_at, job_id FROM approvals WHERE id = ?").get(id) as
     | { id: string; nonce: string; operation: string; draft_id: string | null; status: string; expires_at: string; job_id: string | null }
     | undefined;
@@ -144,7 +147,7 @@ export function reviseEmailApproval(id: string, nonce: string, change: { subject
   if (a.status !== "pending" || a.expires_at <= nowIso()) throw new Error("That one has already been handled.");
   const d = loadDraft(a.draft_id);
   if (!d) throw new Error("The draft is gone.");
-  return replaceEmail(a.id, a.job_id ?? undefined, d, { subject: change.subject ?? d.subject, body: change.body ?? d.body });
+  return replaceEmail(a.id, a.job_id ?? undefined, d, { subject: change.subject ?? d.subject, body: change.body ?? d.body }, change.request_id);
 }
 
 /** The brain's draft_email with replaces: the owner asked for a change by voice ("make it shorter"). */
@@ -158,10 +161,10 @@ export function replaceEmailApproval(id: string, next: { account: string; to: st
   return requestEmailApproval(draftId, jobId, { replaces: a.id });
 }
 
-function replaceEmail(oldId: string, jobId: string | undefined, d: DraftRow, change: { subject: string; body: string }) {
+function replaceEmail(oldId: string, jobId: string | undefined, d: DraftRow, change: { subject: string; body: string }, requestId?: string) {
   const draftId = saveDraft({ account: d.account, to: JSON.parse(d.to_json), cc: JSON.parse(d.cc_json), bcc: JSON.parse(d.bcc_json), subject: change.subject, body: change.body, jobId });
   closeAsRevised(oldId);
-  return requestEmailApproval(draftId, jobId, { replaces: oldId });
+  return requestEmailApproval(draftId, jobId, { replaces: oldId, ...(requestId ? { revision: { original_id: oldId, request_id: requestId } } : {}) });
 }
 
 function closeAsRevised(id: string) {
@@ -379,7 +382,7 @@ function toView(approvalId: string): ApprovalView | undefined {
   if (!a) return undefined;
   if (a.operation === "connector.call") {
     const g = JSON.parse(a.grant_json) as ConnectorGrant;
-    const rows = inputRows(g.input);
+    const rows = [{ label: "Connector", value: g.connector }, { label: "Operation", value: g.tool }, ...inputRows(g.input)];
     return { id: a.id, nonce: a.nonce, operation: a.operation, kind: "action", account: a.account, to: [], cc: [], subject: g.summary, body: "", rows, expires_at: a.expires_at };
   }
   if (a.operation === "browser.submit") {
@@ -399,7 +402,7 @@ function toView(approvalId: string): ApprovalView | undefined {
   }
   const d = a.draft_id ? loadDraft(a.draft_id) : undefined;
   if (!d) return undefined;
-  return { id: a.id, nonce: a.nonce, operation: a.operation, kind: "email", account: a.account, to: JSON.parse(d.to_json), cc: JSON.parse(d.cc_json), subject: d.subject, body: d.body, expires_at: a.expires_at };
+  return { id: a.id, nonce: a.nonce, operation: a.operation, kind: "email", account: a.account, to: JSON.parse(d.to_json), cc: JSON.parse(d.cc_json), bcc: JSON.parse(d.bcc_json), subject: d.subject, body: d.body, expires_at: a.expires_at };
 }
 
 export function pendingApprovals(): ApprovalView[] {
@@ -462,13 +465,23 @@ export async function decide(approvalId: string, nonce: string, decision: "appro
   const a = db.prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as
     | { id: string; nonce: string; operation: string; draft_id: string; grant_hash: string; grant_json: string; status: string; expires_at: string }
     | undefined;
-  const done = (o: Outcome) => (emit({ type: "outcome", outcome: o }), o);
+  let validDecision = false;
+  const done = (o: Outcome) => {
+    const status = (db.prepare("SELECT status FROM approvals WHERE id=?").get(approvalId) as { status: string } | undefined)?.status;
+    if (validDecision && status !== "pending" && !["pending", "executing"].includes(o.status)) {
+      o.terminal = true;
+      db.prepare("UPDATE approvals SET outcome_json=? WHERE id=?").run(JSON.stringify(o), approvalId);
+    }
+    emit({ type: "outcome", outcome: o });
+    return o;
+  };
 
   if (!a || a.nonce !== nonce) {
     audit("broker", "approval.refused", approvalId, { reason: "unknown approval or wrong nonce" });
     return done({ approvalId, status: "refused", message: "That approval isn't valid." });
   }
   if (a.status !== "pending") return done({ approvalId, status: "refused", message: "That one has already been handled." });
+  validDecision = true;
   if (a.expires_at <= nowIso()) {
     db.prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ?").run(nowIso(), a.id);
     audit("broker", "approval.expired", a.id);

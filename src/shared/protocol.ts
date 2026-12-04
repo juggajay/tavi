@@ -77,7 +77,7 @@ export type ClientCancel = { type: "cancel"; job_id: string };
 export type ClientCallControl = { type: "call_control"; session: string; action: "stop" | "mode" | "open" | "finish"; enabled?: boolean; firstTurn?: boolean };
 
 /** Change an email draft's words before sending: makes a new approval for the same item (Stage 1.5). */
-export type ClientRevise = { type: "revise"; id: string; nonce: string; subject?: string; body?: string };
+export type ClientRevise = { type: "revise"; id: string; nonce: string; subject?: string; body?: string; request_id?: string };
 
 /** The round table (Stage 17): End tapped; a line it was asked to say has been said; the owner cut in on it. */
 export type ClientTable = { type: "table_end" } | { type: "table_played"; id: string; ok: boolean; first_ms?: number; waited_ms?: number } | { type: "table_cut"; id: string };
@@ -94,11 +94,14 @@ export type Approval = {
   account: string;
   to: string[];
   cc: string[];
+  bcc?: string[];
   subject: string;
   body: string;
   rows?: { label: string; value: string }[];
   image?: string;
   expires_at: string;
+  /** Identifies the owner's edit that produced this live replacement. */
+  revision?: { original_id: string; request_id: string };
 };
 export type Outcome = { approvalId: string; status: string; message: string; providerRef?: string };
 export type Notice = { id: string; title: string; spoken: string; card: unknown; priority: "urgent" | "normal" | "low"; created_at: string };
@@ -122,6 +125,7 @@ export type ServerBrain = {
   own?: boolean;
 };
 export type ServerHeard = { type: "heard"; text: string; job_id: string | null };
+export type ServerTypedDelivery = { type: "typed_delivery"; request_id?: string; status: "accepted" | "rejected"; message?: string };
 /** A conversation line was written (the desktop thread uses it from Stage 3). */
 /** role guest: the round table's second assistant (Stage 17), on the "table" channel. */
 export type ServerLine = { type: "line"; id: number; role: "user" | "assistant" | "system" | "guest"; channel: string; text: string; at: string; job_id: string | null };
@@ -178,6 +182,7 @@ export type DraftPayload = {
   account: string;
   to: string[];
   cc: string[];
+  bcc?: string[];
   subject: string;
   body: string;
   summary: string;
@@ -406,6 +411,7 @@ export type ServerMessage =
   | ServerHq
   | ServerHello
   | ServerBrain
+  | ServerTypedDelivery
   | ServerHeard
   | ServerLine
   | ServerApproval

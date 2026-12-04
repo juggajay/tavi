@@ -155,6 +155,10 @@ export const RECENT = "{{recent conversation}}";
 type StreamEvent = { type: string; index?: number; content_block?: { type: string; name?: string }; delta?: { type: string; partial_json?: string } };
 
 type Pending = {
+  q: Query;
+  cancelled?: boolean;
+  cleanup: () => void;
+  drained?: () => void;
   started: number;
   resolve: (r: BrainResult) => void;
   reject: (e: Error) => void;
@@ -201,6 +205,7 @@ const TOO_LONG = "That one ran away from me: I took more steps than I should for
 export class BrainSession {
   private s: { q: Query; inbox: Inbox; ctx: TurnCtx; version: string; model: string; effort: EffortLevel; sessionId?: string } | undefined;
   private pending: Pending | undefined;
+  private draining: Promise<void> | undefined;
   /** Jobs whose turns this session has seen (both sides of them are in its own history). */
   private handled = new Set<string>();
   /** The last message of the session's record (its uuid), so a piece of work can start from exactly here (21.3). */
@@ -263,6 +268,11 @@ export class BrainSession {
 
   close() {
     this.s?.inbox.close();
+    const p = this.pending;
+    this.pending = undefined;
+    p?.cleanup();
+    p?.drained?.();
+    p?.reject(new Error("stopped"));
     this.s = undefined;
   }
 
@@ -307,6 +317,8 @@ export class BrainSession {
   private async pump(q: Query) {
     try {
       for await (const msg of q) {
+        // Retired sessions may still emit messages while their input closes.
+        if (this.s?.q !== q) continue;
         if (msg.type === "system" && msg.subtype === "init") {
           brainInfo.apiKeySource = msg.apiKeySource ?? "none";
           if (this.s?.q === q) this.s.sessionId = msg.session_id;
@@ -320,8 +332,11 @@ export class BrainSession {
           if (msg.uuid) this.lastUuid = msg.uuid;
         } else if (msg.type === "result") {
           const p = this.pending;
+          if (!p || p.q !== q) continue;
           this.pending = undefined;
-          if (!p) continue;
+          p.cleanup();
+          p.drained?.();
+          if (p.cancelled) continue;
           const limit = limitOf(msg);
           if (limit) {
             p.reject(limit);
@@ -352,13 +367,19 @@ export class BrainSession {
       if (this.s?.q !== q) return;
       console.error(`[brain:${this.opts.name}] session error:`, err instanceof Error ? err.message : err);
       const lim = err instanceof Error ? limitIn(err.message) : null;
+      this.pending?.cleanup();
+      this.pending?.drained?.();
       this.pending?.reject(lim ? new LimitError(lim, (err as Error).message) : err instanceof Error ? err : new Error(String(err)));
       this.pending = undefined;
       this.s = undefined; // next request starts a fresh session
     }
   }
 
-  think(request: string, opts: ThinkOpts = {}): Promise<BrainResult> {
+  async think(request: string, opts: ThinkOpts = {}): Promise<BrainResult> {
+    if (opts.signal?.aborted) throw new Error("stopped");
+    // An interrupted SDK turn still owns the stream until its terminal result and interrupt finish.
+    if (this.draining) await this.draining;
+    if (opts.signal?.aborted) throw new Error("stopped");
     if (this.pending) return Promise.reject(new Error("brain is busy"));
     this.reloadIfStale();
     if (!this.s) this.start();
@@ -367,16 +388,26 @@ export class BrainSession {
     if (opts.outside) s.ctx.external.add(opts.outside);
     s.ctx.test = opts.test === true; // a test turn may read and show, never save
     s.ctx.turn = opts.turn ?? newTurn({ persist: !s.ctx.test });
-    s.ctx.note = (line) => opts.onProgress?.(line);
     return new Promise<BrainResult>((resolve, reject) => {
-      this.pending = { started: Date.now(), resolve, reject, onProgress: opts.onProgress, onSpoken: opts.onSpoken };
-      opts.signal?.addEventListener("abort", () => {
-        void s.q.interrupt().catch(() => undefined);
-        if (this.pending?.resolve === resolve) {
-          this.pending = undefined;
-          reject(new Error("stopped"));
-        }
-      });
+      const cleanup = () => opts.signal?.removeEventListener("abort", abort);
+      const p: Pending = { q: s.q, started: Date.now(), cleanup,
+        resolve: r => { cleanup(); resolve(r); }, reject: e => { cleanup(); reject(e); },
+        onProgress: opts.onProgress, onSpoken: opts.onSpoken };
+      const abort = () => {
+        if (this.pending !== p || this.s !== s || p.cancelled) return;
+        p.cancelled = true;
+        p.onProgress = undefined;
+        p.onSpoken = undefined;
+        const terminal = new Promise<void>(done => { p.drained = done; });
+        const draining = Promise.all([terminal, s.q.interrupt().catch(() => undefined)]).then(() => {
+          if (this.draining === draining) this.draining = undefined;
+        });
+        this.draining = draining;
+        p.reject(new Error("stopped"));
+      };
+      this.pending = p;
+      s.ctx.note = line => { if (this.pending === p && !p.cancelled) opts.onProgress?.(line); };
+      opts.signal?.addEventListener("abort", abort, { once: true });
       const job = opts.turn?.job_id;
       s.inbox.push(request.replace(RECENT, () => opts.recent?.(job ? new Set([...this.handled, job]) : this.handled) || "(none)"));
       if (job) this.handled.add(job);

@@ -603,10 +603,16 @@ export class Hq extends EventEmitter {
     if (this.closed || this.stopped || this.guard.level() !== "open") throw new Error("The safety switch has stopped this job.");
     let job = "";
     const done = new Promise<TurnResult>((resolve) => {
-      const queued = this.turns.ask(bot, { ...ask, onDone: resolve });
-      job = queued.job_id;
-      this.managed.set(job, { ...managed, bot, text: ask.text, test: ask.test });
-      if (ask.test) this.keepTest(bot, job);
+      // Enqueue publishes the saved opening row synchronously. Register its display rules first.
+      const pending = randomUUID();
+      const details = { ...managed, bot, text: ask.text, test: ask.test };
+      this.managed.set(pending, details);
+      try {
+        const queued = this.turns.ask(bot, { ...ask, onDone: resolve });
+        job = queued.job_id;
+        this.managed.set(job, details);
+        if (ask.test) this.keepTest(bot, job);
+      } finally { this.managed.delete(pending); }
     });
     return { job, done };
   }
@@ -692,7 +698,7 @@ export class Hq extends EventEmitter {
       this.turns.off("row", row); this.turns.off("live", live); o.signal?.removeEventListener("abort", stop);
     }
   }
-  fresh(id: string) { this.turns.stop(id); const bot = newConversation(id); this.botsChanged(); return publicBot(bot); }
+  fresh(id: string) { this.turns.stop(id); const bot = newConversation(id); this.turns.cancelQueued(id); this.botsChanged(); return publicBot(bot); }
   stopBot(id: string) {
     this.turns.stop(id);
     for (const run of this.workRuns.values()) if (run.bot === id) run.controller.abort();

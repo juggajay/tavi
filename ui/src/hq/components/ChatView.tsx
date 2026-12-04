@@ -1,6 +1,6 @@
 // Adapted from Bot HQ (MIT), github.com/nickvasilescu/bot-hq
 import { useEffect, useRef } from "react";
-import { BotAvatarFor } from "../avatar/BotAvatar";
+import { BotAvatarFor } from "../avatar/BotAvatarFor";
 import { useStore, set } from "../store";
 import type { TeamBot } from "../types";
 import { WorkStrip } from "./WorkStrip";

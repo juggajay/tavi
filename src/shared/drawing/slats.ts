@@ -222,7 +222,7 @@ export function slatSchedule(parts: PartInfo[], marks: Mark[], f: SlatFamily, ma
     .sort((a, c) => c.first.L - a.first.L)
     .map((mk) => {
       const e = endCuts(mk.first);
-      return [String(mk.mark), String(mk.qty), fmt(mk.first.L), e[0] === e[1] ? `${e[0]}, BOTH ENDS` : `${e[0]} / ${e[1]}`];
+      return [String(mk.mark), String(f.parts.filter((i) => parts[i].mark === mk.mark).length), fmt(mk.first.L), e[0] === e[1] ? `${e[0]}, BOTH ENDS` : `${e[0]} / ${e[1]}`];
     });
   const h = TH.note;
   const widths = head.map((hd, i) => Math.max(textWidth(hd, h, true), ...rows.map((r) => textWidth(r[i], h, i === 0))) + 4);

@@ -4,13 +4,21 @@ import type { Approval } from "../../../../../src/shared/protocol";
 import type { Row } from "../../types";
 import { useStore, sendSocket } from "../../store";
 type Card = Extract<Row["body"], { kind: "card" }>;
-function revisedApproval(original: Approval, itemId?: string) {
+function revisedApproval(original: Approval, requestId: string, edit: { subject: string; body: string }) {
   let stop: () => void;
   let timer: ReturnType<typeof setTimeout>;
   const promise = new Promise<Approval>((resolve, reject) => {
     stop = useStore.subscribe(s => {
-      const next = Object.values(s.approvals).find(a => (itemId && a.item_id === itemId && a.id !== original.id) || (a.id === original.id && a.nonce !== original.nonce));
-      if (next) { stop(); clearTimeout(timer); resolve(next); }
+      const next = Object.values(s.approvals).find(a => a.revision?.original_id === original.id && a.revision.request_id === requestId && (a.id !== original.id || a.nonce !== original.nonce));
+      if (next) {
+        stop(); clearTimeout(timer);
+        const sameRecipients = (a: string[] = [], b: string[] = []) => JSON.stringify(a) === JSON.stringify(b);
+        if (next.kind !== "email" || next.operation !== "email.send" || next.account !== original.account ||
+            !sameRecipients(next.to, original.to) || !sameRecipients(next.cc, original.cc) || !sameRecipients(next.bcc, original.bcc) ||
+            next.subject !== edit.subject || next.body !== edit.body) {
+          reject(new Error("The email changed while you were editing. Nothing was sent. Please check it again."));
+        } else resolve(next);
+      }
     });
     timer = setTimeout(() => { stop(); reject(new Error("Couldn't save the changes. Nothing was sent.")); }, 5000);
   });
@@ -36,8 +44,9 @@ export function ApprovalCard({ card }: { card: Card }) {
     try {
       let current: Approval = approval;
       if (decision === "approve" && email && (subjectValue !== approval.subject || bodyValue !== approval.body)) {
-        const next = revisedApproval(approval, approval.item_id ?? item?.id);
-        try { sendSocket({ type: "revise", id: approval.id, nonce: approval.nonce, subject: subjectValue, body: bodyValue }); current = await next.promise; }
+        const requestId = crypto.randomUUID();
+        const next = revisedApproval(approval, requestId, { subject: subjectValue, body: bodyValue });
+        try { sendSocket({ type: "revise", id: approval.id, nonce: approval.nonce, subject: subjectValue, body: bodyValue, request_id: requestId }); current = await next.promise; }
         finally { next.cancel(); }
       }
       sendSocket({ type: "decide", id: current.id, nonce: current.nonce, decision });
@@ -47,6 +56,12 @@ export function ApprovalCard({ card }: { card: Card }) {
   return <section className={`approval-card${waiting ? " is-waiting" : ""}`} aria-label={card.title}>
     <b>{card.title}</b>
     {email && <p className="approval-summary">Send “{subjectValue}” to {(approval?.to ?? payload?.to ?? []).join(", ")}.</p>}
+    {email && <div className="approval-addresses">
+      <p><b>From: </b><span>{approval?.account ?? payload?.account ?? ""}</span></p>
+      <p><b>To: </b><span>{(approval?.to ?? payload?.to ?? []).join(", ")}</span></p>
+      <p><b>CC: </b><span>{(approval?.cc ?? payload?.cc ?? []).join(", ") || "None"}</span></p>
+      <p><b>BCC: </b><span>{(approval?.bcc ?? payload?.bcc ?? []).join(", ") || "None"}</span></p>
+    </div>}
     {waiting ? <div className="button-row"><button className="btn btn--primary" disabled={busy} onClick={() => void decide("approve")}>Approve</button><button className="btn btn--secondary" disabled={busy} onClick={() => void decide("reject")}>Don't</button></div> : <p role="status">{card.state === "approved" ? "Approved" : card.state === "declined" ? "Not approved" : "This one is no longer waiting for your OK."}</p>}
       {approval?.operation !== "connection.change" && <button className="link-btn approval-details-toggle" aria-expanded={detailsOpen} onClick={() => showDetails(!detailsOpen)}>{detailsOpen ? "Hide details" : "Show details"}</button>}
       {(detailsOpen || approval?.operation === "connection.change") && <div className="approval-details">{email && <><label>Subject<input className="text-input" value={subjectValue} disabled={!waiting || busy} onChange={e => setSubject(e.target.value)} /></label><label>Email text<textarea value={bodyValue} disabled={!waiting || busy} onChange={e => setBody(e.target.value)} /></label></>}{approval?.rows?.map(row => <p key={row.label}><b>{row.label}: </b>{row.value}</p>)}<p className="quiet">Nothing goes out until you approve.</p></div>}

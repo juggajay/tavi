@@ -82,11 +82,11 @@ def workbook(s):
     from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.utils import get_column_letter
     from openpyxl.workbook.properties import CalcProperties
+    titles = [sheet["name"] for sheet in s["sheets"]]
+    if len({title.lower() for title in titles}) != len(titles):
+        raise ValueError("Each sheet needs its own name.")
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
-    titles = [sheet["name"] for sheet in s["sheets"]]
-    if len(set(titles)) != len(titles):
-        raise ValueError("Each sheet needs its own name.")
     formats = {"words": "@", "number": "0.00", "money": '#,##0.00;[Red]-#,##0.00', "date": "yyyy-mm-dd", "percentage": "0.0%"}
     for sheet in s["sheets"]:
         ws = wb.create_sheet(sheet["name"])

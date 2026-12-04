@@ -4,7 +4,7 @@ import type { CuttingInput, Layout, CutNode, Rect } from "./types.js";
 export function checkLayout(a: CuttingInput, layout: Layout): { ok: boolean; problems: string[] } {
   const problems: string[] = [], seen = new Set<string>(), stocks = new Map<string, number>(), expected = new Map(a.pieces.map(p => [p.id, p]));
   // (a material's name matches whatever its capitals and spacing)
-  const same = (x: string, y: string) => x.trim().replace(/s+/g, " ").toLowerCase() === y.trim().replace(/s+/g, " ").toLowerCase();
+  const same = (x: string, y: string) => x.trim().replace(/\s+/g, " ").toLowerCase() === y.trim().replace(/\s+/g, " ").toLowerCase();
   const close = (x: number, y: number) => Number.isFinite(x) && Number.isFinite(y) && Math.abs(x - y) <= 1e-6;
   const equal = (r: Rect, s: Rect) => close(r.x, s.x) && close(r.y, s.y) && close(r.length, s.length) && close(r.width, s.width);
   const free: Layout["offcuts"] = [];

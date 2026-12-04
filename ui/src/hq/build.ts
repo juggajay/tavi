@@ -58,10 +58,14 @@ export function keepHqApart(): Plugin {
         if (updates.has(relative) || file === shared + "build.ts") return "update";
       } };
     },
-    generateBundle(_options, bundle) {
-      const files = Object.values(bundle).filter(file => file.type === "chunk" && Object.keys(file.modules).some(id => id.replaceAll("\\", "/").startsWith(hq) || id.includes(copy))).map(file => file.fileName);
-      files.push(...Object.keys(bundle).filter(file => /^assets\/hq-.*\.css$/.test(file)));
-      this.emitFile({ type: "asset", fileName: "hq-files.json", source: JSON.stringify(files) });
-    },
+    generateBundle: { order: "post", handler(_options, bundle) {
+      // Vite removes CSS-only JavaScript placeholders in generateBundle. List the
+      // final chunks and their styles after that, so every listed file is served.
+      const chunks = Object.values(bundle).filter(file => file.type === "chunk" && Object.keys(file.modules).some(id => id.replaceAll("\\", "/").startsWith(hq) || id.includes(copy)));
+      const files = new Set(chunks.map(file => file.fileName));
+      for (const chunk of chunks) if (chunk.type === "chunk") for (const css of chunk.viteMetadata?.importedCss ?? []) files.add(css);
+      for (const file of Object.keys(bundle)) if (/^assets\/hq-.*\.css$/.test(file)) files.add(file);
+      this.emitFile({ type: "asset", fileName: "hq-files.json", source: JSON.stringify([...files]) });
+    } },
   };
 }

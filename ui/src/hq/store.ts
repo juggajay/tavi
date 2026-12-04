@@ -236,6 +236,6 @@ function fixtureSocket(message: ClientMessage) {
   if (message.type === "revise") {
     const approval = useStore.getState().approvals[message.id];
     if (!approval) return;
-    handleEvent({ type: "approval", approval: { ...approval, ...message, nonce: "preview-revised" } });
+    handleEvent({ type: "approval", approval: { ...approval, ...message, nonce: "preview-revised", revision: { original_id: approval.id, request_id: message.request_id } } });
   }
 }

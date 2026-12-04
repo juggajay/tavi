@@ -8,7 +8,7 @@ import { callWord } from "../../shared/callbar";
 import { Icon } from "./Icon";
 import { presence } from "../lib/presence";
 import { Phone } from "lucide-react";
-const drafts = new Map<string, string>();
+import { drafts } from "../lib/drafts";
 /** chip: what is picked in the project space, shown in the box with a way to let it go (it goes with the next message). */
 export function Composer({ bot, running, chip }: { bot: TeamBot; running: boolean; chip?: { text: string; clear: () => void } | null }) {
   const [text, edit] = useState(drafts.get(bot.id) ?? ""), [sending, busy] = useState(false);
@@ -51,8 +51,14 @@ export function Composer({ bot, running, chip }: { bot: TeamBot; running: boolea
   };
   const send = async () => {
     if (!text.trim() || sending || safety === "paused" || safety === "killed") return;
+    const submitted = text;
     busy(true);
-    try { await request(`/bots/${encodeURIComponent(bot.id)}/messages`, "POST", { text: text.trim(), client_id: socketId() }); edit(""); drafts.delete(bot.id); set({ setupBot: null }); }
+    try {
+      await request(`/bots/${encodeURIComponent(bot.id)}/messages`, "POST", { text: submitted.trim(), client_id: socketId() });
+      if (drafts.get(bot.id) === submitted) drafts.delete(bot.id);
+      edit(current => current === submitted ? "" : current);
+      set({ setupBot: null });
+    }
     catch (error) { reportError(error); }
     finally { busy(false); input.current?.focus(); }
   };

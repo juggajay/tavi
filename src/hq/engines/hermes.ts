@@ -21,7 +21,7 @@ export type HermesMcpServers = (botId: string, options: { baseUrl: string; token
 type Guard = Pick<GuardClient, "level" | "makeTeam" | "writeTeamFile" | "makeBot" | "writeBotFile" | "startProcess" | "stopProcess"> & Partial<Pick<GuardClient, "events">>;
 export type HermesOptions = {
   guard?: Guard; toolboxBaseUrl?: string; hermesMcpServers?: HermesMcpServers; allServers?: readonly string[];
-  gatewayUrl?: (bot: Bot) => string; requestTimeoutMs?: number; firstByteMs?: number; stopWaitMs?: number; startupMs?: number; pollMs?: number; retryMs?: number;
+  gatewayUrl?: (bot: Bot) => string; requestTimeoutMs?: number; firstByteMs?: number; inactivityMs?: number; turnTimeoutMs?: number; stopWaitMs?: number; startupMs?: number; pollMs?: number; retryMs?: number;
   now?: () => number; busy?: () => boolean; teamGatewayUrl?: string;
   computer?: (bot: Bot) => Promise<void>;
   computerFenced?: (user: string) => Promise<boolean>;
@@ -72,6 +72,7 @@ export class HermesEngine implements Engine {
   private queue: Promise<unknown> = Promise.resolve();
   private active = 0;
   private restarting = false;
+  private startFailure?: Ready;
   private quietTimer?: ReturnType<typeof setTimeout>;
   private quietOff?: () => void;
   private stopRequested = new Set<string>();
@@ -87,7 +88,7 @@ export class HermesEngine implements Engine {
   private busy() { return this.active > 0 || (this.options.busy?.() ?? false); }
   private allowed(): boolean { return this.guard.level() === "open"; }
   private blocked(): Ready { return { ok: false, reason: "stopped", why: "The safety switch is on. The bot has not been started." }; }
-  private pending(): Ready { return { ok: false, reason: "engine_down", why: "The team's settings will take effect when every bot is quiet." }; }
+  private pending(): Ready { return this.startFailure ?? { ok: false, reason: "engine_down", why: "The team's settings will take effect when every bot is quiet." }; }
   private async getRoot(route: string, keyed = false, timeout = this.options.requestTimeoutMs ?? 2500): Promise<unknown> {
     const response = await fetch(this.rootUrl() + route, { headers: keyed ? { Authorization: `Bearer ${teamGatewayKey()}` } : {}, signal: AbortSignal.timeout(timeout), redirect: "error" });
     if (!response.ok) throw new Error();
@@ -234,12 +235,15 @@ export class HermesEngine implements Engine {
         if (await this.healthy(Math.max(1, Math.min(this.options.requestTimeoutMs ?? 1500, end - Date.now())))) {
           if (!canStart()) return this.blocked();
           this.saveSetting("team:restart-needed", "no");
+          this.startFailure = undefined;
           return canStart() ? { ok: true } : this.blocked();
         }
         if (Date.now() >= end) break;
         await new Promise((resolve) => setTimeout(resolve, Math.min(this.options.pollMs ?? 1000, Math.max(0, end - Date.now()))));
       } while (Date.now() < end);
-      return { ok: false, reason: "engine_down", why: "The team's engine did not start in time." };
+      this.startFailure = { ok: false, reason: "engine_down", why: "The team's engine did not start in time. I'll try again shortly." };
+      if (canStart()) { this.saveSetting("team:restart-needed", "yes"); this.scheduleQuiet(this.options.retryMs ?? 20_000); }
+      return this.startFailure;
     } catch {
       // The engine may have been stopped for its restart and then not started (the switch refused, or did not
       // answer). Nothing else would try again, and every bot would stay off until the app was restarted. So try
@@ -293,11 +297,11 @@ export class HermesEngine implements Engine {
       }
       if (choices[0].provider !== input.choice.provider) on({ type: "status", text: `${label(input.choice)}'s limit is reached, carrying on with ${label(choices[0])}.` });
       for (let attempt = 0; attempt < Math.min(2, choices.length); attempt++) {
-        let wrote = false;
+        let canReplay = true;
         const choice = choices[attempt];
         const request = sessionRoute ? this.sessionRequest.bind(this) : this.request.bind(this);
         const result = await request(bot, { ...input, choice }, (event) => {
-          if (event.type === "text" && event.delta) wrote = true;
+          if ((event.type === "text" && event.delta) || (event.type === "tool" && event.phase === "start")) canReplay = false;
           on(event);
         }, signal);
         if (!result) return;
@@ -305,7 +309,7 @@ export class HermesEngine implements Engine {
           const resetsAt = result.resetsAt && Date.parse(result.resetsAt) > this.clock() ? result.resetsAt : new Date(this.clock() + 15 * 60000).toISOString();
           heldLimits.set(`${bot.id}:${choice.provider}`, { bot: bot.id, provider: choice.provider, resetsAt });
         }
-        if (!wrote && attempt === 0 && choices[1] && (result.reason === "limit" || result.reason === "not_signed_in") && !signal.aborted && this.allowed()) {
+        if (canReplay && attempt === 0 && choices[1] && (result.reason === "limit" || result.reason === "not_signed_in") && !signal.aborted && this.allowed()) {
           on({ type: "status", text: `${label(choice)}${result.reason === "limit" ? "'s limit is reached" : " needs a sign-in"}, carrying on with ${label(choices[1])}.` });
           continue;
         }
@@ -313,6 +317,18 @@ export class HermesEngine implements Engine {
         return;
       }
     } catch { on(signal.aborted ? stopped() : engineDown()); }
+  }
+  private streamClock(controller: AbortController) {
+    let idle = setTimeout(() => controller.abort(), this.options.firstByteMs ?? 30000);
+    const deadline = setTimeout(() => controller.abort(), this.options.turnTimeoutMs ?? 30 * 60000);
+    return {
+      activity: () => {
+        clearTimeout(idle);
+        // Allow the existing ten-minute tool wait and its connection time before treating silence as a freeze.
+        idle = setTimeout(() => controller.abort(), this.options.inactivityMs ?? this.options.firstByteMs ?? 630000);
+      },
+      close: () => { clearTimeout(idle); clearTimeout(deadline); },
+    };
   }
   /**
    * Answers one waiting question. The engine takes an answer only when it names the question and the turn's generation
@@ -357,7 +373,7 @@ export class HermesEngine implements Engine {
     const off = this.guard.events?.(() => { if (!this.allowed()) { void question?.safety(); abort(); } });
     // Summing up the bot's tools takes a moment the first time. Do it before the clock for the engine's first word starts.
     sessionMarks.tools(bot);
-    const timer = setTimeout(() => controller.abort(), this.options.firstByteMs ?? 30000);
+    const timer = this.streamClock(controller);
     try {
       if (signal.aborted || !this.allowed()) return stopped();
       const sessions = new Sessions(bot, input);
@@ -400,7 +416,7 @@ export class HermesEngine implements Engine {
         const { value, done } = await reader.read();
         // (the engine put the words in a queue behind a turn still winding down: it is not down, and saying so helps nobody)
         if (done) return parser.queued ? { type: "failed" as const, reason: "error" as const, message: "The bot was still finishing its last turn. Say that again in a moment" } : engineDown();
-        if (value.byteLength) clearTimeout(timer);
+        if (value.byteLength) timer.activity();
         let events: ReturnType<SessionParser["push"]>;
         try { events = parser.push(value); }
         finally { run = parser.run; }
@@ -426,7 +442,7 @@ export class HermesEngine implements Engine {
       if (error instanceof SyntaxError || error instanceof Error && error.message.startsWith("The engine")) { stop(); return failure(""); }
       return engineDown();
     } finally {
-      clearTimeout(timer); signal.removeEventListener("abort", abort); off?.();
+      timer.close(); signal.removeEventListener("abort", abort); off?.();
       if (!this.allowed()) await question?.safety();
       question?.close(signal.aborted || !this.allowed() ? "The turn was stopped." : "The turn has ended.");
       if (controller.signal.aborted) stop();
@@ -457,7 +473,7 @@ export class HermesEngine implements Engine {
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
     const off = this.guard.events?.(() => { if (!this.allowed()) abort(); });
-    const timer = setTimeout(abort, this.options.firstByteMs ?? 30000);
+    const timer = this.streamClock(controller);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const work = input.lane === "work";
@@ -486,7 +502,7 @@ export class HermesEngine implements Engine {
       while (true) {
         const { value, done } = await reader.read();
         if (done) return engineDown();
-        if (value.byteLength) clearTimeout(timer);
+        if (value.byteLength) timer.activity();
         if (signal.aborted || !this.allowed()) return stopped();
         for (const event of parser.push(value)) {
           if (signal.aborted || !this.allowed()) return stopped();
@@ -497,7 +513,7 @@ export class HermesEngine implements Engine {
       }
     } catch { return signal.aborted || !this.allowed() ? stopped() : engineDown(); }
     finally {
-      clearTimeout(timer); signal.removeEventListener("abort", abort); off?.();
+      timer.close(); signal.removeEventListener("abort", abort); off?.();
       controller.abort();
       await reader?.cancel().catch(() => {});
     }

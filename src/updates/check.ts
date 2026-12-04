@@ -98,11 +98,15 @@ export async function checkForUpdate(git: Git = realGit, now = new Date()): Prom
   if (!newest) return unknown("branch not on remote");
   let result: "newer" | "same" = "same";
   if (newest !== head.out) {
-    // Known here already: this copy is the same or ahead. Not known: it is newer. (git ran a moment ago, so a refusal
-    // here means the commit is missing, not that git is broken.)
+    // A fetched commit can still be ahead of the running copy. Only an ancestor of HEAD is already installed.
     const known = await git(["cat-file", "-e", `${newest}^{commit}`]);
     if (!known.ok && known.why !== "exit") return unknown(known.why === "timeout" ? "timed out" : "local check failed", false);
-    result = known.ok ? "same" : "newer";
+    result = "newer";
+    if (known.ok) {
+      const ancestor = await git(["merge-base", "--is-ancestor", newest, head.out]);
+      if (!ancestor.ok && ancestor.why !== "exit") return unknown(ancestor.why === "timeout" ? "timed out" : "local check failed", false);
+      if (ancestor.ok) result = "same";
+    }
   }
   const saved: Saved = { available: result === "newer", checked_at: now.toISOString(), head: head.out };
   db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(KEY, JSON.stringify(saved));

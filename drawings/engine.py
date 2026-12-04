@@ -661,13 +661,18 @@ def serve():
     docs = OrderedDict()  # the 8 most recently used PDFs stay open
 
     def open_doc(path):
+        st = os.stat(path)
+        version = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
         if path in docs:
-            docs.move_to_end(path)
-            return docs[path]
+            old_version, d = docs[path]
+            if old_version == version:
+                docs.move_to_end(path)
+                return d
+            docs.pop(path)[1].close()
         d = pymupdf.open(path)
-        docs[path] = d
+        docs[path] = (version, d)
         while len(docs) > 8:
-            docs.popitem(last=False)[1].close()
+            docs.popitem(last=False)[1][1].close()
         return d
 
     while True:

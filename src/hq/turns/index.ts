@@ -12,7 +12,7 @@ import { limitIn, limitSentence, noteMissedForLimit } from "../../brain/limit.js
 import { audit, logConversation, type Channel } from "../../store/log.js";
 import { db } from "../../store/db.js";
 import { bus } from "../../events.js";
-import { onBrokerEvent, type BrokerEvent } from "../../broker/broker.js";
+import { onBrokerEvent, type BrokerEvent, type Outcome } from "../../broker/broker.js";
 import { addUsage, usageOf } from "./usage.js";
 import { ourToolName } from "../toolbox/config.js";
 import { screenItem } from "../ownership.js";
@@ -57,7 +57,7 @@ export type Ask = {
 };
 export type TurnEnded = { bot: string; job_id: string; generation: number; test: boolean; background: boolean; result: TurnResult };
 type Events = { row: [Row]; "row-dropped": [DroppedRow]; live: [Live]; "turn-ended": [TurnEnded] };
-type Job = { id: string; bot: Bot; ask: Ask; rows: RowOptions; hops: number; chain?: string[] };
+type Job = { id: string; bot: Bot; ask: Ask; rows: RowOptions; hops: number; chain?: string[]; contextSeq?: number };
 type Active = { job: Job; abort: AbortController; safety: boolean };
 type Lane = { queue: Job[]; active?: Active; live: Live; draining: boolean };
 type Approval = { job: Job; row: Row; settled: boolean };
@@ -120,6 +120,75 @@ export class TurnQueues extends EventEmitter<Events> {
     this.lastLevel = deps.level();
     this.unsubscribe = onBrokerEvent((event) => this.broker(event));
     bus.on("item", this.item);
+    this.restore();
+  }
+  private save(job: Job, state: string) {
+    if (!job.ask.test) db.prepare("INSERT INTO turn_requests(id,state,job_json) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,job_json=excluded.job_json")
+      .run(job.id, state, JSON.stringify(job));
+  }
+  private startDrain(bot: string) {
+    const lane = this.lane(bot);
+    if (lane.draining || this.closed) return;
+    lane.draining = true;
+    queueMicrotask(() => { void this.drain(bot); });
+  }
+  private restore() {
+    const saved = db.prepare(`SELECT state,job_json FROM turn_requests t WHERE state IN ('queued','running') OR EXISTS (
+      SELECT 1 FROM approvals a JOIN bot_rows r ON json_extract(r.body_json,'$.ref')=a.id
+      WHERE a.job_id=t.id AND r.kind='card' AND json_extract(r.body_json,'$.card')='approval' AND json_extract(r.body_json,'$.state')='waiting'
+    ) ORDER BY rowid`).all() as { state: string; job_json: string }[];
+    for (const record of saved) {
+      const job = JSON.parse(record.job_json) as Job;
+      const bot = this.deps.getBot(job.bot.id);
+      if (!bot) continue;
+      this.jobs.set(job.id, job);
+      if (record.state === "running") {
+        for (const row of rowsOf(job.bot.id, job.bot.generation)) {
+          if (row.seq <= (job.contextSeq ?? 0)) continue;
+          if (row.body.kind === "step" && !row.body.job && row.body.state === "running") this.rewrite(job, row, { ...row.body, state: "failed" });
+          if (row.body.kind === "message" && row.body.streaming) this.rewrite(job, row, { ...row.body, streaming: false });
+        }
+        this.add(job, { kind: "notice", tone: "warn", text: "The app restarted before this request finished. Check any changes before asking me to try again." });
+        this.save(job, "interrupted");
+      }
+      if (record.state !== "queued") continue;
+      if (job.bot.generation !== bot.generation || job.ask.question !== undefined) { this.save(job, "cancelled"); continue; }
+      this.lane(bot.id).queue.push(job);
+    }
+    // Approval rows and their broker job ids survive even if the app closed before hearing the decision.
+    const cards = db.prepare("SELECT bot,generation,seq FROM bot_rows WHERE kind='card' AND json_extract(body_json,'$.card')='approval' AND json_extract(body_json,'$.state')='waiting'").all() as { bot: string; generation: number; seq: number }[];
+    const decisions: { event: BrokerEvent; followUp: boolean }[] = [];
+    for (const card of cards) {
+      const row = rowsOf(card.bot, card.generation).find(r => r.seq === card.seq)!;
+      if (row.body.kind !== "card") continue;
+      const a = db.prepare("SELECT id,job_id,status,outcome_json,expires_at,decided_at FROM approvals WHERE id=?").get(row.body.ref) as { id: string; job_id: string; status: string; outcome_json: string | null; expires_at: string; decided_at: string | null } | undefined;
+      if (!a) continue;
+      const bot = this.deps.getBot(card.bot);
+      if (!bot) continue;
+      this.lane(bot.id);
+      const job = this.jobs.get(a.job_id) ?? { id: a.job_id, bot: { ...bot, generation: card.generation }, ask: { text: "", via: "bot" as const, origin: null }, rows: {}, hops: 0 };
+      this.jobs.set(job.id, job);
+      this.approvals.set(a.id, { job, row, settled: false });
+      if (a.status === "pending" && a.expires_at > this.now().toISOString()) continue;
+      if (a.status === "pending") db.prepare("UPDATE approvals SET status='expired' WHERE id=? AND status='pending'").run(a.id);
+      const action = db.prepare("SELECT status,error,updated_at FROM actions WHERE approval_id=? ORDER BY created_at DESC LIMIT 1").get(a.id) as { status: Outcome["status"]; error: string | null; updated_at: string } | undefined;
+      const outcome: Outcome = a.outcome_json ? JSON.parse(a.outcome_json) : {
+        approvalId: a.id, terminal: true,
+        status: a.status === "rejected" ? "rejected" : a.status === "expired" || a.status === "pending" ? "expired" : action && !["executing", "pending"].includes(action.status) ? action.status : "unknown",
+        message: action?.error || "The saved approval decision was recovered after the app restarted. Check the result before trying again.",
+      };
+      // Expiry is when the grant stopped being live, even if a later tap recorded decided_at.
+      // For consumed grants the owner's decision is authoritative; an old action is a fallback only.
+      const endedAt = outcome.status === "expired" ? a.expires_at : a.decided_at ?? action?.updated_at;
+      const age = this.now().getTime() - Date.parse(endedAt ?? "");
+      decisions.push({ event: { type: "outcome", outcome }, followUp: age >= 0 && age <= 30 * 60_000 });
+    }
+    for (const decision of decisions) this.broker(decision.event, decision.followUp);
+    for (const [id, lane] of this.lanes) {
+      this.update(id, { state: lane.queue.length ? "queued" : this.waiting(id) ? "waiting_for_owner" : "idle" });
+      if (lane.queue.length) this.startDrain(id);
+    }
+    for (const [id, job] of this.jobs) if (![...this.approvals.values()].some(a => a.job === job)) this.jobs.delete(id);
   }
   private lane(bot: string): Lane {
     let lane = this.lanes.get(bot);
@@ -201,6 +270,15 @@ export class TurnQueues extends EventEmitter<Events> {
       if (ask.onScreen === undefined && client) job.ask.onScreen = describeScreen(client);
     }
     job.ask.background = ask.background || ask.via === "routine";
+    db.exec("SAVEPOINT enqueue_turn");
+    let message: Row | undefined;
+    try {
+      if (ask.question === undefined) message = appendRow(bot.id, bot.generation, { kind: "message", from: ask.from ?? (ask.via === "routine" ? "system" : "owner"), ...(ask.who ? { who: ask.who } : {}), text: ask.text, via: ask.via, ...(ask.images ? { images: ask.images } : {}) }, { ...job.rows, now: this.now() });
+      job.contextSeq = message?.seq ?? rowsOf(bot.id, bot.generation, job.rows).at(-1)?.seq ?? 0;
+      this.save(job, "queued");
+      db.exec("RELEASE enqueue_turn");
+    } catch (error) { db.exec("ROLLBACK TO enqueue_turn; RELEASE enqueue_turn"); throw error; }
+    if (message) this.emit("row", message);
     job.ask.onDone = ask.onDone;
     job.ask.onUsage = ask.onUsage;
     const position = lane.queue.length + (lane.active ? 1 : 0);
@@ -209,19 +287,17 @@ export class TurnQueues extends EventEmitter<Events> {
     if (question >= 0) lane.queue.splice(question, 0, job);
     else lane.queue.push(job);
     this.update(botId, lane.active ? {} : { state: "queued" });
-    if (!lane.draining) {
-      lane.draining = true;
-      queueMicrotask(() => { void this.drain(botId); });
-    }
+    this.startDrain(botId);
     return { job_id: id, position };
   }
   private async drain(botId: string) {
     const lane = this.lane(botId);
     try {
-      while (lane.queue.length) {
+      while (lane.queue.length && !this.closed) {
         const level = this.deps.level();
         if (level !== this.lastLevel) this.levelChanged(level);
         const job = lane.queue.shift()!;
+        this.save(job, "running");
         const active: Active = { job, abort: new AbortController(), safety: false };
         if (this.closed) active.abort.abort();
         lane.active = active;
@@ -230,6 +306,7 @@ export class TurnQueues extends EventEmitter<Events> {
         let result: TurnResult;
         try { result = await this.run(active); }
         catch { result = this.result(job, false, "Something went wrong on my side: I couldn't finish that request.", "error"); }
+        this.save(job, "done");
         lane.active = undefined;
         if (![...this.approvals.values()].some((a) => a.job === job && !a.settled)) this.jobs.delete(job.id);
         this.update(botId, { state: lane.queue.length ? "queued" : this.waiting(botId) ? "waiting_for_owner" : "idle", doing: null, since: null });
@@ -240,6 +317,17 @@ export class TurnQueues extends EventEmitter<Events> {
     } finally { lane.draining = false; }
   }
   stopChat(botId: string) { this.lanes.get(botId)?.active?.abort.abort(); }
+  cancelQueued(botId: string) {
+    const lane = this.lane(botId);
+    const cancelled = lane.queue.splice(0);
+    for (const job of cancelled) {
+      this.save(job, "cancelled");
+      const result = this.result(job, false, "Stopped because a new conversation was started.", "stopped");
+      try { job.ask.onDone?.(result); } catch {}
+      this.emit("turn-ended", { bot: botId, job_id: job.id, generation: job.bot.generation, test: !!job.ask.test, background: !!job.ask.background, result });
+    }
+    this.update(botId, lane.active ? {} : { state: this.waiting(botId) ? "waiting_for_owner" : "idle" });
+  }
   stop(botId: string) {
     for (const q of [...this.questions]) if (q.from === botId || q.to === botId) q.cancel("The owner stopped one of the bots. Ask the owner before trying again.");
     this.stopChat(botId); this.deps.stopWork?.(botId);
@@ -279,8 +367,8 @@ export class TurnQueues extends EventEmitter<Events> {
       : a.via === "voice" ? `The owner is asking by voice (transcribed; may contain errors). ${ALOUD}`
       : a.via === "siri" ? `The owner is asking from Siri. ${ALOUD_SHORT}`
       : a.via === "bot" ? `This message is from ${a.who ?? "another bot"}.` : "The owner typed this on the phone.";
-    const messages = a.test ? [] : rowsOf(job.bot.id, job.bot.generation).filter((r) => r.kind === "message" && r.body.kind === "message" && !r.body.streaming);
-    const recent = a.question !== undefined ? messages.slice(-17) : messages.slice(-17, -1);
+    const messages = a.test ? [] : this.conversationMessages(job.bot);
+    const recent = a.question !== undefined ? messages.slice(-17) : messages.filter(r => r.seq !== job.contextSeq).slice(-16);
     return [
       `Context:\n${buildContext(a.text, a.onScreen, { background: a.background || a.via === "routine", bot: job.bot.id, given_items: a.given_items })}`,
       `You are ${job.bot.name}, one of the owner's team of bots. Your role: ${job.bot.role}.`,
@@ -297,8 +385,12 @@ export class TurnQueues extends EventEmitter<Events> {
       text, via: "routine", origin: null, background: true, question: "This is a quiet look. Return only the requested decision. Change nothing and send nothing.",
     } });
   }
+  private conversationMessages(bot: Bot) {
+    const waiting = new Set(this.lane(bot.id).queue.filter(job => job.bot.generation === bot.generation && job.ask.question === undefined).map(job => job.contextSeq));
+    return rowsOf(bot.id, bot.generation).filter(r => !waiting.has(r.seq) && r.body.kind === "message" && !r.body.streaming);
+  }
   conversationContext(bot: Bot) {
-    const recent = rowsOf(bot.id, bot.generation).filter((r) => r.body.kind === "message" && !r.body.streaming).slice(-17);
+    const recent = this.conversationMessages(bot).slice(-17);
     return `Recent conversation:\n${recent.map((r) => r.body.kind === "message" ? `${r.body.who ?? r.body.from}: ${r.body.text}` : "").join("\n")}\n\nCurrent work:\n${(this.live(bot.id).work ?? []).map((w) => `${w.title}: ${w.state}; ${w.doing ?? "waiting to start"}; ${w.steps} steps`).join("\n") || "Nothing running."}`;
   }
   private async run(active: Active): Promise<TurnResult> {
@@ -314,7 +406,6 @@ export class TurnQueues extends EventEmitter<Events> {
       this.add(job, { kind: "notice", tone: "stop", action: "open_switch", text: "The safety switch is on (walled off). I can talk, but I can't look at anything or do anything until you switch it back." });
       this.wallNotices.set(wallKey, level);
     }
-    if (ask.question === undefined) this.add(job, { kind: "message", from: ask.from ?? (ask.via === "routine" ? "system" : "owner"), ...(ask.who ? { who: ask.who } : {}), text: ask.text, via: ask.via, ...(ask.images ? { images: ask.images } : {}) });
     const keepLog = !ask.test || ask.question === undefined;
     if (keepLog) logConversation(ask.from === "system" || ask.via === "routine" ? "system" : "user", channel, ask.text, job.id);
     const finish = (result: TurnResult) => { if (keepLog) logConversation("assistant", channel, result.spoken, job.id); return result; };
@@ -452,7 +543,7 @@ export class TurnQueues extends EventEmitter<Events> {
     if (!job || this.lanes.get(job.bot.id)?.active?.job !== job || this.lanes.get(job.bot.id)?.active?.abort.signal.aborted) return;
     this.add(job, { kind: "card", card: "item", ref: event.item.id, title: event.item.title });
   };
-  private broker(event: BrokerEvent) {
+  private broker(event: BrokerEvent, followUp = true) {
     if (event.type === "approval") {
       const id = event.approval.id;
       const jobId = (db.prepare("SELECT job_id FROM approvals WHERE id = ?").get(id) as { job_id: string | null } | undefined)?.job_id;
@@ -475,18 +566,23 @@ export class TurnQueues extends EventEmitter<Events> {
     const approval = this.approvals.get(id);
     if (!approval || approval.settled) return;
     const status = event.type === "expired" ? "expired" : event.outcome.status;
-    if (status === "refused" || status === "pending" || status === "executing") return;
-    const state = status === "expired" ? "expired" : status === "rejected" ? "declined" : "approved";
+    if ((status === "refused" && (event.type !== "outcome" || !event.outcome.terminal)) || status === "pending" || status === "executing") return;
+    const state = status === "expired" ? "expired" : status === "rejected" || status === "refused" ? "declined" : "approved";
     const message = event.type === "expired" ? "That one timed out. Ask me again and I'll redo it." : event.outcome.message;
     const title = approval.row.body.kind === "card" ? approval.row.body.title : "Request";
+    db.exec("SAVEPOINT settle_turn_approval");
+    try {
+      approval.row = this.rewrite(approval.job, approval.row, { kind: "card", card: "approval", ref: id, title, state });
+      const job = approval.job;
+      if (followUp && !this.closed && this.deps.getBot(job.bot.id)?.generation === job.bot.generation) this.enqueue(job.bot.id, {
+        text: `${status === "refused" ? "The action was refused" : `The owner ${state}`}: ${title}. Result: ${message.replace(/[.!]+$/, "")}.`, from: "system", via: "bot", origin: job.ask.origin, test: job.ask.test, background: job.ask.background,
+      }, job.hops, job.chain);
+      db.exec("RELEASE settle_turn_approval");
+    } catch (error) { db.exec("ROLLBACK TO settle_turn_approval; RELEASE settle_turn_approval"); throw error; }
     approval.settled = true;
-    approval.row = this.rewrite(approval.job, approval.row, { kind: "card", card: "approval", ref: id, title, state });
     this.approvals.delete(id);
     const job = approval.job;
-    if (!this.waiting(job.bot.id)) this.update(job.bot.id, { waitingSince: null });
-    if (!this.closed && this.deps.getBot(job.bot.id)) this.enqueue(job.bot.id, {
-      text: `The owner ${state}: ${title}. Result: ${message.replace(/[.!]+$/, "")}.`, from: "system", via: "bot", origin: job.ask.origin, test: job.ask.test, background: job.ask.background,
-    }, job.hops, job.chain);
+    if (!this.waiting(job.bot.id)) this.update(job.bot.id, { waitingSince: null, ...(this.lane(job.bot.id).active || this.lane(job.bot.id).queue.length ? {} : { state: "idle", doing: null }) });
     if (this.lanes.get(job.bot.id)?.active?.job !== job && ![...this.approvals.values()].some((a) => a.job === job && !a.settled)) this.jobs.delete(job.id);
   }
   askBot(input: BotQuestion): Promise<TurnResult> {
@@ -515,6 +611,7 @@ export class TurnQueues extends EventEmitter<Events> {
         settled = true; clean();
         const queued = lane.queue.findIndex((j) => j.id === id);
         if (queued >= 0) lane.queue.splice(queued, 1);
+        if (queued >= 0) db.prepare("UPDATE turn_requests SET state='cancelled' WHERE id=?").run(id);
         if (lane.active?.job.id === id) lane.active.abort.abort();
         this.update(to.id, lane.active ? {} : { state: lane.queue.length ? "queued" : "idle" });
         resolve({ ok: false, text: reason, spoken: reason, failed: "stopped" });
@@ -589,6 +686,9 @@ export class TurnQueues extends EventEmitter<Events> {
   async close() {
     this.closed = true;
     this.stopAll();
+    for (const lane of this.lanes.values()) for (const job of lane.queue.splice(0)) {
+      try { job.ask.onDone?.(this.result(job, false, "The app closed before this request started. Your message is kept.", "stopped")); } catch {}
+    }
     this.unsubscribe();
     bus.off("item", this.item);
     await Promise.all([...this.lanes.values()].map(async (lane) => {

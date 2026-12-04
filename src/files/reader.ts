@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, mkdtemp, readFile, realpath, lstat, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { DATA_DIR, db } from "../store/db.js";
 import { bus } from "../events.js";
@@ -53,17 +54,22 @@ export class FileReadQueue {
 }
 
 export async function readSource(id: string): Promise<Source | null> {
+  return readSourceSync(id);
+}
+
+/** The Files list is synchronous; use the same source checks as the page reader and bot search. */
+export function readSourceSync(id: string): Source | null {
   const row = db.prepare(`SELECT d.id, d.path, d.name, d.type AS kind, f.id AS folder, f.path AS root FROM docs d JOIN folders f ON f.id=d.folder_id WHERE d.id=? AND f.enabled=1 AND d.type='image'
     UNION ALL SELECT d.hash, d.path, d.name, 'pdf', f.id, f.path FROM drawing_files d JOIN folders f ON f.id=COALESCE(d.folder_id, (SELECT id FROM folders WHERE kind='managed' LIMIT 1)) WHERE d.hash=? AND f.enabled=1`).get(id, id) as Omit<Source, "stamp"> | undefined;
   if (!row) return null;
   try {
-    const root = await realpath(row.root), actual = await realpath(row.path);
+    const root = realpathSync(row.root), actual = realpathSync(row.path);
     if (path.resolve(row.path).toLowerCase() !== actual.toLowerCase()) return null;
     const rel = path.relative(root, actual);
     if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return null;
     let part = root;
-    for (const name of rel.split(path.sep)) { part = path.join(part, name); if ((await lstat(part)).isSymbolicLink()) return null; }
-    const stat = await lstat(actual);
+    for (const name of rel.split(path.sep)) { part = path.join(part, name); if (lstatSync(part).isSymbolicLink()) return null; }
+    const stat = lstatSync(actual);
     if (!stat.isFile() || stat.size > 200 * 1024 * 1024) return null;
     return { ...row, stamp: `${stat.size}:${stat.mtimeMs}` };
   } catch { return null; }

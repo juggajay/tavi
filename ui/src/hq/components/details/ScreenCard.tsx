@@ -4,7 +4,7 @@ import type { TeamBot } from "../../types";
 import { useStore } from "../../store";
 import { changeComputer, checkComputer, type Computer } from "../../lib/computer";
 import { ComputerScreen } from "../ComputerViewer";
-import { BotAvatarFor } from "../../avatar/BotAvatar";
+import { BotAvatarFor } from "../../avatar/BotAvatarFor";
 
 export function ScreenCard({ bot, computer, paused, open }: { bot: TeamBot; computer?: Computer; paused: boolean; open: (mode?: "watch" | "control") => void }) {
   const [busy, setBusy] = useState(false);

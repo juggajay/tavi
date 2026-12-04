@@ -172,9 +172,10 @@ Keep codes like D2.14 and HW-04 exact. Their name is for a greeting or a goodbye
 Nothing is ever sent without the owner's approval on screen. Never say something was sent unless the answer says so.`;
 export type LiveSession = { id: string; answerSdp: string };
 
-export async function createLiveSession(apiKey: string, offerSdp: string, voice: string, team?: { name: string }): Promise<LiveSession> {
+export async function createLiveSession(apiKey: string, offerSdp: string, voice: string, team?: { name: string }, signal?: AbortSignal): Promise<LiveSession> {
   const res = await fetch(API, {
     method: "POST",
+    signal,
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       session: {
@@ -206,6 +207,7 @@ export type LiveEvent = { type: string; [k: string]: unknown };
 
 export class Sideband {
   private ws?: WebSocket;
+  private cancelOpen?: () => void;
   private n = 0;
   private closed = false;
 
@@ -218,10 +220,12 @@ export class Sideband {
 
   async attach(retries = 3): Promise<void> {
     for (let attempt = 1; attempt <= retries; attempt++) {
+      if (this.closed) return;
       try {
         await this.open();
         return;
       } catch (err) {
+        if (this.closed) return;
         if (attempt === retries) throw err;
         await new Promise((r) => setTimeout(r, 400 * attempt));
       }
@@ -230,16 +234,21 @@ export class Sideband {
 
   private open(): Promise<void> {
     return new Promise((resolve, reject) => {
+      if (this.closed) return resolve();
       const ws = new WebSocket(`wss://api.openai.com/v1/live/sessions/${this.sessionId}/attach`, {
         headers: { Authorization: `Bearer ${this.apiKey}` },
       });
+      this.ws = ws;
+      this.cancelOpen = resolve;
       let opened = false;
       ws.on("open", () => {
+        if (this.closed || this.ws !== ws) return resolve();
         opened = true;
-        this.ws = ws;
+        this.cancelOpen = undefined;
         resolve();
       });
       ws.on("message", (raw) => {
+        if (this.closed || this.ws !== ws || !opened) return;
         try {
           this.onEvent(JSON.parse(raw.toString()));
         } catch (err) {
@@ -247,11 +256,16 @@ export class Sideband {
         }
       });
       ws.on("error", (err) => {
+        if (this.closed || this.ws !== ws) return;
         if (!opened) reject(err);
         else console.warn("[sideband] error", err.message);
       });
       ws.on("close", (code, reason) => {
-        if (opened && !this.closed) {
+        if (this.closed || this.ws !== ws) return;
+        this.ws = undefined;
+        this.cancelOpen = undefined;
+        if (!opened) reject(new Error(`sideband closed before opening (${code})`));
+        else {
           this.closed = true;
           this.onClose(`sideband closed (${code}) ${reason.toString()}`);
         }
@@ -261,13 +275,18 @@ export class Sideband {
 
   send(event: Record<string, unknown>): string {
     const event_id = `lh_${Date.now().toString(36)}_${++this.n}`;
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ event_id, ...event }));
+    if (!this.closed && this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ event_id, ...event }));
     else console.warn("[sideband] not open; dropped", event.type);
     return event_id;
   }
 
   close() {
+    if (this.closed) return;
     this.closed = true;
-    this.ws?.close();
+    const ws = this.ws;
+    this.ws = undefined;
+    this.cancelOpen?.();
+    this.cancelOpen = undefined;
+    ws?.close();
   }
 }

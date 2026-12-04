@@ -5,6 +5,7 @@
 import "../shared/base.css";
 import "./phone.css";
 import { startTeam, teamSend, teamBusy, teamPreviewApproval, teamVoice, teamActive, teamMore, teamBot, teamBotName, teamChat } from "./team-link";
+import { TYPED_MAX, TYPED_TOO_LONG, type TypedResult } from "../../../src/shared/typed";
 import { Animator } from "../shared/pebble/pebble";
 import * as Palette from "../shared/palette";
 import { createGateway } from "../shared/gateway";
@@ -1195,27 +1196,41 @@ camIn.addEventListener("change", () => {
   camIn.value = "";
 });
 /** Typed words on their way: from the typing field, or from the conversation when the team is on. Photos waiting go with them. */
-async function sendTyped(v: string) {
+async function sendTyped(v: string, request_id: string = crypto.randomUUID()): Promise<TypedResult> {
+  const bot = teamBot();
+  if (v.trim().length > TYPED_MAX) return { sent: false, error: TYPED_TOO_LONG };
   ++token;
   const tapChange = askedTapToTalk(v);
   if (tapChange !== null && !shots.count) {
-    if (await saveSettings({ "ui.tap_to_talk": tapChange })) line(`Tap to talk is ${tapChange ? "on" : "off"}.`);
-    return;
+    if (!await saveSettings({ "ui.tap_to_talk": tapChange })) return { sent: false, error: "Couldn't save that setting. Try again." };
+    line(`Tap to talk is ${tapChange ? "on" : "off"}.`);
+    return { sent: false };
   }
   if (!teamActive()) setSub(esc(`“${v}”`), "you");
   anim.set("thinking");
   const files = shots.count ? await shots.forMessage() : []; // the words go with the photos, as one message
-  const request_id = `r-${Date.now().toString(36)}`;
+  if (!teamSend(gw, { type: "typed", text: v, request_id, ...(bot ? { bot } : {}), ...(files.length ? { files } : {}) })) {
+    shots.release(files);
+    anim.set("idle");
+    return { sent: false, error: "Five messages are waiting for the PC. Wait for them to go, then send this draft again." };
+  }
   picks.begin(request_id);
-  teamSend(gw, { type: "typed", text: v, request_id, ...(files.length ? { files } : {}) });
+  return { sent: true };
 }
-typer.addEventListener("submit", (e) => {
+let typeSubmitting = false;
+typer.addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (typeSubmitting) return;
   const v = typeIn.value.trim();
   if (!v) return; // photos on their own start nothing: they wait for him to say or type what he wants
-  typeIn.value = "";
+  typeSubmitting = true;
+  let result: TypedResult;
+  try { result = await sendTyped(v); }
+  catch { result = { sent: false, error: "Couldn't send that message. Your draft is still here." }; }
+  finally { typeSubmitting = false; }
+  if (result.error) { line(result.error); return; }
+  if (typeIn.value.trim() === v) typeIn.value = "";
   closeTyper();
-  void sendTyped(v);
 });
 addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
@@ -1428,7 +1443,7 @@ function greeting() {
 
 setTimeout(() => anim.attention(1), 500);
 void pins.loadKept(); // the row at once, from what's kept on the phone; the gateway's list follows when it connects
-startTeam(gw, anim, voice, item => openSet([item]), approvals, text => { stopLocal(); line(text, "", true); if (padIsOpen) padHears?.(text); }, text => { void speak(text, { aloud: true, owned: true }); if (padIsOpen) padHears?.(text); }, text => void sendTyped(text), { pick: () => camIn.click(), count: () => shots.count });
+startTeam(gw, anim, voice, item => openSet([item]), approvals, text => { stopLocal(); line(text, "", true); if (padIsOpen) padHears?.(text); }, text => { void speak(text, { aloud: true, owned: true }); if (padIsOpen) padHears?.(text); }, sendTyped, { pick: () => camIn.click(), count: () => shots.count });
 
 /* dev only: a handle for tests */
 if (import.meta.env.DEV || new URLSearchParams(location.search).has("test")) {

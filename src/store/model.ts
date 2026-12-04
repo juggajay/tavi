@@ -21,9 +21,25 @@ export const LATTICE_RECIPE = "lattice";
  *  its recipe. */
 export const MAX_ROOF_PARTS = 400;
 export const ROOF_RECIPE = "roof_frame";
+/** Makers that set their own recipe on what they make, each with the most parts its model may have (a floor, deck or
+ *  ceiling of a small house is a few hundred members; a stair or a pergola far fewer). A maker listed here needs no
+ *  other change in this file. */
+export const FLOOR_RECIPE = "floor_frame";
+export const STAIR_RECIPE = "stair";
+export const DECK_RECIPE = "deck";
+export const PERGOLA_RECIPE = "pergola";
+export const CEILING_RECIPE = "ceiling_frame";
+export const MAKERS: Record<string, { most: number; a: string; noun: string; split: string }> = {
+  [FLOOR_RECIPE]: { most: 400, a: "a floor frame", noun: "members", split: "Make it as two floors." },
+  [STAIR_RECIPE]: { most: 200, a: "a stair", noun: "parts", split: "Make it as two flights." },
+  [DECK_RECIPE]: { most: 400, a: "a deck", noun: "members", split: "Make it as two decks." },
+  [PERGOLA_RECIPE]: { most: 300, a: "a pergola", noun: "members", split: "Make it as two pergolas." },
+  [CEILING_RECIPE]: { most: 400, a: "a ceiling frame", noun: "members", split: "Make it as two ceilings." },
+};
 /** The most parts a model may have: a recipe-made frame, roof or lattice more than one described by hand. */
-export const partsLimit = (recipe?: string) => (recipe === WALL_RECIPE ? MAX_WALL_PARTS : recipe === LATTICE_RECIPE ? MAX_LATTICE_PARTS : recipe === ROOF_RECIPE ? MAX_ROOF_PARTS : MAX_PARTS);
+export const partsLimit = (recipe?: string) => (recipe === WALL_RECIPE ? MAX_WALL_PARTS : recipe === LATTICE_RECIPE ? MAX_LATTICE_PARTS : recipe === ROOF_RECIPE ? MAX_ROOF_PARTS : (recipe !== undefined && MAKERS[recipe]?.most) || MAX_PARTS);
 const LIMIT_WORDS: Record<string, string> = { [WALL_RECIPE]: `a wall frame takes ${MAX_WALL_PARTS} members at most`, [LATTICE_RECIPE]: `a lattice takes ${MAX_LATTICE_PARTS} slats at most`, [ROOF_RECIPE]: `a roof frame takes ${MAX_ROOF_PARTS} members at most` };
+for (const [recipe, k] of Object.entries(MAKERS)) LIMIT_WORDS[recipe] = `${k.a} takes ${k.most} ${k.noun} at most`;
 /** Several saved models in one view (arrange_models): its pieces, and its parts with its base. A house of 12 walls of
  *  about 90 members is about 1,100 parts; at 1,216 parts the viewer opened in half a second and turned at 18 ms a frame in
  *  headless Edge at phone width, and past that it had to drop its shadows to keep up (timings in docs/v3/NOTES.md). */
@@ -146,7 +162,9 @@ export function modelProblem(p: unknown): string | null {
   if (Array.isArray(m?.parts) && !m.arrangement && m.made_by?.recipe === WALL_RECIPE && m.parts.length > MAX_WALL_PARTS) return `That's ${m.parts.length} members; a wall frame takes ${MAX_WALL_PARTS} at most. Make it as two walls.`;
   if (Array.isArray(m?.parts) && !m.arrangement && m.made_by?.recipe === LATTICE_RECIPE && m.parts.length > MAX_LATTICE_PARTS) return `That's ${m.parts.length} slats; a lattice takes ${MAX_LATTICE_PARTS} at most. Make it as two panels.`;
   if (Array.isArray(m?.parts) && !m.arrangement && m.made_by?.recipe === ROOF_RECIPE && m.parts.length > MAX_ROOF_PARTS) return `That's ${m.parts.length} members; a roof frame takes ${MAX_ROOF_PARTS} at most. Make it as two roofs.`;
-  if (Array.isArray(m?.parts) && !m.arrangement && m.made_by?.recipe !== WALL_RECIPE && m.made_by?.recipe !== LATTICE_RECIPE && m.made_by?.recipe !== ROOF_RECIPE && m.parts.length > MAX_PARTS) return `That's ${m.parts.length} parts; a model takes ${MAX_PARTS} at most. Leave out the small bits that don't change how it goes together.`;
+  const maker = typeof m?.made_by?.recipe === "string" ? MAKERS[m.made_by.recipe] : undefined;
+  if (Array.isArray(m?.parts) && !m.arrangement && maker && m.parts.length > maker.most) return `That's ${m.parts.length} ${maker.noun}; ${maker.a} takes ${maker.most} at most. ${maker.split}`;
+  if (Array.isArray(m?.parts) && !m.arrangement && !maker && m.made_by?.recipe !== WALL_RECIPE && m.made_by?.recipe !== LATTICE_RECIPE && m.made_by?.recipe !== ROOF_RECIPE && m.parts.length > MAX_PARTS) return `That's ${m.parts.length} parts; a model takes ${MAX_PARTS} at most. Leave out the small bits that don't change how it goes together.`;
   if (Array.isArray(m?.dims) && m.dims.length > MAX_DIMS) return `That's ${m.dims.length} sizes; a model takes ${MAX_DIMS} at most. Keep the ones that matter.`;
   const r = MODEL.safeParse(p);
   if (r.success) return null;

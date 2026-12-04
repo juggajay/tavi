@@ -69,6 +69,15 @@ r = make(wall({ noggings: { heights: [1350], size: [90, 45], staggered: true } }
 assert.deepEqual(r.payload.parts.filter((p) => p.name === "Nogging").map((p) => at(p)[2]), [1305, 1350, 1305, 1350, 1305, 1350, 1305]);
 r = make(wall({ noggings: { rows: 0 } }));
 assert.equal(r.facts.noggings, "none (given)");
+// Two real rows must not occupy the same space; exactly touching rows are valid, including staggered rows.
+for (const staggered of [false, true]) {
+  const overlap = makeWallFrame(wall({ tag: "Sample", noggings: { heights: [1160, 1180], size: [90, 45], staggered } }));
+  assert.ok("error" in overlap);
+  assert.equal(overlap.error, "Sample: the nogging rows at 1160 and 1180 overlap; move one row farther apart.");
+  make(wall({ noggings: { heights: [1160, 1205], size: [90, 45], staggered } }));
+}
+refused(wall({ noggings: { heights: [1180, 1160], size: [90, 45] } }), /rows at 1160 and 1180 overlap/);
+refused(wall({ noggings: { heights: [1160, 1160], size: [90, 45] } }), /rows at 1160 and 1160 overlap/);
 // a style's corner make-up by what the end meets
 r = make(wall({ start: { meets: "through" }, end: { meets: "between" } }));
 assert.deepEqual(ids(r, "End stud"), ["start1", "start2", "end1"]);

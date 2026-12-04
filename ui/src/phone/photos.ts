@@ -3,7 +3,7 @@
 // /api/v2/upload?as=photo, and shown as a small thumbnail above the type field with a progress ring, then a tick.
 // Typed words go with the photos as one message. A photo alone starts nothing: it waits for the owner to ask.
 
-export type Shot = { key: number; url: string; blob: Blob; state: "sending" | "done" | "failed"; progress: number; file?: string; w: number; h: number; sent?: boolean; req?: Promise<void> };
+export type Shot = { key: number; url: string; blob: Blob; state: "sending" | "done" | "failed"; progress: number; file?: string; w: number; h: number; sent?: boolean; claimed?: boolean; req?: Promise<void> };
 
 const MAX = 4;
 const LONG = 2560;
@@ -89,6 +89,7 @@ export function createShots(host: HTMLElement, o: { say: (text: string) => void;
         o.say(FAILED);
       })
       .finally(render);
+    return s.req;
   }
 
   host.addEventListener("click", (e) => {
@@ -107,31 +108,35 @@ export function createShots(host: HTMLElement, o: { say: (text: string) => void;
       if (pictures.length < list.length) o.say(NOT_A_PHOTO);
       const room = MAX - shots.filter((s) => !s.sent).length;
       if (pictures.length > room) o.say("Four at a time.");
-      for (const f of pictures.slice(0, Math.max(0, room))) {
-        let blob: Blob = f;
-        let w = 0,
-          h = 0;
-        try {
-          ({ blob, w, h } = await shrink(f));
-        } catch {
-          blob = f; // couldn't shrink it here: send the original
-        }
-        const s: Shot = { key: ++n, url: URL.createObjectURL(blob), blob, state: "sending", progress: 0, w, h };
+      const preparing = pictures.slice(0, Math.max(0, room)).map(f => {
+        const s: Shot = { key: ++n, url: URL.createObjectURL(f), blob: f, state: "sending", progress: 0, w: 0, h: 0 };
         shots.push(s);
-        send(s);
-      }
+        s.req = (async () => {
+          try {
+            const resized = await shrink(f);
+            URL.revokeObjectURL(s.url);
+            Object.assign(s, resized, { url: URL.createObjectURL(resized.blob) });
+          } catch { /* Send the original if this browser cannot resize it. */ }
+          await send(s);
+        })();
+        return s.req;
+      });
       render();
+      await Promise.all(preparing);
     },
     /** Once every photo still sending is in: the ids to go with the next message (each goes with one message only). */
     async forMessage(): Promise<string[]> {
-      await Promise.all(shots.filter((s) => s.state === "sending").map((s) => s.req));
-      const ids = shots.filter((s) => s.state === "done" && !s.sent).map((s) => s.file!);
-      shots.forEach((s) => s.state === "done" && (s.sent = true));
+      const picked = shots.filter(s => !s.sent && !s.claimed);
+      picked.forEach(s => s.claimed = true);
+      await Promise.all(picked.map(s => s.req));
+      const ids = picked.filter(s => s.state === "done").map(s => s.file!);
+      picked.forEach(s => { s.sent = s.state === "done"; s.claimed = false; });
       return ids;
     },
+    release(files: string[]) { shots.forEach(s => { if (s.file && files.includes(s.file)) s.sent = false; }); },
     /** The answer came: sent thumbnails go; one that failed stays so it can be tried again. */
     clearSent() {
-      const keep = shots.filter((s) => s.state === "failed" || s.state === "sending");
+      const keep = shots.filter((s) => !s.sent || s.state !== "done");
       for (const s of shots) if (!keep.includes(s)) URL.revokeObjectURL(s.url);
       shots = keep;
       render();

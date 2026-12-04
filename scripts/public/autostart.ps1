@@ -8,9 +8,10 @@ function Test-TaviEntryRoot([string]$Text, [string]$Root) {
 function Get-TaviEntry([string]$Folder, [string]$Root) {
   $current = Join-Path $Folder 'Tavi.vbs'
   $earlier = Join-Path $Folder $TaviEarlierEntry
-  if (Test-Path -LiteralPath $current) { return $current }
+  if ((Test-Path -LiteralPath $current) -and (Test-TaviEntryRoot (Get-Content -LiteralPath $current -Raw) $Root)) { return $current }
   if ((Test-Path -LiteralPath $earlier) -and (Test-TaviEntryRoot (Get-Content -LiteralPath $earlier -Raw) $Root)) { return $earlier }
-  return $current
+  if (!(Test-Path -LiteralPath $current)) { return $current }
+  return $null
 }
 function Remove-TaviEarlierEntry([string]$Folder, [string]$Root) {
   $earlier = Join-Path $Folder $TaviEarlierEntry

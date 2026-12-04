@@ -43,7 +43,15 @@ export function queueNotification(n: { title: string; spoken: string; card?: unk
 }
 
 /** Deliver whatever is due, applying the user's pause, quiet hours and interruption budget (the last two only if they set them). */
-export async function deliverDue(now = new Date()) {
+let delivery = Promise.resolve();
+export function deliverDue(now = new Date()) {
+  // All callers share the queue, including while a channel or a bundled push is awaiting delivery.
+  const next = delivery.then(() => deliverBatch(now));
+  delivery = next.catch(() => undefined);
+  return next;
+}
+
+async function deliverBatch(now: Date) {
   const due = db.prepare("SELECT * FROM notifications WHERE status = 'queued' AND deliver_after <= ? ORDER BY created_at").all(now.toISOString()) as (Notice & {
     card_json: string | null;
     exact: number;

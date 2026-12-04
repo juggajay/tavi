@@ -6,8 +6,9 @@
 // or while there is something waiting for his OK. After the reload the same bot's conversation is showing.
 import { createUpdater, takeReopen } from "../../shared/update";
 import { useStore, set } from "../store";
+import { drafts, restoreDrafts } from "./drafts";
 
-type Kept = { selected: string | null };
+type Kept = { selected: string | null; drafts?: [string, string][] };
 
 function typing(): boolean {
   const at = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
@@ -24,7 +25,7 @@ const updater = createUpdater({
       && !document.querySelector(".modal-root, .safety-popover, .team-menu, .approval-card.is-waiting")
       && !Object.values(s.computers).some(computer => (computer as { controlledBy?: string | null } | undefined)?.controlledBy);
   },
-  save: (): Kept => ({ selected: useStore.getState().selected }),
+  save: (): Kept => ({ selected: useStore.getState().selected, drafts: [...drafts] }),
 });
 
 /** Ask the server which screens it is serving now (also called whenever the link to it opens again). */
@@ -35,6 +36,9 @@ export async function checkScreens() {
   } catch { /* the server is restarting; the greeting will say when it is back */ }
 }
 export function startSelfUpdate() {
+  // Restore parked drafts before an editor mounts or another refresh can be requested.
+  const kept = takeReopen<Kept>();
+  restoreDrafts(kept?.drafts);
   setInterval(() => void checkScreens(), 60_000);
   addEventListener("focus", () => void checkScreens());
   document.addEventListener("visibilitychange", () => { if (!document.hidden) void checkScreens(); });
@@ -42,7 +46,6 @@ export function startSelfUpdate() {
   addEventListener("vite:preloadError", () => void checkScreens());
   addEventListener("tavi:part-missing", () => void checkScreens());
   // Just reloaded for newer screens: go back to the conversation that was showing, once the team has loaded.
-  const kept = takeReopen<Kept>();
   if (kept?.selected) {
     const stop = useStore.subscribe(state => {
       if (!state.bots.length) return;

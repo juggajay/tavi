@@ -1,7 +1,7 @@
-import { savedValue } from "../../../src/shared/earlier";
+import { savedValue } from "../../../src/shared/earlier.js";
 // The app's connection to the gateway (/ws, protocol v2). Says hello, reconnects with backoff, keeps a few typed
 // messages while offline, and hands each incoming message to whoever subscribed to its type. No UI here.
-import type { ClientKind, ClientMessage, ServerMessage } from "../../../src/shared/protocol";
+import type { ClientKind, ClientMessage, ServerMessage } from "../../../src/shared/protocol.js";
 
 export type GatewayStatus = "connecting" | "open" | "closed";
 type Handler<T extends ServerMessage["type"]> = (m: Extract<ServerMessage, { type: T }>) => void;
@@ -84,13 +84,15 @@ export function createGateway(kind: ClientKind, opts: { url?: string; onStatus?:
       handlers.set(type, set);
       return () => set.delete(h as (m: ServerMessage) => void);
     },
-    /** Send now if connected. Typed messages wait (up to 5, oldest dropped) while offline; anything else is dropped. */
+    /** False means nothing was sent or queued. A full queue keeps the earlier messages. */
     send(m: ClientMessage) {
-      if (ws?.readyState === WebSocket.OPEN) return ws.send(JSON.stringify(m));
+      if (ws?.readyState === WebSocket.OPEN) { ws.send(JSON.stringify(m)); return true; }
       if (m.type === "typed") {
+        if (queue.length >= QUEUE_MAX) return false;
         queue.push(m);
-        if (queue.length > QUEUE_MAX) queue.shift();
+        return true;
       }
+      return false;
     },
     /** Drop the line and connect again at once (it says hello again). */
     reconnect() {

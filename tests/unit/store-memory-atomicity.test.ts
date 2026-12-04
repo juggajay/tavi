@@ -1,0 +1,24 @@
+import "../isolate.js";
+import assert from "node:assert/strict";
+import { db } from "../../src/store/db.js";
+import { remember, recallMemories } from "../../src/store/proactive.js";
+
+const old = remember({ kind: "project", subject: "Made-up delivery", fact: "Arrives Monday" });
+const auditCount = () => db.prepare("SELECT COUNT(*) n FROM audit_log WHERE event='memory.saved'").get()!.n;
+const before = auditCount();
+db.exec("CREATE TEMP TRIGGER fail_supersede BEFORE UPDATE OF status ON memories WHEN NEW.status='superseded' BEGIN SELECT RAISE(ABORT, 'made-up supersession failure'); END");
+assert.throws(() => remember({ kind: "project", subject: "Made-up delivery", fact: "Arrives Thursday", replaces: old }), /made-up supersession failure/);
+assert.deepEqual(recallMemories("delivery").map(m => m.id), [old]);
+assert.equal(db.prepare("SELECT COUNT(*) n FROM memories").get()!.n, 1);
+assert.equal(auditCount(), before);
+db.exec("DROP TRIGGER fail_supersede");
+db.exec("CREATE TEMP TRIGGER fail_memory_audit BEFORE INSERT ON audit_log WHEN NEW.event='memory.saved' BEGIN SELECT RAISE(ABORT, 'made-up audit failure'); END");
+assert.throws(() => remember({ kind: "project", subject: "Made-up delivery", fact: "Arrives Thursday", replaces: old }), /made-up audit failure/);
+assert.deepEqual(recallMemories("delivery").map(m => m.id), [old]);
+assert.equal(db.prepare("SELECT COUNT(*) n FROM memories").get()!.n, 1);
+db.exec("DROP TRIGGER fail_memory_audit");
+const replacement = remember({ kind: "project", subject: "Made-up delivery", fact: "Arrives Thursday", replaces: old });
+assert.deepEqual(recallMemories("delivery").map(m => m.id), [replacement]);
+assert.equal(db.prepare("SELECT superseded_by FROM memories WHERE id=?").get(old)!.superseded_by, replacement);
+assert.equal(auditCount(), Number(before) + 1);
+console.log("memory replacement: supersession and audit failures roll back; retry succeeds");

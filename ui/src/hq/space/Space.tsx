@@ -79,11 +79,13 @@ export function Space({ item, viewer, state, onPick }: Props) {
   const goBack = () => set({ space: false, spaceChip: null });
 
   /* ---------- a newer version of the model: keep what still exists ---------- */
-  const before = useRef(false);
+  const before = useRef<string | null>(null);
   useEffect(() => {
     // only while it stays open: coming in afresh starts with nothing picked
-    const carry = before.current;
-    before.current = true;
+    const carry = before.current !== null;
+    let related = before.current === item.id;
+    for (let id = replaced[item.id], n = 0; id && n < 24; id = replaced[id], n++) if (id === before.current) { related = true; break; }
+    before.current = item.id;
     const has = (id: string) => index.has(id);
     setHidden(h => h.filter(has));
     setMeasures(ms => ms.filter(m => has(m.a.part) && has(m.b.part)));
@@ -91,7 +93,7 @@ export function Space({ item, viewer, state, onPick }: Props) {
     setOpen(o => o.filter(k => pieces.some(p => p.key === k)));
     setPicked(p => {
       const still = (q: Picked | null | undefined) => !q ? null : q.kind === "piece" ? (!q.piece || payload.arrangement?.pieces.some(x => x.name === q.piece) ? q : null) : q.ids.filter(has).length ? { ...q, ids: q.ids.filter(has) } : null;
-      return still(p) ?? (carry ? still(keptFor(item.id, replaced)?.picked as Picked | undefined) : null);
+      return (related ? still(p) : null) ?? (carry ? still(keptFor(item.id, replaced)?.picked as Picked | undefined) : null);
     });
     const mine = loadViews(item.id);
     if (!mine.length) for (let id = replaced[item.id], n = 0; id && n < 24; id = replaced[id], n++) { const before = loadViews(id); if (before.length) { storeViews(item.id, before); setViews(before); return; } }

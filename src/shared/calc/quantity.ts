@@ -86,9 +86,12 @@ function concrete(a: QuantityIn): CalcResult {
     steps.push(`${p.label ?? (p.shape === "pier_square" ? "Square piers" : p.shape === "pier_round" ? "Round piers" : p.shape === "slab" ? "Slab" : "Strip footing")}: ${how} = ${r3(n * each)} m³.`);
   }
   const withWaste = total * (1 + waste / 100);
-  const order = Math.ceil(withWaste / stepM3 - 1e-9) * stepM3;
-  steps.push(`Total ${r3(total)} m³; with ${waste}% waste ${r3(withWaste)} m³; ordered in ${stepM3} m³ steps: ${r2(order)} m³.`);
-  return checked(result(`Concrete: ${r2(order)} m³ to order`, `${r2(total)} cubic metres, so order ${r2(order)} with ${waste} per cent waste.`, { volume_m3: r3(total), with_waste_m3: r3(withWaste), order_m3: r2(order), waste_pct: waste }, steps, [
+  const rawOrder = Math.ceil(withWaste / stepM3 - 1e-9) * stepM3;
+  const [digits, exponent] = String(stepM3).split("e");
+  const places = Math.max(0, (digits.split(".")[1]?.length ?? 0) - Number(exponent ?? 0));
+  const order = places <= 100 ? Number(rawOrder.toFixed(places)) : rawOrder;
+  steps.push(`Total ${r3(total)} m³; with ${waste}% waste ${r3(withWaste)} m³; ordered in ${stepM3} m³ steps: ${order} m³.`);
+  return checked(result(`Concrete: ${order} m³ to order`, `${r2(total)} cubic metres, so order ${order} with ${waste} per cent waste.`, { volume_m3: r3(total), with_waste_m3: r3(withWaste), order_m3: order, waste_pct: waste }, steps, [
     `Waste is ${waste}%: change it if you like. Check your supplier's minimum order and steps.`,
   ]), concreteSecond(a, total, withWaste, order));
 }
@@ -103,8 +106,11 @@ function decking(a: QuantityIn): CalcResult {
   const js = opt(a.joist_spacing_mm, "joist_spacing_mm");
   const per = Math.round(opt(a.screws_per_joist, "screws_per_joist") ?? 2);
   const steps: string[] = [];
-  const rows = Math.ceil(W / (b + g) - 1e-9);
-  steps.push(`Boards across: ${fmt(W)} ÷ (${b} + ${g} gap) = ${r2(W / (b + g))}, so ${rows} rows.`);
+  const rows = Math.ceil((W + g) / (b + g) - 1e-9);
+  const cover = rows * b + (rows - 1) * g;
+  const previousCover = (rows - 1) * b + Math.max(0, rows - 2) * g;
+  const noise = Number.EPSILON * Math.max(1, W, cover) * 16;
+  steps.push(`Boards across: (${fmt(W)} + ${g} gap) ÷ (${b} + ${g} gap) = ${r2((W + g) / (b + g))}, so ${rows} rows covering ${cover} mm with gaps between boards.`);
   const lm = (rows * L) / 1000;
   const lmW = lm * (1 + waste / 100);
   steps.push(`Lineal metres: ${rows} × ${r3(L / 1000)} = ${r2(lm)} m; with ${waste}% waste ${r2(lmW)} m.`);
@@ -126,7 +132,7 @@ function decking(a: QuantityIn): CalcResult {
     { rows, lineal_m: r2(lm), lineal_with_waste_m: r2(lmW), boards, screws, waste_pct: waste },
     steps,
     [`Waste is ${waste}%: change it if you like. Board gap and fixing pattern come from the board maker's guide.`],
-  ), [coverage("Board rows", rows, b + g, W), second("Deck length", lm * 1000, Array.from({ length: rows }, () => L).reduce((x, y) => x + y, 0)), second("Deck length with waste", lmW * 1000, lm * 1000 + lm * waste * 10), ...(bl ? [coverage("Board count", boards!, bl, lmW * 1000)] : []), ...(js ? [coverage("Screw count", screws!, 1, rows * (Math.floor(L / js + 1e-9) + 1) * per * (1 + waste / 100))] : [])]);
+  ), [second("Board rows", rows, rows, "count", Number.isInteger(rows) && rows > 0 && cover >= W - noise && previousCover < W - noise), second("Deck length", lm * 1000, Array.from({ length: rows }, () => L).reduce((x, y) => x + y, 0)), second("Deck length with waste", lmW * 1000, lm * 1000 + lm * waste * 10), ...(bl ? [coverage("Board count", boards!, bl, lmW * 1000)] : []), ...(js ? [coverage("Screw count", screws!, 1, rows * (Math.floor(L / js + 1e-9) + 1) * per * (1 + waste / 100))] : [])]);
 }
 
 function netWall(a: QuantityIn, steps: string[]) {

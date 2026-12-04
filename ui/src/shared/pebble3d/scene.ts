@@ -1111,7 +1111,7 @@ function build(renderer: THREE.WebGLRenderer, o: SceneOptions, keep: <T extends 
       still = doing.still;
       goal = doing.acting;
       const nextJob = doing.acting === "working" ? Math.max(0, doing.picture - 1) : job;
-      if (state === "done" && !still && stateT < 1.7) { job = nextJob; return; } // let the hop land first
+      if (state === "done" && !still && !reduced && stateT < 1.7) { job = nextJob; return; } // let the hop land first
       setState(still ? "resting" : goal, nextJob);
     },
     /** The hop and sparkles of a finished job, once. */
@@ -1135,6 +1135,8 @@ function build(renderer: THREE.WebGLRenderer, o: SceneOptions, keep: <T extends 
     },
     reduced(on: boolean) {
       reduced = on;
+      // With motion reduced there is no hop to land before showing fresh work.
+      if (on && state === "done" && goal !== "resting") setState(goal, job);
     },
     /** The size of the voice's real sound right now (nought when there is none to hear). */
     level(v: number) {

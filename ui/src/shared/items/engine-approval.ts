@@ -12,10 +12,12 @@ export function engineApprovalView(host: HTMLElement, initial: EngineApproval, i
   const message = el("p"), actions = el("div"); message.role = "status"; actions.className = "engine-permission-actions";
   root.append(heading, label, command, reasonLabel, reason, message, actions);
   let state = initial, busy = false, closed = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let checking = false;
   const base = `/api/hq/engine-approvals/${encodeURIComponent(id)}`;
   const render = () => {
     message.textContent = state.message; actions.replaceChildren();
-    if (state.state !== "open") return;
+    if (state.state !== "open") { clearInterval(timer); timer = undefined; return; }
     for (const [text, choice] of [["Allow once", "once"], ["No", "deny"]] as const) {
       const button = el("button", text); button.type = "button"; button.disabled = busy;
       button.onclick = async () => {
@@ -30,13 +32,19 @@ export function engineApprovalView(host: HTMLElement, initial: EngineApproval, i
     }
   };
   const refresh = async () => {
-    if (closed || busy) return;
-    try { const response = await fetch(base, { cache: "no-store", credentials: "same-origin" }); if (!response.ok) throw new Error(); const next = await response.json(); if (!closed && !busy) { state = next; render(); } }
-    catch { if (!closed && !busy) { state = { ...state, state: "done", message: "Connect to check whether the engine is still waiting." }; render(); } }
+    if (closed || busy || checking || document.hidden || state.state !== "open") return;
+    checking = true;
+    try { const response = await fetch(base, { cache: "no-store", credentials: "same-origin" }); if (!response.ok) throw new Error(); const next = await response.json(); if (!closed && !busy && state.state === "open") { state = next; render(); } }
+    catch { if (!closed && !busy && state.state === "open") { state = { ...state, state: "done", message: "Connect to check whether the engine is still waiting." }; render(); } }
+    finally { checking = false; }
   };
-  message.textContent = "Checking the question...";
-  void refresh(); const timer = setInterval(() => { void refresh(); }, 1000);
-  return () => { closed = true; clearInterval(timer); root.remove(); };
+  const visibility = () => {
+    clearInterval(timer); timer = undefined;
+    if (!document.hidden && !closed && state.state === "open") { void refresh(); timer = setInterval(() => { void refresh(); }, 1000); }
+  };
+  render(); visibility();
+  document.addEventListener("visibilitychange", visibility);
+  return () => { closed = true; clearInterval(timer); document.removeEventListener("visibilitychange", visibility); root.remove(); };
 }
 export function phoneView(host: HTMLElement, payload: EngineApproval, id: string) {
   if (!host.isConnected) return;

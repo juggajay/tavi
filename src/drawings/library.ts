@@ -80,7 +80,11 @@ export async function scanForNew() {
   for (const file of await walk(DRAWINGS_DIR)) {
     if (!/\.zip$/i.test(file)) continue;
     const name = path.basename(file, path.extname(file)).replace(/[-_]?anxF$/i, "").replace(/[^\w .&()-]/g, "").trim() || "Project";
-    const dest = path.join(DRAWINGS_DIR, name);
+    const dest = path.resolve(DRAWINGS_DIR, name);
+    if (/^[. ]+$/.test(name) || path.dirname(dest) !== path.resolve(DRAWINGS_DIR)) {
+      audit("system", "drawings.unzip_failed", null, { zip: path.basename(file), error: "Invalid project folder name" });
+      continue;
+    }
     await mkdir(dest, { recursive: true });
     try {
       await execFileP(TAR, ["-xf", file, "-C", dest], { windowsHide: true, timeout: 10 * 60_000 });
@@ -94,17 +98,29 @@ export async function scanForNew() {
   let added = 0;
   for (const file of await walk(DRAWINGS_DIR)) {
     if (!/\.pdf$/i.test(file)) continue;
-    const known = db.prepare("SELECT 1 FROM drawing_files WHERE path = ?").get(file);
-    if (known) continue;
-    const hash = await sha256(file);
-    if (db.prepare("SELECT 1 FROM drawing_files WHERE hash = ?").get(hash)) continue; // same PDF already indexed elsewhere
-    db.prepare("INSERT INTO drawing_files (hash, path, name, project, status, added_at) VALUES (?, ?, ?, ?, 'queued', ?)").run(
-      hash,
-      file,
-      path.basename(file),
-      projectOf(file),
-      nowIso(),
-    );
+    const known = db.prepare("SELECT hash, content_hash, project, folder_id FROM drawing_files WHERE path = ?").get(file) as
+      { hash: string; content_hash: string | null; project: string; folder_id: string | null } | undefined;
+    const contentHash = await sha256(file);
+    if (known && (known.content_hash ?? known.hash) === contentHash) continue;
+    // Keep the original content key where possible, for existing links. A second path gets its own file key.
+    const hash = db.prepare("SELECT 1 FROM drawing_files WHERE hash = ?").get(contentHash)
+      ? createHash("sha256").update(`${contentHash}\0${file}`).digest("hex") : contentHash;
+    db.exec("BEGIN");
+    try {
+      if (known) {
+        db.prepare("DELETE FROM sheet_fts WHERE sheet_id IN (SELECT id FROM sheets WHERE file_hash = ?)").run(known.hash);
+        db.prepare("DELETE FROM sheets WHERE file_hash = ?").run(known.hash);
+        db.prepare("DELETE FROM drawing_files WHERE hash = ?").run(known.hash);
+        applySupersession(known.project);
+      }
+      db.prepare("INSERT INTO drawing_files (hash, content_hash, path, name, project, status, added_at, folder_id) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?)").run(
+        hash, contentHash, file, path.basename(file), projectOf(file), nowIso(), known?.folder_id ?? null,
+      );
+      db.exec("COMMIT");
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
     added++;
   }
   return added;
@@ -186,12 +202,13 @@ function latestRev(revs: string[]): string | null {
  * - copies with the same number but a different title may be a different drawing (renumbered, another consultant): checked, not superseded
  */
 function applySupersession(project: string) {
-  const rows = db.prepare("SELECT id, sheet_no, revision, confidence, title FROM sheets WHERE project = ? AND sheet_no IS NOT NULL").all(project) as {
+  const rows = db.prepare("SELECT id, sheet_no, revision, confidence, title, metadata_conflict FROM sheets WHERE project = ? AND sheet_no IS NOT NULL").all(project) as {
     id: string;
     sheet_no: string;
     revision: string | null;
     confidence: string;
     title: string | null;
+    metadata_conflict: number;
   }[];
   const groups = new Map<string, typeof rows>();
   for (const r of rows) {
@@ -201,13 +218,14 @@ function applySupersession(project: string) {
   const set = db.prepare("UPDATE sheets SET status = ?, superseded_by = ? WHERE id = ?");
   for (const g of groups.values()) {
     const withRev = g.filter((r) => r.revision);
-    const trusted = withRev.filter((r) => r.confidence !== "low");
+    const trusted = withRev.filter((r) => r.confidence !== "low" && !r.metadata_conflict);
     const revs = [...new Set(withRev.map((r) => r.revision!.toUpperCase()))];
     // Nothing confident and the copies disagree: can't tell which is current.
     const latest = trusted.length ? latestRev([...new Set(trusted.map((r) => r.revision!.toUpperCase()))]) : revs.length === 1 ? revs[0] : null;
     const top = latest ? (trusted.length ? trusted : withRev).find((r) => r.revision!.toUpperCase() === latest) : undefined;
     const doubt = new Set<string>();
     for (const r of g) {
+      if (r.metadata_conflict) doubt.add(r.id);
       if (!top || !r.revision) {
         doubt.add(r.id);
         continue;
@@ -230,8 +248,8 @@ export async function processQueue() {
   indexing = true;
   try {
     for (;;) {
-      const f = db.prepare("SELECT hash, path, name, project FROM drawing_files WHERE status = 'queued' ORDER BY added_at LIMIT 1").get() as
-        | { hash: string; path: string; name: string; project: string }
+      const f = db.prepare("SELECT hash, content_hash, path, name, project FROM drawing_files WHERE status = 'queued' ORDER BY added_at LIMIT 1").get() as
+        | { hash: string; content_hash: string | null; path: string; name: string; project: string }
         | undefined;
       if (!f) break;
       db.prepare("UPDATE drawing_files SET status = 'indexing' WHERE hash = ?").run(f.hash);
@@ -252,8 +270,8 @@ export async function processQueue() {
   }
 }
 
-async function indexFile(f: { hash: string; path: string; name: string; project: string }) {
-  const dataDir = path.join(INDEX, f.hash);
+async function indexFile(f: { hash: string; content_hash: string | null; path: string; name: string; project: string }) {
+  const dataDir = path.join(INDEX, f.content_hash ?? f.hash);
   const res = await pyIngest(f.path, dataDir);
   db.prepare("UPDATE drawing_files SET page_count = ? WHERE hash = ?").run(res.page_count, f.hash);
   const register = res.register ?? {};
@@ -264,8 +282,8 @@ async function indexFile(f: { hash: string; path: string; name: string; project:
     const fields = decided[i];
     const id = newId("sht");
     db.prepare(
-      `INSERT INTO sheets (id, file_hash, page, project, sheet_no, title, revision, discipline, read_path, source, confidence, status, title_block_box, width_pt, height_pt, data_dir, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO sheets (id, file_hash, page, project, sheet_no, title, revision, discipline, read_path, source, confidence, status, title_block_box, width_pt, height_pt, data_dir, created_at, metadata_conflict)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       f.hash,
@@ -284,6 +302,7 @@ async function indexFile(f: { hash: string; path: string; name: string; project:
       p.height_pt,
       dataDir,
       nowIso(),
+      Number(fields.disputed),
     );
     db.prepare("INSERT INTO sheet_fts (sheet_id, sheet_no, title, body) VALUES (?, ?, ?, ?)").run(id, fields.sheet_no ?? "", fields.title ?? "", p.text);
   }
@@ -312,7 +331,7 @@ async function decideFields(
   // A4 with no sheet number is a document even if it has "Date" / "Project" labels; A3 only if it has no title-block labels.
   const longSide = Math.max(p.width_pt, p.height_pt);
   const labelsFound = !(p.title_block_box[0] === 0.6 && p.title_block_box[1] === 0.7);
-  const doc = () => ({ sheet_no: null, title: f.name.replace(/\.pdf$/i, ""), revision: fn.revision ?? null, source: "document (not a drawing sheet)", confidence: "n/a", kind: "document" as const });
+  const doc = () => ({ sheet_no: null, title: f.name.replace(/\.pdf$/i, ""), revision: fn.revision ?? null, source: "document (not a drawing sheet)", confidence: "n/a", kind: "document" as const, disputed: false });
   if (!fn.sheet_no && !tb.sheet_no && (longSide < 900 || (longSide < 1100 && !labelsFound))) return doc();
 
   let sheet_no = fn.sheet_no ?? tb.sheet_no ?? null;
@@ -323,7 +342,12 @@ async function decideFields(
   if (fn.sheet_no || fn.title || fn.revision) sources.push("file name");
   if (tb.sheet_no || tb.title || tb.revision) sources.push("title block text");
   if (!fn.title && reg(sheet_no ?? undefined)?.title) sources.push("cover drawing list");
-  let confidence = sheet_no && revision && title ? (fn.sheet_no && tb.sheet_no && normNo(fn.sheet_no) !== normNo(tb.sheet_no) ? "low" : "high") : "low";
+  let disputed = Boolean(
+    (fn.sheet_no && tb.sheet_no && normNo(fn.sheet_no) !== normNo(tb.sheet_no)) ||
+    (fn.revision && tb.revision && fn.revision.trim().toUpperCase() !== tb.revision.trim().toUpperCase()) ||
+    (okTitle(fn.title) && okTitle(tb.title) && !sameTitle(fn.title!, tb.title!)),
+  );
+  let confidence = sheet_no && revision && title && !disputed ? "high" : "low";
 
   // Anything missing, or a sheet with no usable text: let Claude read the title block.
   if (!sheet_no || !revision || !title || p.read_path !== "text") {
@@ -340,13 +364,14 @@ async function decideFields(
       const disagree =
         (fn.revision && v.revision && fn.revision.toUpperCase() !== v.revision.toUpperCase()) ||
         (sheet_no && v.sheet_no && normNo(sheet_no) !== normNo(v.sheet_no));
-      if (disagree) confidence = "low"; // two reads of the same sheet don't match: a person should check
+      if (disagree) { confidence = "low"; disputed = true; } // two reads of the same sheet don't match: a person should check
       else confidence = sheet_no && revision ? (v.confidence === "high" ? "medium" : "low") : "low";
     } catch (err) {
       sources.push(`title block unreadable (${err instanceof Error ? err.message : String(err)})`);
     }
   }
-  return { sheet_no, title, revision, source: sources.join(" + ") || "none", confidence, kind: "sheet" as const };
+  if (disputed) confidence = "low";
+  return { sheet_no, title, revision, source: sources.join(" + ") || "none", confidence, kind: "sheet" as const, disputed };
 }
 
 /** Run fn over items with at most `limit` running at once, keeping order. */
@@ -417,7 +442,28 @@ function rowsOf(ws: Word[]) {
     if (r && Math.abs(r[0][1] - w[1]) < 0.004) r.push(w);
     else rows.push([w]);
   }
-  return rows.map((r) => r.sort((a, b) => a[0] - b[0]).map((w) => w[4]));
+  for (const r of rows) r.sort((a, b) => a[0] - b[0]);
+  // Repeated, widely separated left edges define cells. Spaces inside a cell never create a new column.
+  const starts: { x: number; count: number }[] = [];
+  for (const r of rows.filter((r) => r.length >= 6)) {
+    const seen = new Set<typeof starts[number]>();
+    for (const [i, w] of r.entries()) {
+      if (i && w[0] - r[i - 1][2] < 0.012) continue;
+      let start = starts.find((s) => Math.abs(s.x - w[0]) < 0.004);
+      if (!start) starts.push(start = { x: w[0], count: 0 });
+      if (!seen.has(start)) { start.count++; seen.add(start); }
+    }
+  }
+  const columns = starts.filter((s) => s.count >= 5).sort((a, b) => a.x - b.x);
+  if (columns.length < 6) return [];
+  return rows.map((r) => {
+    const cells = columns.map(() => "");
+    for (const w of r) {
+      const col = columns.findLastIndex((s) => w[0] >= s.x - 0.004);
+      if (col >= 0) cells[col] += `${cells[col] ? " " : ""}${w[4]}`;
+    }
+    return cells;
+  });
 }
 
 /**
@@ -425,7 +471,7 @@ function rowsOf(ws: Word[]) {
  * ("D04S 0033.1 ..." or "0033.1 D04S ..."). Null for sheets that aren't an item table (legends, notes).
  */
 function keyColumn(rows: string[][]) {
-  const table = rows.filter((r) => r.length >= 6);
+  const table = rows.filter((r) => r.filter(Boolean).length >= 6);
   const col = (p: number) => table.map((r) => r[p]).filter((t) => t && /\d/.test(t));
   const repeats = (p: number) => col(p).length >= 5 && new Set(col(p)).size <= col(p).length * 0.6;
   for (let p = 0; p < 3; p++) {
@@ -455,16 +501,19 @@ export async function scheduleRows(project: string, o: { numbers?: string[]; fro
     if (k === null) continue;
     used.push(s);
     for (const r of rows) {
-      if (r.length < 6 || !r[k] || !/\d/.test(r[k])) continue;
-      const row = { sheet: s, row: r.join(" ") };
+      if (r.filter(Boolean).length < 6 || !r[k] || !/\d/.test(r[k])) continue;
+      const row = { sheet: s, row: r.filter(Boolean).join(" ") };
       add(items, r[k], row);
       for (const t of new Set([r[k - 1], r[k + 1]])) if (t && /\d/.test(t)) add(types, t, row);
     }
   }
   const numbers = o.fromPlan ? [...new Set((await words(o.fromPlan)).map((w) => w[4]).filter((t) => items.has(t)))] : (o.numbers ?? []);
   let budget = 200; // rows returned, so a broad type lookup can't flood the answer
+  const omitted: string[] = [];
   const found = numbers.map((n) => {
-    const rows = (items.get(n) ?? types.get(n) ?? []).slice(0, Math.max(0, budget));
+    const matches = items.get(n) ?? types.get(n) ?? [];
+    const rows = matches.slice(0, budget);
+    if (matches.length > rows.length) omitted.push(n);
     budget -= rows.length;
     return { number: n, rows: rows.map((r) => ({ sheet: describeSheet(r.sheet), row: r.row })) };
   });
@@ -474,8 +523,9 @@ export async function scheduleRows(project: string, o: { numbers?: string[]; fro
     not_tables: candidates.filter((s) => !used.includes(s)).map(describeSheet),
     listed_twice: twice.length ? `${twice.join(", ")}: the same number is on more than one row. Tell the user both rows; it may need an RFI.` : undefined,
     found: found.filter((f) => f.rows.length),
-    not_found: found.filter((f) => !f.rows.length).map((f) => f.number),
-    truncated: budget < 0 || undefined,
+    not_found: numbers.filter((n) => !items.has(n) && !types.has(n)),
+    omitted,
+    truncated: omitted.length > 0 || undefined,
   };
 }
 
@@ -484,24 +534,30 @@ export async function locate(s: Sheet, phrase: string, max = 6) {
   const ws = await words(s);
   const toks = phrase.toLowerCase().split(/\s+/).filter(Boolean);
   if (!toks.length) return [];
-  const hits: { text: string; box: number[] }[] = [];
-  for (let i = 0; i < ws.length && hits.length < max; i++) {
-    if (!ws[i][4].toLowerCase().includes(toks[0])) continue;
+  const matches = (word: string, token: string) => {
+    if (!/\d/.test(token)) return word.includes(token);
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?<![\\p{L}\\p{N}._/-])${escaped}(?![\\p{L}\\p{N}._/-])`, "u").test(word);
+  };
+  const hits: { text: string; box: number[]; exact: boolean }[] = [];
+  for (let i = 0; i < ws.length; i++) {
+    if (!matches(ws[i][4].toLowerCase(), toks[0])) continue;
     let j = 1;
     const run = [ws[i]];
     for (; j < toks.length && i + j < ws.length; j++) {
-      if (!ws[i + j][4].toLowerCase().includes(toks[j])) break;
+      if (!matches(ws[i + j][4].toLowerCase(), toks[j])) break;
       run.push(ws[i + j]);
     }
     if (j < toks.length) continue;
     hits.push({
+      exact: run.every((w, j) => w[4].toLowerCase() === toks[j]),
       text: run.map((w) => w[4]).join(" "),
       box: [Math.min(...run.map((w) => w[0])), Math.min(...run.map((w) => w[1])), Math.max(...run.map((w) => w[2])), Math.max(...run.map((w) => w[3]))].map((v) =>
         Number(v.toFixed(4)),
       ),
     });
   }
-  return hits;
+  return hits.sort((a, b) => Number(b.exact) - Number(a.exact)).slice(0, Math.max(0, max)).map(({ exact: _exact, ...hit }) => hit);
 }
 
 export async function search(q: string, o: { project?: string; includeSuperseded?: boolean; limit?: number } = {}) {

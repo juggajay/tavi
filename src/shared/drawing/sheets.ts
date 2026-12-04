@@ -112,7 +112,8 @@ export function materialSaid(materials: Record<string, string> | undefined, p: {
     words = name.split(" ").map(one);
   const kinds: Record<string, string[]> = { ply: ["PLY", "PLYWOOD"], mdf: ["MDF"], steel: ["STEEL", "METAL"], hardwood: ["HARDWOOD", "TIMBER"], pine: ["PINE", "SOFTWOOD", "TIMBER"], oak: ["OAK", "TIMBER"], walnut: ["WALNUT", "TIMBER"], concrete: ["CONCRETE"], plain: [] };
   const named =
-    es.find(([k]) => k === label || one(k) === label || k === name)?.[1] ??
+    es.find(([k]) => k === name)?.[1] ??
+    es.find(([k]) => k === label || one(k) === label)?.[1] ??
     es.find(([k]) => k.split(" ").map(one).every((w) => words.includes(w)))?.[1] ??
     es.find(([k]) => kinds[p.material]?.includes(k))?.[1];
   if (named) return named;
@@ -704,8 +705,22 @@ function scheduleBlock(ctx: Ctx, maxW: number): Block {
   const head = ["NO.", "PART", "QTY", "MATERIAL", "THK", "WIDTH", "LENGTH", "NOTES"];
   // (a family of alike slats is one row: its part numbers, how many in all, their section; each length is in the slat
   // schedule)
-  const inFamily = new Map<number, SlatFamily>();
-  for (const f of ctx.families) for (const m of f.marks) inFamily.set(m, f);
+  const groups: { marks: number[]; families: SlatFamily[] }[] = [];
+  for (const f of ctx.families) {
+    // Keep separately named materials in separate rows, even within one panel.
+    const bySpec = new Map<string, number[]>();
+    for (const m of f.marks) {
+      const spec = ctx.spec(ctx.marks[m - 1].first);
+      bySpec.set(spec, [...(bySpec.get(spec) ?? []), m]);
+    }
+    for (const ms of bySpec.values()) {
+      const shared = groups.filter((g) => g.marks.some((m) => ms.includes(m)));
+      const group = { marks: [...new Set([...ms, ...shared.flatMap((g) => g.marks)])].sort((a, c) => a - c), families: [...new Set([f, ...shared.flatMap((g) => g.families)])] };
+      for (const g of shared) groups.splice(groups.indexOf(g), 1);
+      groups.push(group);
+    }
+  }
+  const inFamily = new Map(groups.flatMap((g) => g.marks.map((m) => [m, g] as const)));
   const rows = ctx.marks.flatMap((mk) => {
     const p = mk.first;
     const spec = ctx.spec(p);
@@ -714,7 +729,9 @@ function scheduleBlock(ctx: Ctx, maxW: number): Block {
     if (fam) {
       if (fam.marks[0] !== mk.mark) return [];
       // (its sheet is known once the sheets are numbered: room is kept for it, and it's filled in then)
-      return [[groupId(fam.marks.map((m) => ctx.marks[m - 1])), fam.label.toUpperCase(), String(fam.parts.length), code ?? spec, mm(p.T), mm(p.W), "VARIES", `LENGTHS AND END CUTS IN THE SLAT SCHEDULE, ${slatSheetToken(ctx.families.indexOf(fam))}`]];
+      const total = fam.marks.reduce((n, m) => n + ctx.marks[m - 1].qty, 0);
+      const sheets = fam.families.map((f) => slatSheetToken(ctx.families.indexOf(f))).join(" AND ");
+      return [[groupId(fam.marks.map((m) => ctx.marks[m - 1])), fam.families[0].label.toUpperCase(), String(total), code ?? spec, mm(p.T), mm(p.W), "VARIES", `LENGTHS AND END CUTS IN THE SLAT SCHEDULE, ${sheets}`]];
     }
     const note = [workNote(p, ctx), ctx.partNotes.get(mk.mark) ?? "", ctx.notDrawn.get(mk.mark) ?? ""].filter(Boolean).join(", ");
     return [[String(mk.mark), mk.label, String(mk.qty), code ?? spec, p.round ? `Ø${mm(p.T)}` : mm(p.T), p.round ? "–" : mm(p.W), mm(p.L), note || "–"]];
@@ -1674,7 +1691,7 @@ function jointBy(t: JointType) {
 export function makeSet(inp: SetInput): DrawingSet {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const built = buildModel(inp.model);
-  const { parts, marks } = analyseParts(inp.model, built);
+  const { parts, marks } = analyseParts(inp.model, built, (p) => materialOf(inp.materials, p));
   // every joint, grouped into types (19.1); a detail for each type (19.2)
   const joints = findAllJoints(inp.model, built, parts, marks);
   // whose each joint is, and how it's held in his words where the model doesn't say (19.7)

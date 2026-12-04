@@ -207,6 +207,7 @@ export class VoiceCall {
   /** The device has the call's voice muted (a round table: its lines are played by the app): what it says is unheard. */
   muted = false;
   private callAbort = new AbortController();
+  private turnCalls = new WeakMap<Turn, AbortSignal>();
   private releaseControls?: () => void;
   private manualInput = false;
   private inputOpen = false;
@@ -270,6 +271,8 @@ export class VoiceCall {
     if (this.deps.deliver) for (const turn of this.turns.values()) turn.abort.abort();
     this.userTurn = [];
     this.capturing = false;
+    this.gathering = 0;
+    this.collecting = Promise.resolve();
     this.line = null;
     this.claimable = null;
     this.turn = null;
@@ -497,9 +500,14 @@ export class VoiceCall {
     return !noise(all) && !CHECK_IN.test(all) && all.trim().split(/\s+/).length >= 3 && !this.isTalk(all) && !saysAgain(l?.text ?? "");
   }
 
+  /** A turn belongs to the call that created it, even when this instance is attached again. */
+  private currentCall(turn: Turn) {
+    return !!this.sb && this.turnCalls.get(turn) === this.callAbort.signal && !this.callAbort.signal.aborted;
+  }
+
   /** Send something for the voice to say, for a hand-over (and record it). */
   private say(turn: Turn, content: string, kind: "answer" | "fast" | "sorry" | "filler", piece = 1, last = true) {
-    if (!this.sb) return; // the call has ended: nothing to say it to
+    if (!this.currentCall(turn) || turn.abort.signal.aborted) return;
     // What the voice said before this is a finished line; what it says from here is the answer (or the filler).
     this.flushLine();
     if (kind !== "filler") turn.answered = true;
@@ -514,7 +522,7 @@ export class VoiceCall {
   /** One whole sentence of the answer, while the rest is still being written (Stage 10.5). Never after the owner has
    * cut in, never for a hand-over that's been replaced or finished. */
   private piece(turn: Turn, text: string) {
-    if (!text || turn.done || turn.superseded || turn.interrupted || !this.sb) return;
+    if (!text || turn.done || turn.superseded || turn.interrupted || !this.currentCall(turn)) return;
     if (!turn.pieces.length) turn.firstAt = this.atMs();
     turn.pieces.push(text);
     this.say(turn, text, "answer", turn.pieces.length, false);
@@ -545,7 +553,7 @@ export class VoiceCall {
    * pause ("I help at a club. | We meet every week..."), so it waits while words are still arriving (up to maxWaitMs),
    * and, when none have come at all, a little longer for a late transcript (lateMs).
    */
-  private async collect(claimed: Heard[], offsetMs: number): Promise<Heard[]> {
+  private async collect(claimed: Heard[], offsetMs: number, signal: AbortSignal): Promise<Heard[]> {
     const t0 = Date.now();
     const pick = () => {
       const pool = [...new Set([...claimed, ...this.userTurn])].sort((a, b) => a.start - b.start);
@@ -561,6 +569,7 @@ export class VoiceCall {
     const late = this.deps.lateMs ?? 1200;
     const max = this.deps.maxWaitMs ?? 2500;
     for (;;) {
+      if (signal.aborted) return [];
       const waited = Date.now() - t0;
       const took = pick();
       // they carried on past the point where it handed over: wait for them to stop (600 ms with no new words)
@@ -626,10 +635,13 @@ export class VoiceCall {
   }
 
   private async handOver(delegationId: string, offsetMs: number, finishedInput = false) {
+    if (!this.sb) return;
+    const callSignal = this.callAbort.signal;
     const cut = this.speechCut;
     const handedAt = this.now();
     // The acknowledgement is the voice service's automatic one, 800 ms in (live.ts). Nothing is sent to cancel it.
     const turn: Turn = { id: delegationId, ...(finishedInput && delegationId.startsWith("tap_") ? { gateway: true } : {}), utterance: "", jobId: null, handedAt, answered: false, readOut: false, done: false, finishedAt: 0, sent: [], abort: new AbortController(), pieces: [] };
+    this.turnCalls.set(turn, callSignal);
     this.gathering++;
     // A hand-over came after all: the voice's promise (Stage 18.2) is being kept, so the gateway leaves it alone. Words it
     // was waiting on that are no longer the voice's to answer are this hand-over's.
@@ -659,12 +671,17 @@ export class VoiceCall {
     let words: Heard[];
     try {
       await before;
+      if (!this.currentCall(turn) || turn.abort.signal.aborted) return;
       this.capturing = true;
-      words = finishedInput ? [...claimed, ...this.userTurn] : await this.collect(claimed, offsetMs).finally(release);
-      if (finishedInput) { this.userTurn = []; release(); }
-      this.capturing = false;
+      words = finishedInput ? [...claimed, ...this.userTurn] : await this.collect(claimed, offsetMs, callSignal);
+      if (!this.currentCall(turn) || turn.abort.signal.aborted) return;
+      if (finishedInput) this.userTurn = [];
     } finally {
-      this.gathering--;
+      release();
+      if (!callSignal.aborted && this.callAbort.signal === callSignal) {
+        this.capturing = false;
+        this.gathering--;
+      }
     }
     // what he said after these words is his next line (the gateway may act on it, Stage 18.1)
     if (this.userTurn.length) this.armAct();
@@ -695,6 +712,7 @@ export class VoiceCall {
 
   /** A turn with its words: to the brain (or the fast path, or the round table) and its answer back to the voice. */
   private async run(turn: Turn, words: Heard[], fresh: string, prev: Turn | null, o: { offsetMs: number; by?: ActedBy; voiceSaid?: string }) {
+    if (!this.currentCall(turn) || turn.abort.signal.aborted) return;
     const { handedAt, id: delegationId } = turn;
     // The old fallback, for what it was for: a hand-over whose words never arrived, about something not yet handed over.
     const utterance = fresh || this.lastUserLine;
@@ -743,11 +761,14 @@ export class VoiceCall {
       res = { spoken: `Tap to talk is ${tapChange ? "on" : "off"}.`, fast: true };
     } else res = await this.deps.answer({ delegationId, utterance, jobId, corrects: corrects && !corrects.stopped ? corrects.utterance : undefined, carried: turn.carried, signal: turn.abort.signal, speak, note, by: o.by, voiceSaid: o.voiceSaid, heard }).catch(() => null);
     clearTimeout(turn.fillerTimer);
+    if (!this.currentCall(turn) || turn.abort.signal.aborted) return;
     turn.done = true;
     turn.finishedAt = this.now();
     if (turn.superseded) return; // replaced by a correction: its answer is never said
     if (res && "spoken" in res && this.deps.deliver && !turn.interrupted && !turn.abort.signal.aborted) {
-      if (await this.deps.deliver(res.spoken, turn.id, turn.abort.signal)) {
+      const delivered = await this.deps.deliver(res.spoken, turn.id, turn.abort.signal);
+      if (!this.currentCall(turn) || turn.abort.signal.aborted) return;
+      if (delivered) {
         turn.answered = true; turn.readOut = true;
         this.deps.remember?.(`Assistant (backend result): ${res.spoken}`);
         if (!turn.gateway) this.sb?.send({ type: "session.thinking.append", delegation_id: turn.id, content: "The bot's answer was played on the phone. Say nothing yourself." });
@@ -773,8 +794,9 @@ export class VoiceCall {
       if (!turn.interrupted && res && !res.fast && this.lastHeardAt > own) {
         const until = Date.now() + 4000;
         const gap = this.deps.speakAfterMs ?? SPEAK_AFTER_MS;
-        while (this.sb && Date.now() - this.lastHeardAt < gap && Date.now() < until) await sleep(100);
+        while (this.currentCall(turn) && Date.now() - this.lastHeardAt < gap && Date.now() < until) await sleep(100);
       }
+      if (!this.currentCall(turn) || turn.abort.signal.aborted) return;
       if (!turn.interrupted) this.say(turn, res ? res.spoken : SORRY, !res ? "sorry" : res.fast ? "fast" : "answer");
       return done({ streamed: false });
     }
@@ -888,6 +910,7 @@ export class VoiceCall {
   private gatewayTurn(words: Heard[], text: string, by: ActedBy, voiceSaid?: string) {
     const id = `gw_${Date.now().toString(36)}${(++this.seq).toString(36)}`;
     const turn: Turn = { id, gateway: true, by, utterance: "", jobId: null, handedAt: this.now(), answered: false, readOut: false, done: false, finishedAt: 0, sent: [], abort: new AbortController(), pieces: [] };
+    this.turnCalls.set(turn, this.callAbort.signal);
     // what the voice is saying to these words by itself belongs to this turn, said before its answer
     if (this.line && !this.line.turn && words.length && this.line.start >= words[0].start) Object.assign(this.line, { turn, when: "before" as const });
     const prev = this.lastReal;

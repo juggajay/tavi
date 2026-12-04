@@ -28,7 +28,7 @@ export function bookPage(id: string, page: number): Book | null {
 
 /** The page's size in points (asked once of the engine, then remembered). */
 export async function dims(b: Book, page: number) {
-  const key = `${b.id}:${page}:${b.mtime}`;
+  const key = `${b.id}:${page}:${b.hash ?? b.mtime}`;
   let d = sizes.get(key);
   if (!d) {
     d = await pageSize(b.path, page - 1);
@@ -43,7 +43,7 @@ export async function refInfo(b: Book, page: number) {
   return { book_id: b.id, page, aspect: d.w / d.h, max_z: maxZoom({ width_pt: d.w }) };
 }
 
-const dir = (b: Book, page: number) => path.join(REF_PAGES, b.id, `p${page}`);
+const dir = (b: Book, page: number) => path.join(REF_PAGES, b.id, b.hash ?? String(b.mtime), `p${page}`);
 
 export const refPageImage = (b: Book, page: number, width: RefWidth) => renderOnce(path.join(dir(b, page), `page-${width}.png`), b.path, page - 1, [0, 0, 1, 1], width);
 

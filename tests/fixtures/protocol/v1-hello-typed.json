@@ -18,7 +18,8 @@
       "subject": "Window sizes for Sample House",
       "to": [
         "ruvo@example.com"
-      ]
+      ],
+      "bcc": []
     },
     "type": "approval"
   },

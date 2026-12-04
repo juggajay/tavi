@@ -25,9 +25,9 @@ for (const name of ["log", "warn", "error", "info"] as const) {
   console[name] = (...words: unknown[]) => { captured.push(words.map(String).join(" ")); original(...words); };
 }
 
-type Plan = { head?: string | null; branch?: string | null; remote?: string | null; merge?: string | null; listed?: string | GitResult; known?: boolean; all?: GitResult };
+type Plan = { head?: string | null; branch?: string | null; remote?: string | null; merge?: string | null; listed?: string | GitResult; known?: boolean; ancestor?: boolean; all?: GitResult };
 function fakeGit(plan: Plan = {}) {
-  const p = { head: HERE, branch: "main", remote: "origin", merge: "refs/heads/main", listed: `${NEWER}\trefs/heads/main`, known: false, ...plan };
+  const p = { head: HERE, branch: "main", remote: "origin", merge: "refs/heads/main", listed: `${NEWER}\trefs/heads/main`, known: false, ancestor: true, ...plan };
   const calls: string[][] = [];
   const ok = (out: string): GitResult => ({ ok: true, out }), no: GitResult = { ok: false, why: "exit" };
   const git: Git = async (args) => {
@@ -38,6 +38,7 @@ function fakeGit(plan: Plan = {}) {
     if (args[0] === "config") return args[2].endsWith(".remote") ? (p.remote ? ok(p.remote) : no) : (p.merge ? ok(p.merge) : no);
     if (args[0] === "ls-remote") return typeof p.listed === "string" ? ok(p.listed) : p.listed;
     if (args[0] === "cat-file") return p.known ? ok("") : no;
+    if (args[0] === "merge-base") return p.ancestor ? ok("") : no;
     return no;
   };
   return { git, calls };
@@ -63,10 +64,17 @@ assert.ok(!g.calls.some((c) => c[0] === "cat-file"));
 assert.deepEqual(updateState(), { available: false, checked_at: now.toISOString() });
 assert.match(updateWords(), /^No newer version was found when Tavi last looked \(3 December 2026\)\.$/);
 
-// This copy is ahead: the remote's commit is already known here.
+// This copy is ahead: the remote's commit is an ancestor of the running commit.
 g = fakeGit({ known: true });
 assert.deepEqual(await checkForUpdate(g.git, now), { result: "same" });
 assert.equal(updateState().available, false);
+
+// Fetching a descendant or a different line of history does not install it.
+g = fakeGit({ known: true, ancestor: false });
+assert.deepEqual(await checkForUpdate(g.git, now), { result: "newer" });
+assert.deepEqual(g.calls.at(-1), ["merge-base", "--is-ancestor", NEWER, HERE]);
+assert.equal(updateState().available, true);
+never(g.calls);
 
 // A detached head, no upstream, a local upstream, an upstream that is an address, a branch the remote doesn't have, no
 // git, not a Git folder: not known, nothing shown, and the remote is never asked.

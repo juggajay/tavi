@@ -3,7 +3,7 @@ import type { Board, CutNode, CuttingInput, Layout, Piece, Rect, Stock } from ".
 const leaves = (n: CutNode): CutNode[] => n.split ? [...leaves(n.split.first), ...(n.split.second ? leaves(n.split.second) : [])] : n.piece ? [] : [n];
 const area = (r: Pick<Rect, "length" | "width">) => r.length * r.width;
 // Material names match whatever their capitals and spacing ("Western red cedar" on hand, "WESTERN RED CEDAR" drawn).
-const same = (x: string, y: string) => x.trim().replace(/s+/g, " ").toLowerCase() === y.trim().replace(/s+/g, " ").toLowerCase();
+const same = (x: string, y: string) => x.trim().replace(/\s+/g, " ").toLowerCase() === y.trim().replace(/\s+/g, " ").toLowerCase();
 function orientations(p: Piece, stock: Stock, a: CuttingInput) {
   return [false, ...(a.mode === "sheets" ? [true] : [])].filter(turned => {
     if (a.mode === "lengths") return !turned && p.width === stock.width;

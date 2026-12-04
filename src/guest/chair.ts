@@ -143,9 +143,13 @@ export const firstSentences = (text: string, n: number) => sentences(text).slice
 
 /** What the microphone heard is one of the speakers' own lines coming back through the speaker, not the owner. */
 export function isEcho(heard: string, said: string) {
+  // Word overlap alone loses a refusal or a correction, even when nearly every other word matches.
+  const negated = (text: string) => words(text).some(w => /^(no|not|never|neither|nor|without|cannot)$|n't$/.test(w));
+  if (negated(heard) !== negated(said)) return false;
   const h = words(heard).filter((w) => w.length > 2);
   if (h.length < 3) return false;
   const s = new Set(words(said));
+  if (h.some(w => /^(actually|instead|rather|wait|stop|cancel|correction|wrong)$/.test(w) && !s.has(w))) return false;
   return h.filter((w) => s.has(w)).length / h.length >= 0.7;
 }
 
@@ -339,7 +343,7 @@ export class Chair {
       const brief = await this.d.pebble({ task: "brief", lines: this.lines, afterOwner: true, signal });
       if (signal.aborted) return null;
       this.brief = (brief ?? "").replace(/\s+/g, " ").trim();
-      return { text: `${this.d.names().guest}'s here${this.brief ? ", and I've filled him in" : ""}.`, kind: "start" };
+      return { text: `${this.d.names().guest}'s here${this.brief ? ", and I've prepared the brief" : ""}.`, kind: "start" };
     }
     if (step.who === "pebble") {
       let text = await this.d.pebble({ task: step.task, lines: this.lines, afterOwner: first, signal });

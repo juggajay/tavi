@@ -646,6 +646,21 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (bot, lane, conversation)
   );
   `,
+  `
+  CREATE TABLE turn_requests (
+    id TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    job_json TEXT NOT NULL
+  );
+  ALTER TABLE approvals ADD COLUMN outcome_json TEXT;
+  `,
+  `
+  -- A drawing file key identifies one path association; identical copies share content_hash and extracted data.
+  ALTER TABLE drawing_files ADD COLUMN content_hash TEXT;
+  UPDATE drawing_files SET content_hash = hash;
+  CREATE INDEX drawing_files_content ON drawing_files(content_hash);
+  ALTER TABLE sheets ADD COLUMN metadata_conflict INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 function migrate() {

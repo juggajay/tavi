@@ -233,6 +233,8 @@ async function scanOnce(id: string) {
     const files = await walk(f.path);
     const capped = files.length >= MAX_FILES;
     const known = new Map((db.prepare("SELECT id, path, mtime, size FROM docs WHERE folder_id = ?").all(id) as { id: string; path: string; mtime: number; size: number }[]).map((d) => [d.path, d]));
+    const pdfs = f.kind === "managed" ? [] : db.prepare("SELECT hash, path FROM drawing_files WHERE folder_id = ?").all(id) as { hash: string; path: string }[];
+    const seenPdfs = new Set<string>();
     const seen = new Set<string>();
     let queued = 0;
     for (const file of files) {
@@ -247,6 +249,7 @@ async function scanOnce(id: string) {
       }
       if (kind === "pdf") {
         if (f.kind === "managed") continue; // the drawings watcher handles its own PDFs (and zips)
+        seenPdfs.add(file.path);
         const row = db.prepare("SELECT hash, mtime, size FROM drawing_files WHERE path = ?").get(file.path) as { hash: string; mtime: number | null; size: number | null } | undefined;
         if (row && row.mtime === file.mtime && row.size === file.size) continue;
         const hash = await sha256(file.path);
@@ -275,6 +278,22 @@ async function scanOnce(id: string) {
       bus.emit("files", { folder: id });
     }
     forgetDocs([...known.values()].filter((d) => !seen.has(d.path)));
+    // A capped or unreadable walk is not proof that a PDF has gone. Confirm the path is missing.
+    for (const pdf of pdfs.filter((p) => !seenPdfs.has(p.path) && !existsSync(p.path))) {
+      db.exec("BEGIN");
+      try {
+        db.prepare("DELETE FROM sheet_fts WHERE sheet_id IN (SELECT id FROM sheets WHERE file_hash = ?)").run(pdf.hash);
+        db.prepare("DELETE FROM drawing_crops WHERE sheet_id IN (SELECT id FROM sheets WHERE file_hash = ?)").run(pdf.hash);
+        db.prepare("DELETE FROM sheets WHERE file_hash = ?").run(pdf.hash);
+        db.prepare("DELETE FROM file_read_fts WHERE file = ?").run(pdf.hash);
+        db.prepare("DELETE FROM file_reads WHERE id = ?").run(pdf.hash);
+        db.prepare("DELETE FROM drawing_files WHERE hash = ?").run(pdf.hash);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    }
     db.prepare("UPDATE folders SET last_scan_at = ?, last_error = ? WHERE id = ?").run(nowIso(), capped ? `More than ${MAX_FILES.toLocaleString()} files: I've read the first ${MAX_FILES.toLocaleString()}.` : null, id);
     if (queued) void processQueue();
   }
@@ -322,27 +341,34 @@ async function indexDoc(f: Folder, file: Found, kind: DocKind) {
   const old = getDoc(id);
   const name = path.basename(file.path);
   const r = kind === "audio" ? { parts: [], meta: { recording: true } } : await extract(file.path, kind);
-  forgetDocs([{ id }]);
   const parts = r.parts ?? [];
-  db.prepare("INSERT INTO docs (id, folder_id, project, path, name, type, mtime, size, parts, meta_json, skipped_reason, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
-    id,
-    f.id,
-    projectFor(f, file.path),
-    file.path,
-    name,
-    kind,
-    file.mtime,
-    file.size,
-    parts.length,
-    old?.meta_json || r.meta ? JSON.stringify({ ...(old ? fileMeta(old) : {}), ...r.meta }) : null,
-    r.skipped ?? null,
-    nowIso(),
-  );
-  parts.forEach((p, n) => {
-    db.prepare("INSERT INTO doc_parts (doc_id, n, label, text, grid_json) VALUES (?, ?, ?, ?, ?)").run(id, n, p.label, p.text, p.grid ? JSON.stringify(p.grid) : null);
-    db.prepare("INSERT INTO doc_fts (doc_id, n, name, label, text) VALUES (?, ?, ?, ?, ?)").run(id, n, name, p.label, p.text);
-  });
-  if (!parts.length && !r.skipped) db.prepare("INSERT INTO doc_fts (doc_id, n, name, label, text) VALUES (?, -1, ?, '', '')").run(id, name); // photos: findable by name
+  db.exec("BEGIN");
+  try {
+    forgetDocs([{ id }]);
+    db.prepare("INSERT INTO docs (id, folder_id, project, path, name, type, mtime, size, parts, meta_json, skipped_reason, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      id,
+      f.id,
+      projectFor(f, file.path),
+      file.path,
+      name,
+      kind,
+      file.mtime,
+      file.size,
+      parts.length,
+      old?.meta_json || r.meta ? JSON.stringify({ ...(old ? fileMeta(old) : {}), ...r.meta }) : null,
+      r.skipped ?? null,
+      nowIso(),
+    );
+    parts.forEach((p, n) => {
+      db.prepare("INSERT INTO doc_parts (doc_id, n, label, text, grid_json) VALUES (?, ?, ?, ?, ?)").run(id, n, p.label, p.text, p.grid ? JSON.stringify(p.grid) : null);
+      db.prepare("INSERT INTO doc_fts (doc_id, n, name, label, text) VALUES (?, ?, ?, ?, ?)").run(id, n, name, p.label, p.text);
+    });
+    if (!parts.length && !r.skipped) db.prepare("INSERT INTO doc_fts (doc_id, n, name, label, text) VALUES (?, -1, ?, '', '')").run(id, name); // photos: findable by name
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 /**
