@@ -7,6 +7,7 @@ import "../isolate.js"; // first
 import assert from "node:assert/strict";
 import { buildModel } from "../../src/shared/model3d/build.js";
 import { JOINT_NAMES, runRecipe } from "../../src/shared/model3d/recipes/index.js";
+import { repairInput } from "../fixtures/repair-joints.js";
 import { SAMPLE_MODELS } from "../../src/shared/model3d/samples.js";
 import { ISO, VIEWS, danglingEnds, doubledLines, drawSection, drawView, partEdges, prepare, type ViewLines } from "../../src/shared/drawing/hlr.js";
 import { TEST_PIECES } from "../../src/shared/drawing/testpieces.js";
@@ -99,7 +100,7 @@ clean(sec, "section");
 // Every recipe and the gallery models, in front, top, side and 3D: nothing dangling, nothing doubled.
 const times: number[] = [];
 for (const name of JOINT_NAMES) {
-  const r = runRecipe(name, {});
+  const r = runRecipe(name, repairInput(name));
   assert.ok(!("error" in r));
   const prep = prepare(buildModel(r.payload));
   for (const [vn, vd] of [["front", VIEWS.front], ["top", VIEWS.top], ["side", VIEWS.right], ["3D", ISO]] as const) {

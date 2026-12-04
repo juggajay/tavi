@@ -5,9 +5,11 @@
 // refusals (hips and valleys, what's missing listed at once, sizes that can't be cut). Made-up sizes throughout.
 import "../isolate.js"; // first
 import assert from "node:assert/strict";
-import { HIPS, makeRoofFrame, type RoofMade } from "../../src/workshop/roof-frame.js";
+import { makeRoofFrame, type RoofMade } from "../../src/workshop/roof-frame.js";
 import { commonRafter } from "../../src/shared/calc/roof.js";
 import { checkModel } from "../../src/shared/model3d/check.js";
+import { buildModel } from "../../src/shared/model3d/build.js";
+import { intersect, volumeOf } from "../../src/shared/model3d/csg.js";
 import { MAX_ROOF_PARTS, modelProblem } from "../../src/store/model.js";
 
 const RAD = Math.PI / 180;
@@ -93,6 +95,35 @@ const plain = made({ ...base, pitch: 25, rafters: { size: [140, 45], spacing: 60
 assert.deepEqual(plain.facts.members, { "End rafter": 4, "Common rafter": 18, Ridge: 1 });
 assert.ok(plain.facts.assumed!.includes("the rafters are set out from the start"));
 assert.ok(plain.facts.assumed!.some((x) => /seat is the full width of the plate/.test(x)));
+
+// A centre stud's narrow shoulders fit beside the ridge; its convex hull fills the real notch.
+const notched = made({ ...base, pitch: 25, rafters: { size: [140, 45], spacing: 600 }, ridge: { size: [190, 35] }, eave_overhang: 450, tail_cut: "plumb", verge: { overhang: 0 }, gable_studs: { size: [90, 45], spacing: 600 } });
+const studs = notched.geom.members.filter(m => m.kind === "gable_stud");
+assert.equal(notched.facts.members["Gable stud"], 10);
+assert.deepEqual(studs.map(m => m.id), ["start", "end"].flatMap(end => [800, 1400, 2000, 2600, 3200].map(y => `GS-${end}-${y}`)));
+const studLengths = [800, 1400, 2000, 2600, 3200].map(y => ((y === 2000 ? 1982.5 : Math.min(y + 22.5, 4000 - y + 22.5)) - 90) * t);
+near(notched.facts.metres_by_section.find(x => x.section === "90 x 45")!.metres, 2 * studLengths.reduce((a, b) => a + b, 0) / 1000, "all ten stud lengths counted", 0.005);
+const notchedSolids = buildModel(notched.payload).parts;
+for (const end of ["start", "end"]) {
+  const centre = notchedSolids.find(m => m.id === `GS-${end}-2000`)!;
+  near(studs.find(m => m.id === centre.id)!.length, (1982.5 - 90) * t, "centre stud shoulder long point", 0.001);
+  for (const other of notchedSolids.filter(m => m.id !== centre.id)) assert.ok(volumeOf(intersect(centre.polys, other.polys)) <= 0.5, `${centre.id} fits beside ${other.id}`);
+}
+assert.ok(!notched.facts.left_out!.some(x => /GS-(start|end)-2000/.test(x)));
+sound(notched, "notched centre studs");
+
+// With a flush tail there is no separate plumb cut; the timber removed at the seat still reduces the height.
+for (const kind of ["gable", "skillion"]) for (const seatWidth of [60, 90]) {
+  const flush = made({ ...base, kind, plate_height: kind === "gable" ? 2700 : undefined, low_plate_height: kind === "skillion" ? 2700 : undefined, pitch: 25, seat: seatWidth, rafters: { size: [140, 45], spacing: 600 }, ridge: kind === "gable" ? { size: [190, 45] } : undefined, eave_overhang: 0, high_overhang: kind === "skillion" ? 0 : undefined, verge: { overhang: 0 } });
+  const expectedHeight = 140 / c - seatWidth * t;
+  const rafter = flush.facts.rafters.find(m => m.kind === "Common rafter")!;
+  const heights = [...rafter.birdsmouth.matchAll(/; ([\d.]+) of rafter over the plate/g)].map(m => Number(m[1]));
+  assert.equal(heights.length, kind === "gable" ? 1 : 2);
+  heights.forEach(h => near(h, expectedHeight, `${kind} seat ${seatWidth}: remaining plumb timber`, 0.05));
+  const solid = buildModel(flush.payload).parts.find(m => m.id === "P1-r600")!;
+  const top = Math.max(...solid.polys.flatMap(p => p.v).filter(v => Math.abs(v[1]) < 0.01).map(v => v[2]));
+  near(top - 2700, expectedHeight, `${kind}: flush solid height`, 0.01);
+}
 sound(plain, "the plain gable");
 // set out from the end: the same centres measured from the other end
 const fromEnd = made({ ...base, pitch: 25, rafters: { size: [140, 45], spacing: 450, set_out_from: "end" }, ridge: { size: [190, 45] }, eave_overhang: 450, tail_cut: "plumb", verge: { overhang: 0 } });
@@ -146,9 +177,10 @@ sound(beams, "the skillion on beams");
 assert.match(refused({ tag: "R3", kind: "skillion", outline: { length: 3000, width: 2400 }, low_plate_height: 2400, high_plate_height: 3000, plate_width: 90, pitch: 10, rafters: { size: [140, 45], spacing: 600 }, eave_overhang: 300, high_overhang: 300, tail_cut: "plumb", verge: { overhang: 0 } }).error, /too high for the rafters to sit on; it needs to be at 2807\.3, or give the pitch its two plates make\.$/);
 
 // ---- refusals, one sentence each ----
-assert.match(refused({ ...gableIn, kind: "hip" }).error, new RegExp(`^R1: ${HIPS.charAt(0).toUpperCase()}${HIPS.slice(1)}, so it can't be a hip roof`));
-assert.match(refused({ ...gableIn, kind: "dutch gable" }).error, /aren't built yet/);
-assert.match(refused({ ...gableIn, kind: "pitched" }).error, /^R1: a roof is a gable or a skillion here \(hips and valleys aren't built yet\)\.$/);
+// Hip kinds are now built; their missing section is asked for. The gable/skillion sums above stay unchanged.
+assert.deepEqual(refused({ ...gableIn, kind: "hip", verge: { overhang: 0 }, ceiling_joists: false, collar_ties: false, gable_studs: false, fascia: false }).missing, ["the hips' size"]);
+assert.match(refused({ ...gableIn, kind: "dutch gable" }).error, /a roof is a gable, skillion, hip or hip-and-valley here/);
+assert.match(refused({ ...gableIn, kind: "pitched" }).error, /^R1: a roof is a gable, skillion, hip or hip-and-valley here\.$/);
 // everything missing, listed at once
 const none = refused({ ...base });
 assert.deepEqual(none.missing, ["the pitch", "the rafters' size", "the rafter spacing", "the ridge's size", "the eave overhang (level, from the wall frame to the end of the rafter; 0 for none)", "the overhang at the gable ends (level, from the end wall frame to the outside of the barge; 0 for none)"]);

@@ -2,11 +2,12 @@
 // plan outline. Each plane has an eave line in plan (its heel line: the outside top corner of the wall plate it bears
 // on, where its rafters' birdsmouths sit), the height of that line, and a pitch; its set-out line rises square off the
 // eave line at the pitch, through every birdsmouth's heel. Where two planes' set-out lines meet is a ridge (two eaves
-// facing each other), and later a hip or a valley (two eaves at a corner: shared/calc/roof.ts planesMeet has their
+// facing each other), a hip or a valley (two eaves at a corner: shared/calc/roof.ts planesMeet has their
 // angles). Rafters lie on a plane square to its eave at centres along it; each is cut where the plane ends (a tail at
-// an eave overhang, a plumb cut against a ridge's face, a skillion's high tail; later a hip's or valley's edge cut), and
+// an eave overhang, a plumb cut against a ridge's face, a skillion's high tail, a hip's or valley's edge cut), and
 // gets a birdsmouth over every plate it crosses. A gable is two planes and a ridge; a skillion is one plane over two
-// plates. More planes and more cut kinds, not a new engine, are what hips and valleys need. Pure; millimetres.
+// plates. roof-skeleton.ts finds the rectilinear plane faces; roof-hips.ts applies the compound end cuts to the same
+// profiles as vertical half-spaces in each member's own frame. Pure; millimetres.
 //
 // A plane's section coordinates: u is level distance up the slope from the eave line (negative outside it), w height
 // above the eave line's plate top. A member's own frame (its 3D part): a along its length from its furthest low point,
@@ -31,7 +32,7 @@ export const upAngle = (p: Plane) => (Math.atan2(p.up[1], p.up[0]) * 180) / Math
 /**
  * Two planes whose eaves face each other across the roof meet at a ridge: the level line where their set-out lines are
  * at one height. Returns each one's run (level, eave line to the ridge's centre line) and the set-out line's height
- * there; null when they don't face each other (a hip or a valley: not built yet).
+ * there; null when they don't face each other (roof-skeleton.ts finds their hip or valley segment).
  */
 export function ridgeOf(p: Plane, q: Plane): { run: [number, number]; z: number } | null {
   if (dot2(p.up, q.up) > -1 + 1e-9) return null;
@@ -70,6 +71,9 @@ export type Profile = {
   high: { bottom: P2; top: P2 };
   birds: { heel: P2; foot: P2; seatEnd: P2; topAbove: P2; seat: number; plumb: number; square: number }[];
 };
+
+/** Heel and topAbove lie on the same plumb line, expressed in the member's orthonormal frame. */
+export const heightAbovePlate = (bird: Profile["birds"][number]) => Math.hypot(bird.topAbove[0] - bird.heel[0], bird.topAbove[1] - bird.heel[1]);
 
 /**
  * A member lying in a plane square to its eave (a rafter, a fly rafter), between its two end cuts with a birdsmouth

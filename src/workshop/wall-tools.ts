@@ -14,6 +14,11 @@ import { showModel } from "../brain/modelTools.js";
 import { showTable } from "../brain/showTools.js";
 import { type OpeningInput, type Override, type WallInput, type WallMade, type WallStyle, MEETS, WallError, buildWall, makeWallFrame, memberText, parseStyle, parseWall, resolveWall, words } from "./wall-frame.js";
 import { ROOF_MEMBERS_TOOL, type RoofStyle } from "./roof-input.js";
+import { FLOOR_STYLE } from "./floor-frame.js";
+import { STAIR_STYLE } from "./stair.js";
+import { DECK_STYLE } from "./deck.js";
+import { PERGOLA_STYLE } from "./pergola.js";
+import { CEILING_MEMBERS } from "./ceiling-frame.js";
 import { workshopModel } from "./tools.js";
 
 type Model = Extract<Item, { kind: "model" }>;
@@ -42,11 +47,13 @@ export function saveStyle(a: Record<string, unknown> & { remove?: unknown }) {
   if (!name) throw new WallError("Give the style a name, such as the job's name.");
   const old = getStyle(name);
   const merged: Record<string, unknown> = { ...(old ?? {}), ...given, name: old?.name ?? name };
-  // the roof's members are one group: those given replace the saved ones of the same name, the rest stay
-  if (old?.roof && given.roof && typeof given.roof === "object") merged.roof = { ...old.roof, ...(given.roof as object) };
+  // Each recipe merges by named member group, retaining other supplied groups.
+  const groups = ["roof", "floor", "stair", "deck", "pergola", "ceiling"] as const;
+  for (const group of groups) if (old?.[group] && given[group] && typeof given[group] === "object") merged[group] = { ...old[group], ...(given[group] as object) };
   for (const k of Array.isArray(remove) ? remove : []) {
     const key = String(k);
-    if (key.startsWith("roof.") && merged.roof && typeof merged.roof === "object") delete (merged.roof as Record<string, unknown>)[key.slice(5)];
+    const group = groups.find(g => key.startsWith(`${g}.`));
+    if (group && merged[group] && typeof merged[group] === "object") delete (merged[group] as Record<string, unknown>)[key.slice(group.length + 1)];
     else if (key !== "name") delete merged[key];
   }
   const style = parseStyle(merged);
@@ -72,9 +79,17 @@ export function styleFacts(s: WallStyle) {
     ["lintels", s.lintels?.length ? [...s.lintels].sort((p, q) => p.up_to - q.up_to).map((x) => `up to ${x.up_to}: ${memberText(x)}`).join("; ") : undefined],
     ["material", s.material],
     ["roof", s.roof && roofWords(s.roof)],
+    ...(["floor", "stair", "deck", "pergola", "ceiling"] as const).map(group => [group, s[group] && memberWords(s[group])] as [string, string | undefined]),
   ];
   return { name: s.name, ...Object.fromEntries(set.filter(([, v]) => v !== undefined)) };
 }
+/** Supplied member fields in words, including nested set-out and join details. */
+function memberWords(value: unknown): string {
+  if (Array.isArray(value)) return value.map(memberWords).join(", ");
+  if (value && typeof value === "object") return Object.entries(value).map(([key, v]) => `${key.replaceAll("_", " ")}: ${memberWords(v)}`).join("; ");
+  return value === false ? "none" : String(value);
+}
+
 /** A style's roof members in words, each as given. */
 function roofWords(r: RoofStyle) {
   const sz = (x?: number[]) => (x ? `${x[0]} x ${x[1]}` : "");
@@ -82,6 +97,8 @@ function roofWords(r: RoofStyle) {
   const parts: [string, string | undefined][] = [
     ["rafters", r.rafters && [sz(r.rafters.size), r.rafters.spacing ? `at ${r.rafters.spacing} centres` : "", r.rafters.set_out_from ? `from the ${r.rafters.set_out_from}` : ""].filter(Boolean).join(" ")],
     ["ridge", r.ridge && sz(r.ridge.size)],
+    ["hip", r.hip && sz(r.hip.size)],
+    ["valley", r.valley && sz(r.valley.size)],
     ["eave overhang", r.eave_overhang === undefined ? undefined : String(r.eave_overhang)],
     ["tails", r.tail_cut],
     ["birdsmouth seat", r.seat === undefined ? undefined : String(r.seat)],
@@ -355,8 +372,13 @@ const styleShape = {
   sill_trimmer: member.optional(),
   width_is: z.enum(["clear", "between_jambs"]).optional(),
   lintels: z.array(z.object({ up_to: n, size: sec, pieces: n.optional(), on: z.enum(["edge", "flat"]).optional() })).optional().describe("by clear opening width: [{ up_to: 1200, size: [140, 45], pieces: 2, on: 'edge' }, ...]; a wider opening is refused"),
-  roof: z.object(ROOF_MEMBERS_TOOL).optional().describe("the job's roof members, as make_roof_frame takes them (rafters, ridge, overhangs, tail cut, joists, ties, studs, battens, fascia); each given replaces the saved one of the same name"),
-  remove: z.array(z.string()).optional().describe("values to take out of the saved style (roof.<name> for a roof member)"),
+  roof: z.object(ROOF_MEMBERS_TOOL).optional().describe("the job's roof members, as make_roof_frame takes them (rafters, ridge, hip, valley, overhangs, tail cut, joists, ties, studs, battens, fascia); each given replaces the saved one of the same name"),
+  floor: FLOOR_STYLE.optional(),
+  stair: STAIR_STYLE.optional(),
+  deck: DECK_STYLE.optional(),
+  pergola: PERGOLA_STYLE.optional(),
+  ceiling: z.object(CEILING_MEMBERS).strict().optional(),
+  remove: z.array(z.string()).optional().describe("values to take out of the saved style; recipe.member removes one group, such as ceiling.battens or floor.rim"),
 };
 const change = z.object({
   action: z.enum(WALL_CHANGES),
@@ -384,9 +406,9 @@ export const wallTools = (ctx: TurnCtx): SdkMcpToolDefinition<any>[] => [
     wallShape, async (a) => attempt(() => makeWall(ctx.turn, a))),
   tool("change_wall_frame", "Change a wall made by make_wall_frame and make it again in the old one's place: give its item or exact name, or use the one on screen. Changes run in order: set (any of the wall's values), add_opening, change_opening (move or resize it by tag), remove_opening, style (switch to a saved style as it is now, or none), override (his own change to one member: move a stud by mm along the wall, double a stud, remove a stud or nogging, or add a stud at a point) and drop_override (by its number). His own changes stay with the wall and are done again every time it is made; one that no longer fits is said, not dropped. The result says which members were added, removed or moved, and whether the wall is a piece in an arrangement.",
     { item: z.string().optional(), changes: z.array(change) }, async (a) => attempt(() => changeWall(ctx.turn, a))),
-  tool("save_wall_style", "Save a framing style: the values a job's walls share (stud size and spacing, set-out end, plates, noggings, corner make-up, jamb and jack studs, sill trimmer, and a lintel table by opening width), and in roof the members its roofs share (rafters, ridge, overhangs, tail cut, joists, ties, gable studs, battens, fascia) for make_roof_frame. Only what he said or the drawings give: a new style holds no sizes until you put them in, and you never add one he didn't give. Values given replace the saved ones of the same name; the rest stay. A wall's or roof's own values win over its style.",
+  tool("save_wall_style", "Save a framing style: the values a job's walls share (stud size and spacing, set-out end, plates, noggings, corner make-up, jamb and jack studs, sill trimmer, and a lintel table by opening width), and in roof the members its roofs share (rafters, ridge, hip, valley, overhangs, tail cut, joists, ties, gable studs, battens, fascia) for make_roof_frame. Only what he said or the drawings give: a new style holds no sizes until you put them in, and you never add one he didn't give. Values given replace the saved ones of the same name; the rest stay. Also save supplied floor, stair, deck, pergola and ceiling member groups for their makers; remove recipe.member takes one group out. Each model's own values win over its style.",
     styleShape, async (a) => attempt(() => saveStyle(a))),
-  tool("wall_styles", "The saved framing styles: with no name, their names; with a name, that style's values in words.", { name: z.string().optional() }, async (a) => attempt(() => {
+  tool("wall_styles", "The saved framing styles, including supplied roof, floor, stair, deck, pergola and ceiling members: with no name, their names; with a name, that style's values in words.", { name: z.string().optional() }, async (a) => attempt(() => {
     if (!text(a.name)) return { styles: styleNames() };
     const s = getStyle(text(a.name));
     if (!s) throw new WallError(noStyle(text(a.name)));

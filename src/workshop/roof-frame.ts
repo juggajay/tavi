@@ -1,7 +1,7 @@
 // Stick-framed roofs (the roof maker): a gable or a skillion over walls, every member its own part at its real size
 // with its real cuts, as one model, so a bot never places a rafter by hand and the numbers the cuts are made to come from
 // here, never from the bot. Built on roof planes (roof-planes.ts): a skillion is one plane over two plates, a gable two
-// planes meeting at a ridge; hips and valleys will be more planes and more cut kinds. Every member size, the pitch, the
+// planes meeting at a ridge; roof-hips.ts adds hip and valley members on the same planes and profiles. Every member size, the pitch, the
 // spacings and the overhangs come from his words, his drawings or a saved framing style; one that none gives is asked
 // for, never made up. Pure; millimetres.
 //
@@ -20,8 +20,12 @@ import { z } from "zod";
 import type { Dim3, ModelMaterial, ModelPart, ModelPayload, RecipeValue, Solid, Vec3 } from "../shared/protocol.js";
 import { MAX_ROOF_PARTS, ROOF_RECIPE } from "../store/model.js";
 import { commonRafter } from "../shared/calc/roof.js";
-import { type Cut, type P2, type Plane, type Profile, RAD, hull, overlapDepth, rafterProfile, ridgeOf, upAngle } from "./roof-planes.js";
+import { buildPart } from "../shared/model3d/build.js";
+import { intersect, volumeOf } from "../shared/model3d/csg.js";
+import { type Cut, type P2, type Plane, type Profile, RAD, heightAbovePlate, hull, overlapDepth, rafterProfile, ridgeOf, upAngle } from "./roof-planes.js";
 import { ROOF_STYLE, ROOF_STYLE_SHAPE, type RoofStyle, SIZED, num } from "./roof-input.js";
+import { type RoofSkeleton } from "./roof-skeleton.js";
+import { resolveHipRoof, buildHipRoof } from "./roof-hips.js";
 
 export const MIN_GAP = 20; // a rafter on the set-out closer than this to an end rafter is left out
 export const MIN_STUD = 100; // a gable stud shorter than this is left out
@@ -58,9 +62,14 @@ const STYLE_REF = z.object({ name: z.string().max(40), from: z.string().max(80).
 export const ROOF = z.object({
   tag: TAG,
   title: z.string().max(120).optional(),
-  kind: z.string({ error: 'must be "gable" or "skillion"' }).trim().min(1).max(40),
+  kind: z.string({ error: 'must be "gable", "skillion", "hip" or "hip-and-valley"' }).trim().min(1).max(40),
   pitch: num(1, 75, "°").optional(),
-  outline: z.object({ length: num(500, 30000), width: num(500, 20000), at: z.tuple([num(-50000, 50000), num(-50000, 50000)]).optional() }, { error: "must be { length (along the eaves), width (across), at? }" }).optional(),
+  outline: z.object({ length: num(500, 30000).optional(), width: num(500, 20000).optional(), points: z.array(PT).min(4).max(24).optional(), edges: z.array(z.union([z.enum(["eave", "gable"]), z.object({ kind: z.enum(["eave", "gable"]), pitch: n.optional(), plate_height: n.optional(), wall: z.string().max(40).optional() }).strict()])).max(24).optional(), at: z.tuple([num(-50000, 50000), num(-50000, 50000)]).optional() }, { error: "give length and width, or points and an eave or gable value for each edge" }).strict().optional(),
+  dormers: z.unknown().optional(),
+  pitches: z.array(n).optional(),
+  plate_heights: z.array(n).optional(),
+  ridge_junctions: z.array(z.object({ through: z.string().max(60), incoming: z.string().max(60) }).strict()).max(24).optional(),
+  compound_cap_extension_mm: z.number().min(0).max(30000).optional(),
   plate_height: num(300, 12000).optional(),
   low_plate_height: num(300, 12000).optional(),
   high_plate_height: num(300, 12000).optional(),
@@ -90,13 +99,14 @@ const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const r0 = (v: number) => String(Math.round(v));
 const words = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : (xs[0] ?? ""));
 const sec = (s: [number, number]) => `${r1(s[0])} x ${r1(s[1])}`;
-export const HIPS = "hips and valleys aren't built yet";
+export const HIPS = "use a hip or hip-and-valley roof with an outline polygon";
 
 /** Read a roof the bot gave: a plain sentence for the first thing wrong. */
 export function parseRoof(raw: unknown): RoofInput {
   const o = (raw ?? {}) as Record<string, unknown>;
   const who = typeof o.tag === "string" && o.tag.trim() ? o.tag.trim() : "The roof";
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) refuse(`${who}: give it as a group of named values.`);
+  if (o.dormers !== undefined && o.dormers !== false) refuse(`${who}: dormers aren't built yet.`);
   const extra = Object.keys(o).filter((k) => !KEYS.includes(k));
   if (extra.length) refuse(`${who}: "${extra[0]}" isn't something a roof takes. It takes ${words(KEYS.filter((k) => k !== "site" && k !== "style"))}.`);
   const r = ROOF.safeParse(raw);
@@ -105,11 +115,11 @@ export function parseRoof(raw: unknown): RoofInput {
   return refuse(`${who}${i.path.length ? ` (${i.path.map(String).join(" ")})` : ""}: ${i.message}.`);
 }
 
-/** A gable or a skillion; anything with hips or valleys refused in a sentence. */
-export function roofKind(tag: string, kind: unknown): "gable" | "skillion" {
+/** The roof kinds which the maker builds. */
+export function roofKind(tag: string, kind: unknown): "gable" | "skillion" | "hip" | "hip-and-valley" {
   const k = String(kind ?? "").trim().toLowerCase();
-  if (/hip|valley|dutch|mansard|gambrel|pyramid/.test(k)) refuse(`${tag}: ${HIPS.charAt(0).toUpperCase()}${HIPS.slice(1)}, so it can't be a ${k} roof; make it a gable or a skillion for now.`);
-  if (k !== "gable" && k !== "skillion") refuse(`${tag}: a roof is a gable or a skillion here (${HIPS}).`);
+  if (k === "hip" || k === "hip-and-valley") return k;
+  if (k !== "gable" && k !== "skillion") refuse(`${tag}: a roof is a gable, skillion, hip or hip-and-valley here.`);
   return k as "gable" | "skillion";
 }
 
@@ -119,7 +129,10 @@ type Side = { z: number; w: number; wall?: string; plates?: { count: number; thi
 export type EndWall = { at: "start" | "end"; wall: string; z: number; x0: number; x1: number; y0: number; y1: number };
 export type Resolved = {
   input: RoofInput;
-  kind: "gable" | "skillion";
+  kind: "gable" | "skillion" | "hip" | "hip-and-valley";
+  skeleton?: RoofSkeleton;
+  hip?: { D: number; t: number };
+  valley?: { D: number; t: number };
   L: number;
   B: number;
   origin: P2;
@@ -153,6 +166,10 @@ export type Resolved = {
 export function resolveRoof(w: RoofInput): { r: Resolved; missing: string[] } {
   const tag = w.tag;
   const kind = roofKind(tag, w.kind);
+  if (kind === "hip" || kind === "hip-and-valley") return resolveHipRoof(w, kind);
+  if (w.outline?.points || w.outline?.edges) refuse(`${tag}: give a hip or hip-and-valley kind for an outline polygon.`);
+  if (w.pitches?.some(p => p !== w.pitch)) refuse(`${tag}: unequal pitches aren't built yet.`);
+  if (w.plate_heights?.some(h => h !== w.plate_height)) refuse(`${tag}: different plate heights aren't built for this roof.`);
   const st = w.style?.roof, styleWord = w.style ? `style ${w.style.name}` : "";
   const missing: string[] = [],
     from: Record<string, string> = {},
@@ -192,7 +209,8 @@ export function resolveRoof(w: RoofInput): { r: Resolved; missing: string[] } {
   } else {
     if (!w.outline) missing.push("the roof's outline: its length along the eaves and its width across, to the outside of the wall frames");
     else {
-      ({ length: L, width: B } = w.outline);
+      if (w.outline.length === undefined || w.outline.width === undefined) refuse(`${tag}: give the outline's length and width.`);
+      L = w.outline.length!; B = w.outline.width!;
       origin = w.outline.at ?? [0, 0];
       from.outline = "given";
     }
@@ -329,7 +347,7 @@ export function resolveRoof(w: RoofInput): { r: Resolved; missing: string[] } {
 
 /* ---------------- building ---------------- */
 
-export type MemberKind = "rafter" | "end_rafter" | "fly_rafter" | "ridge" | "outrigger" | "ceiling_joist" | "collar_tie" | "gable_stud" | "batten" | "fascia" | "beam";
+export type MemberKind = "rafter" | "end_rafter" | "fly_rafter" | "ridge" | "hip" | "valley" | "crown_rafter" | "creeper" | "valley_creeper" | "cripple_creeper" | "outrigger" | "ceiling_joist" | "collar_tie" | "gable_stud" | "batten" | "fascia" | "beam";
 /** A member in the roof's own frame, as the drawings read it: its plan outline, its outline in the section across the
  *  roof (y, z), its extent along x, and for a rafter its profile and centre. */
 export type RoofMember = {
@@ -344,8 +362,19 @@ export type RoofMember = {
   length: number;
   profile?: Profile;
   centre?: number;
+  cutting?: MemberCutting;
   /** "a" for a member running across the roof (its section is its side), "x" for one along it (its section is its end). */
   runs: "a" | "x";
+};
+export type MemberCutting = {
+  id: string; kind: MemberKind; length_mm: number; top_edge_mm: number; setout_length_mm: number; measured: string;
+  to_each_cut_mm: Record<string, number>; pitch_deg: number; plumb_to_edge_deg: number; plumb_off_square_deg: number;
+  seat_to_edge_deg: number; edge_cuts: { end: string; against: string; off_square_deg: number; to_side_deg: number }[];
+  birdsmouth?: { heel_mm: number; seat_end_mm: number; seat_mm: number; remaining_seat_mm: number; heel_removed: boolean; plumb_mm: number; square_mm: number; bearing_mm: number; height_above_plate_mm?: number; seat_faces_mm?: Vec3[][]; bearing_faces_mm?: Vec3[][] };
+  tail: string; drop_mm: number; convention: string; ridge_reduction_mm: number; ridge_reductions_mm: Record<string, number>;
+  neighbour_difference_mm?: number; meets: string[]; setout_ends: [Vec3, Vec3];
+  /** Unit plane normal and face vertices in member axes, x from the low top long point. */
+  roof_plane_cuts?: { end: "low" | "high"; plane: string; normal: Vec3; offset_mm: number; face_mm: Vec3[] }[];
 };
 export type RafterKind = { kind: string; count: number; planes: string; size: string; overall_mm: number; measured: string; to_each_cut_mm: Record<string, number>; plumb_cut: string; seat_cut: string; birdsmouth: string; tail: string; ids: string[] };
 export type OverrideResult = { n: number; what: string; result: string };
@@ -371,8 +400,11 @@ export type RoofFacts = {
   warnings?: string[];
   assumed?: string[];
   parts: number;
+  cutting?: MemberCutting[];
+  skeleton?: RoofSkeleton;
+  frame?: { origin: P2; dir: P2 };
 };
-export type RoofGeom = { r: Resolved; planes: Plane[]; members: RoofMember[]; ridgeTop?: number; ridgeY?: number; top0: number; xs: [number, number]; centres: Record<string, number>; battenFamily?: { rows: number; length: number; per: string } };
+export type RoofGeom = { r: Resolved; planes: Plane[]; members: RoofMember[]; skeleton?: RoofSkeleton; faces?: RoofSkeleton; ridgeTop?: number; ridgeY?: number; top0: number; xs: [number, number]; centres: Record<string, number>; battenFamily?: { rows: number; length: number; per: string } };
 export type RoofMade = { payload: ModelPayload; facts: RoofFacts; geom: RoofGeom };
 
 const describeOverride = (o: RoofOverride) => (o.do === "move" ? `move ${o.member ?? "?"} ${r1(Math.abs(o.by ?? 0))} toward the ${(o.by ?? 0) >= 0 ? "end" : "start"}` : o.do === "double" ? `double ${o.member ?? "?"} on its ${o.side ?? "end"} side` : o.do === "remove" ? `take out ${o.member ?? "?"}` : `add a rafter at ${r1(o.at ?? 0)}${o.plane ? ` on ${o.plane}` : ""}`);
@@ -380,6 +412,7 @@ type Raft = { id: string; kind: "end" | "common" | "added" | "double"; x0: numbe
 
 /** Build the roof from what resolveRoof found (a missing size has already stopped it). Refusals are one sentence. */
 export function buildRoof(r: Resolved): RoofMade {
+  if (r.kind === "hip" || r.kind === "hip-and-valley") return buildHipRoof(r);
   const tag = r.input.tag, { L, B, kind } = r;
   const p = r.pitch, c = Math.cos(p * RAD), s = Math.sin(p * RAD), T = Math.tan(p * RAD);
   const { D, t, S } = r.rafters;
@@ -706,6 +739,12 @@ export function buildRoof(r: Resolved): RoofMade {
   // ---- a last look: an optional member that would run into another is left out, and said ----
   const optional: MemberKind[] = ["ceiling_joist", "collar_tie", "gable_stud", "batten", "fascia", "outrigger"];
   const hulls = members.map((m) => hull(m.sec));
+  const solids = new Map<string, ReturnType<typeof buildPart>>();
+  const solid = (part: ModelPart) => {
+    let built = solids.get(part.id);
+    if (!built) { built = buildPart(part); solids.set(part.id, built); }
+    return built.polys;
+  };
   for (let i = members.length - 1; i >= 0; i--) {
     const a = members[i];
     if (!optional.includes(a.kind)) continue;
@@ -714,7 +753,9 @@ export function buildRoof(r: Resolved): RoofMade {
       if (a.kind === "outrigger" && (b.kind === "end_rafter" || b.kind === "fly_rafter" || b.kind === "outrigger")) return false;
       if (b.kind === "outrigger" && (a.kind === "batten" || a.kind === "fascia")) return false;
       if (Math.min(a.x[1], b.x[1]) - Math.max(a.x[0], b.x[0]) <= 0.5) return false;
-      return overlapDepth(hulls[i], hulls[j]) > 0.5;
+      if (overlapDepth(hulls[i], hulls[j]) <= 0.5) return false;
+      // A hull fills real notches, such as a gable stud's shoulders beside the ridge.
+      return volumeOf(intersect(solid(parts[i]), solid(parts[j]))) > 0.5;
     });
     if (hit) {
       leftOut.push(`${a.id}: it would run into ${hit.id}`);
@@ -802,7 +843,7 @@ function roofFacts(r: Resolved, members: RoofMember[], g: { top0: number; uHigh:
       to_each_cut_mm: cuts,
       plumb_cut: plumbWords,
       seat_cut: seatWords,
-      birdsmouth: b0 ? pr.birds.map((b, i) => `${pr.birds.length > 1 ? (i ? "high plate: " : "low plate: ") : ""}seat ${r1(b.seat)} wide (level), plumb cut ${r1(b.plumb)} high, ${r1(b.square)} deep square to the rafter (${Math.round((b.square / m.size[0]) * 100)}% of its depth); ${r1(m.size[0] / Math.cos(p * RAD) - b.plumb)} of rafter over the plate, measured plumb`).join("; ") : "none: it doesn't bear on a plate",
+      birdsmouth: b0 ? pr.birds.map((b, i) => `${pr.birds.length > 1 ? (i ? "high plate: " : "low plate: ") : ""}seat ${r1(b.seat)} wide (level), plumb cut ${r1(b.plumb)} high, ${r1(b.square)} deep square to the rafter (${Math.round((b.square / m.size[0]) * 100)}% of its depth); ${r1(heightAbovePlate(b))} of rafter over the plate, measured plumb`).join("; ") : "none: it doesn't bear on a plate",
       tail: r.eave > 0 ? `${r.tail === "plumb" ? "plumb" : "square to the rafter"}, the eave ${r1(r.eave)} measured level from the wall frame to the tail's furthest point` : "plumb, flush with the wall frame (no eave)",
       ids: ms.length > 6 ? [...ms.slice(0, 6).map((x) => x.id), `and ${ms.length - 6} more`] : ms.map((x) => x.id),
     });

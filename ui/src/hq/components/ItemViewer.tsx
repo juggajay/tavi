@@ -16,6 +16,7 @@ import { refViewer } from "../../shared/items/describe";
 import { fixtureMode, drawingUrl, fixtureItems } from "../dev/fixtures";
 import { set, sendSocket, reportError, useStore } from "../store";
 import { oldRequest } from "../lib/api";
+import { desktopMake } from "../lib/make";
 import { safeLink } from "./Markdown";
 import { ApprovalCard } from "./cards/Cards";
 import { Icon } from "./Icon";
@@ -104,7 +105,7 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
       open.type = "button"; open.className = "m3-btn m3-btn--go"; open.innerHTML = `${EXPAND}<span>Open project space</span>`;
       open.onclick = () => set({ space: true });
       const make = () => {
-        view = modelView(el, item.id, item.payload, { source: item.source, title: item.title, ...(!kept && place?.camera ? { camera: place.camera } : {}), onView, actions: [open],
+        view = modelView(el, item.id, item.payload, { source: item.source, title: item.title, ...(!kept && place?.camera ? { camera: place.camera } : {}), onView, actions: [open], make: { item, host: desktopMake },
           onState: () => { const m = shown.current; if (m) (setModelState({ apart: m.apartOn, sizes: m.sizesOn }), report.current()); },
           onError: message => {
             if (dead) return;

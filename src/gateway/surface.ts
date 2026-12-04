@@ -172,6 +172,11 @@ export function describeItem(item: Item): string {
       if (p.made_by?.recipe === "roof_frame") return `a roof frame: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_roof_frame; change it with change_roof_frame) [item ${item.id}]`;
       if (p.made_by?.recipe === "lattice") return `a lattice: ${item.title}, ${count(p.parts.length)} slats, ${p.note ?? ""} (made by make_lattice; change it with make_lattice and item) [item ${item.id}]`;
       if (p.made_by?.recipe === "wall_frame") return `a wall frame: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_wall_frame; change it with change_wall_frame) [item ${item.id}]`;
+      if (p.made_by?.recipe === "floor_frame") return `a floor frame: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_floor_frame; check changes first, then use change_floor_frame) [item ${item.id}]`;
+      if (p.made_by?.recipe === "stair") return `a stair: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_stair; check changes first, then use change_stair) [item ${item.id}]`;
+      if (p.made_by?.recipe === "deck") return `a deck: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_deck; check changes first, then use change_deck) [item ${item.id}]`;
+      if (p.made_by?.recipe === "pergola") return `a pergola: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_pergola; check changes first, then use change_pergola) [item ${item.id}]`;
+      if (p.made_by?.recipe === "ceiling_frame") return `a ceiling frame: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_ceiling_frame; check changes first, then use change_ceiling_frame) [item ${item.id}]`;
       const made = p.made_by ? `, made by the ${p.made_by.recipe} recipe with ${JSON.stringify(p.made_by.params)}` : "";
       return `a 3D model: ${item.title}, ${count(p.parts.length)} ${p.parts.length === 1 ? "part" : "parts"}${made} [item ${item.id}]`;
     }

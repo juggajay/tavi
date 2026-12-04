@@ -92,6 +92,21 @@ export const siteTools = (ctx: TurnCtx) =>
 export const makeDemoServer = (ctx: TurnCtx) => createSdkMcpServer({ name: "site", version: "0.1.0", alwaysLoad: true, tools: siteTools(ctx) });
 
 export const TOOL_LABELS: Record<string, string> = {
+  check_floor: "Setting out the floor for you to check",
+  make_floor_frame: "Building the floor frame",
+  change_floor_frame: "Changing the floor frame",
+  check_stair: "Setting out the stair for you to check",
+  make_stair: "Making the stair",
+  change_stair: "Changing the stair",
+  check_deck: "Setting out the deck for you to check",
+  make_deck: "Building the deck",
+  change_deck: "Changing the deck",
+  check_pergola: "Setting out the pergola for you to check",
+  make_pergola: "Building the pergola",
+  change_pergola: "Changing the pergola",
+  check_ceiling: "Setting out the ceiling for you to check",
+  make_ceiling_frame: "Framing the ceiling",
+  change_ceiling_frame: "Changing the ceiling frame",
   start_work: "Taking it away to work on",
   update_work: "Passing it on",
   progress: "Working on it",

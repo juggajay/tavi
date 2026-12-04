@@ -15,8 +15,10 @@ import { dowel } from "./dowel.js";
 import { tongueGroove } from "./tongue_groove.js";
 import { birdsmouth } from "./birdsmouth.js";
 import { scarf } from "./scarf.js";
+import { repairRecipes } from "./repair.js";
+export { REPAIR_DETAILS, REPAIR_NAMES } from "./repair.js";
 
-const ALL: Recipe[] = [butt, mitre, halfLap, housing, mortiseTenon, bridle, dovetail, boxJoint, dowel, tongueGroove, birdsmouth, scarf];
+const ALL: Recipe[] = [butt, mitre, halfLap, housing, mortiseTenon, bridle, dovetail, boxJoint, dowel, tongueGroove, birdsmouth, scarf, ...repairRecipes];
 export const JOINT_NAMES = ALL.map((r) => r.name);
 
 /** The list the assistant gets: each joint, one line, what its members are, and its sizes with their defaults. */
@@ -31,7 +33,7 @@ export const RECIPES = ALL.map((r) => ({
 }));
 
 /** basis: for each size taken from a design rule, why, with its source (Stage 20.2); rules: those rules' ids. */
-export type JointResult = { payload: ModelPayload & { made_by: { recipe: string; params: Record<string, number | string | boolean> } }; assumed: Record<string, number | string | boolean>; basis: string[]; rules: string[] } | { error: string };
+export type JointResult = { payload: ModelPayload & { made_by: { recipe: string; params: Record<string, number | string | boolean> } }; assumed: Record<string, number | string | boolean>; basis: string[]; rules: string[]; facts?: import("./kit.js").RepairFacts } | { error: string };
 
 /** Run a recipe. A size that can't work comes back as { error } in plain words, never thrown. */
 export function runRecipe(name: string, input: RecipeInput & { material?: ModelMaterial } = {}): JointResult {
@@ -39,14 +41,29 @@ export function runRecipe(name: string, input: RecipeInput & { material?: ModelM
   if (!recipe) return { error: `There's no "${name}" joint. The joints are: ${JOINT_NAMES.join(", ")}.` };
   try {
     const r = new Reader(recipe, input);
+    const supplied: Record<string, number | string | boolean> = {};
+    if (recipe.name.startsWith("repair_")) {
+      // Keep validated explicit options for rebuilding, separately from the sizes active in this detail.
+      for (const p of recipe.params) if (input.params?.[p.name] !== undefined) {
+        supplied[p.name] = p.kind === "bool" ? r.bool(p.name) : p.kind === "choice" ? r.choice(p.name) : r.num(p.name);
+        delete r.used[p.name]; // Validation alone does not mean a conditional feature was built.
+      }
+    }
     const made = recipe.make(r);
+    if (made.facts) {
+      // A remade repair carries resolved sizes. Keep a matching source proportion on its drawing even when explicit.
+      for (const p of recipe.params) if (p.because && r.used[p.name] !== undefined && p.default !== undefined && !r.basis[p.name]) {
+        const value = typeof p.default === "function" ? p.default(r) : p.default;
+        if (value === r.used[p.name]) { const why = p.because(r); if (why) r.basis[p.name] = why; }
+      }
+    }
     const gap = r.num("fit_gap");
     const body = finish(made, gap);
-    const params: Record<string, number | string | boolean> = { ...r.used, material: r.material };
+    const params: Record<string, number | string | boolean> = { ...supplied, ...r.used, material: r.material };
     const rules = Object.keys(r.basis)
       .map((p) => RECIPE_RULES[recipe.name]?.[p])
       .filter((x): x is string => !!x);
-    return { payload: { ...body, made_by: { recipe: recipe.name, params } }, assumed: r.assumed, basis: Object.values(r.basis), rules };
+    return { payload: { ...body, made_by: { recipe: recipe.name, params } }, assumed: r.assumed, basis: Object.values(r.basis), rules, ...(made.facts ? { facts: made.facts } : {}) };
   } catch (e) {
     if (e instanceof RecipeError) return { error: `That ${recipe.name.replace(/_/g, " ")} can't work: ${e.message.replace(/\.$/, "")}.` };
     throw e;

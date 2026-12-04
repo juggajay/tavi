@@ -29,6 +29,7 @@ import { drawingAccess, fileAccess, itemAccess, mayUseDrawing, mayUseItem } from
 import { db } from "../store/db.js";
 import type { DocRow } from "../files/library.js";
 import { askOnePiece } from "../workshop/arrange.js";
+import { DrawingUnavailable, shopDrawingRefusal } from "../shared/model3d/drawing-support.js";
 
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
 const err = (message: string) => json({ error: message });
@@ -38,7 +39,7 @@ const err = (message: string) => json({ error: message });
  * piece's set whose sizes failed theirs, or a set that won't go on A3 (naming what and why). Anything else is a fault,
  * thrown on for the toolbox to log.
  */
-export const plainRefusal = (e: unknown): string | null => (e instanceof FrameError || e instanceof LayoutError || e instanceof ChecksFailed ? e.message : null);
+export const plainRefusal = (e: unknown): string | null => (e instanceof FrameError || e instanceof LayoutError || e instanceof ChecksFailed || e instanceof DrawingUnavailable ? e.message : null);
 type DrawingItem = Extract<Item, { kind: "shopdrawing" }>;
 
 /** The item for a revision: its own if it still exists, else made again from what's kept. */
@@ -104,6 +105,10 @@ const isRoof = (m: Item | null): m is ModelItem => m?.kind === "model" && m.payl
  * the newest one.
  */
 export function frameWallsOf(model: ModelItem, turn?: TurnInfo): { walls: FrameWall[]; others: string[] } | { error: string } {
+  const hipRefusal = (roof: ModelItem, name?: string) => ["hip", "hip-and-valley"].includes(String(roof.payload.made_by?.params.kind).trim().toLowerCase())
+    ? `${name ?? roof.payload.made_by?.params.tag ?? "The roof"}: shop drawings for hip and hip-and-valley roofs aren't built yet.` : null;
+  const unsupported = isRoof(model) ? hipRefusal(model) : null;
+  if (unsupported) return { error: unsupported };
   const p = model.payload;
   if (!p.arrangement) return isWall(model) ? { walls: [{ piece: null, params: p.made_by!.params as Record<string, unknown> }], others: [] } : isRoof(model) ? { walls: [{ piece: null, params: p.made_by!.params as Record<string, unknown>, kind: "roof" }], others: [] } : { walls: [], others: [] };
   const walls: FrameWall[] = [], others: string[] = [];
@@ -111,6 +116,8 @@ export function frameWallsOf(model: ModelItem, turn?: TurnInfo): { walls: FrameW
     const it = getItem(pc.item);
     const roof = isRoof(it) ? (it as ModelItem) : null;
     if (roof) {
+      const unsupported = hipRefusal(roof, pc.name);
+      if (unsupported) return { error: unsupported };
       const shape = (m: ModelItem) => JSON.stringify(m.payload.parts.map((q) => [q.id, q.stock, q.at ?? null]));
       const newer = findItems(pc.title, 500).filter((i): i is ModelItem => isRoof(i) && i.title.toLowerCase() === pc.title.toLowerCase() && i.created_at > roof.created_at && (!turn || mayUseItem(turn, i)));
       if (newer.some((n) => shape(n) !== shape(roof))) return { error: `${pc.name} has been changed since it was put in the arrangement. Bring the change in first (change_arrangement with refresh on ${pc.name}), then make the drawings again, so they agree with the model.` };
@@ -196,6 +203,8 @@ export async function makeShopDrawing(turn: TurnInfo, a: MakeArgs) {
   }
   const refusal = itemAccess(turn, model);
   if (refusal) return { error: refusal };
+  const unavailable = shopDrawingRefusal(model.payload);
+  if (unavailable) return { error: unavailable };
   // wall frames, on their own or on a base, are drawn from the walls' own values as frame drawings
   let frames: FrameWall[] = [], others: string[] = [];
   if (frameLike(model)) {
@@ -764,6 +773,8 @@ export async function previewShopDrawing(turn: TurnInfo, a: PreviewArgs) {
   const m = modelMeant(turn, a.model, a.drawing);
   if ("error" in m) return { error: m.error };
   const { item, d } = m;
+  const unavailable = shopDrawingRefusal(item.payload);
+  if (unavailable) return { error: unavailable };
   const frameLike = item.payload.made_by?.recipe === WALL_RECIPE || item.payload.made_by?.recipe === ROOF_RECIPE || !!item.payload.arrangement;
   let frames: FrameWall[] = [];
   if (frameLike) {

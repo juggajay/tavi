@@ -37,7 +37,8 @@ export type WallsArg = { eaves?: unknown; low?: unknown; high?: unknown };
  * must be a rectangle: two eave walls that don't line up end to end need hips or valleys.
  */
 export function siteOf(turn: TurnInfo, ref: string, walls: WallsArg | undefined, kind: string, tag: string): RoofSite {
-  roofKind(tag, kind);
+  const k = roofKind(tag, kind);
+  if (k === "hip" || k === "hip-and-valley") throw new RoofError(`${tag}: give the hip roof as an outline polygon and one plate height.`);
   let arr: Model;
   try {
     arr = workshopModel(turn, ref);
@@ -80,7 +81,7 @@ export function siteOf(turn: TurnInfo, ref: string, walls: WallsArg | undefined,
   if (front === back) throw new RoofError(`${tag}: its two sides bear on two different walls.`);
   const l = Math.hypot(...front.dir);
   let dir: P2 = [front.dir[0] / l, front.dir[1] / l];
-  if (Math.abs(front.dir[0] * back.dir[1] - front.dir[1] * back.dir[0]) / (l * Math.hypot(...back.dir)) > 1e-6) throw new RoofError(`${tag}: ${front.name} and ${back.name} aren't parallel, and ${HIPS}.`);
+  if (Math.abs(front.dir[0] * back.dir[1] - front.dir[1] * back.dir[0]) / (l * Math.hypot(...back.dir)) > 1e-6) throw new RoofError(`${tag}: ${front.name} and ${back.name} aren't parallel; ${HIPS}.`);
   const span = (w: (typeof info)[number], ax: P2): [number, number] => [Math.min(...w.corners.map((c) => dot(c, ax))), Math.max(...w.corners.map((c) => dot(c, ax)))];
   let nn: P2 = [-dir[1], dir[0]];
   if (span(back, nn)[0] < span(front, nn)[0]) ((dir = [-dir[0], -dir[1]]), (nn = [-dir[1], dir[0]]));
@@ -96,7 +97,7 @@ export function siteOf(turn: TurnInfo, ref: string, walls: WallsArg | undefined,
   for (const w of [front, back]) {
     const a = span(w, dir);
     const slackS = (startW ? span(startW, dir)[1] - span(startW, dir)[0] : 0) + 2, slackE = (endW ? span(endW, dir)[1] - span(endW, dir)[0] : 0) + 2;
-    if (a[0] - x0 > slackS || x1 - a[1] > slackE) throw new RoofError(`${tag}: ${front.name} and ${back.name} don't line up end to end, so the roof's outline isn't a rectangle, and ${HIPS}.`);
+    if (a[0] - x0 > slackS || x1 - a[1] > slackE) throw new RoofError(`${tag}: ${front.name} and ${back.name} don't line up end to end, so the roof's outline isn't a rectangle; ${HIPS}.`);
   }
   const origin: P2 = [dir[0] * x0 + nn[0] * nmin, dir[1] * x0 + nn[1] * nmin];
   const side = (w: (typeof info)[number]) => ({ wall: w.name, z: r3(w.z), width: r3(w.D), plates: { count: w.plates.count, thickness: w.plates.thickness } });
@@ -104,7 +105,7 @@ export function siteOf(turn: TurnInfo, ref: string, walls: WallsArg | undefined,
     arrangement: arr.title,
     item: arr.id,
     origin: [r3(origin[0]), r3(origin[1])],
-    dir: [r3(dir[0]), r3(dir[1])] as P2,
+    dir,
     length: r3(x1 - x0),
     width: r3(nmax - nmin),
     front: side(front),
@@ -155,6 +156,31 @@ export function roofRows(raw: Record<string, unknown>): { rows: string[][]; miss
       refused = e instanceof Error ? e.message : String(e);
     }
   const f = made?.facts;
+  if (r.kind === "hip" || r.kind === "hip-and-valley") {
+    const rows: string[][] = [[w.tag, "Roof", `${r.kind}, outline polygon at one plate height`, r.from.outline ?? "given"], [w.tag, "Pitch", missing.includes("the pitch") ? "?" : `${r.pitch} degrees`, "given"], [w.tag, "Plates", `${r.front.z} high, ${r.front.w} wide`, "given"]];
+    for (const key of ["rafters", "ridge", "hip", "valley"] as const) {
+      const member = key === "rafters" ? r.rafters : r[key];
+      if (member?.D) rows.push([w.tag, key, `${member.D} x ${member.t}${key === "rafters" ? ` at ${r.rafters.S} centres` : ""}`, r.from[key === "rafters" ? "rafter_size" : key] ?? "given"]);
+    }
+    if (f) {
+      for (const [name, count] of Object.entries(f.members)) rows.push([w.tag, name, `${count} members`, "worked out"]);
+      for (const line of f.skeleton?.lines ?? []) rows.push([w.tag, line.id, `${r1(line.length)} centre line to centre line on the plate set-out planes`, "worked out"]);
+      for (const joint of w.ridge_junctions ?? []) rows.push([w.tag, "Ridge junction", `${joint.through} continues through; ${joint.incoming} butts its face`, "given"]);
+      if (w.compound_cap_extension_mm !== undefined) rows.push([w.tag, "Compound ridge caps", `${w.compound_cap_extension_mm} mm past the set-out node at two-valley ends`, "given"]);
+      rows.push([w.tag, "Cuts", "Finished long point to long point; cut stations along the top edge; dropped hips with the computed vertical drop; valley tops on the centre line", "worked out"]);
+      for (const cut of f.cutting ?? []) if (cut.roof_plane_cuts?.length) rows.push([w.tag, `${cut.id} roof plane cuts`, cut.roof_plane_cuts.map(c => `${c.end} cap trimmed to ${c.plane}; full face coordinates in cutting facts`).join("; "), "worked out"]);
+      for (const cut of f.cutting ?? []) if ((cut.kind === "crown_rafter" || cut.kind === "valley") && cut.birdsmouth) {
+        const bird = cut.birdsmouth;
+        rows.push([w.tag, `${cut.id} plate seat`, `${bird.seat_faces_mm?.length ?? 0} finished seat polygons; ${bird.bearing_faces_mm?.length ?? 0} finite plate contact polygons; ${r1(bird.bearing_mm)} mm centre-line bearing; full face coordinates in cutting facts`, "worked out"]);
+      }
+      for (const omitted of f.left_out ?? []) rows.push([w.tag, "Left out", omitted, "worked out"]);
+      const drops = [...new Set(f.cutting?.filter(c => c.kind === "hip").map(c => r1(c.drop_mm)))];
+      if (drops.length) rows.push([w.tag, "Hip drop", `${drops.join(", ")} mm vertically, square top`, "worked out"]);
+      rows.push([w.tag, "Parts", String(f.parts), "worked out"]);
+    }
+    if (missing.length) rows.push([w.tag, "Missing", words(missing), "missing"]);
+    return { rows, missing, refused, tag: w.tag };
+  }
   const src = (k: string) => (r.from[k] === "given" ? (w.from ? `given (${w.from})` : "given") : r.from[k]?.startsWith("style ") ? `${r.from[k]}${w.style?.from ? ` (${w.style.from})` : ""}` : (r.from[k] ?? "missing"));
   const has = (s: string) => missing.some((m) => m.includes(s));
   const q = (v: string | undefined, need: string) => (has(need) || v === undefined ? "?" : v);
@@ -215,7 +241,7 @@ function shownFacts(made: RoofMade, item: Model, checked: { clashes: { a: string
     item: item.id,
     ...made.facts,
     ...(clashes.length ? { clashes } : {}),
-    check: clashes.length ? "Read the clashes before you speak." : "No members overlap; every rafter sits on its plates. Say the lengths, counts and angles from these facts, never from your own sums.",
+    check: clashes.length ? "Read the clashes before you speak." : made.geom.skeleton ? "No member overlaps were found. The cutting facts describe finished geometry and plate seats. Say the lengths, counts and angles from these facts, never from your own sums." : "No members overlap; every rafter sits on its plates. Say the lengths, counts and angles from these facts, never from your own sums.",
   };
 }
 
@@ -277,6 +303,11 @@ export function changeRoof(turn: TurnInfo, a: { item?: string; changes?: unknown
       for (const [k, v] of Object.entries(rest)) {
         const was = w[k];
         w[k] = v && typeof v === "object" && !Array.isArray(v) && was && typeof was === "object" && !Array.isArray(was) ? { ...(was as object), ...(v as object) } : v;
+        if (k === "outline" && v && typeof v === "object" && !Array.isArray(v)) {
+          const given = v as Record<string, unknown>, outline = w[k] as Record<string, unknown>;
+          if (Array.isArray(given.points)) { delete outline.length; delete outline.width; }
+          else if (given.length !== undefined || given.width !== undefined) { delete outline.points; if (given.edges === undefined) delete outline.edges; }
+        }
         if (v === null) delete w[k];
       }
     } else if (action === "walls") {
@@ -321,11 +352,16 @@ const n = z.number();
 const roofShape = {
   tag: z.string().describe("The roof's tag, such as R1"),
   title: z.string().optional().describe("The saved model's name, unique to the job, such as 'Garden studio roof'; default 'Roof <tag>'"),
-  kind: z.string().describe('"gable" or "skillion" (hips and valleys aren\'t built yet)'),
+  kind: z.string().describe('"gable", "skillion", "hip" or "hip-and-valley"; hip kinds take an outline polygon with eave and gable edges'),
   on: z.string().optional().describe("The arrangement of wall frames it sits on: its item or exact name. Then name the walls it bears on in walls, and leave out the outline and plate heights"),
   walls: z.object({ eaves: z.array(z.string()).optional().describe("gable: the two wall pieces the eaves bear on, [front, back]"), low: z.string().optional().describe("skillion: the low wall piece"), high: z.string().optional().describe("skillion: the high wall piece") }).optional(),
-  outline: z.object({ length: n.describe("along the eaves"), width: n.describe("across, eave wall to eave wall"), at: z.array(n).optional() }).optional().describe("Without walls: the outline to the outside of the wall frames"),
-  plate_height: n.optional().describe("Without walls, a gable: floor to the top of the wall plates"),
+  outline: z.object({ length: n.optional().describe("rectangle length"), width: n.optional().describe("rectangle width"), points: z.array(z.array(n)).optional().describe("polygon corners in mm, either winding"), edges: z.array(z.union([z.enum(["eave", "gable"]), z.object({ kind: z.enum(["eave", "gable"]), pitch: n.optional(), plate_height: n.optional(), wall: z.string().optional() })])).optional().describe("one entry per edge, from each point to the next; a gable has no rising plane"), at: z.array(n).optional() }).optional().describe("Outside of the wall frames; hip kinds take points and edges, or rectangle length and width"),
+  dormers: z.boolean().optional().describe("dormers are refused"),
+  pitches: z.array(n).optional().describe("only equal pitches are built"),
+  ridge_junctions: z.array(z.object({ through: z.string(), incoming: z.string() })).optional().describe("At a T ridge joint, explicitly name the ridge continuing through and the incoming ridge that butts it; check_roof asks for the ids when needed"),
+  compound_cap_extension_mm: z.number().optional().describe("Explicit ridge cap extension past a two-valley set-out node, in mm; check_roof asks when a thinner ridge needs this assembly choice"),
+  plate_heights: z.array(n).optional().describe("only one plate height is built"),
+  plate_height: n.optional().describe("Gable and hip kinds: floor to the top of the wall plates"),
   low_plate_height: n.optional().describe("Without walls, a skillion: the low side's plate top above the floor"),
   high_plate_height: n.optional().describe("Without walls, a skillion: the high side's (leave out to have it worked out from the pitch)"),
   plate_width: n.optional().describe("Without walls: the wall frames' thickness"),
@@ -365,7 +401,7 @@ export const roofTools = (ctx: TurnCtx): SdkMcpToolDefinition<any>[] => [
   ),
   tool(
     "make_roof_frame",
-    "Build a stick-framed roof (cut on site, not trusses) as one 3D model, after he said yes to check_roof: a gable (two planes meeting at a ridge) or a skillion (one plane over a low and a high plate); hips and valleys aren't built yet. On walls: give on (the arrangement of wall frames) and walls (gable: eaves [front, back]; skillion: low and high); the plates' places and heights are read from the walls and the roof goes into that arrangement as one more piece where it sits. Without walls: outline, plate height(s) and plate width. Sizes in mm. Common rafters at their centres with a birdsmouth on each plate, a plumb cut at the ridge and a plumb or square tail; an end rafter flush with each end; the ridge; and only where he said them: fly rafters and outriggers at the ends, ceiling joists, collar ties, gable studs, battens, fascia. Every member size, the pitch, the spacings and the overhangs come from him, his drawings or a saved style; one that none gives is refused and named, never guessed. The result gives each rafter kind with its count, length long point to long point, where each cut is along it from the tail's long point, the plumb and seat cut angles in degrees and as rise per 1000 run, the birdsmouth, the tails, the ridge, the heights, metres by section and what bears on what: say them from the result, never work them out yourself.",
+    "Build a stick-framed roof as one 3D model after he said yes to check_roof: gable, skillion, hip or hip-and-valley. Gable and skillion can read walls from on and walls, or take outline length and width and plate heights. Hip kinds take outline points and one eave or gable entry per edge (either winding), one pitch and plate_height, plate_width, rafter size and centres, ridge, hip and valley sizes as needed, eave_overhang and tail_cut. Rectangle hips can take length and width. Sizes come from him or a saved style's roof group; all missing sizes are listed once. Hip roofs build ridges, dropped hips, valleys, crown ends, commons, hip and valley creepers and cripples; optional joists, ties, studs, verge framing, battens and fascia are currently for the existing gable and skillion paths. Unequal pitches, different plate heights, dormers and non-right-angled outlines are refused. The result's skeleton gives each plane, face and ridge, hip or valley with its ends and set-out length; cutting gives every member's finished long point length, top-edge cut stations from its low long point, plumb, seat and cheek angles, birdsmouth, hip drop, ridge reductions and creeper difference. These are different measurements: read and name them as returned. Hip and valley shop drawings are refused until their drawing builder is ready.",
     roofShape,
     async (a) => attempt(() => makeRoof(ctx.turn, a)),
   ),

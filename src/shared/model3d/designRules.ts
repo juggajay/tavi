@@ -8,7 +8,7 @@
 // The old books are rung 6 of the ladder: for how joints are made and proportioned and how timber behaves, never for
 // structural sizes, spans, glues, finishes or safety. A rule here is never a claim that a joint is strong enough.
 
-export type RuleStatus = "read" | "secondary";
+export type RuleStatus = "read" | "secondary" | "research";
 export type RuleSource = { ref: string; place: string; quote?: string };
 export type DesignRule = {
   id: string;
@@ -37,6 +37,15 @@ const WS_FLOORING = "WoodSolutions Technical Design Guide 09, Timber Flooring";
 const WS_STAIRS = "WoodSolutions Technical Design Guide 08, Stairs, Balustrades and Handrails";
 
 export const DESIGN_RULES: DesignRule[] = [
+  // Repair proportions transcribed in the supplied December research. These are geometry presets, never capacities.
+  ...([
+    ["repair_common_three", "3 X DEPTH", ["repair_stop_splayed"], { prefer: 3, unit: "times depth" }, "Use about three depths for a common conservation scarf.", "New Forest", "Timber frames and roofs, scarf section"],
+    ["repair_tabled_length", "L = 2.5 X DEPTH", ["repair_tabled"], { min: 2.5, prefer: 2.5, unit: "times depth" }, "The illustrated tabled beam repair has an overlap of at least two and a half depths.", "Feilden", "Conservation of Historic Buildings, Fig. 4.6(i)"],
+    ["repair_edge_length", "LAP 3 X DEPTH", ["repair_halved"], { min: 3, prefer: 3, unit: "times depth" }, "The illustrated edge-halved repair uses an overlap of at least three depths.", "Feilden", "Conservation of Historic Buildings, Fig. 4.6(g)"],
+    ["repair_half", "HALF SECTION", ["repair_halved", "repair_bladed"], { fraction: 0.5 }, "Halving leaves half the section in the selected split plane.", "Fairham", "Woodwork Joints, Fig. 211; orientation terms after Magee, pp. 6-7"],
+    ["repair_blade_length", "BLADED 4 X DEPTH", ["repair_bladed"], { prefer: 4, unit: "times depth" }, "The observed halved-and-bladed scarf is about four depths long.", "Sobon", "Historic American Timber Joinery, p. 47"],
+    ["repair_squint", "SQUINT 1 IN 2", ["repair_halved"], { prefer: 2, unit: "1 in n" }, "The illustrated halved scarf undercuts its butts by one along the member for two across the split depth.", "Sobon", "Historic American Timber Joinery, p. 47"],
+  ] as [string, string, string[], DesignRule["value"], string, string, string][]).map(([id, short, applies, value, words, ref, place]): DesignRule => ({ id, short, applies, value, words, sources: [{ ref, place }], status: "research", note: "Supplied repair research, December 2026; original source not opened in this build; a source-specific geometry proportion, not structural verification." })),
   /* ---------------- mortise and tenon ---------------- */
   {
     id: "tenon_third",
@@ -384,7 +393,7 @@ export function checkRange(id: string, v: number): { ok: boolean; words: string 
 
 /** The rules for a recipe or a topic, as the brain is handed them. */
 export const rulesFor = (what: string) =>
-  DESIGN_RULES.filter((r) => r.applies.includes(what)).map((r) => ({ id: r.id, rule: r.words, source: ruleCite(r), checked: r.status === "read" ? "read in the source by the builder" : "from a secondary summary; wording not confirmed", ...(r.unconfirmed ? { not_confirmed: r.unconfirmed } : {}), ...(r.note ? { note: r.note } : {}) }));
+  DESIGN_RULES.filter((r) => r.applies.includes(what)).map((r) => ({ id: r.id, rule: r.words, source: ruleCite(r), checked: r.status === "research" ? "read in supplied repair research; original source not opened in this build" : r.status === "read" ? "read in the source by the builder" : "from a secondary summary; wording not confirmed", ...(r.unconfirmed ? { not_confirmed: r.unconfirmed } : {}), ...(r.note ? { note: r.note } : {}) }));
 
 /**
  * The rules a joint's design record may name (Stage 19.7's record, connected at the merge): the joint rules, which have a
@@ -405,6 +414,10 @@ export function scheduleLabel(id: string): string | null {
 
 /** Which recipe defaults come from which rule (a recipe's param -> rule id): what each recipe can say about why. */
 export const RECIPE_RULES: Record<string, Record<string, string>> = {
+  repair_stop_splayed: { joint_length: "repair_common_three" },
+  repair_tabled: { joint_length: "repair_tabled_length" },
+  repair_halved: { joint_length: "repair_edge_length", lap_depth: "repair_half", squint_ratio: "repair_squint" },
+  repair_bladed: { joint_length: "repair_blade_length", lap_depth: "repair_half" },
   mortise_tenon: { tenon: "tenon_third" },
   bridle: { slot: "bridle_thirds" },
   half_lap: { depth: "halving_half" },

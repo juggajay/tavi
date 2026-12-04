@@ -9,12 +9,17 @@ import { makeSet } from "../../src/shared/drawing/sheets.js";
 import { checkSet, summary } from "../../src/shared/drawing/checks.js";
 import { SAMPLE_MODELS } from "../../src/shared/model3d/samples.js";
 import { JOINT_NAMES, runRecipe } from "../../src/shared/model3d/recipes/index.js";
+import { repairInput } from "../fixtures/repair-joints.js";
 import type { ModelPayload } from "../../src/shared/protocol.js";
 
 const set = (model: ModelPayload, title: string) =>
   makeSet({ model, title, number: "TST-SD-001", revision: "P1", status: "PRELIMINARY", revisions: [{ rev: "P1", date: "13.11.26", text: "Preliminary issue", by: "AB" }], company: "Test Joinery", project: "Tests", client: "Nobody", drawn: "AB", date: "13.11.26" });
 
-const models: { title: string; payload: ModelPayload }[] = [...SAMPLE_MODELS.map((s) => ({ title: s.title, payload: s.payload as ModelPayload })), ...JOINT_NAMES.map((n) => ({ title: n, payload: (runRecipe(n, {}) as { payload: ModelPayload }).payload }))];
+const models: { title: string; payload: ModelPayload }[] = [...SAMPLE_MODELS.map((s) => ({ title: s.title, payload: s.payload as ModelPayload })), ...JOINT_NAMES.map((n) => {
+  const r = runRecipe(n, repairInput(n));
+  assert.ok(!("error" in r), n);
+  return { title: n, payload: r.payload };
+})];
 for (const m of models) {
   const s = set(m.payload, m.title);
   const cs = checkSet(s).filter((c) => ["A7", "A8", "A9"].includes(c.id));

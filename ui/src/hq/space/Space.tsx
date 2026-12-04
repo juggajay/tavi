@@ -14,6 +14,7 @@ import { Icon } from "../components/Icon";
 import { cardFor, chipFor, groupsOf, pickFor, pieceFor, piecesOf, type Picked } from "./words";
 import { chooseSnap, endsOf, labelSpot, measure, nearestOnSegment, type Candidate, type P2, type Rect, type Snap, type V3 } from "./snap";
 import { keep, keptFor } from "./lineage";
+import { MakeTool } from "./MakeTool";
 
 type Model = Extract<Item, { kind: "model" }>;
 type End = { part: string; p: V3 };
@@ -341,6 +342,7 @@ export function Space({ item, viewer, state, onPick }: Props) {
       <span className="space-rail__rule" aria-hidden="true" />
       <button className="space-tool space-tool--small" aria-pressed={state.apart} disabled={!viewer} onClick={() => viewer?.setApart(!state.apart)}><Icon name="apart" size={17} />Pull apart</button>
       <button className="space-tool space-tool--small" aria-pressed={state.sizes} disabled={!viewer} onClick={() => viewer?.setSizes(!state.sizes)}><Icon name="sizes" size={17} />Sizes</button>
+      <MakeTool item={item} />
     </nav>
     {tool === "measure" && viewer && <div className="space-hint" role="status"><span>{pending ? "Now click the second point." : "Click two points. It snaps to corners and ends."}</span>{(measures.length > 0 || pending) && <button className="space-link" onClick={() => (setMeasures([]), setPending(null))}>Clear all</button>}<button className="space-link" onClick={() => choose("select")}>Done</button></div>}
     {panel && viewer && <section className="space-panel" aria-labelledby="space-panel-title">

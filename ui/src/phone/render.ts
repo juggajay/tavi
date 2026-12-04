@@ -29,6 +29,8 @@ export type RenderCtx = {
   /** A kind of item this build can't show (13.4): a newer build has probably gone live. */
   onUnknown?: () => void;
   draw?: import("../shared/pad-sheet").SheetPadOpen;
+  /** Make… beside a model: how this phone sends the request (team-link.ts teamMake). */
+  make?: import("../shared/model3d-viewer/make-menu").MakeHost;
 };
 
 import { isBlank, isNum, tableLead, tableStacks } from "./tableFit";
@@ -157,7 +159,7 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
       const host = document.createElement("div");
       host.style.cssText = "width:100%;height:100%";
       page.appendChild(host);
-      const v = (rec.viewer = modelView(host, item.id, item.payload, { source: item.source, title: item.title, camera, phone: true, onView: () => ctx.onViewerView(v), onState: ctx.onModelState }));
+      const v = (rec.viewer = modelView(host, item.id, item.payload, { source: item.source, title: item.title, camera, phone: true, onView: () => ctx.onViewerView(v), onState: ctx.onModelState, ...(ctx.make ? { make: { item, host: ctx.make } } : {}) }));
       break;
     }
     case "page": {

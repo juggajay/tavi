@@ -21,6 +21,13 @@ export function teamSend(gateway: Gateway, message: ClientMessage) {
   if (team?.previewTyped(message)) return true;
   return gateway.send(message.type === "typed" && !("bot" in message) && team?.selected ? { ...message, bot: team.selected } as ClientMessage : message);
 }
+/** Make… beside a model (shared/model3d-viewer/make-menu.ts), asked through the same typed message as above. Who is
+ *  asked, and the safety switch's line, come from the team (loaded with it); with no team, the one assistant. Offline it
+ *  waits and goes when the phone reaches the PC, as typed words do. Kept this small: it is in the first load. */
+export const teamMake = (gateway: Gateway): import("../shared/model3d-viewer/make-menu").MakeHost => ({
+  target: maker => team?.makeTarget(maker) ?? {},
+  send: async (text, bot) => { teamSend(gateway, { type: "typed", text, request_id: `r-${Date.now().toString(36)}`, bot }); team?.follow(bot); },
+});
 export function startTeam(gateway: Gateway, animator: Animator, voice: Voice, open: (item: Item) => void, approvals: Map<string, Approval>, line: (text: string) => void, say: (text: string) => void, typed: (text: string, requestId: string) => Promise<TypedResult>, photos: { pick: () => void; count: () => number }) {
   void import("./team-start").then(m => m.start({ gateway, animator, voice, open, approvals, line, say, typed, photos }, value => team = value));
 }

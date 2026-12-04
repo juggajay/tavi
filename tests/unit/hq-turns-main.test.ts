@@ -8,6 +8,9 @@ import { bus } from "../../src/events.js";
 import { decide, expireDue, requestEmailApproval, saveDraft } from "../../src/broker/broker.js";
 import { createItem, publishItem } from "../../src/store/items.js";
 import { newTurn } from "../../src/brain/turn.js";
+// (a tool module may keep one listener for the life of the process, as the stair tools do to notice a replaced model;
+// what must not grow is the number the queues add and then leave behind)
+const itemListenersAtStart = bus.listenerCount("item");
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 async function until(fn: () => boolean) {
@@ -401,5 +404,5 @@ for (const decision of ["approve", "reject", "expire"] as const) {
   assert.deepEqual(db.prepare("SELECT COUNT(*) n FROM settings").get(), settings);
   await s.turns.close();
 }
-assert.equal(bus.listenerCount("item"), 0, "closed queues leave no shared listeners");
+assert.equal(bus.listenerCount("item"), itemListenersAtStart, "closed queues leave no shared listeners");
 console.log("hq-turns: ok");

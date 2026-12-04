@@ -16,6 +16,7 @@ import { TextureCache, materialsFor } from "./textures";
 import { analyseParts } from "../../../../src/shared/drawing/parts";
 import { clientId } from "../gateway";
 import { supportsRoom, roomFile, longest, SMALL_FROM } from "./room";
+import { makeButton, type MakeOpts } from "./make-menu";
 
 export const MODEL_FOOT = "Model only. Check every size before you make it.";
 
@@ -30,8 +31,9 @@ export function open(host: HTMLElement, payload: ModelPayload, opts: ViewerOpts 
   }
 }
 export type CamState = { pos: [number, number, number]; target: [number, number, number] };
-/** actions: more buttons for the row under the model (the desktop's Open project space); onReady: the viewer, once drawn. */
-export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean; actions?: HTMLElement[]; onReady?: (v: Viewer3D) => void; onError?: (message: string) => void };
+/** actions: more buttons for the row under the model (the desktop's Open project space); onReady: the viewer, once drawn;
+ *  make: the item and the app's way of sending, for Make… on the row (make-menu.ts). */
+export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean; actions?: HTMLElement[]; onReady?: (v: Viewer3D) => void; onError?: (message: string) => void; make?: MakeOpts };
 type P3 = [number, number, number];
 /** What the project space asks to see: parts lit (picked), one under the pointer, and parts hidden; the rest dim while any are lit. */
 export type SpaceLook = { lit?: number[]; hover?: number; hidden?: number[]; pick?: string; dim?: number; paper?: string };
@@ -315,6 +317,8 @@ export class Viewer3D {
     const supported = supportsRoom();
     if (opts.itemId) void fetch("/api/v2/workshop-device", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client: clientId(opts.phone ? "phone" : "desktop"), supported }) }).catch(() => undefined);
     if (supported) this.addRoomButton();
+    const make = opts.make ? makeButton(opts.make) : null;
+    if (make) (this.stage.querySelector(".m3-bar")!.append(make.button), this.disposables.push({ dispose: make.off }));
     if (opts.actions?.length) this.stage.querySelector(".m3-bar")!.append(...opts.actions);
     opts.onState?.();
     opts.onReady?.(this);

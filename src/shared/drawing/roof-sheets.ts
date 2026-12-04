@@ -50,6 +50,7 @@ export function frameRoofs(m: ModelPayload, frames: FrameWall[], parts: PartInfo
   return frames.map((f) => {
     const tag = String((f.params as { tag?: unknown }).tag ?? "The roof");
     const where = f.piece ?? tag;
+    if (["hip", "hip-and-valley"].includes(String(f.params.kind).trim().toLowerCase())) throw new FrameError(`${where}: shop drawings for hip and hip-and-valley roofs aren't built yet.`);
     const made = makeRoofFrame(f.params);
     if ("error" in made) throw new FrameError(`${where}: its values can't be made into a roof now (${made.error}).`);
     const pc = f.piece === null ? null : m.arrangement?.pieces.find((p) => p.name === f.piece);

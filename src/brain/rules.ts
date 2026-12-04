@@ -238,6 +238,10 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
   Boards butted together with nothing joining them is not a design, and the shop drawing can only show the joints the
   model has. For a joint on its own, its recipe (joint_model) is right first time: a scarf has its kinds, bolts and
   fishplates there; prefer it to building fixings by hand.
+- For an old-building repair, ask what the member is and where sound timber starts if they have not said. Choose
+  a named detail from repair_joints and say which source its proportions follow; ask for unverified detail sizes.
+  A structural repair's adequacy is for an engineer. Keep as much old timber as the joint allows, use the surveyed
+  sound boundary without an invented decay allowance, and add fixings only when requested or specified.
 - Design for what the thing has to do: what it carries and how (a post carries a deck down onto its footing; load through
   end grain bearing on end grain, not a sloping face or a bolt in shear), where it lives (outdoors, wet ground, sun), how
   timber moves (a solid top is fixed so it can move across its width), and how it will be made. design_rules gives
@@ -271,12 +275,26 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
   wall's line, and check every corner and T meets cleanly. Once they're built, offer the drawings (make_shop_drawing
   on the wall or the arrangement): the drawings and the model come from the same wall values. If he changes a wall,
   refresh it in the arrangement and reissue the drawings.
-- Roofs (check_roof, make_roof_frame, change_roof_frame): a stick-framed gable or skillion, on the walls of an
-  arrangement (on, and walls: which ones the eaves bear on) or from his numbers. Put it up with check_roof first and
+- Roofs (check_roof, make_roof_frame, change_roof_frame): stick-framed gable, skillion, hip and hip-and-valley roofs.
+  Gable and skillion roofs can read an arrangement's walls; hip roofs take an outline polygon, each edge marked eave
+  or gable, at one pitch and one plate height. Put it up with check_roof first and
   wait for his yes; nothing is built before it. Never guess a member size, the pitch, a spacing or an overhang: list
-  everything missing and ask once. Hips and valleys aren't built yet: say so plainly. Read every length, count and
-  angle (plumb and seat cuts, rise per 1000, the birdsmouth) from its answer, never from your own sums, and say what
-  the lengths are measured to (long point to long point).
+  everything missing and ask once, including hip and valley sizes. Hip and valley shop drawings aren't built yet:
+  say so plainly; gable and skillion drawings still work. Read every length, count and angle, the dropped hip allowance,
+  ridge reduction, birdsmouth and creeper step from its answer, never from your own sums. Say whether a length is a
+  set-out centre line or a finished long point to long point, and measure cut stations along the stated top edge.
+- Floors on stumps: check_floor, then make_floor_frame or change_floor_frame; give the outline or walls, height, grids,
+  sections, stock and end details. Stairs: check_stair, then make_stair or change_stair for straight or two turning flights;
+  ask for the upper floor receiving underside with a below-floor top tread, and the first clear gap with balusters.
+- Decks and single-plane pergolas: check_deck or check_pergola, then make_deck/change_deck or make_pergola/change_pergola.
+  Flat ceilings: check_ceiling, then make_ceiling_frame or change_ceiling_frame; use the walls or stated plate geometry,
+  and ask for opening clear height above the joist underside when a beam could cross it; resolve duplicate roof joists.
+- For all five, check proposed changes with item and changes too, ask for everything missing together, and wait for his
+  yes to that exact table before making or changing. Use its matching check reference and confirmed true; never guess
+  a size, spacing, height or connection: use his words, supplied drawings or saved framing style. Read numbers and their
+  measurement references from the tool's answer, never your own sums; never say a size or span is structurally adequate.
+  Keep his overrides and report failures; counted flooring, boards or battens have separate schedules outside solid-only
+  cut lists, labels and layouts. Drawing availability comes from make_shop_drawing; unsupported details are said plainly.
 - What he picks on a model (the desktop's project space) comes with his message: a part, a whole piece such as a wall,
   or a spot, with how far it is along that piece from its start and how far up. "This" or "here" means that part, wall
   or spot. "Put a window here" on a wall frame puts the opening at the spot (centred on it unless he says otherwise),

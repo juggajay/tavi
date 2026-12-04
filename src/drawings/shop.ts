@@ -22,6 +22,7 @@ import { drawingNumber, jobCode, nextRevision } from "../shared/drawing/numberin
 import { getSettings } from "../store/settings.js";
 import { type Drawing, type DrawingRev, getDrawing, getRevision, nextNumberIn, revisionsOf, saveRevision, stamp } from "../store/shopdrawings.js";
 import type { ModelPayload, ShopDrawingPayload, ShopDrawingStatus } from "../shared/protocol.js";
+import { DrawingUnavailable, shopDrawingRefusal } from "../shared/model3d/drawing-support.js";
 
 export const SHOP_DIR = path.join(MODELS_DIR, "shop-drawings");
 const CACHE = path.join(DRAWINGS_DIR, ".cache", "shop");
@@ -96,6 +97,8 @@ export type Made = { drawing: Drawing; rev: DrawingRev; set: DrawingSet; files: 
 
 /** Make the next revision of a drawing (or its first), write its files, and keep it. */
 export async function makeRevision(a: MakeArgs): Promise<Made> {
+  const unavailable = shopDrawingRefusal(a.model);
+  if (unavailable) throw new DrawingUnavailable(unavailable);
   const now = a.now ?? new Date();
   const prev = a.drawing ?? null;
   const job = prev?.job ?? jobCode(a.project, a.client);
@@ -202,6 +205,8 @@ export type Preview = { set: DrawingSet; failed: Check[]; refused: string | null
  * PREVIEW, NOT ISSUED.
  */
 export async function previewSet(a: PreviewArgs): Promise<Preview> {
+  const unavailable = shopDrawingRefusal(a.model);
+  if (unavailable) throw new DrawingUnavailable(unavailable);
   const prev = a.drawing ?? null;
   const history = prev ? revisionsOf(prev.id) : [];
   // (the title block as it would be issued: his company and logo on it, so the sheets lay out the same)

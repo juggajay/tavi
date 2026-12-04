@@ -13,6 +13,11 @@ import { z } from "zod";
 import type { Dim3, ModelMaterial, ModelPart, ModelPayload, RecipeValue, Vec3 } from "../shared/protocol.js";
 import { MAX_DIMS, MAX_WALL_PARTS, WALL_RECIPE } from "../store/model.js";
 import { ROOF_STYLE } from "./roof-input.js";
+import { FLOOR_STYLE } from "./floor-frame.js";
+import { STAIR_STYLE } from "./stair.js";
+import { DECK_STYLE } from "./deck.js";
+import { PERGOLA_STYLE } from "./pergola.js";
+import { CEILING_MEMBERS } from "./ceiling-frame.js";
 
 export const MIN_GAP = 20; // a stud on the set-out closer than this to another one is left out
 export const MIN_BAY = 100; // a bay narrower than this gets no nogging (a stub between two close studs)
@@ -68,6 +73,11 @@ export const STYLE = z.object({
   lintels: z.array(z.object({ up_to: num(1, 12000), size: SEC, pieces: whole(1, 6).optional(), on: z.enum(["edge", "flat"]).optional() })).max(12, "takes 12 rows at most").optional(),
   // the job's roof members, for the roof maker (roof-frame.ts); a wall doesn't read them
   roof: ROOF_STYLE.optional(),
+  floor: FLOOR_STYLE.optional(),
+  stair: STAIR_STYLE.optional(),
+  deck: DECK_STYLE.optional(),
+  pergola: PERGOLA_STYLE.optional(),
+  ceiling: z.object(CEILING_MEMBERS).strict().optional(),
 });
 export const WALL = z.object({
   tag: TAG,

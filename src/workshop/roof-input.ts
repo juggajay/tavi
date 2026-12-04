@@ -28,6 +28,8 @@ const or = <T extends z.ZodTypeAny>(g: T) => z.union([g, z.literal(false)], { er
 export const ROOF_STYLE_SHAPE = {
   rafters: RAFTERS.optional(),
   ridge: NAMED.optional(),
+  hip: NAMED.optional(),
+  valley: NAMED.optional(),
   eave_overhang: num(0, 1500).optional(),
   tail_cut: z.enum(TAILS, { error: 'tail_cut is "plumb" or "square"' }).optional(),
   seat: num(10, 400).optional(),
@@ -38,7 +40,7 @@ export const ROOF_STYLE_SHAPE = {
   battens: or(BATTENS).optional(),
   fascia: or(NAMED).optional(),
 };
-export const ROOF_STYLE = z.object(ROOF_STYLE_SHAPE, { error: "must be the roof's members: rafters, ridge, eave_overhang, tail_cut, seat, verge, ceiling_joists, collar_ties, gable_studs, battens, fascia" }).strict();
+export const ROOF_STYLE = z.object(ROOF_STYLE_SHAPE, { error: "must be the roof's members: rafters, ridge, hip, valley, eave_overhang, tail_cut, seat, verge, ceiling_joists, collar_ties, gable_studs, battens, fascia" }).strict();
 export type RoofStyle = z.infer<typeof ROOF_STYLE>;
 
 /* ---------------- the same, as the tools describe them to a bot (the maker checks them) ---------------- */
@@ -48,7 +50,9 @@ const sec = z.array(n).describe("[depth, thickness] in mm, such as [140, 45]");
 const off = <T extends z.ZodTypeAny>(g: T) => z.union([g, z.literal(false)]).optional();
 export const ROOF_MEMBERS_TOOL = {
   rafters: z.object({ size: sec.optional(), spacing: n.optional().describe("centres along the eaves"), set_out_from: z.enum(["start", "end"]).optional().describe("which end the centres are measured from; else the start, said as assumed") }).optional(),
-  ridge: z.object({ size: sec }).optional().describe("a gable's ridge board"),
+  ridge: z.object({ size: sec }).optional().describe("the ridge boards"),
+  hip: z.object({ size: sec }).optional().describe("hip members, [depth, thickness]"),
+  valley: z.object({ size: sec }).optional().describe("valley members, [depth, thickness]"),
   eave_overhang: n.optional().describe("level, from the outside of the wall frame to the end of the rafter (its furthest point); 0 for none"),
   tail_cut: z.enum(["plumb", "square"]).optional().describe("the rafter tails: plumb (a fascia goes on these) or square to the rafter"),
   seat: n.optional().describe("each birdsmouth's level seat; leave out for the plate's full width (said as assumed)"),

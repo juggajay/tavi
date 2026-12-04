@@ -171,6 +171,7 @@ Calculations with stated inputs and sources.
 
 | Tool | Definition |
 |---|---|
+| `repair_joints` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
 | `list_joints` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
 | `joint_model` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
 | `show_model` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
@@ -197,6 +198,21 @@ Calculations with stated inputs and sources.
 | `check_roof` | [src/workshop/roof-tools.ts](../src/workshop/roof-tools.ts) |
 | `make_roof_frame` | [src/workshop/roof-tools.ts](../src/workshop/roof-tools.ts) |
 | `change_roof_frame` | [src/workshop/roof-tools.ts](../src/workshop/roof-tools.ts) |
+| `check_floor` | [src/workshop/floor-tools.ts](../src/workshop/floor-tools.ts) |
+| `make_floor_frame` | [src/workshop/floor-tools.ts](../src/workshop/floor-tools.ts) |
+| `change_floor_frame` | [src/workshop/floor-tools.ts](../src/workshop/floor-tools.ts) |
+| `check_stair` | [src/workshop/stair-tools.ts](../src/workshop/stair-tools.ts) |
+| `make_stair` | [src/workshop/stair-tools.ts](../src/workshop/stair-tools.ts) |
+| `change_stair` | [src/workshop/stair-tools.ts](../src/workshop/stair-tools.ts) |
+| `check_deck` | [src/workshop/deck-tools.ts](../src/workshop/deck-tools.ts) |
+| `check_pergola` | [src/workshop/deck-tools.ts](../src/workshop/deck-tools.ts) |
+| `make_deck` | [src/workshop/deck-tools.ts](../src/workshop/deck-tools.ts) |
+| `make_pergola` | [src/workshop/deck-tools.ts](../src/workshop/deck-tools.ts) |
+| `change_deck` | [src/workshop/deck-tools.ts](../src/workshop/deck-tools.ts) |
+| `change_pergola` | [src/workshop/deck-tools.ts](../src/workshop/deck-tools.ts) |
+| `check_ceiling` | [src/workshop/ceiling-tools.ts](../src/workshop/ceiling-tools.ts) |
+| `make_ceiling_frame` | [src/workshop/ceiling-tools.ts](../src/workshop/ceiling-tools.ts) |
+| `change_ceiling_frame` | [src/workshop/ceiling-tools.ts](../src/workshop/ceiling-tools.ts) |
 
 ## shop
 

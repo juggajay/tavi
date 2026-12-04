@@ -20,6 +20,8 @@ export const LATTICE_RECIPE = "lattice";
  *  1,200 parts, so the walls under it fit too; past it the battens are counted instead of modelled. Only that maker sets
  *  its recipe. */
 export const MAX_ROOF_PARTS = 400;
+// The L-shaped hip-and-valley proof roof (main span 6 m, wing span 4 m, 600 centres) is 87 members, including every
+// creeper and diagonal member. It uses this same limit; hip roofs do not get a larger allowance.
 export const ROOF_RECIPE = "roof_frame";
 /** Makers that set their own recipe on what they make, each with the most parts its model may have (a floor, deck or
  *  ceiling of a small house is a few hundred members; a stair or a pergola far fewer). A maker listed here needs no

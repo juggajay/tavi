@@ -4,7 +4,7 @@
 // long-press sheet. Framework-free on purpose: one screen of gestures and animation, and a small bundle.
 import "../shared/base.css";
 import "./phone.css";
-import { startTeam, teamSend, teamBusy, teamPreviewApproval, teamVoice, teamActive, teamMore, teamBot, teamBotName, teamChat } from "./team-link";
+import { startTeam, teamSend, teamBusy, teamPreviewApproval, teamVoice, teamActive, teamMore, teamBot, teamBotName, teamChat, teamMake } from "./team-link";
 import { TYPED_MAX, TYPED_TOO_LONG, type TypedResult } from "../../../src/shared/typed";
 import { Animator } from "../shared/pebble/pebble";
 import * as Palette from "../shared/palette";
@@ -389,6 +389,7 @@ const ctx: RenderCtx = {
   onModelState: () => reportScreen(),
   missing: () => (offline() ? "This page isn't kept on the phone, and there's no reception." : undefined),
   onUnknown: () => void updater.unknownKind(), // something only a newer build can show (13.4)
+  make: teamMake(gw), // Make… beside a model
 };
 /** No reception (or the computer can't be reached): pins still open from what's kept on the phone (13.2). */
 const offline = () => !navigator.onLine || gw.status !== "open";

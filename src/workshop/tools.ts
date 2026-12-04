@@ -22,6 +22,10 @@ import { localDay } from "../time.js";
 import { wallTools } from "./wall-tools.js";
 import { latticeTools } from "./lattice-tools.js";
 import { roofTools } from "./roof-tools.js";
+import { floorTools } from "./floor-tools.js";
+import { stairTools } from "./stair-tools.js";
+import { deckTools } from "./deck-tools.js";
+import { ceilingTools } from "./ceiling-tools.js";
 import { MAX_ARRANGED_PARTS, MAX_PIECES } from "../store/model.js";
 
 type Model = Extract<Item, { kind: "model" }>;
@@ -203,7 +207,7 @@ const line = z.object({ from: z.array(z.number()).describe("[x, y] on the plan i
 
 // Test calls may show cards, but their file and stock paths never persist.
 export const workshopTools = (ctx: TurnCtx): SdkMcpToolDefinition<any>[] => {
-  if (ctx.test) ctx = { ...ctx, turn: { ...ctx.turn, persist: false } };
+  if (ctx.test) ctx = { ...ctx, turn: { ...ctx.turn, persist: false, ...(ctx.bot ? { bot: ctx.bot, given_items: ctx.given_items } : {}) } };
   return [
   tool("assembly_view", "Open a saved model pulled apart, with its drawing marks and steps back together in the original part order. Give its item or exact name, or use the model on screen.", { item: z.string().optional() }, async a => attempt(() => showAssembly(ctx.turn, workshopModel(ctx.turn, a.item)))),
   tool("room_view", "Open a saved model on the phone with See it in the room lit. Needs an iPhone or iPad; point at the floor and tap to place. Pinching does not resize it. An arrangement goes down as one object, with its base's outline on the floor.", { item: z.string().optional() }, async a => attempt(() => roomView(ctx.turn, a.item))),
@@ -222,6 +226,10 @@ export const workshopTools = (ctx: TurnCtx): SdkMcpToolDefinition<any>[] => {
   ...wallTools(ctx),
   ...roofTools(ctx),
   ...latticeTools(ctx),
+  ...floorTools(ctx),
+  ...stairTools(ctx),
+  ...deckTools(ctx),
+  ...ceilingTools(ctx),
   tool("cut_list", "Show a saved model's cut list with the same marks as its shop drawing; for an arrangement, every piece's parts without the base. Once a shop drawing has been issued from the model, each part's material is named as its newest revision names it (materials_from says which). Give its item or exact name, or use the model on screen. file makes a real workbook.", { item: z.string().optional(), file: z.boolean().optional() }, async a => attempt(async () => {
     const model = workshopModel(ctx.turn, a.item), { materials_short: short, ...list } = showCutList(ctx.turn, model);
     const file = a.file ? await makeOfficeFile(ctx.turn, "spreadsheet", { name: `${model.title} cut list`, sheets: [{ name: "Parts", title: model.title, columns: CUT_COLUMNS.map((name, n) => ({ name, kind: n === 1 || (n >= 3 && n <= 5) ? "number" : "words" })), rows: list.rows.map(r => [r.mark, r.quantity, r.name, r.thickness, r.width, r.length, r.material, r.grain, r.note]) }, { name: "Totals", title: `${list.pieces} pieces${short ? `, ${short}` : ""}`.slice(0, 200), columns: ["Material", "Section", "Total", "Units"].map(name => ({ name, kind: name === "Total" ? "number" : "words" })), rows: list.totals.map(t => [t.material, t.section, t.total, t.unit]) }] }) : undefined;

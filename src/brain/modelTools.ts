@@ -8,7 +8,7 @@ import { DEV } from "../dev.js";
 import { createItem, getItem, publishItem } from "../store/items.js";
 import { modelProblem } from "../store/model.js";
 import { checkModel, type ModelFacts } from "../shared/model3d/check.js";
-import { JOINT_NAMES, RECIPES, runRecipe, sectionOf } from "../shared/model3d/recipes/index.js";
+import { JOINT_NAMES, RECIPES, REPAIR_DETAILS, runRecipe, sectionOf } from "../shared/model3d/recipes/index.js";
 import { askPictures, askSave, clientShowing } from "../gateway/modelLink.js";
 import { SHOTS as RENDER_SHOTS, blenderFiles, proposalSheet, renderModel } from "../render/blender.js";
 import { screenOf } from "./showTools.js";
@@ -23,9 +23,10 @@ const err = (message: string) => json({ error: message });
 type ModelItem = Extract<Item, { kind: "model" }>;
 
 /** What the brain gets back about a model it showed: the checks, and what to do about a clash or a floating part. */
-export function factsFor(f: ModelFacts) {
+export function factsFor(f: ModelFacts & { repair?: import("../shared/model3d/recipes/kit.js").RepairFacts }) {
   const trouble = f.clashes.length || f.floating.length || f.cuts.length;
   return {
+    ...(f.repair ? { repair: f.repair } : {}),
     overall_size_mm: f.size_mm,
     parts: f.parts,
     clashes: f.clashes.length ? f.clashes : undefined,
@@ -85,27 +86,40 @@ export function jointModel(turn: TurnInfo, a: JointArgs) {
       const names = spec.members.map((m) => m.split(" ")[0]);
       if (members === undefined) members = names.map((n) => sectionOf(made.params[n])).filter(Boolean);
       const carried = Object.fromEntries(Object.entries(made.params).filter(([k]) => !names.includes(k) && k !== "material"));
+      if (a.type.startsWith("repair_")) {
+        // Disabling an accessory discards its inherited sizes; contradictory fresh sizes still reach validation.
+        for (const selector of ["fixing", "key"]) if (a.params?.[selector] === "none") {
+          for (const k of Object.keys(carried)) if (k.startsWith(`${selector}_`) || (selector === "key" && k === "wedge_ratio")) delete carried[k];
+        }
+      }
       params = { ...carried, ...params };
+      if (a.type.startsWith("repair_")) {
+        if (a.params?.new_length !== undefined && a.params.cut_out === undefined) delete params.cut_out;
+        if (a.params?.cut_out !== undefined && a.params.new_length === undefined) delete params.new_length;
+      }
       material ??= made.params.material as ModelMaterial;
     }
   }
   const r = runRecipe(a.type, { members, params, material });
   if ("error" in r) return { error: r.error };
   // whose joint it is (19.7): the one he named, unless the assistant chose it
-  const by = a.by ?? "owner";
+  const previous = a.replaces ? getItem(a.replaces) : undefined;
+  const previousBy = previous?.kind === "model" && previous.payload.made_by?.recipe === a.type ? previous.payload.design?.joints?.[0]?.by : undefined;
+  const by = a.by ?? previousBy ?? "owner";
   const names = [...new Set(r.payload.parts.map((p) => p.name))].slice(0, 2);
   // and the design rules its proportions came from (20.2), so the shop drawing can name them under a suggestion
-  const payload = { ...r.payload, design: { by, joints: [{ parts: names, kind: a.type.replace(/_/g, " "), by, ...(r.rules.length ? { rules: r.rules } : {}) }] } };
+  const jointName = a.type.replace(/^repair_/, "").replace(/_/g, " ");
+  const payload = { ...r.payload, design: { by, joints: [{ parts: names, kind: a.type.replace(/_/g, " "), ...(r.facts ? { name: jointName } : {}), by, ...(r.rules.length ? { rules: r.rules } : {}) }] } };
   const shown = showModel(turn, { title: a.title, payload, replaces: a.replaces }, "joint_model");
   if ("error" in shown) return shown;
-  return { ...shown, assumed: r.assumed, basis: r.basis, rules: r.rules };
+  return { ...shown, facts: { ...shown.facts, ...(r.facts ? { repair: r.facts } : {}) }, assumed: r.assumed, basis: r.basis, rules: r.rules };
 }
 
 /** Where a model's proportions came from (Stage 20.2): each design rule's sources, for "where did you get that?". */
 function recordRules(turn: TurnInfo, ids: string[], tool: string) {
   for (const id of new Set(ids)) {
     const r = DESIGN_RULES.find((x) => x.id === id);
-    if (r) for (const s of r.sources) recordSource(turn, { rung: 6, kind: "rule", what: s.ref, place: s.place, ...(r.status === "secondary" ? { note: "from a summary; not confirmed on the shelf" } : {}), tool });
+    if (r) for (const s of r.sources) recordSource(turn, { rung: 6, kind: "rule", what: s.ref, place: s.place, ...(r.status === "research" ? { note: "from supplied repair research; original source not opened in this build" } : r.status === "secondary" ? { note: "from a summary; not confirmed on the shelf" } : {}), tool });
   }
 }
 
@@ -153,6 +167,12 @@ export const modelTools = (ctx: TurnCtx) =>
       ...renderTools(ctx),
       ...workshopTools(ctx),
       tool(
+        "repair_joints",
+        "Named repair details: applications, surveyed inputs, conditional sizes and source. Choose before joint_model; no proportion proves structural adequacy. Optional fixing sizes are needed only when requested.",
+        {},
+        async () => json(REPAIR_DETAILS),
+      ),
+      tool(
         "list_joints",
         "The joints you can build from a tested recipe (joint_model): each one's name, what it is, its two members and its sizes with defaults.",
         {},
@@ -164,7 +184,7 @@ export const modelTools = (ctx: TurnCtx) =>
           JOINT_NAMES.join(", ") +
           " (list_joints gives each one's sizes). members: the two members' sections [[width, thickness], [width, thickness]] in mm, in the " +
           "recipe's order (e.g. mortise_tenon: [rail, post] = [[90, 45], [90, 90]]); params: its own sizes. Anything not given takes a usual " +
-          "proportion: the result lists what was assumed, and you say so in one sentence. To change one by talking ('make the tenon 10 " +
+          "proportion: the result lists what was assumed, and you say so in one sentence. Repairs take one surveyed existing section and job sizes (repair_joints); missing detail sizes without a verified rule are requested. Repair facts give cut datums, angles and full new timber length. To change one by talking ('make the tenon 10 " +
           "longer'), call it again with replaces: the model's item id and only the size that changed (the rest carries over; the item's " +
           "made_by has them). The checks come back with it.",
         {
@@ -179,7 +199,8 @@ export const modelTools = (ctx: TurnCtx) =>
         async (a) => {
           const r = jointModel(ctx.turn, a);
           if ("error" in r) return err(r.error);
-          return json({ shown: r.item.title, item: r.item.id, assumed: Object.keys(r.assumed).length ? r.assumed : "nothing", ...(r.basis.length ? { why: r.basis, why_note: "Traditional proportions from the old joinery books (rung 6): say the reason in a few words if it helps ('a third of the rail, the old rule'); they never say a joint is strong enough." } : {}), sizes_used: r.item.payload.made_by?.params, ...factsFor(r.facts) });
+          return json({ shown: r.item.title, item: r.item.id, assumed: Object.keys(r.assumed).length ? r.assumed : "nothing", ...(r.basis.length ? { why: r.basis, why_note: "Traditional proportions from the old joinery books (rung 6): say the reason in a few words if it helps ('a third of the rail, the old rule'); they never say a joint is strong enough." } : {}), sizes_used: r.item.payload.made_by?.params,
+            ...(r.facts.repair ? { sizes_note: "Sizes retained for rebuilding include inactive explicit options; repair gives the active cuts and sizes." } : {}), ...factsFor(r.facts) });
         },
       ),
       tool(
@@ -295,7 +316,7 @@ export const modelTools = (ctx: TurnCtx) =>
       ),
     ],
     // Showing and looking only read. Saving and rendering write files: on a test turn only in dev (the dev data folder).
-    ["list_joints", "joint_model", "show_model", "look_at_model", "assembly_view", "room_view", "arrange_models", "change_arrangement", "check_walls", "make_wall_frame", "change_wall_frame", "wall_styles", "check_roof", "make_roof_frame", "change_roof_frame", "make_lattice", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
+    ["list_joints", "repair_joints", "joint_model", "show_model", "look_at_model", "assembly_view", "room_view", "arrange_models", "change_arrangement", "check_walls", "make_wall_frame", "change_wall_frame", "wall_styles", "check_floor", "check_stair", "check_deck", "check_pergola", "check_ceiling", "check_roof", "make_roof_frame", "change_roof_frame", "make_lattice", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
   );
 
 /** Rendering, and the proposal page (Stage 9.6b): background jobs in Blender, added to the model tools. */

@@ -7,7 +7,12 @@
 import "../isolate.js"; // first
 import assert from "node:assert/strict";
 import { newTurn, newTurnCtx } from "../../src/brain/turn.js";
-import { getItem } from "../../src/store/items.js";
+import { createItem, getItem } from "../../src/store/items.js";
+import { makeWallFrame } from "../../src/workshop/wall-frame.js";
+import { makeRoofFrame, type RoofMember } from "../../src/workshop/roof-frame.js";
+import { siteOf } from "../../src/workshop/roof-tools.js";
+import { assemble, pieceParts } from "../../src/workshop/arrange.js";
+import { apply } from "../../src/shared/model3d/math.js";
 import { workshopTools } from "../../src/workshop/tools.js";
 import { buildModel } from "../../src/shared/model3d/build.js";
 import { describeItem } from "../../src/gateway/surface.js";
@@ -20,6 +25,32 @@ const tools = workshopTools({ ...newTurnCtx(), turn });
 const call = async (name: string, args: Record<string, unknown>) => JSON.parse(((await tools.find((t) => t.name === name)!.handler(args, {})) as { content: { text: string }[] }).content[0].text);
 const near = (a: number, b: number, what: string, tol = 0.01) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} is not ${b}`);
 for (const name of ["check_roof", "make_roof_frame", "change_roof_frame"]) assert.ok(tools.some((t) => t.name === name), name);
+
+// The wall direction is used to build, so retaining only three decimals moves the far rafter off its plate.
+const theta = 37 * Math.PI / 180, ct = Math.cos(theta), st = Math.sin(theta);
+const turnedWall = makeWallFrame({ tag: "W7", length: 6000, height: 2700, studs: [90, 45], spacing: 600, bottom_plates: { count: 1, thickness: 45 }, top_plates: { count: 2, thickness: 45 }, noggings: { rows: 0 }, start: { studs: 1 }, end: { studs: 1 } });
+assert.ok(!("error" in turnedWall));
+const wallItem = createItem(turn, { kind: "model", title: "Sample turned wall", payload: turnedWall.payload });
+const turnedPieces = [0, 3910].map((y, i) => ({ name: i ? "back" : "front", title: wallItem.title, item: wallItem.id, at: [-st * (y + 90), ct * y, 0] as [number, number, number], turn: 37, ...pieceParts(turnedWall.payload, String(i + 1))! }));
+const turnedSet = createItem(turn, { kind: "model", title: "Sample turned supports", payload: assemble(turnedPieces).payload });
+const turnedSite = siteOf(turn, turnedSet.id, { eaves: ["front", "back"] }, "gable", "R7");
+near(turnedSite.dir[0], ct, "full precision wall direction x", 1e-12);
+near(turnedSite.dir[1], st, "full precision wall direction y", 1e-12);
+near(Math.hypot(...turnedSite.dir), 1, "unit wall direction", 1e-12);
+const turnedRoof = makeRoofFrame({ tag: "R7", kind: "gable", site: turnedSite, pitch: 25, rafters: { size: [140, 45], spacing: 600 }, ridge: { size: [190, 45] }, eave_overhang: 450, tail_cut: "plumb", verge: { overhang: 0 } });
+assert.ok(!("error" in turnedRoof));
+const turnedBuilt = buildModel(turnedRoof.payload);
+for (const centre of [600, 5400]) for (const plane of ["P1", "P2"]) {
+  const member: RoofMember = turnedRoof.geom.members.find(m => m.id === `${plane}-r${centre}`)!;
+  const heel = member.profile!.birds[0].heel;
+  const got = apply(turnedBuilt.parts.find(p => p.id === member.id)!.frame, [heel[0], 0, heel[1]]);
+  const x = centre + (plane === "P1" ? 22.5 : -22.5), y = plane === "P1" ? 0 : 4000;
+  assert.ok(Math.hypot(got[0] - (x * ct - y * st), got[1] - (x * st + y * ct)) <= 0.05, `${member.id}: heel on the exact turned support`);
+  near(got[2], 2700, `${member.id}: plate height`);
+}
+const turnedRebuild = makeRoofFrame(turnedRoof.payload.made_by!.params);
+assert.ok(!("error" in turnedRebuild));
+assert.deepEqual(turnedRebuild.payload, turnedRoof.payload);
 
 // Set A's walls on their slab, and its framing style with the roof members in it
 const build = async (set: "a" | "b") => {
@@ -129,10 +160,10 @@ assert.equal((await call("change_roof_frame", { item: ch3.item, changes: [{ acti
 // refusals in a sentence
 const b = await build("b");
 void b;
-assert.equal((await call("make_roof_frame", { tag: "R1", kind: "gable", on: "Set B on its slab", walls: { eaves: ["W1", "W3"] }, style: "Set A", pitch: 25 })).error, "R1: W1 and W3 don't line up end to end, so the roof's outline isn't a rectangle, and hips and valleys aren't built yet.");
-assert.match((await call("make_roof_frame", { tag: "R1", kind: "hip", on: "Set A on its slab", walls: { eaves: ["W1", "W3"] }, style: "Set A", pitch: 25 })).error, /^R1: Hips and valleys aren't built yet, so it can't be a hip roof; make it a gable or a skillion for now\.$/);
+assert.equal((await call("make_roof_frame", { tag: "R1", kind: "gable", on: "Set B on its slab", walls: { eaves: ["W1", "W3"] }, style: "Set A", pitch: 25 })).error, "R1: W1 and W3 don't line up end to end, so the roof's outline isn't a rectangle; use a hip or hip-and-valley roof with an outline polygon.");
+assert.match((await call("make_roof_frame", { tag: "R1", kind: "hip", on: "Set A on its slab", walls: { eaves: ["W1", "W3"] }, style: "Set A", pitch: 25 })).error, /give the hip roof as an outline polygon and one plate height/);
 assert.equal((await call("make_roof_frame", { tag: "R1", kind: "gable", on: "Set A on its slab", walls: { eaves: ["W1", "W9"] }, style: "Set A", pitch: 25 })).error, "R1: there's no wall \"W9\" in Set A on its slab; its walls are W1, W2, W3, W4 and R1.".replace(", W4 and R1", " and W4"));
-assert.match((await call("make_roof_frame", { tag: "R1", kind: "gable", on: "Set A on its slab", walls: { eaves: ["W1", "W2"] }, style: "Set A", pitch: 25 })).error, /^R1: W1 and W2 aren't parallel, and hips and valleys aren't built yet\.$/);
+assert.match((await call("make_roof_frame", { tag: "R1", kind: "gable", on: "Set A on its slab", walls: { eaves: ["W1", "W2"] }, style: "Set A", pitch: 25 })).error, /^R1: W1 and W2 aren't parallel; use a hip or hip-and-valley roof with an outline polygon\.$/);
 assert.equal((await call("make_roof_frame", { tag: "R1", kind: "gable", walls: { eaves: ["W1", "W3"] }, style: "Set A", pitch: 25 })).error, "R1: walls are named in an arrangement; give on (the arrangement's item or exact name) too.");
 // a skillion between two walls of one height would be flat: said, with what it needs
 const flat = await call("check_roof", { tag: "R2", kind: "skillion", on: "Set A on its slab", walls: { low: "W1", high: "W3" }, rafters: { size: [190, 45], spacing: 600 }, eave_overhang: 300, high_overhang: 300, tail_cut: "plumb", verge: { overhang: 0 } });

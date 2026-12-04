@@ -31,7 +31,19 @@ export const refuse = (why: string): never => {
 
 /** A part the recipe made; moves: it's the one fit_gap slides along its apart direction. */
 export type RPart = ModelPart & { moves?: boolean };
-export type Made = { parts: RPart[]; dims?: Dim3[]; note?: string };
+export type RepairFacts = {
+  datum: string;
+  joint_length_mm: number;
+  new_timber_length_mm: number;
+  sound_boundary_mm: number;
+  existing_shown_mm: number;
+  cuts: { part: string; what: string; from_datum_mm: number; depth_mm: number; across_mm: number; measured_to: string }[];
+  angles: { what: string; degrees: number; ratio: string; measured_from: string }[];
+  sizes: Record<string, number | string>;
+  source: string;
+  caution: string;
+};
+export type Made = { parts: RPart[]; dims?: Dim3[]; note?: string; facts?: RepairFacts };
 
 export type Recipe = {
   name: string;

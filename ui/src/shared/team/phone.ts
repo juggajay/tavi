@@ -690,6 +690,10 @@ export function createTeamPhone(h: Hooks) {
   document.addEventListener("visibilitychange", () => { if (document.hidden && mode === "screen") close(); });
   const api = {
     get selected() { return selected; }, get selectedName() { return bot()?.name; }, get busy() { return !panel.hidden; },
+    /** Make… beside a model asks its maker if it is on the team, else the chosen bot; or says the safety switch stops it. */
+    makeTarget(maker: string | null) { if (safety.level === "paused" || safety.level === "killed") return { refusal: "The safety switch has stopped the bots. Switch it back on, then ask again." }; const b = bots.find(x => x.id === maker) ?? bot(); return b ? { bot: b.id, name: b.name } : {}; },
+    /** ...and shows that bot's conversation once it is asked (not on a call: changing bots would start the call again). */
+    follow(id?: string) { if (id && id !== selected && !h.voice.on && bots.some(b => b.id === id)) choose(id); },
     previewTyped(message: ClientMessage) {
       if (!fixture || message.type !== "typed") return false;
       const seq = Math.max(0, ...(rows.get(selected) ?? []).map(r => r.seq)) + 1;

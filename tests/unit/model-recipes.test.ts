@@ -4,7 +4,7 @@
 // can't work come back in plain words, never thrown.
 import "../isolate.js"; // first
 import assert from "node:assert/strict";
-import { JOINT_NAMES, RECIPES, runRecipe, sectionOf } from "../../src/shared/model3d/recipes/index.js";
+import { JOINT_NAMES, RECIPES, REPAIR_NAMES, runRecipe, sectionOf } from "../../src/shared/model3d/recipes/index.js";
 import { tailVolume } from "../../src/shared/model3d/recipes/dovetail.js";
 import { buildModel } from "../../src/shared/model3d/build.js";
 import { checkModel, contains } from "../../src/shared/model3d/check.js";
@@ -65,12 +65,14 @@ const ODD: Record<string, { members?: number[][]; params?: Record<string, unknow
   scarf: { members: [[140, 45], [140, 45]], params: { slope: 4 } },
 };
 
-assert.deepEqual(JOINT_NAMES, ["butt", "mitre", "half_lap", "housing", "mortise_tenon", "bridle", "dovetail", "box_joint", "dowel", "tongue_groove", "birdsmouth", "scarf"]);
-assert.equal(RECIPES.length, 12);
-for (const r of RECIPES) assert.ok(r.what && r.members.length === 2 && r.params.some((p) => p.startsWith("fit_gap")), `${r.name} is listed with its sizes`);
+const originalNames = ["butt", "mitre", "half_lap", "housing", "mortise_tenon", "bridle", "dovetail", "box_joint", "dowel", "tongue_groove", "birdsmouth", "scarf"];
+assert.deepEqual(JOINT_NAMES, [...originalNames, ...REPAIR_NAMES]);
+assert.equal(RECIPES.length, 20);
+for (const r of RECIPES) assert.ok(r.what && r.members.length === (REPAIR_NAMES.includes(r.name) ? 1 : 2) && r.params.some((p) => p.startsWith("fit_gap")), `${r.name} is listed with its sizes`);
 
 const runs: { name: string; payload: ModelPayload; ms: number }[] = [];
-for (const name of JOINT_NAMES)
+// Repairs require surveyed job inputs and have their hand-answer coverage in repair-recipes.test.ts.
+for (const name of originalNames)
   for (const [label, input] of [
     ["defaults", {}],
     ["unusual", ODD[name]],
