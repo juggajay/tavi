@@ -78,7 +78,16 @@ export type JointInst = {
   /** A panel (a lattice, a board, its slats) held in a frame member's rebate or clamped between two: its unit (see
    *  panelUnits). All the places one panel is held are one joint type. */
   panel?: number;
+  /** A scarf: where the faces its halves meet on turn (see scarfTurns). */
+  turns?: Turn[];
 };
+
+/**
+ * A place where the faces two halves of a scarf meet on turn: along a model axis, where (the top of a nib, a table's
+ * levels, a lap's level, a blade's shoulder or cheek), and the box of the face's edge or face lying there (so a size is
+ * set out at the end of the splice its corner is at).
+ */
+export type Turn = { axis: number; at: number; box: Box3 };
 
 export type JointType = {
   index: number;
@@ -761,11 +770,13 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
   }
   // a scarf: its shape and sizes from the faces where its halves meet (19.8)
   let scarf: { name: string; text: string } | null = null;
+  let turns: Turn[] | undefined;
   if (kind === "scarf" && c && hostLen >= 0) {
     const sc = scarfShape(c, contact, hb, hostLen);
     for (const k of Object.keys(sizes)) delete sizes[k];
     Object.assign(sizes, sc.sizes);
     scarf = sc;
+    turns = scarfTurns(c, hostLen);
     // where it is: the splice and what holds it (a plain scarf's cut is the part's whole end, as the code finds it)
     region = boxUnion(contact, contact);
     for (const f of fixings) region = boxUnion(region, built.parts[f.part].bbox);
@@ -824,7 +835,7 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
     [guest, gf],
   ]);
   for (const f of fixings) feats.set(f.part, []);
-  return { index, host, guests: [guest], fixings, parts: [host, guest, ...fixings.map((f) => f.part)], kind, name, contact, region, d, feats, sizes, sizesText, fixNote, ...(what ? { what } : {}), ...(faces ? { faces } : {}), through, haunched, hostCut: hc, hostRuns: runs, type: -1 };
+  return { index, host, guests: [guest], fixings, parts: [host, guest, ...fixings.map((f) => f.part)], kind, name, contact, region, d, feats, sizes, sizesText, fixNote, ...(what ? { what } : {}), ...(faces ? { faces } : {}), through, haunched, hostCut: hc, hostRuns: runs, type: -1, ...(turns?.length ? { turns } : {}) };
 }
 
 /** Holes in both parts at the joint, on one line: a bolt or a dowel with no part for it in the model. */
@@ -887,6 +898,55 @@ function scarfShape(c: Contact, contact: Box3, hb: Box3, L: number): { sizes: Re
   }
   const lap = levels.length ? Math.min(levels[0] - hb.min[D], hb.max[D] - levels[0]) : depth / 2;
   return { sizes: { splice: len, lap }, name: "HALVED SPLICE", text: `${fmt(len)} LONG, LAP ${fmt(lap)} DEEP` };
+}
+
+/**
+ * Where a scarf's meeting faces turn, from the faces themselves (so a half cut in one piece, its whole profile one cut,
+ * gives them as surely as one cut level by level). The faces lying in one plane are taken together (the model cuts a
+ * face into pieces; where two pieces meet is no turn). A face square to an axis turns at its own plane, once for each
+ * stretch of it along the members (a table's two lands, a blade at each end); every face also turns at its two ends
+ * along the other axes (the top of a nib, where its square end meets the splay).
+ */
+function scarfTurns(c: Contact, L: number): Turn[] {
+  const planes = new Map<string, V3[][]>();
+  for (const f of c.faces) {
+    if (!f.pts?.length) continue;
+    const k = `${Math.round(f.n[0] * 1000)},${Math.round(f.n[1] * 1000)},${Math.round(f.n[2] * 1000)},${Math.round(dot(f.n, f.pts[0]) * 100)}`;
+    planes.set(k, [...(planes.get(k) ?? []), f.pts]);
+  }
+  const boxOf = (pts: V3[]) => {
+    const b = emptyBox();
+    for (const p of pts) grow(b, p);
+    return b;
+  };
+  // the stretches a set of pieces covers along an axis: their spans there, joined where they touch
+  const stretches = (pieces: V3[][], j: number) => {
+    const spans = pieces.map((p) => ({ lo: Math.min(...p.map((x) => x[j])), hi: Math.max(...p.map((x) => x[j])), pieces: [p] })).sort((x, y) => x.lo - y.lo);
+    const out: typeof spans = [];
+    for (const s of spans) {
+      const last = out[out.length - 1];
+      if (last && s.lo <= last.hi + 0.01) ((last.hi = Math.max(last.hi, s.hi)), last.pieces.push(...s.pieces));
+      else out.push({ ...s, pieces: [...s.pieces] });
+    }
+    return out;
+  };
+  const out: Turn[] = [];
+  for (const [k, pieces] of planes) {
+    const n = k.split(",").map((x) => Number(x) / 1000);
+    for (let j = 0; j < 3; j++) {
+      // (square to this axis: it lies at one place along it; a long splay's face is nearly square to the depth and isn't)
+      const all = pieces.flat();
+      const ends = [Math.min(...all.map((p) => p[j])), Math.max(...all.map((p) => p[j]))];
+      if (ends[1] - ends[0] < 0.01 && Math.abs(n[j]) > 0.99) {
+        // its own plane: once for each stretch of it along the members
+        for (const s of j === L ? [{ pieces }] : stretches(pieces, L)) out.push({ axis: j, at: s.pieces[0][0][j], box: boxOf(s.pieces.flat()) });
+        continue;
+      }
+      // where it stops this way: its two ends (not where a key's pocket breaks it: that's the pocket's side, not a turn)
+      for (const e of ends) out.push({ axis: j, at: e, box: boxOf(all.filter((p) => Math.abs(p[j] - e) < 0.01)) });
+    }
+  }
+  return out;
 }
 
 function fixingNote(fixings: Fixing[], kind: JointKind, note: string, H: PartInfo, G: PartInfo, hf: number[], gf: number[]): string {

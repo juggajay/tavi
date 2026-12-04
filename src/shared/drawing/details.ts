@@ -18,7 +18,7 @@ import { intersect } from "../model3d/csg.js";
 import { solidPolys } from "../model3d/solids.js";
 import { type ViewDir, type ViewLines, drawSection, drawView, partEdges, viewFrom } from "./hlr.js";
 import type { Mark, PartInfo } from "./parts.js";
-import { AXIS, type JointInst, type JointSet, type JointType, axisOf, boxCentre3, boxInter3, drawAxis, jointAndList, roundFixing, toModelBox } from "./joints.js";
+import { AXIS, type JointInst, type JointSet, type JointType, type Turn, axisOf, boxCentre3, boxInter3, drawAxis, jointAndList, roundFixing, toModelBox } from "./joints.js";
 import { type DimSpec, Occupied, type Side, bestSide, cornerAt, footAt, leaderNote } from "./dims.js";
 import { type Block, type ViewBuild, LayoutError, addPrims, blockH, blockW, clipLines, emptyBlock, growBox, key, merge, moveBlock, mvBox, placeView, primBox, r1 } from "./blocks.js";
 import { type Box, DASH, type P2, type Prim, TH, type Text, W, textBox, textWidth, wrap } from "./prims.js";
@@ -37,7 +37,19 @@ export type DCtx = {
 };
 
 /** A section of a detail: the plane (n points at the viewer, the near side taken away), which way is up on paper. */
-export type DView = { id: string; role: "section" | "second"; n: V3; w: number; up: V3; caption: string; dims: DimSpec[]; feetFix: { at: P2; s: string } | null };
+export type DView = {
+  id: string;
+  role: "section" | "second";
+  n: V3;
+  w: number;
+  up: V3;
+  caption: string;
+  dims: DimSpec[];
+  feetFix: { at: P2; s: string } | null;
+  /** A section through a scarf's blade: what it alone shows along a way (the blade's length) stays on it, though the
+   *  first section has as many stations that way. */
+  own?: boolean;
+};
 
 export type JointDetail = {
   letter: string;
@@ -53,6 +65,9 @@ export type JointDetail = {
   cam: V3;
   /** The keys of the sizes it gives (part frames), so the part views don't give them again. */
   keys: Set<string>;
+  /** A scarf with a size across its depth (its nibs, table or lap) that no cut's sides give, each half's profile being
+   *  one cut (a repair): where its meeting faces turn, so those sizes are set out from the faces (see profileTurns). */
+  turns?: Turn[];
   /** Asked for bigger (19.3): its scale is at least this many steps up from the one it would get. */
   bigger?: number;
   /** A detail he asked for (19.3): its own title and words under it, and which asked-for view it is. */
@@ -199,13 +214,17 @@ export function planOne(ctx: DCtx, t: JointType, inst: JointInst, letter: string
     return mid[c];
   };
   const views: DView[] = [];
-  const mk = (c: number, role: DView["role"], caption: string) => {
+  const mk = (c: number, role: DView["role"], caption: string, at = planeAt(c)) => {
     const o0 = orient(c);
     // (seen from the other side, when asked: from below, from the back, from the left)
     const o = opts.flip && c === opts.normal ? { n: [-o0.n[0], -o0.n[1], -o0.n[2]] as V3, up: o0.up } : o0;
-    views.push({ id: `${letter}${views.length + 1}`, role, n: o.n, w: dot(o.n, [0, 0, 0].map((_, i) => (i === c ? planeAt(c) : 0)) as V3), up: o.up, caption, dims: [], feetFix: null });
+    views.push({ id: `${letter}${views.length + 1}`, role, n: o.n, w: dot(o.n, [0, 0, 0].map((_, i) => (i === c ? at : 0)) as V3), up: o.up, caption, dims: [], feetFix: null });
   };
   mk(c1, "section", "SECTION THROUGH JOINT");
+  // a scarf with a size across its depth that no cut's sides give (each half's profile one cut): set out from its faces
+  const turns = scarf ? profileTurns(ctx, inst) : null;
+  // (and its blades, where its halves meet across the width too: the cheeks of a tongue at an end of the lap)
+  const blade = turns && opts.normal === undefined ? bladeOf(turns, inst, bb(inst.host), L, c1) : null;
   // a second section: the joint is a different shape that way (a tenon's shoulders or haunch, a stopped cut)
   const s = inst.sizes;
   const tenonShoulders = (s.shU1 ?? 0) > 0.05 || (s.shU2 ?? 0) > 0.05;
@@ -213,7 +232,12 @@ export function planOne(ctx: DCtx, t: JointType, inst: JointInst, letter: string
   const lapStopped = inst.kind === "halving" && ext(inst.contact, c1) < ext(bb(guest), c1) - 0.05;
   // (a scarf: across it through a bolt, the key or the plates, when it has them)
   const second = inst.panel !== undefined ? false : inst.kind === "scarf" ? inst.fixings.length > 0 : tenonShoulders || inst.haunched || stopped || lapStopped;
-  if (opts.normal === undefined && di >= 0 && inst.kind !== "butt" && second) mk(c2, "second", "SECTION AT RIGHT ANGLES");
+  // (a bladed scarf: square to the lap through a blade, where its length and thickness show; a peg down through the lap
+  // shows there too)
+  if (blade) {
+    mk(di, "second", blade.alike ? "SECTION THROUGH BLADE, OTHER END ALIKE" : "SECTION THROUGH BLADE", blade.at);
+    views[views.length - 1].own = true;
+  } else if (opts.normal === undefined && di >= 0 && inst.kind !== "butt" && second) mk(c2, "second", "SECTION AT RIGHT ANGLES");
   // pulled apart: the guest out along d, a fixing out along its own axis towards the viewer
   const cam = camFor(di >= 0 ? inst.d : [0, 0, 1]);
   const shift = new Map<number, V3>();
@@ -234,15 +258,23 @@ export function planOne(ctx: DCtx, t: JointType, inst: JointInst, letter: string
     const dist = f.len * 0.8 + 20;
     shift.set(f.part, [ax[0] * sg * dist, ax[1] * sg * dist, ax[2] * sg * dist]);
   }
-  const jd: JointDetail = { letter, type: t, inst, window: win, drawn, views, shift, cam, keys: new Set(), ...(opts.bigger ? { bigger: opts.bigger } : {}) };
+  const jd: JointDetail = { letter, type: t, inst, window: win, drawn, views, shift, cam, keys: new Set(), ...(turns ? { turns } : {}), ...(opts.bigger ? { bigger: opts.bigger } : {}) };
   for (const v of views) planDims(ctx, jd, v);
   // each way's sizes once in the detail: in the view that shows that way with the most stations
   type PD = DimSpec & { axis: number; owners: string[] };
+  // (a section through a blade: a chain with a station the best view hasn't, the blade's shoulder, stays where it is)
+  const keepOwn = views.some((v) => v.own);
+  const modelStations = (v: DView, d: PD, a: number) => {
+    const vd = viewOf(v.n, v.up);
+    const sg = (d.side === "below" || d.side === "above" ? vd.right : vd.up)[a] || 1;
+    return d.stations.map((x) => x / sg);
+  };
   for (const a of [0, 1, 2]) {
     const per = views.map((v) => ({ v, n: (v.dims as PD[]).filter((d) => d.axis === a).reduce((t, d) => t + d.stations.length, 0) })).filter((x) => x.n > 0);
     if (per.length < 2) continue;
     const best = per.reduce((x, y) => (y.n > x.n ? y : x));
-    for (const x of per) if (x !== best) x.v.dims = (x.v.dims as PD[]).filter((d) => d.axis !== a);
+    const there = keepOwn ? (best.v.dims as PD[]).filter((d) => d.axis === a).flatMap((d) => modelStations(best.v, d, a)) : [];
+    for (const x of per) if (x !== best) x.v.dims = (x.v.dims as PD[]).filter((d) => d.axis !== a || (keepOwn && modelStations(x.v, d, a).some((s) => !there.some((y) => Math.abs(y - s) < 0.05))));
   }
   // a size another view of this detail already gives: in brackets there
   // (a detail he asked for gives in brackets what the standard details already give)
@@ -263,6 +295,51 @@ export function planOne(ctx: DCtx, t: JointType, inst: JointInst, letter: string
   if (opts.normal === undefined && views.length === 2 && views[1].role === "second" && !(views[1].dims as PD[]).some((d) => d.owners.length)) views.pop();
   for (const v of views) for (const d of v.dims as PD[]) for (const k of d.owners) jd.keys.add(k);
   return jd;
+}
+
+/**
+ * A scarf's turns, when the detail needs them: it has a size across its depth (its nibs, a table, a lap) and a turn that
+ * way lies at no side of a cut of either half, each half's whole profile being one cut (as a repair's is). A scarf cut
+ * level by level has every turn at a cut's side already, and is drawn as it always was.
+ */
+function profileTurns(ctx: DCtx, inst: JointInst): Turn[] | null {
+  const di = axisOf(inst.d);
+  const s = inst.sizes;
+  if (!inst.turns || di < 0 || (s.nib === undefined && s.table === undefined && s.lap === undefined)) return null;
+  const sides: number[] = [];
+  for (const pi of [inst.host, ...inst.guests]) {
+    const p = ctx.parts[pi];
+    const b = ctx.built.parts[pi].bbox;
+    sides.push(b.min[di], b.max[di]);
+    for (const fi of inst.feats.get(pi) ?? []) {
+      const f = p.features[fi];
+      if (f.hole) continue;
+      const mb = toModelBox(p, f.box);
+      sides.push(mb.min[di], mb.max[di]);
+    }
+  }
+  return inst.turns.some((t) => t.axis === di && !sides.some((x) => Math.abs(x - t.at) < 0.05)) ? inst.turns : null;
+}
+
+/**
+ * A scarf's blade (a tongue at an end of the lap, its cheeks inside the width), from its turns: the level to cut it at,
+ * square to the lap through the middle of the blade nearest the splice's start; and whether the blade at the other end
+ * is the same length and thickness in the same place across the width (so one section says both).
+ */
+function bladeOf(turns: Turn[], inst: JointInst, hb: Box3, L: number, c1: number): { at: number; alike: boolean } | null {
+  const di = axisOf(inst.d);
+  if (di < 0 || L < 0 || c1 === L || c1 === di) return null;
+  const cheeks = turns.filter((t) => t.axis === c1 && t.at > hb.min[c1] + 0.05 && t.at < hb.max[c1] - 0.05);
+  if (!cheeks.length) return null;
+  const mid = (inst.contact.min[L] + inst.contact.max[L]) / 2;
+  const ends = [cheeks.filter((t) => (t.box.min[L] + t.box.max[L]) / 2 < mid), cheeks.filter((t) => (t.box.min[L] + t.box.max[L]) / 2 >= mid)];
+  const span = (ts: Turn[], i: number) => [Math.min(...ts.map((t) => t.box.min[i])), Math.max(...ts.map((t) => t.box.max[i]))];
+  const where = (ts: Turn[]) => [...new Set(ts.map((t) => Math.round(t.at * 10) / 10))].sort((x, y) => x - y).join();
+  const first = ends[0].length ? ends[0] : ends[1];
+  const [lo, hi] = span(first, di);
+  const len = (ts: Turn[]) => span(ts, L)[1] - span(ts, L)[0];
+  const alike = ends[0].length > 0 && ends[1].length > 0 && where(ends[0]) === where(ends[1]) && Math.abs(len(ends[0]) - len(ends[1])) < 0.05;
+  return { at: (lo + hi) / 2, alike };
 }
 
 /** The section's linework: only the parts drawn, cut by the plane. */
@@ -358,7 +435,7 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
     } else st.push({ s, owners: new Set(p >= 0 ? [p] : []), cut: new Set(p >= 0 && cut ? [p] : []), ...(foot !== undefined ? { foot } : {}) });
   };
   // a part's stations along a model axis: its faces in the crop (or none), its cuts in the joint, its hole centres
-  const stationsOf = (st: St[], pi: number, a: number, side: Side, o: { faces?: boolean; within?: Box3 } = {}) => {
+  const stationsOf = (st: St[], pi: number, a: number, side: Side, o: { faces?: boolean; within?: Box3; only?: "cuts" | "holes" } = {}) => {
     const p = P[pi];
     const b = ctx.built.parts[pi].bbox;
     if (o.faces !== false) {
@@ -369,7 +446,7 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
       const f = p.features[fi];
       const mb0 = boxInter3(toModelBox(p, f.box), jd.window);
       const mb = mb0 && o.within ? boxInter3(mb0, o.within) : mb0;
-      if (!mb) continue;
+      if (!mb || (o.only && (o.only === "holes") !== !!f.hole)) continue;
       if (f.hole) {
         const hc = apply(invert(p.modelToDraw), f.hole.c);
         if (axisOf(drawAxis(p, f.hole.axis)) === a) continue;
@@ -458,6 +535,7 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
       // guest's chain already gives, left out
       const deep = H.filter((x) => x.cut.size).reduce<St | null>((m, x) => (!m || Math.abs(x.s - entry) > Math.abs(m.s - entry) ? x : m), null);
       const Hx = H.filter((x) => Math.abs(x.s - entry) < 0.05 || x === deep || x.foot !== undefined).filter((x) => Math.abs(x.s - entry) < 0.05 || !G.some((y) => Math.abs(y.s - x.s) < 0.05));
+      const before = v.dims.length;
       const gside = bestSideFor(G, side, a);
       const g = chain(G, gside, a, { flexSide: false });
       if (g) v.dims.push(g);
@@ -474,10 +552,53 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
         const h = chain(Hx, g ? (gside === "below" ? "above" : gside === "left" ? "right" : side) : side, a, { flexSide: !g });
         if (h) v.dims.push(h);
       }
+      // a scarf whose profile is one cut: its turns this way (the top of a nib, a table's levels, the lap's), each on a
+      // chain across the whole depth at the end of the splice its corner is at, so no extension line runs the length
+      // of the member to reach it
+      const along = (side === "left" ? vd.right : vd.up)[scarfL] ?? 0;
+      if (jd.turns && scarfL >= 0 && Math.abs(along) > 0.5) {
+        const inner = jd.turns.filter((t) => t.axis === a && t.at > hb.min[a] + 0.05 && t.at < hb.max[a] - 0.05);
+        const ends: St[][] = [[], []];
+        const two = [host, guest];
+        // (how far each level is from the splice's start and from its end, at its nearest)
+        const levels = inner
+          .filter((t, i) => inner.findIndex((x) => Math.abs(x.at - t.at) < 0.05) === i)
+          .map((t) => {
+            const same = inner.filter((x) => Math.abs(x.at - t.at) < 0.05);
+            return { at: t.at, from: [Math.min(...same.map((x) => x.box.min[scarfL] - inst.contact.min[scarfL])), Math.min(...same.map((x) => inst.contact.max[scarfL] - x.box.max[scarfL]))] };
+          });
+        // nibs, each at its own end of the splice: each on its own end's chain. Otherwise (a lap, or a table, whose
+        // levels must be one chain to give its depth) all on one, at the end nearer the furthest of them
+        const own = levels.every((l) => l.from[0] < 0.05 !== l.from[1] < 0.05);
+        const near = Math.max(0, ...levels.map((l) => l.from[0])) <= Math.max(0, ...levels.map((l) => l.from[1])) + 0.05 ? 0 : 1;
+        for (const l of levels) for (const pi of two) add(ends[own ? (l.from[0] < 0.05 ? 0 : 1) : near], l.at, pi, a, undefined, true);
+        const opp: Side = side === "left" ? "right" : "above";
+        // (a chain already here that says only the whole depth is said again by these, so it's left out; one that says
+        // more, a key's pocket, stays, and a chain of turns on its side goes outside it)
+        const whole = (d: DimSpec) => d.stations.every((s) => [hb.min[a], hb.max[a]].some((f) => Math.abs(s - dir[a] * f) < 0.05));
+        const kept = v.dims.slice(before).filter((d) => !whole(d));
+        const made: PlannedDim[] = [];
+        ends.forEach((st, e) => {
+          if (!st.length) return;
+          for (const pi of two) (add(st, hb.min[a], pi, a), add(st, hb.max[a], pi, a));
+          const where = (e === 0) === along > 0 ? side : opp;
+          const there = kept.filter((d) => d.side === where);
+          const c = chain(st, where, a, { tier: there.length ? Math.max(...there.map((d) => d.tier ?? 0)) + 1 : 0, flexSide: false });
+          if (c) made.push(c);
+        });
+        if (made.length) v.dims.splice(before, v.dims.length - before, ...kept, ...made);
+      }
       continue;
     }
     const st: St[] = [];
-    for (const pi of members) stationsOf(st, pi, a, side);
+    // (across a blade: its cheeks on one chain, so its thickness is one size; a peg's centre through it on a chain of its
+    // own outside, not halving that size)
+    const pegs: St[] = [];
+    const bladeAcross = !!v.own && a !== scarfL;
+    for (const pi of members) stationsOf(st, pi, a, side, bladeAcross ? { only: "cuts" } : {});
+    if (bladeAcross) for (const pi of members) stationsOf(pegs, pi, a, side, { only: "holes" });
+    // (a scarf whose profile is one cut: where its faces turn this way: a table's ends, a blade's shoulders and cheeks)
+    if (jd.turns) for (const t of jd.turns) if (t.axis === a) for (const pi of members) add(st, t.at, pi, a, undefined, true);
     if (a === scarfL)
       for (const pi of members) {
         // a scarf's two ends (a plain scarf's cut is one long face, so its ends are no cut's sides)
@@ -486,10 +607,18 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
       }
     // fishplates: their faces (their thickness in a section across them, their ends along the members)
     for (const f of inst.fixings) if (f.kind === "plate") stationsOf(st, f.part, a, side);
-    const c = chain(st, side, a);
+    // (its blade's cheeks, across the members: on the side the blade is, as the turns across the depth are)
+    // (and its blade's length on the side away from the section's caption, which a short chain at one end would cross)
+    const c = chain(st, jd.turns && a !== scarfL ? bestSideFor(st, side, a) : v.own && a === scarfL && side === "below" ? "above" : side, a);
     if (c) v.dims.push(c);
+    if (c && pegs.length > 2) {
+      const pc = chain(pegs, c.side, a, { tier: 1, flexSide: false });
+      if (pc) v.dims.push(pc);
+    }
     // a scarf's whole length outside its chain (the bolts' spacing inside it)
-    if (c && inst.kind === "scarf" && inst.sizes.splice !== undefined && Math.abs(inst.contact.max[a] - inst.contact.min[a] - inst.sizes.splice) < 0.05 && st.length > 2) {
+    // (set out from its turns, only when the chain kept a station between its ends: a blade's shoulders don't show in the
+    // section along the lap, and the whole length twice said nothing)
+    if (c && inst.kind === "scarf" && inst.sizes.splice !== undefined && Math.abs(inst.contact.max[a] - inst.contact.min[a] - inst.sizes.splice) < 0.05 && (jd.turns ? c.stations.length > 2 : st.length > 2)) {
       const ends = st.filter((x) => Math.abs(x.s - inst.contact.min[a]) < 0.05 || Math.abs(x.s - inst.contact.max[a]) < 0.05);
       const o = ends.length === 2 ? chain(ends, c.side, a, { tier: 1, overall: true, flexSide: false }) : null;
       if (o) v.dims.push(o);
