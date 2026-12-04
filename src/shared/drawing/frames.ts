@@ -22,10 +22,11 @@ import { type Block, type ViewBuild, addPrims, blockH, blockW, emptyBlock, gapHa
 import { AREA, COL_X, FRAME, type DrawingSet, type SetInput, column, materialOf, materialTag, tagSize } from "./sheets.js";
 import { MEETS, type Resolved, buildWall, memberText, parseWall, resolveWall } from "../../workshop/wall-frame.js";
 import { type RoofInfo, frameRoofs, roofPages } from "./roof-sheets.js";
+import { type StairInfo, frameStairs, stairPages } from "./stair-sheets.js";
 
-/** A wall (or a roof, kind "roof") to draw: its piece in an arrangement (null for one on its own) and the values it was
- *  made from. */
-export type FrameWall = { piece: string | null; params: Record<string, unknown>; kind?: "wall" | "roof" };
+/** A wall (or a roof, kind "roof"; or a stair on its own, kind "stair") to draw: its piece in an arrangement (null for
+ *  one on its own) and the values it was made from. */
+export type FrameWall = { piece: string | null; params: Record<string, unknown>; kind?: "wall" | "roof" | "stair" };
 export type FrameSetInput = SetInput & { frames: FrameWall[] };
 /** A frame drawing that can't be made, in one plain sentence. */
 export class FrameError extends Error {}
@@ -54,9 +55,10 @@ export type FrameWallInfo = {
   sheet?: number;
   view?: string;
 };
-export type FrameInfo = { walls: FrameWallInfo[]; roofs: RoofInfo[]; others: { name: string; corners: P2[] }[]; base?: [number, number]; plan?: { sheet: number; view: string; scale: number }; skewed: string[] };
-/** What a frame sheet shows, for the checks (frame-checks.ts). A roof's sheets (roof-sheets.ts) say which roof. */
-export type FrameSheet = { kind: "plan" | "elevation" | "schedule" | "roof-plan" | "roof-section" | "roof-rafters" | "roof-schedule"; wall?: string; roof?: string; view?: string; table?: { mark: number; qty: number }[]; lengths?: { mark: number; L: number }[]; tags?: string[]; sized?: boolean };
+export type FrameInfo = { walls: FrameWallInfo[]; roofs: RoofInfo[]; stairs: StairInfo[]; others: { name: string; corners: P2[] }[]; base?: [number, number]; plan?: { sheet: number; view: string; scale: number }; skewed: string[] };
+/** What a frame sheet shows, for the checks (frame-checks.ts). A roof's sheets (roof-sheets.ts) say which roof, a
+ *  stair's (stair-sheets.ts) which stair. */
+export type FrameSheet = { kind: "plan" | "elevation" | "schedule" | "roof-plan" | "roof-section" | "roof-rafters" | "roof-schedule" | "stair-plan" | "stair-flight" | "stair-strings" | "stair-schedule"; wall?: string; roof?: string; stair?: string; setOut?: { plane: string; centres: number[] }[]; view?: string; table?: { mark: number; qty: number }[]; lengths?: { mark: number; L: number }[]; tags?: string[]; sized?: boolean };
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const words = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} AND ${xs.at(-1)}` : (xs[0] ?? ""));
@@ -314,7 +316,7 @@ export function runningBelow(b: Block, occ: Occupied, pl: Placement, bottom: num
 }
 
 /** Levels up the right side, as running sizes from the floor: each height written across, with what is there. */
-function levelsRight(b: Block, occ: Occupied, pl: Placement, right: number, levels: { v: number; what: string }[], keyOf: (a: number, b: number) => string, chain: string): DimMeta[] {
+export function levelsRight(b: Block, occ: Occupied, pl: Placement, right: number, levels: { v: number; what: string }[], keyOf: (a: number, b: number) => string, chain: string): DimMeta[] {
   const Y = (v: number) => pl.oy + v * pl.k, view = pl.view, x = right + FIRST, y0 = Y(0);
   const ls = [...levels].filter((l) => l.v > 0.5).sort((a, c) => a.v - c.v);
   if (!ls.length) return [];
@@ -705,9 +707,10 @@ const memberRows = (marks: [number, number][], info: (mark: number) => PartInfo)
 export function makeFrameSet(inp: FrameSetInput): DrawingSet {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const m = inp.model, built = buildModel(m), { parts, marks } = analyseParts(m, built);
-  const walls = frameWalls(m, inp.frames.filter((f) => f.kind !== "roof"), parts);
+  const walls = frameWalls(m, inp.frames.filter((f) => f.kind !== "roof" && f.kind !== "stair"), parts);
   const roofs = frameRoofs(m, inp.frames.filter((f) => f.kind === "roof"), parts);
-  if (!walls.length && !roofs.length) throw new FrameError("There are no wall frames or roofs to draw.");
+  const stairs = frameStairs(m, inp.frames.filter((f) => f.kind === "stair"), parts, built);
+  if (!walls.length && !roofs.length && !stairs.length) throw new FrameError("There are no wall frames or roofs to draw.");
   neighbours(walls);
   const arr = m.arrangement;
   // (a roof gets sheets of its own, so it isn't an outline on the frame plan)
@@ -718,16 +721,16 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
     const bx = boxOf(pts.map((p) => [p[0], p[1]] as P2));
     return { name: pc.name, corners: [[bx[0], bx[1]], [bx[2], bx[1]], [bx[2], bx[3]], [bx[0], bx[3]]] as P2[] };
   });
-  const info: FrameInfo = { walls, roofs, others, ...(arr?.base ? { base: [arr.base.size[0], arr.base.size[1]] as [number, number] } : {}), skewed: walls.filter((w) => !square(w)).map((w) => w.tag) };
+  const info: FrameInfo = { walls, roofs, stairs, others, ...(arr?.base ? { base: [arr.base.size[0], arr.base.size[1]] as [number, number] } : {}), skewed: walls.filter((w) => !square(w)).map((w) => w.tag) };
   const firstOf = new Map<number, PartInfo>(marks.map((mk) => [mk.mark, mk.first]));
   const spec = (p: PartInfo) => materialOf(inp.materials, p);
-  const timber = [...new Set([...walls.flatMap((w) => w.members.map((mb) => spec(parts[mb.index]))), ...roofs.flatMap((r) => r.members.map((mb) => spec(parts[mb.index])))])];
+  const timber = [...new Set([...walls.flatMap((w) => w.members.map((mb) => spec(parts[mb.index]))), ...roofs.flatMap((r) => r.members.map((mb) => spec(parts[mb.index]))), ...stairs.flatMap((r) => r.members.map((mb) => spec(parts[mb.index])))])];
   const standing = [
     "ALL DIMENSIONS IN MILLIMETRES. DO NOT SCALE FROM THIS DRAWING.",
     "VERIFY ALL DIMENSIONS ON SITE BEFORE FABRICATION.",
     "THIRD ANGLE PROJECTION.",
     `TIMBER: ${timber.length > 1 ? "AS SCHEDULED" : timber[0] === "TBC" ? "TO BE CONFIRMED" : timber[0]}.`,
-    "FRAMING SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. BRACING, TIE-DOWNS AND STRUCTURAL ADEQUACY BY OTHERS.",
+    stairs.length && !walls.length && !roofs.length ? "STAIR SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FIXINGS, BALUSTRADES NOT MODELLED AND STRUCTURAL ADEQUACY BY OTHERS." : "FRAMING SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. BRACING, TIE-DOWNS AND STRUCTURAL ADEQUACY BY OTHERS.",
     ...(inp.notes ?? []).map((n) => n.toUpperCase()),
   ];
   // does a list of notes go in the right-hand column without running into the revisions?
@@ -818,6 +821,8 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
   }
   // ---- each roof: its plan, its section with the eave detail, its rafters, its schedule (roof-sheets.ts) ----
   for (const R of roofs) pages.push(...roofPages(R, { standing, split, firstOf, spec, title: inp.title, inArrangement: !!arr }));
+  // ---- a stair: its plan, each flight, its strings laid flat, its schedule (stair-sheets.ts) ----
+  for (const S of stairs) pages.push(...stairPages(S, { standing, split, firstOf, spec, title: inp.title, inArrangement: !!arr }));
   if (arr && walls.length) {
     // ---- the plan first, with the sheet list ----
     const of = pages.length + 1;
@@ -883,6 +888,8 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
     if (w) w.sheet = sh.meta.sheet;
     const r = roofs.find((x) => x.tag === sh.meta.frame?.roof);
     if (r) r.sheets.push(sh.meta.sheet);
+    const st = stairs.find((x) => x.tag === sh.meta.frame?.stair);
+    if (st) st.sheets.push(sh.meta.sheet);
   });
   const ms = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
   return { model: m, sheets, parts, marks, built, ms, logoAt, joints: { insts: [], types: [], buttsInScheduleOnly: false }, details: [], extras: [], frames: info };

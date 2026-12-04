@@ -22,7 +22,7 @@ import { drawingNumber, jobCode, nextRevision } from "../shared/drawing/numberin
 import { getSettings } from "../store/settings.js";
 import { type Drawing, type DrawingRev, getDrawing, getRevision, nextNumberIn, revisionsOf, saveRevision, stamp } from "../store/shopdrawings.js";
 import type { ModelPayload, ShopDrawingPayload, ShopDrawingStatus } from "../shared/protocol.js";
-import { DrawingUnavailable, shopDrawingRefusal } from "../shared/model3d/drawing-support.js";
+import { DrawingUnavailable, ownFrames, shopDrawingRefusal } from "../shared/model3d/drawing-support.js";
 
 export const SHOP_DIR = path.join(MODELS_DIR, "shop-drawings");
 const CACHE = path.join(DRAWINGS_DIR, ".cache", "shop");
@@ -99,6 +99,8 @@ export type Made = { drawing: Drawing; rev: DrawingRev; set: DrawingSet; files: 
 export async function makeRevision(a: MakeArgs): Promise<Made> {
   const unavailable = shopDrawingRefusal(a.model);
   if (unavailable) throw new DrawingUnavailable(unavailable);
+  // (a stair on its own always goes on its own sheets, whoever asks)
+  if (!a.frames?.length) a = { ...a, frames: ownFrames(a.model) };
   const now = a.now ?? new Date();
   const prev = a.drawing ?? null;
   const job = prev?.job ?? jobCode(a.project, a.client);
@@ -207,6 +209,7 @@ export type Preview = { set: DrawingSet; failed: Check[]; refused: string | null
 export async function previewSet(a: PreviewArgs): Promise<Preview> {
   const unavailable = shopDrawingRefusal(a.model);
   if (unavailable) throw new DrawingUnavailable(unavailable);
+  if (!a.frames?.length) a = { ...a, frames: ownFrames(a.model) };
   const prev = a.drawing ?? null;
   const history = prev ? revisionsOf(prev.id) : [];
   // (the title block as it would be issued: his company and logo on it, so the sheets lay out the same)

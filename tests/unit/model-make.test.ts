@@ -70,7 +70,7 @@ const outputCtx = { ...newTurnCtx(), turn: { ...turn, persist: false } };
 const outputTools = modelTools(outputCtx);
 for (const { name, payload } of typicalModels()) {
   const m = save(`Sample ${name}`, payload);
-  assert.deepEqual(makeChoices(m), payload.made_by?.recipe === "stair" ? ALL.filter(k => k !== "shop") : ALL, name);
+  assert.deepEqual(makeChoices(m), ALL, name);
   await agrees(m, name);
   for (const toolName of ["cut_list", "part_labels", "cutting_layout", "assembly_view"]) {
     const t = outputTools.find(t => t.name === toolName)!;

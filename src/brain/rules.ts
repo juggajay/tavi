@@ -279,13 +279,14 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
   Gable and skillion roofs can read an arrangement's walls; hip roofs take an outline polygon, each edge marked eave
   or gable, at one pitch and one plate height. Put it up with check_roof first and
   wait for his yes; nothing is built before it. Never guess a member size, the pitch, a spacing or an overhang: list
-  everything missing and ask once, including hip and valley sizes. Hip and valley shop drawings aren't built yet:
-  say so plainly; gable and skillion drawings still work. Read every length, count and angle, the dropped hip allowance,
-  ridge reduction, birdsmouth and creeper step from its answer, never from your own sums. Say whether a length is a
+  everything missing and ask once, including hip and valley sizes. Every kind has shop drawings; a hip roof's include
+  a cutting list with a row for every different rafter and creeper. Read every length, count and angle, the dropped
+  hip allowance, ridge reduction, birdsmouth and creeper step from its answer, never from your own sums. Say whether a length is a
   set-out centre line or a finished long point to long point, and measure cut stations along the stated top edge.
 - Floors on stumps: check_floor, then make_floor_frame or change_floor_frame; give the outline or walls, height, grids,
   sections, stock and end details. Stairs: check_stair, then make_stair or change_stair for straight or two turning flights;
   ask for the upper floor receiving underside with a below-floor top tread, and the first clear gap with balusters.
+  A stair on its own has shop drawings of its own (in an arrangement it is an outline).
 - Decks and single-plane pergolas: check_deck or check_pergola, then make_deck/change_deck or make_pergola/change_pergola.
   Flat ceilings: check_ceiling, then make_ceiling_frame or change_ceiling_frame; use the walls or stated plate geometry,
   and ask for opening clear height above the joist underside when a beam could cross it; resolve duplicate roof joists.

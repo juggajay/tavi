@@ -1,6 +1,6 @@
 import "../isolate.js";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { newTurn } from "../../src/brain/turn.js";
 import { makeShopDrawing, previewShopDrawing } from "../../src/brain/shopTools.js";
 import { makeRevision, previewSet } from "../../src/drawings/shop.js";
@@ -10,6 +10,8 @@ import { makeSet } from "../../src/shared/drawing/sheets.js";
 import { checkSet, ISSUE_CHECKS } from "../../src/shared/drawing/checks.js";
 import { readDxf } from "../../src/shared/drawing/dxf.js";
 import { shopDrawingRefusal } from "../../src/shared/model3d/drawing-support.js";
+// The preview's pictures need the drawings' reader; where it is not set up, the rest of each preview is still tried.
+const noPictures = existsSync(".venv/Scripts/python.exe") ? {} : { sheets: [] as number[] };
 import { db } from "../../src/store/db.js";
 import { typicalModels } from "./maker-fixtures.js";
 
@@ -18,17 +20,29 @@ for (const { name, payload } of typicalModels()) {
   const item = createItem(turn, { kind: "model", title: `Sample ${name}`, payload });
   const fields = { title: item.title, project: "Sample court", client: "Sample owner", materials: { all: "Sample timber" } };
   if (payload.made_by?.recipe === "stair") {
-    const message = "Drawing sheets for a stair aren't built yet. The cut list, labels and cutting layout work on it.";
-    const before = JSON.stringify({ settings: db.prepare("SELECT * FROM settings ORDER BY key").all(), items: db.prepare("SELECT * FROM items ORDER BY id").all(), drawings: allDrawings() });
-    assert.deepEqual(await makeShopDrawing(turn, { model: item.id }), { error: message });
-    assert.deepEqual(await previewShopDrawing(turn, { model: item.id }), { error: message });
-    await assert.rejects(makeRevision({ ...fields, model: payload, modelItem: item.id, persist: true }), { message });
-    await assert.rejects(previewSet({ ...fields, model: payload }), { message });
-    assert.equal(JSON.stringify({ settings: db.prepare("SELECT * FROM settings ORDER BY key").all(), items: db.prepare("SELECT * FROM items ORDER BY id").all(), drawings: allDrawings() }), before, "refusal precedes drawing work");
-    // The unchanged general set still demonstrates the issue-blocking failure that prompted the refusal.
+    // A stair goes on its own sheets (stair-sheets.ts), through the tool, a preview, and a revision made directly.
+    assert.equal(shopDrawingRefusal(payload), null);
+    const preview = await previewShopDrawing(turn, { model: item.id, ...fields, ...noPictures });
+    assert.equal((preview as { error?: string }).error, undefined, JSON.stringify(preview).slice(0, 300));
+    assert.equal((preview as { would_issue?: string }).would_issue, "Yes.", name);
+    assert.equal(allDrawings().filter(d => d.model_item === item.id).length, 0, "a preview keeps nothing");
+    const start = performance.now();
+    const made = await makeShopDrawing(turn, { model: item.id, ...fields, asked: true });
+    const elapsed = performance.now() - start;
+    assert.equal(made.error, undefined, JSON.stringify(made));
+    assert.ok(made.shown && /^stair S\d's plan/.test(String(made.drew).replace(/^\d+ sheets: /, "")), JSON.stringify(made.drew));
+    assert.ok(elapsed < 30000, `${name} took ${Math.round(elapsed)} ms`);
+    const drawing = allDrawings().find(d => d.model_item === item.id)!;
+    const rev = getRevision(drawing.id, made.revision!)!;
+    assert.deepEqual(rev.input.frames, [{ piece: null, params: payload.made_by.params, kind: "stair" }], "kept with the revision, so a reissue draws the same stair");
+    // made directly (no frames given), it is still never drawn on the general sheets
+    const direct = await makeRevision({ ...fields, model: payload, modelItem: item.id, persist: false });
+    assert.ok(direct.set.frames?.stairs.length === 1 && direct.set.sheets.every(s => s.meta.frame?.stair), name);
+    assert.ok((await previewSet({ ...fields, model: payload, ...noPictures })).refused === null, name);
+    // The general set still fails the issue check that is why a stair has sheets of its own.
     const generic = makeSet({ ...fields, model: payload, number: "SAM-SD-001", revision: "P1", status: "PRELIMINARY", revisions: [], date: "2026-12-04", drawn: "AB" });
     assert.ok(checkSet(generic, {}, ISSUE_CHECKS).some(c => c.id === "A23" && !c.ok), name);
-    console.log(`${name}: refused before work; general sheets fail A23`);
+    console.log(`${name}: issued ${direct.set.sheets.length} stair sheets in ${Math.round(elapsed)} ms`);
     continue;
   }
   assert.equal(shopDrawingRefusal(payload), null);

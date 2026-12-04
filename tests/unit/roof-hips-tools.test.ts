@@ -67,17 +67,23 @@ const mixedItem = getItem(mixed.item) as Extract<Item, { kind: "model" }>;
 assert.deepEqual(checkModel(mixedItem.payload).errors, []);
 assert.equal(mixed.members["End rafter"], 2);
 
-// All drawing entry points refuse before any hip views can be drawn, both alone and inside a frame set.
-const message = "H2: shop drawings for hip and hip-and-valley roofs aren't built yet.";
+// Every drawing entry point now draws a hip roof on its own sheets (hip-sheets.ts), alone and as a piece of an arrangement.
 const fw = frameWallsOf(mixedItem);
-assert.deepEqual(fw, { error: message });
-assert.throws(() => makeFrameSet({ model: mixedItem.payload, frames: [{ piece: null, params: mixedItem.payload.made_by!.params, kind: "roof" }], title: mixedItem.title, number: "SAMPLE-001", revision: "P1", status: "PRELIMINARY", revisions: [], project: "Sample", client: "Sample", drawn: "AB", date: "04.12.26", materials: { all: "Sample pine" } }), (e: unknown) => e instanceof FrameError && e.message === message);
-assert.equal((await makeShopDrawing(turn, { model: mixed.item })).error, message, "refused before asking for project details");
-assert.equal((await makeShopDrawing(turn, { model: mixed.item, project: "Sample", client: "Sample", asked: true })).error, message);
-assert.equal((await makeShopDrawing(turn, { model: built.item, project: "Sample", client: "Sample", asked: true })).error, message);
+assert.deepEqual(fw, { walls: [{ piece: null, params: mixedItem.payload.made_by!.params, kind: "roof" }], others: [] });
+const hipSet = makeFrameSet({ model: mixedItem.payload, frames: [{ piece: null, params: mixedItem.payload.made_by!.params, kind: "roof" }], title: mixedItem.title, number: "SAMPLE-001", revision: "P1", status: "PRELIMINARY", revisions: [], project: "Sample", client: "Sample", drawn: "AB", date: "04.12.26", materials: { all: "Sample pine" } });
+assert.deepEqual(hipSet.sheets.slice(0, 2).map(s => s.meta.frame?.kind), ["roof-plan", "roof-section"]);
+assert.ok(hipSet.frames!.roofs[0].made.geom.skeleton, "drawn from the hip maker's own skeleton");
+assert.match(String((await makeShopDrawing(turn, { model: mixed.item })).needs), /client/, "asks once for who it's for, as any drawing does");
+const drawnMixed = await makeShopDrawing(turn, { model: mixed.item, project: "Sample", client: "Sample", asked: true });
+assert.equal(drawnMixed.error, undefined, String(drawnMixed.error));
+assert.match(String(drawnMixed.drew), /roof H2's plan with every plane's rafter centres along its eave.*cutting list/);
+const drawnBuilt = await makeShopDrawing(turn, { model: built.item, project: "Sample", client: "Sample", asked: true });
+assert.equal(drawnBuilt.error, undefined, String(drawnBuilt.error));
 const arrangement = await call("arrange_models", { title: "Sample hip roof set", pieces: [{ item: mixed.item, name: "H2", at: [0, 0] }] });
 assert.equal(arrangement.error, undefined, arrangement.error);
-assert.equal((await makeShopDrawing(turn, { model: arrangement.item, project: "Sample", client: "Sample", asked: true })).error, message);
+const drawnSet = await makeShopDrawing(turn, { model: arrangement.item, project: "Sample", client: "Sample", asked: true });
+assert.equal(drawnSet.error, undefined, String(drawnSet.error));
+assert.ok((drawnSet.sheets as string[]).includes("ROOF H2 PLAN"));
 const rectangle = await call("change_roof_frame", { item: mixed.item, changes: [{ action: "set", roof: { kind: "hip", outline: { length: 9000, width: 6000 } } }] });
 assert.equal(rectangle.error, undefined, rectangle.error); assert.equal(rectangle.parts, 51);
 
@@ -86,7 +92,7 @@ assert.ok(built.parts < MAX_ROOF_PARTS / 3);
 const bigPoints = [[0, 0], [30000, 0], [30000, 14000], [14000, 14000], [14000, 30000], [0, 30000]];
 const tooMany = makeRoofFrame({ ...roof, style: { name: "Sample", roof: style }, outline: { points: bigPoints, edges: bigPoints.map(() => "eave") }, rafters: { size: [240, 45], spacing: 200 }, hip: { size: [240, 45] }, valley: { size: [240, 45] }, ridge: { size: [240, 45] } });
 assert.ok("error" in tooMany); assert.match((tooMany as { error: string }).error, /limit is 400/);
-console.log(`hip tools: styles, table, make, change, saved overrides, mixed gable wing and drawing refusal; realistic L ${built.parts} of ${MAX_ROOF_PARTS} parts`);
+console.log(`hip tools: styles, table, make, change, saved overrides, mixed gable wing and its drawings; realistic L ${built.parts} of ${MAX_ROOF_PARTS} parts`);
 
 // A plain add does not target an existing fixed end: 3900 is 300 from 3600 and 4200,
 // leaving 300-45=255 mm clear at either side, and 9000-3900=5100 to the gable.

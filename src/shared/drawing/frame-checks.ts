@@ -14,11 +14,18 @@
 //   F7 the rafter centres on its plan are the model's, from the set-out end, every one and no other;
 //   F8 every angle and rise per run written on its sheets is the model's (its pitch, the plumb cut, square), and its
 //      plan, section and rafters say them.
+// A stair's sheets (stair-sheets.ts) have F1 to F3 on their own views, and their own:
+//   F9 its schedule counts what the stair has, mark by mark, at the model's lengths, every length written;
+//   F10 each flight's levels are its treads' tops and its running sizes its riser faces (or nosings), measured again
+//      from the model's solids here, every one and no other; each string's marks along its edge are the ones its
+//      view was drawn from, as many as the model's step cuts, ending at its length; every angle written is a flight's.
 import { type Check, checkSet } from "./checks.js";
 import type { DrawingSet } from "./sheets.js";
 import { type Box, type DimMeta, type DxfFile, type P2, type Text, type ViewMeta, mm, segHitsBox, textBox } from "./prims.js";
 import { ELEVATION_SCALES, type FrameWallInfo, PLAN_SCALES, onSetOut, toPlan } from "./frames.js";
 import { ROOF_DETAIL_SCALES, ROOF_PLAN_SCALES, ROOF_SECTION_SCALES } from "./roof-sheets.js";
+import { STAIR_DETAIL_SCALES, STAIR_SCALES } from "./stair-sheets.js";
+import { hipAngles, planeCentres } from "./hip-sheets.js";
 
 const KEEP = ["A1", "A2", "A3", "A6", "A8", "A9", "A10", "A11", "A13", "A14", "A16", "A21"];
 const near = (a: number, b: number, tol = 0.06) => Math.abs(a - b) <= tol;
@@ -59,12 +66,14 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
   const add = (id: string, why: string[]) => out.push({ id, ok: !why.length, why: [...new Set(why)] });
   const sheets = set.sheets;
   const wallOf = (view: string) => info.walls.find((w) => w.view === view);
-  const roofOf = (view: string) => info.roofs.find((r) => r.views[view]);
+  // (a stair's views keep their stations the same way a roof's do)
+  const roofOf = (view: string) => info.roofs.find((r) => r.views[view]) ?? info.stairs.find((r) => r.views[view]);
   const textAt = (sh: (typeof sheets)[number], box: Box) => sh.prims.find((p): p is Text => p.t === "text" && sameBox(textBox(p), box));
   const scalesFor = (sh: (typeof sheets)[number], v: ViewMeta): readonly number[] => {
     const k = sh.meta.frame?.kind;
     if (k === "plan") return PLAN_SCALES;
     if (k === "roof-plan") return ROOF_PLAN_SCALES;
+    if (k?.startsWith("stair-")) return v.kind === "detail" ? STAIR_DETAIL_SCALES : STAIR_SCALES;
     if (k?.startsWith("roof-")) return v.kind === "detail" ? ROOF_DETAIL_SCALES : ROOF_SECTION_SCALES;
     return ELEVATION_SCALES;
   };
@@ -280,6 +289,21 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
         why.push(`${R.tag} has no roof plan`);
         continue;
       }
+      if (R.made.geom.skeleton) {
+        // a hip roof: each plane's centres along its own eave, every one and no other
+        for (const plane of R.made.geom.planes) {
+          const want = planeCentres(R, plane.id).filter((c) => Math.abs(c) > 0.5).map((c) => Math.abs(c)).sort((a, b) => a - b);
+          // (as running sizes along its eave; an inner plane's in the set-out table, each one written there)
+          const listed = sh.meta.frame!.setOut?.find((q) => q.plane === plane.id);
+          const cells = sh.prims.flatMap((q) => (q.t === "text" && q.layer === "TABLES" ? (q.s.match(/\d+(?:\.\d+)?/g) ?? []) : []));
+          if (listed && listed.centres.some((c) => !cells.includes(mm(c)))) why.push(`${R.tag}: plane ${plane.id}'s centres aren't all written in the set-out table`);
+          const got = listed ? [...listed.centres].sort((a, b) => a - b) : sh.meta.dims.filter((d) => d.view === sh.meta.frame!.view && d.chain?.startsWith(`${sh.meta.frame!.view}.setout-${plane.id}~`)).map((d) => d.value).sort((a, b) => a - b);
+          if (got.length !== want.length || got.some((v, i) => Math.abs(v - want[i]) > 0.05)) why.push(`${R.tag}: plane ${plane.id}'s rafter centres on the plan ${got.slice(0, 4).map((v) => Math.round(v)).join(", ")}... aren't the model's ${want.slice(0, 4).map((v) => Math.round(v)).join(", ")}...`);
+        }
+        const set = R.members.filter((x) => x.m.centre !== undefined && Math.abs(x.m.centre) > 0.5).length, said = sh.meta.dims.filter((d) => d.view === sh.meta.frame!.view && d.chain?.includes("~running")).length;
+        if (said > set) why.push(`${R.tag}: the plan sets out ${said} centres, the model has ${set} rafters on centres`);
+        continue;
+      }
       const shown = sh.meta.dims.filter((d) => d.view === sh.meta.frame!.view && d.chain?.includes("~running")).map((d) => Math.round(d.value * 10) / 10).sort((a, b) => a - b);
       if (shown.length !== R.centres.length || shown.some((v, i) => Math.abs(v - R.centres[i]) > 0.05)) why.push(`${R.tag}: the plan's rafter centres ${shown.slice(0, 4).join(", ")}... aren't the model's ${R.centres.slice(0, 4).join(", ")}...`);
       const r = R.made.geom.r;
@@ -296,10 +320,12 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
     for (const R of info.roofs) {
       const p = R.pitch, per = Math.round(Math.tan((p * Math.PI) / 180) * 1000);
       const ok = [p, 90 - p, 90].map((v) => Math.round(v * 10) / 10);
+      // (a hip roof's hips, valleys and creepers have their own pitches and cheek cuts: the maker's, each of them)
+      const own = R.made.geom.skeleton ? hipAngles(R) : [];
       const texts = (sh: (typeof sheets)[number]) => sh.prims.flatMap((q) => (q.t === "text" ? [q.s] : []));
       for (const sh of ofRoof(R.tag)) {
         for (const s of texts(sh)) {
-          for (const m of s.matchAll(/(\d+(?:\.\d+)?)°/g)) if (!ok.includes(Number(m[1]))) why.push(`sheet ${sh.meta.sheet}: "${s}" says ${m[1]}°, but ${R.tag}'s angles are ${ok.join("°, ")}°`);
+          for (const m of s.matchAll(/(\d+(?:\.\d+)?)°/g)) if (!ok.includes(Number(m[1])) && !own.includes(Number(m[1]))) why.push(`sheet ${sh.meta.sheet}: "${s}" says ${m[1]}°, but ${R.tag}'s angles are ${ok.join("°, ")}°`);
           for (const m of s.matchAll(/(\d+) (?:RISE )?IN 1000/g)) if (Number(m[1]) !== per) why.push(`sheet ${sh.meta.sheet}: "${s}" says ${m[1]} in 1000, but ${R.tag}'s is ${per}`);
         }
         const all = texts(sh).join(" ");
@@ -308,6 +334,72 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
       }
     }
     add("F8", why);
+  }
+  // ---- a stair's own sheets ----
+  const ofStair = (tag: string) => sheets.filter((s) => s.meta.frame?.stair === tag);
+  // F9: the schedule counts and measures what the stair has
+  if (info.stairs.length) {
+    const why: string[] = [];
+    for (const S of info.stairs) {
+      const sh = ofStair(S.tag).find((s) => s.meta.frame?.kind === "stair-schedule");
+      if (!sh) {
+        why.push(`${S.tag} has no member schedule`);
+        continue;
+      }
+      const want = new Map<number, number>();
+      for (const x of S.members) want.set(x.mark, (want.get(x.mark) ?? 0) + 1);
+      const got = new Map((sh.meta.frame!.table ?? []).map((r) => [r.mark, r.qty]));
+      if (got.size !== want.size || [...want].some(([mk, n]) => got.get(mk) !== n)) why.push(`${S.tag}: its schedule doesn't count what the stair has`);
+      const cells = new Set(sh.prims.flatMap((p) => (p.t === "text" && p.layer === "TABLES" ? [p.s] : [])));
+      for (const { mark, L } of sh.meta.frame!.lengths ?? []) {
+        const model = lengthOf(mark);
+        if (model === undefined || Math.abs(model - L) > 0.05) why.push(`${S.tag}: mark ${mark} is ${L} long in the schedule but ${model} in the model`);
+        if (!cells.has(mm(L)) || !cells.has(String(mark)) || !cells.has(String(got.get(mark)))) why.push(`${S.tag}: mark ${mark}'s row isn't written in its schedule`);
+      }
+    }
+    add("F9", why);
+  }
+  // F10: the levels, the goings, the strings' marks and the angles are the model's
+  if (info.stairs.length) {
+    const why: string[] = [];
+    const running = (sh: (typeof sheets)[number], chain: string) => sh.meta.dims.filter((d) => d.chain === `${chain}~running`).map((d) => d.value).sort((a, b) => a - b);
+    const alike = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 0.06);
+    for (const S of info.stairs) {
+      const ids = set.model.parts.map((p) => p.id), box = (i: number) => set.built.parts[i].bbox;
+      const deck = ids.indexOf("L-deck");
+      for (const F of S.flights) {
+        const view = `${S.tag}${F.id}`, sh = ofStair(S.tag).find((s) => s.meta.frame?.kind === "stair-flight" && s.meta.frame.view === view);
+        if (!sh) {
+          why.push(`${S.tag}: flight ${F.id} has no sheet`);
+          continue;
+        }
+        // (measured again from the solids: a tread's top is its box's top; a face is its box's low end along the flight)
+        const t = (F.turn * Math.PI) / 180, ux = Math.round(Math.cos(t)), uy = Math.round(Math.sin(t));
+        const low = (i: number) => Math.min(box(i).min[0] * ux + box(i).min[1] * uy, box(i).max[0] * ux + box(i).max[1] * uy);
+        const of = (kind: string) => ids.flatMap((id, i) => (id.startsWith(`${F.id}-${kind}`) && /^\d+$/.test(id.slice(F.id.length + 2)) ? [i] : []));
+        const tops = of("T").map((i) => box(i).max[2]).sort((a, b) => a - b);
+        const shown = running(sh, `${view}.levels`);
+        const others = [S.made.facts.total_rise_mm, ...(deck >= 0 ? [box(deck).max[2]] : [])];
+        for (const z of tops) if (!shown.some((v) => Math.abs(v - z) < 0.06)) why.push(`${S.tag} ${F.id}: a tread's top at ${mm(z)} isn't among its levels`);
+        for (const v of shown) if (![...tops, ...others].some((z) => Math.abs(v - z) < 0.06)) why.push(`${S.tag} ${F.id}: level ${mm(v)} isn't a tread's top, the landing or the floor above`);
+        const faces = (of("R").length ? of("R") : [...of("T"), ...(deck >= 0 && F !== S.flights.at(-1) ? [deck] : [])]).map(low).sort((a, b) => a - b);
+        if (!alike(running(sh, `${view}.goings`), faces.slice(1).map((f) => f - faces[0]))) why.push(`${S.tag} ${F.id}: the running sizes along its floor aren't the model's ${of("R").length ? "riser faces" : "nosings"}`);
+      }
+      for (const Q of S.strings) {
+        const entry = Object.entries(S.marked).find(([, x]) => x.mark === Q.mark), sh = entry && ofStair(S.tag).find((s) => s.meta.views.some((v) => v.id === entry[0]));
+        if (!entry || !sh) {
+          why.push(`${S.tag}: string mark ${Q.mark} isn't laid flat on a sheet`);
+          continue;
+        }
+        const shown = running(sh, `${entry[0]}.marks`);
+        if (!alike(shown, entry[1].run)) why.push(`${S.tag}: string mark ${Q.mark}'s marks on its sheet aren't the ones measured`);
+        const cuts = (set.model.parts[Q.index].cuts ?? []).length;
+        if (!Q.housed && (shown.length !== cuts + 1 || Math.abs(shown.at(-1)! - set.parts[Q.index].L) > 0.06)) why.push(`${S.tag}: string mark ${Q.mark} has ${cuts} step cuts and is ${mm(set.parts[Q.index].L)} long, but its sheet marks ${shown.length} points ending at ${mm(shown.at(-1) ?? 0)}`);
+      }
+      const ok = S.flights.flatMap((F) => [F.pitch, 90 - F.pitch, 90]).map((v) => Math.round(v * 10) / 10);
+      for (const sh of ofStair(S.tag)) for (const p of sh.prims) if (p.t === "text") for (const m of p.s.matchAll(/(\d+(?:\.\d+)?)°/g)) if (!ok.includes(Number(m[1]))) why.push(`sheet ${sh.meta.sheet}: "${p.s}" says ${m[1]}°, but ${S.tag}'s angles are ${[...new Set(ok)].join("°, ")}°`);
+    }
+    add("F10", why);
   }
   return out;
 }
@@ -334,6 +426,8 @@ const PLAIN: Record<string, string> = {
   F6: "a roof's schedule doesn't count or measure what its model has",
   F7: "a roof's rafter centres on its plan aren't the model's",
   F8: "an angle on a roof's sheets isn't the model's",
+  F9: "a stair's schedule doesn't count or measure what its model has",
+  F10: "a stair's levels, goings, string marks or angles on its sheets aren't the model's",
 };
 /** The failed checks in plain words, with the first detail of each. */
 export const plainFailures = (cs: Check[]) => cs.filter((c) => !c.ok).map((c) => `${PLAIN[c.id] ?? `check ${c.id} failed`}${c.why[0] ? ` (${c.why[0]})` : ""}`).join("; ");

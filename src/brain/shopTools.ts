@@ -6,7 +6,7 @@ import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { DEV } from "../dev.js";
 import { createItem, findItems, getItem, publishItem, touchItem, updateItem } from "../store/items.js";
-import { ROOF_RECIPE, WALL_RECIPE } from "../store/model.js";
+import { ROOF_RECIPE, STAIR_RECIPE, WALL_RECIPE } from "../store/model.js";
 import { FrameError, type FrameWall } from "../shared/drawing/frames.js";
 import { type Drawing, allDrawings, drawingByNumber, getDrawing, getRevision, revisionsOf, setRevisionItem } from "../store/shopdrawings.js";
 import { companyDetails, fileNameFor, makeRevision, payloadFor, previewSet, readLogo, setTestDetails, sheetPicture } from "../drawings/shop.js";
@@ -97,27 +97,23 @@ export type MakeArgs = { model?: string; drawing?: string; title?: string; proje
 type ModelItem = Extract<Item, { kind: "model" }>;
 const isWall = (m: Item | null): m is ModelItem => m?.kind === "model" && m.payload.made_by?.recipe === WALL_RECIPE && !m.payload.arrangement;
 const isRoof = (m: Item | null): m is ModelItem => m?.kind === "model" && m.payload.made_by?.recipe === ROOF_RECIPE && !m.payload.arrangement;
+const isStair = (m: Item | null): m is ModelItem => m?.kind === "model" && m.payload.made_by?.recipe === STAIR_RECIPE && !m.payload.arrangement;
 
 /**
  * The wall and roof values a frame drawing is drawn from: a wall frame's or roof's own, or each wall or roof piece's in
- * an arrangement (from the saved model it was placed from). Empty for anything else. A piece whose wall or roof has been
+ * an arrangement (from the saved model it was placed from); a stair's own, for a stair on its own (in an arrangement
+ * a stair is an outline, as any other piece). Empty for anything else. A piece whose wall or roof has been
  * changed since it was placed (a newer one of the same name that differs) is refused: the drawing would not agree with
  * the newest one.
  */
 export function frameWallsOf(model: ModelItem, turn?: TurnInfo): { walls: FrameWall[]; others: string[] } | { error: string } {
-  const hipRefusal = (roof: ModelItem, name?: string) => ["hip", "hip-and-valley"].includes(String(roof.payload.made_by?.params.kind).trim().toLowerCase())
-    ? `${name ?? roof.payload.made_by?.params.tag ?? "The roof"}: shop drawings for hip and hip-and-valley roofs aren't built yet.` : null;
-  const unsupported = isRoof(model) ? hipRefusal(model) : null;
-  if (unsupported) return { error: unsupported };
   const p = model.payload;
-  if (!p.arrangement) return isWall(model) ? { walls: [{ piece: null, params: p.made_by!.params as Record<string, unknown> }], others: [] } : isRoof(model) ? { walls: [{ piece: null, params: p.made_by!.params as Record<string, unknown>, kind: "roof" }], others: [] } : { walls: [], others: [] };
+  if (!p.arrangement) return isWall(model) ? { walls: [{ piece: null, params: p.made_by!.params as Record<string, unknown> }], others: [] } : isRoof(model) ? { walls: [{ piece: null, params: p.made_by!.params as Record<string, unknown>, kind: "roof" }], others: [] } : isStair(model) ? { walls: [{ piece: null, params: p.made_by!.params as Record<string, unknown>, kind: "stair" }], others: [] } : { walls: [], others: [] };
   const walls: FrameWall[] = [], others: string[] = [];
   for (const pc of p.arrangement.pieces) {
     const it = getItem(pc.item);
     const roof = isRoof(it) ? (it as ModelItem) : null;
     if (roof) {
-      const unsupported = hipRefusal(roof, pc.name);
-      if (unsupported) return { error: unsupported };
       const shape = (m: ModelItem) => JSON.stringify(m.payload.parts.map((q) => [q.id, q.stock, q.at ?? null]));
       const newer = findItems(pc.title, 500).filter((i): i is ModelItem => isRoof(i) && i.title.toLowerCase() === pc.title.toLowerCase() && i.created_at > roof.created_at && (!turn || mayUseItem(turn, i)));
       if (newer.some((n) => shape(n) !== shape(roof))) return { error: `${pc.name} has been changed since it was put in the arrangement. Bring the change in first (change_arrangement with refresh on ${pc.name}), then make the drawings again, so they agree with the model.` };
@@ -145,14 +141,16 @@ function frameResult(set: DrawingSet, others: string[], materials: boolean) {
   const els = set.sheets.filter((s) => s.meta.frame?.kind === "elevation").map((s) => `${s.meta.frame!.wall} at ${s.meta.scaleText}`);
   const assumed = [...new Set([...f.walls.flatMap((w) => w.r.assumed.map((x) => `${w.tag}: ${x}`)), ...f.roofs.flatMap((r) => r.made.geom.r.assumed.map((x) => `${r.tag}: ${x}`))])];
   const wallWords = els.length ? `${f.plan ? `the frame plan at 1:${f.plan.scale} with the sheet list, ` : ""}${els.length === 1 ? "the wall" : `${els.length} walls`} seen from outside with every member marked and sized (${els.join(", ")})${f.plan ? ", and the member schedule for the whole set" : ", with its member table"}` : "";
-  const roofWords = f.roofs.map((r) => `roof ${r.tag}'s plan with its rafter centres, its section with an eave detail, each kind of rafter laid flat with every cut and angle, and its member schedule`).join("; ");
+  const roofWords = f.roofs.map((r) => (r.made.geom.skeleton ? `roof ${r.tag}'s plan with every plane's rafter centres along its eave, a section along a common rafter with an eave detail, every hip and valley and the longest of each other kind of rafter laid flat with its cuts, the cutting list with a row for every different rafter and creeper (lengths, own pitch, plumb, cheek and seat cuts, drop, creeper step), and its member schedule` : `roof ${r.tag}'s plan with its rafter centres, its section with an eave detail, each kind of rafter laid flat with every cut and angle, and its member schedule`)).join("; ");
+  const stairWords = f.stairs.map((s) => `stair ${s.tag}'s plan, ${s.flights.length === 1 ? "its flight" : "each flight"} seen from the side with its goings as running sizes and every tread's level, a step at a larger scale, each string laid flat with its marks along the edge and its cuts and angles, and its member schedule`).join("; ");
+  const onlyStairs = f.stairs.length > 0 && !f.walls.length && !f.roofs.length;
   return {
     sheets: set.sheets.map((s) => s.meta.title.replace(/^.* – /, "")),
-    drew: `${n} ${n === 1 ? "sheet" : "sheets"}: ${[wallWords, roofWords].filter(Boolean).join("; and ")}`,
+    drew: `${n} ${n === 1 ? "sheet" : "sheets"}: ${[wallWords, roofWords, stairWords].filter(Boolean).join("; and ")}`,
     ...(others.length ? { not_drawn: `${others.join(", ")} ${others.length === 1 ? "is" : "are"} on the plan as an outline only: not a wall frame, so no elevation` } : {}),
-    assumed: [...(materials ? [] : ["timber not given (to be confirmed, on the sheets)"]), "bracing, tie-downs and fixings aren't drawn", ...assumed],
-    checks: `Every check on the sheets passed: no writing over writing or lines, every chain adds up, every size measures the model at the stated scale${f.walls.length ? ", the plan and the elevations agree, and every mark matches its table and the 3D model's part numbers" : ""}${f.roofs.length ? `${f.walls.length ? "; " : ", "}the roof's schedule counts and lengths, rafter centres and angles are the model's` : ""}.`,
-    say: `It's on their screen. Look at the sheets (look_at_drawing) before you call it done. Then say in a sentence or two what you drew and what you assumed, and that the drawings and the 3D model come from the same ${f.roofs.length && !f.walls.length ? "roof" : f.roofs.length ? "wall and roof" : "wall"} values. If a wall or roof changes, change it, bring it into the arrangement (change_arrangement refresh), then make_shop_drawing with drawing: its number and a one-line change. Never say it's checked, certified or structurally adequate.`,
+    assumed: [...(materials ? [] : ["timber not given (to be confirmed, on the sheets)"]), onlyStairs ? "fixings, wedges and anything not a part of the model aren't drawn; the floor above is shown at the floor-to-floor rise given" : "bracing, tie-downs and fixings aren't drawn", ...assumed, ...f.stairs.flatMap((s) => s.made.facts.overrides.filter((o) => o.result !== "done").map((o) => `${s.tag}: own change ${o.number} ${o.result}`))],
+    checks: `Every check on the sheets passed: no writing over writing or lines, every chain adds up, every size measures the model at the stated scale${f.walls.length ? ", the plan and the elevations agree, and every mark matches its table and the 3D model's part numbers" : ""}${f.roofs.length ? `${f.walls.length ? "; " : ", "}the roof's schedule counts and lengths, rafter centres and angles are the model's` : ""}${f.stairs.length ? ", the stair's schedule counts and lengths, its levels, goings, string marks and angles are measured from the model" : ""}.`,
+    say: `It's on their screen. Look at the sheets (look_at_drawing) before you call it done. Then say in a sentence or two what you drew and what you assumed, and that the drawings and the 3D model come from the same ${onlyStairs ? "stair" : f.roofs.length && !f.walls.length ? "roof" : f.roofs.length ? "wall and roof" : "wall"} values. ${onlyStairs ? "If the stair changes (change_stair), make_shop_drawing again with drawing: its number and a one-line change." : "If a wall or roof changes, change it, bring it into the arrangement (change_arrangement refresh), then make_shop_drawing with drawing: its number and a one-line change."} Never say it's checked, certified or structurally adequate.`,
   };
 }
 
@@ -195,7 +193,7 @@ export async function makeShopDrawing(turn: TurnInfo, a: MakeArgs) {
   const found = modelId ? getItem(modelId) : null;
   if (!found || found.kind !== "model") return { error: "Make the 3D model first (joint_model or show_model), or say which model; a shop drawing is drawn from one." };
   let model: ModelItem = found;
-  const frameLike = (m: ModelItem) => m.payload.made_by?.recipe === WALL_RECIPE || m.payload.made_by?.recipe === ROOF_RECIPE || !!m.payload.arrangement;
+  const frameLike = (m: ModelItem) => m.payload.made_by?.recipe === WALL_RECIPE || m.payload.made_by?.recipe === ROOF_RECIPE || m.payload.made_by?.recipe === STAIR_RECIPE || !!m.payload.arrangement;
   // a frame drawing reissued from its own drawing: the newest wall or arrangement of that name (a change replaces it)
   if (fromPrev && frameLike(model)) {
     const was = model;
@@ -775,7 +773,7 @@ export async function previewShopDrawing(turn: TurnInfo, a: PreviewArgs) {
   const { item, d } = m;
   const unavailable = shopDrawingRefusal(item.payload);
   if (unavailable) return { error: unavailable };
-  const frameLike = item.payload.made_by?.recipe === WALL_RECIPE || item.payload.made_by?.recipe === ROOF_RECIPE || !!item.payload.arrangement;
+  const frameLike = item.payload.made_by?.recipe === WALL_RECIPE || item.payload.made_by?.recipe === ROOF_RECIPE || item.payload.made_by?.recipe === STAIR_RECIPE || !!item.payload.arrangement;
   let frames: FrameWall[] = [];
   if (frameLike) {
     const fw = frameWallsOf(item, turn);

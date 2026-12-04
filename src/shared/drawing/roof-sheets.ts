@@ -8,7 +8,7 @@
 //     scale with the birdsmouth's seat and cuts;
 //   - each kind of rafter laid flat with every cut placed along it and its angles;
 //   - the member schedule, the rafters' cuts, and the metres of each section.
-// Checks on the finished sheets are in frame-checks.ts (F6 to F8).
+// Checks on the finished sheets are in frame-checks.ts (F6 to F8). A hip or hip-and-valley roof's sheets are in hip-sheets.ts.
 import type { ModelPayload } from "../protocol.js";
 import type { Chain, ViewLines } from "./hlr.js";
 import type { PartInfo } from "./parts.js";
@@ -18,6 +18,7 @@ import { type HatchStyle, type Placement, arrow, sectionMarker, text, toPage } f
 import { type Block, type ViewBuild, addPrims, key, placeView, titleUnder } from "./blocks.js";
 import { type FrameSheet, type FrameWall, FrameError, type Page, centre, firstFit, fitsArea, join, joinSegments, placeMark, runningBelow, tableBlock } from "./frames.js";
 import { type RoofMade, type RoofMember, makeRoofFrame } from "../../workshop/roof-frame.js";
+import { hipPages } from "./hip-sheets.js";
 
 /** A roof's detail views go larger than its plan and section. */
 export const ROOF_DETAIL_SCALES = [5, 10] as const;
@@ -37,6 +38,8 @@ export type RoofInfo = {
   /** the rafters' centres from the set-out end: the plan's running sizes */
   centres: number[];
   sheets: number[];
+  /** the model's parts as the drawings have them: a hip roof's members are drawn laid flat from their own solids */
+  parts?: PartInfo[];
 };
 
 const r1 = (v: number) => Math.round(v * 10) / 10;
@@ -50,7 +53,6 @@ export function frameRoofs(m: ModelPayload, frames: FrameWall[], parts: PartInfo
   return frames.map((f) => {
     const tag = String((f.params as { tag?: unknown }).tag ?? "The roof");
     const where = f.piece ?? tag;
-    if (["hip", "hip-and-valley"].includes(String(f.params.kind).trim().toLowerCase())) throw new FrameError(`${where}: shop drawings for hip and hip-and-valley roofs aren't built yet.`);
     const made = makeRoofFrame(f.params);
     if ("error" in made) throw new FrameError(`${where}: its values can't be made into a roof now (${made.error}).`);
     const pc = f.piece === null ? null : m.arrangement?.pieces.find((p) => p.name === f.piece);
@@ -65,13 +67,16 @@ export function frameRoofs(m: ModelPayload, frames: FrameWall[], parts: PartInfo
       const at = p.at ?? [0, 0, 0], qa = q.at ?? [0, 0, 0];
       const d = [qa[0] - at[0], qa[1] - at[1], qa[2] - at[2]];
       shift ??= d;
-      const same = JSON.stringify(p.stock) === JSON.stringify(q.stock) && JSON.stringify(p.rot ?? [0, 0, 0]) === JSON.stringify(q.rot ?? [0, 0, 0]) && JSON.stringify(p.cuts ?? []) === JSON.stringify(q.cuts ?? []);
+      // (compared whatever order a saved model keeps a solid's values in: a hip roof's members are cut solids)
+      const sorted = (_k: string, v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
+      const str = (v: unknown) => JSON.stringify(v, sorted);
+      const same = str(p.stock) === str(q.stock) && str(p.rot ?? [0, 0, 0]) === str(q.rot ?? [0, 0, 0]) && str(p.cuts ?? []) === str(q.cuts ?? []);
       if (!same || d.some((v, k) => Math.abs(v - shift![k]) > 1e-3)) throw stale();
       return { index: idx[i], mark: parts[idx[i]].mark, m: made.geom.members[i] };
     });
     const g = made.geom, r = g.r;
     const centres = [...new Set(Object.values(g.centres).map((x) => r1(r.rafters.setOut === "start" ? x : r.L - x)))].sort((a, b) => a - b);
-    return { tag, piece: f.piece, made, members, views: {}, pitch: r.pitch, centres, sheets: [] };
+    return { tag, piece: f.piece, made, members, views: {}, pitch: r.pitch, centres, sheets: [], parts };
   });
 }
 
@@ -379,6 +384,8 @@ export type RoofCtx = {
 
 /** A roof's pages: its plan, its section with the eave detail, its rafters, and its schedule. */
 export function roofPages(R: RoofInfo, ctx: RoofCtx): Page[] {
+  // (a hip or hip-and-valley roof has sheets of its own: hip-sheets.ts)
+  if (R.made.geom.skeleton) return hipPages(R, ctx);
   const g = R.made.geom, r = g.r, p = r.pitch, f = R.made.facts;
   const per = Math.round(Math.tan((p * Math.PI) / 180) * 1000);
   const pages: Page[] = [];
