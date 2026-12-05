@@ -19,6 +19,16 @@
 //   F10 each flight's levels are its treads' tops and its running sizes its riser faces (or nosings), measured again
 //      from the model's solids here, every one and no other; each string's marks along its edge are the ones its
 //      view was drawn from, as many as the model's step cuts, ending at its length; every angle written is a flight's.
+// A floor frame's or a deck's sheets (platform-sheets.ts) have F1 to F3 on their own views, and their own:
+//   F11 its member schedule counts what the model has, mark by mark, at the model's lengths, and its cutting list has
+//      every mark in one row whose section, length and count are the model's, every row written;
+//   F12 every mark is on a plan, pointing at a member with that number (a cover of many different boards: in its rows
+//      table instead);
+//   F13 the running sizes on its plans are the model's, measured again from the solids here (post lines, bearer lines,
+//      joist centres, blocking rows), every one and no other, from the set-out corner, the last one the frame's overall
+//      size that way, which the joist plan also writes as a size;
+//   F14 the levels on section A are tops of the model's solids, and the top of its posts, bearers, joists and cover
+//      are among them.
 import { type Check, checkSet } from "./checks.js";
 import type { DrawingSet } from "./sheets.js";
 import { type Box, type DimMeta, type DxfFile, type P2, type Text, type ViewMeta, mm, segHitsBox, textBox } from "./prims.js";
@@ -26,6 +36,7 @@ import { ELEVATION_SCALES, type FrameWallInfo, PLAN_SCALES, onSetOut, toPlan } f
 import { ROOF_DETAIL_SCALES, ROOF_PLAN_SCALES, ROOF_SECTION_SCALES } from "./roof-sheets.js";
 import { STAIR_DETAIL_SCALES, STAIR_SCALES } from "./stair-sheets.js";
 import { hipAngles, planeCentres } from "./hip-sheets.js";
+import { PLATFORM_DETAIL_SCALES, PLATFORM_SCALES, isBearer, isJoist, onPlan } from "./platform-sheets.js";
 
 const KEEP = ["A1", "A2", "A3", "A6", "A8", "A9", "A10", "A11", "A13", "A14", "A16", "A21"];
 const near = (a: number, b: number, tol = 0.06) => Math.abs(a - b) <= tol;
@@ -39,8 +50,11 @@ function crosses(a: P2, b: P2, c: P2, d: P2) {
   return ((d1 > e && d2 < -e) || (d1 < -e && d2 > e)) && ((d3 > e && d4 < -e) || (d3 < -e && d4 > e));
 }
 
-/** Where a page point is in the view's own model coordinates. */
-const toModel = (v: ViewMeta, p: P2): P2 => [(p[0] - v.ox) / v.k, (p[1] - v.oy) / v.k];
+/** Where a page point is in the view's own model coordinates (past a break in a long member: the length taken out put back). */
+const toModel = (v: ViewMeta, p: P2): P2 => {
+  const u = (p[0] - v.ox) / v.k, brk = v.geometry?.brk;
+  return [brk && u > brk.u0 + 1e-6 ? u + (brk.u1 - brk.u0) - brk.gap / v.k : u, (p[1] - v.oy) / v.k];
+};
 
 /** The places along each axis a dimension may start or end on a wall's elevation (u across, v up) or on the plan. */
 function elevationStations(w: FrameWallInfo) {
@@ -67,13 +81,15 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
   const sheets = set.sheets;
   const wallOf = (view: string) => info.walls.find((w) => w.view === view);
   // (a stair's views keep their stations the same way a roof's do)
-  const roofOf = (view: string) => info.roofs.find((r) => r.views[view]) ?? info.stairs.find((r) => r.views[view]);
+  const platforms = [...info.floors, ...info.decks];
+  const roofOf = (view: string) => info.roofs.find((r) => r.views[view]) ?? info.stairs.find((r) => r.views[view]) ?? platforms.find((r) => r.views[view]);
   const textAt = (sh: (typeof sheets)[number], box: Box) => sh.prims.find((p): p is Text => p.t === "text" && sameBox(textBox(p), box));
   const scalesFor = (sh: (typeof sheets)[number], v: ViewMeta): readonly number[] => {
     const k = sh.meta.frame?.kind;
     if (k === "plan") return PLAN_SCALES;
     if (k === "roof-plan") return ROOF_PLAN_SCALES;
     if (k?.startsWith("stair-")) return v.kind === "detail" ? STAIR_DETAIL_SCALES : STAIR_SCALES;
+    if (k?.startsWith("floor-") || k?.startsWith("deck-")) return v.kind === "ga" || v.kind === "section" ? PLATFORM_SCALES : [...PLATFORM_DETAIL_SCALES, ...PLATFORM_SCALES];
     if (k?.startsWith("roof-")) return v.kind === "detail" ? ROOF_DETAIL_SCALES : ROOF_SECTION_SCALES;
     return ELEVATION_SCALES;
   };
@@ -401,6 +417,124 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
     }
     add("F10", why);
   }
+  // ---- a floor frame's or a deck's own sheets ----
+  if (platforms.length) {
+    const f11: string[] = [], f12: string[] = [], f13: string[] = [], f14: string[] = [];
+    const uniq = (xs: number[]) => [...xs].sort((a, b) => a - b).filter((v, i, a) => !i || v - a[i - 1] > 0.05);
+    const alike = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 0.06);
+    for (const P of platforms) {
+      const mine = sheets.filter((s) => s.meta.frame?.[P.kind] === P.tag);
+      const cellsOf = (shs: typeof sheets) => new Set(shs.flatMap((s) => s.prims.flatMap((p) => (p.t === "text" && p.layer === "TABLES" ? [p.s] : []))));
+      // (the model's own count of each mark: a floor frame or a deck is drawn alone, so every part is its)
+      const want = new Map<number, number>();
+      for (const p of set.parts) want.set(p.mark, (want.get(p.mark) ?? 0) + 1);
+      // F11: the member schedule
+      const sched = mine.filter((s) => s.meta.frame?.table);
+      const got = new Map(sched.flatMap((s) => s.meta.frame!.table!).map((r) => [r.mark, r.qty]));
+      if (!sched.length) f11.push(`${P.tag} has no member schedule`);
+      else if (got.size !== want.size || [...want].some(([mk, n]) => got.get(mk) !== n)) f11.push(`${P.tag}: its schedule doesn't count what the model has`);
+      for (const sh of sched) {
+        const cells = cellsOf([sh]);
+        for (const { mark, L } of sh.meta.frame!.lengths ?? []) {
+          const model = lengthOf(mark);
+          if (model === undefined || Math.abs(model - L) > 0.05) f11.push(`${P.tag}: mark ${mark} is ${L} long in the schedule but ${model} in the model`);
+          if (!cells.has(mm(L)) || !cells.has(String(mark)) || !cells.has(String(got.get(mark)))) f11.push(`${P.tag}: mark ${mark}'s row isn't written in its schedule`);
+        }
+      }
+      // F11: the cutting list: every mark in one row; a row's section, length and count the model's
+      const lists = mine.filter((s) => s.meta.frame?.kind === `${P.kind}-list`), cuts = lists.flatMap((s) => s.meta.frame?.cuts ?? []);
+      if (!cuts.length) f11.push(`${P.tag} has no cutting list`);
+      else {
+        const cells = cellsOf(lists), rowOf = new Map<number, number>();
+        cuts.forEach((r, i) => {
+          for (const mk of r.marks) {
+            if (rowOf.has(mk)) f11.push(`${P.tag}: mark ${mk} is in two rows of its cutting list`);
+            rowOf.set(mk, i);
+            const p = set.parts.find((x) => x.mark === mk);
+            if (!p || Math.abs(p.L - r.L) > 0.05 || Math.abs(p.W - r.W) > 0.05 || Math.abs(p.T - r.T) > 0.05) f11.push(`${P.tag}: mark ${mk} is ${p ? `${mm(p.W)} x ${mm(p.T)}, ${mm(p.L)} long` : "not"} in the model, but in a cutting list row of ${mm(r.W)} x ${mm(r.T)}, ${mm(r.L)} long`);
+          }
+          const n = r.marks.reduce((t, mk) => t + (want.get(mk) ?? 0), 0);
+          if (n !== r.qty) f11.push(`${P.tag}: the cutting list has ${r.qty} of ${mm(r.W)} x ${mm(r.T)} at ${mm(r.L)}, the model ${n}`);
+          if (!cells.has(mm(r.L)) || !cells.has(String(r.qty)) || !cells.has(`${mm(r.W)} x ${mm(r.T)}`)) f11.push(`${P.tag}: the row for ${mm(r.W)} x ${mm(r.T)} at ${mm(r.L)} isn't written in its cutting list`);
+        });
+        for (const mk of want.keys()) if (!rowOf.has(mk)) f11.push(`${P.tag}: mark ${mk} isn't in its cutting list`);
+      }
+      // (each part as it measures on the plan: its box, its heights, the way its length runs)
+      const a = P.bearerWay, c = 1 - a;
+      const solid = set.model.parts.map((p, i) => {
+        const pts = set.built.parts[i].polys.flatMap((q) => q.v), on = pts.map((v) => onPlan(P, v));
+        const box: Box = [Math.min(...on.map((q) => q[0])), Math.min(...on.map((q) => q[1])), Math.max(...on.map((q) => q[0])), Math.max(...on.map((q) => q[1]))];
+        return { name: p.name, mark: set.parts[i].mark, box, z0: Math.min(...pts.map((v) => v[2])), z1: Math.max(...pts.map((v) => v[2])), plumb: p.grain === "z" };
+      });
+      const mid = (b: Box, i: number) => (b[i] + b[i + 2]) / 2;
+      // F12: every mark on a plan, each pointing at a member with that number
+      const shown = new Set<number>();
+      for (const sh of mine.filter((s) => s.meta.frame?.kind === `${P.kind}-plan` || s.meta.frame?.kind === `${P.kind}-cover`)) {
+        for (const v of sh.meta.views.filter((x) => x.kind === "ga")) {
+          for (const p of sh.prims) {
+            if (p.t !== "text" || p.layer !== "BALLOONS" || p.view !== v.id) continue;
+            const ring = sh.prims.find((q) => q.t === "circle" && !q.fill && q.layer === "BALLOONS" && Math.hypot(q.c[0] - p.at[0], q.c[1] - p.at[1]) < 0.01) as { c: P2; r: number } | undefined;
+            const lead = ring && sh.prims.find((q) => q.t === "line" && q.layer === "BALLOONS" && Math.abs(Math.hypot(q.a[0] - ring.c[0], q.a[1] - ring.c[1]) - ring.r) < 0.01);
+            const mark = Number(p.s);
+            if (!lead || lead.t !== "line") {
+              f12.push(`${P.tag}: mark ${mark} on ${v.title.toLowerCase()} has no leader to its member`);
+              continue;
+            }
+            const tip = toModel(v, lead.b), at = solid.filter((m) => tip[0] >= m.box[0] - 0.05 && tip[0] <= m.box[2] + 0.05 && tip[1] >= m.box[1] - 0.05 && tip[1] <= m.box[3] + 0.05);
+            if (at.some((m) => m.mark === mark)) shown.add(mark);
+            else f12.push(`${P.tag}: mark ${mark} on ${v.title.toLowerCase()} points at ${[...new Set(at.map((m) => `${m.name} (${m.mark})`))].join(", ") || "nothing"}`);
+          }
+        }
+        // (a cover of many different boards: each one's mark in the rows table beside its plan, in its MARKS column)
+        if (sh.meta.frame?.kind === `${P.kind}-cover`) {
+          const cells = sh.prims.filter((p): p is Text => p.t === "text" && p.layer === "TABLES"), heads = cells.filter((p) => p.s === "MARKS" && p.bold);
+          for (const p of cells) if (/^\d+(?:(?: \+ |, )\d+)*$/.test(p.s) && heads.some((h) => Math.abs(h.at[0] - p.at[0]) < 0.01 && h.at[1] > p.at[1])) for (const n of p.s.split(/ \+ |, /)) if (solid.some((m) => m.mark === Number(n) && m.z0 >= (P.cover?.top ?? Infinity) - (P.cover?.thick ?? 0) - 0.05)) shown.add(Number(n));
+        }
+      }
+      for (const mk of want.keys()) if (!shown.has(mk)) f12.push(`${P.tag}: mark ${mk} (${set.parts.find((p) => p.mark === mk)?.label ?? "?"}) isn't marked on any of its plans`);
+      // F13: the running sizes, measured again: joists by name, posts by standing under them, bearers by name
+      const joists = solid.filter((m) => isJoist(m.name) && m.box[c + 2] - m.box[c] > m.box[a + 2] - m.box[a]);
+      const under = joists.length ? Math.min(...joists.map((m) => m.z0)) : Infinity;
+      const posts = solid.filter((m) => m.plumb && m.z1 <= under + 0.05), bearers = solid.filter((m) => isBearer(m.name) && m.z1 <= under + 0.05 && m.box[a + 2] - m.box[a] > m.box[c + 2] - m.box[c]);
+      // (the frame: everything up to the joists' tops but a fascia, which is fixed outside it)
+      const over = joists.length ? Math.max(...joists.map((m) => m.z1)) : Infinity;
+      const frameOf = solid.filter((m) => m.z1 <= over + 0.05 && !/^fascia/i.test(m.name));
+      const size = (i: number) => (frameOf.length ? Math.max(...frameOf.map((m) => m.box[i + 2])) - Math.min(...frameOf.map((m) => m.box[i])) : 0);
+      const from = (i: number, xs: number[]) => uniq(xs.map((x) => Math.abs(x - P.corner[i])).filter((x) => x > 0.5));
+      const chains: { id: string; view: string; axis: number; want: number[]; what: string }[] = [
+        { id: "cols", view: `${P.tag}P1`, axis: a, want: from(a, [...posts.map((m) => mid(m.box, a)), ...P.points.map((p) => p[a])]), what: `lines of ${P.words.posts.toLowerCase()}` },
+        { id: "rows", view: `${P.tag}P1`, axis: c, want: from(c, [...bearers.map((m) => mid(m.box, c)), ...posts.map((m) => mid(m.box, c)), ...P.points.map((p) => p[c])]), what: "bearer lines" },
+        { id: "joists", view: `${P.tag}P2`, axis: a, want: from(a, joists.map((m) => mid(m.box, a))), what: "joist centres" },
+        { id: "blocking", view: `${P.tag}P2`, axis: c, want: from(c, solid.filter((m) => /blocking/i.test(m.name) && m.z1 > under + 0.05).map((m) => mid(m.box, c))), what: "blocking rows" },
+      ];
+      for (const ch of chains) {
+        const said = mine.flatMap((s) => s.meta.dims.filter((d) => d.chain === `${ch.view}.${ch.id}~running`).map((d) => d.value)).sort((p, q) => p - q);
+        if (!ch.want.length && !said.length) continue;
+        const overall = size(ch.axis), all = uniq([...ch.want, overall]);
+        if (!said.length) f13.push(`${P.tag}: its ${ch.what} aren't set out on its plans`);
+        else if (!alike(said, all)) f13.push(`${P.tag}: the ${ch.what} on its plan ${said.slice(0, 4).map(mm).join(", ")}... aren't the model's ${all.slice(0, 4).map(mm).join(", ")}...`);
+        if (said.length && Math.abs(said.at(-1)! - overall) > 0.06) f13.push(`${P.tag}: the running sizes for its ${ch.what} end at ${mm(said.at(-1)!)}, but the frame is ${mm(overall)} that way`);
+      }
+      for (const i of [0, 1]) {
+        const sh = mine.find((s) => s.meta.views.some((v) => v.id === `${P.tag}P2`));
+        if (sh && !sh.meta.dims.some((d) => d.view === `${P.tag}P2` && !d.chain?.includes("~running") && horizontal(d) === (i === 0) && Math.abs(d.value - size(i)) < 0.06)) f13.push(`${P.tag}: the frame's overall size ${mm(size(i))} isn't written on its joist plan`);
+      }
+      // F14: the levels
+      const levels = mine.flatMap((s) => s.meta.dims.filter((d) => d.chain === `${P.tag}SA.levels~running`).map((d) => d.value));
+      // (stumps that are marked points only: their top is the bearers' underside)
+      const tops = [...solid.map((m) => m.z1), ...(P.cover ? [P.cover.top] : []), ...(P.points.length ? bearers.map((m) => m.z0) : [])];
+      if (bearers.length && !levels.length) f14.push(`${P.tag}: section A gives no levels`);
+      for (const z of levels) if (!tops.some((t) => Math.abs(t - z) < 0.06)) f14.push(`${P.tag}: level ${mm(z)} on section A isn't the top of anything in the model`);
+      if (levels.length) {
+        const need: [string, number][] = [...(posts.length ? [[P.words.posts.toLowerCase(), Math.max(...posts.map((m) => m.z1))] as [string, number]] : []), ...(bearers.length ? [["bearers", Math.max(...bearers.map((m) => m.z1))] as [string, number]] : []), ...(joists.length ? [["joists", Math.max(...joists.map((m) => m.z1))] as [string, number]] : []), ...(P.cover ? [[P.cover.what.toLowerCase(), P.cover.top] as [string, number]] : [])];
+        for (const [what, z] of need) if (!levels.some((v) => Math.abs(v - z) < 0.06)) f14.push(`${P.tag}: the top of its ${what} (${mm(z)}) isn't among section A's levels`);
+      }
+    }
+    add("F11", f11);
+    add("F12", f12);
+    add("F13", f13);
+    add("F14", f14);
+  }
   return out;
 }
 
@@ -428,6 +562,10 @@ const PLAIN: Record<string, string> = {
   F8: "an angle on a roof's sheets isn't the model's",
   F9: "a stair's schedule doesn't count or measure what its model has",
   F10: "a stair's levels, goings, string marks or angles on its sheets aren't the model's",
+  F11: "a floor frame's or deck's schedule or cutting list doesn't count or measure what its model has",
+  F12: "a member of a floor frame or deck isn't marked on its plans",
+  F13: "a floor frame's or deck's running sizes aren't the model's or don't end at its overall size",
+  F14: "a level on a floor frame's or deck's section isn't the model's",
 };
 /** The failed checks in plain words, with the first detail of each. */
 export const plainFailures = (cs: Check[]) => cs.filter((c) => !c.ok).map((c) => `${PLAIN[c.id] ?? `check ${c.id} failed`}${c.why[0] ? ` (${c.why[0]})` : ""}`).join("; ");

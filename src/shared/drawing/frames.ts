@@ -23,10 +23,13 @@ import { AREA, COL_X, FRAME, type DrawingSet, type SetInput, column, materialOf,
 import { MEETS, type Resolved, buildWall, memberText, parseWall, resolveWall } from "../../workshop/wall-frame.js";
 import { type RoofInfo, frameRoofs, roofPages } from "./roof-sheets.js";
 import { type StairInfo, frameStairs, stairPages } from "./stair-sheets.js";
+import { type PlatformInfo, platformPages } from "./platform-sheets.js";
+import { frameFloors } from "./floor-sheets.js";
+import { frameDecks } from "./deck-sheets.js";
 
-/** A wall (or a roof, kind "roof"; or a stair on its own, kind "stair") to draw: its piece in an arrangement (null for
- *  one on its own) and the values it was made from. */
-export type FrameWall = { piece: string | null; params: Record<string, unknown>; kind?: "wall" | "roof" | "stair" };
+/** A wall (or a roof, kind "roof"; or a stair, a floor frame or a deck on its own, kinds "stair", "floor" and "deck")
+ *  to draw: its piece in an arrangement (null for one on its own) and the values it was made from. */
+export type FrameWall = { piece: string | null; params: Record<string, unknown>; kind?: "wall" | "roof" | "stair" | "floor" | "deck" };
 export type FrameSetInput = SetInput & { frames: FrameWall[] };
 /** A frame drawing that can't be made, in one plain sentence. */
 export class FrameError extends Error {}
@@ -55,10 +58,15 @@ export type FrameWallInfo = {
   sheet?: number;
   view?: string;
 };
-export type FrameInfo = { walls: FrameWallInfo[]; roofs: RoofInfo[]; stairs: StairInfo[]; others: { name: string; corners: P2[] }[]; base?: [number, number]; plan?: { sheet: number; view: string; scale: number }; skewed: string[] };
+export type FrameInfo = { walls: FrameWallInfo[]; roofs: RoofInfo[]; stairs: StairInfo[]; floors: PlatformInfo[]; decks: PlatformInfo[]; others: { name: string; corners: P2[] }[]; base?: [number, number]; plan?: { sheet: number; view: string; scale: number }; skewed: string[] };
 /** What a frame sheet shows, for the checks (frame-checks.ts). A roof's sheets (roof-sheets.ts) say which roof, a
- *  stair's (stair-sheets.ts) which stair. */
-export type FrameSheet = { kind: "plan" | "elevation" | "schedule" | "roof-plan" | "roof-section" | "roof-rafters" | "roof-schedule" | "stair-plan" | "stair-flight" | "stair-strings" | "stair-schedule"; wall?: string; roof?: string; stair?: string; setOut?: { plane: string; centres: number[] }[]; view?: string; table?: { mark: number; qty: number }[]; lengths?: { mark: number; L: number }[]; tags?: string[]; sized?: boolean };
+ *  stair's (stair-sheets.ts) which stair, a floor frame's or a deck's (platform-sheets.ts) which floor or deck; cuts
+ *  is their cutting list as written (alike pieces together). */
+export type FrameSheet = {
+  kind: "plan" | "elevation" | "schedule" | "roof-plan" | "roof-section" | "roof-rafters" | "roof-schedule" | "stair-plan" | "stair-flight" | "stair-strings" | "stair-schedule" | `${"floor" | "deck"}-${"plan" | "cover" | "section" | "members" | "list" | "schedule"}`;
+  wall?: string; roof?: string; stair?: string; floor?: string; deck?: string; setOut?: { plane: string; centres: number[] }[]; view?: string; table?: { mark: number; qty: number }[]; lengths?: { mark: number; L: number }[]; tags?: string[]; sized?: boolean;
+  cuts?: { W: number; T: number; L: number; qty: number; marks: number[] }[];
+};
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const words = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} AND ${xs.at(-1)}` : (xs[0] ?? ""));
@@ -272,8 +280,11 @@ export function notesBlock(title: string, notes: string[], width: number): Block
 
 /* ---------------- running sizes ---------------- */
 
-/** Running sizes along the bottom, from an origin (a small circle, labelled): a value at each station, reading up. */
-export function runningBelow(b: Block, occ: Occupied, pl: Placement, bottom: number, origin: number, stations: number[], label: string, keyOf: (a: number, b: number) => string, chain: string): DimMeta[] {
+/** Running sizes along the bottom, from an origin (a small circle, labelled): a value at each station, reading up.
+ *  footOf: where a station's line starts on the page, when the edge it starts on is stepped (else the bottom).
+ *  inOrder: a value with no room under its own tick steps on the way the sizes run, never back over the one before. */
+export function runningBelow(b: Block, occ: Occupied, pl: Placement, bottom: number, origin: number, stations: number[], label: string, keyOf: (a: number, b: number) => string, chain: string, footOf?: (s: number) => number, inOrder = false): DimMeta[] {
+  const fy = (s: number) => footOf?.(s) ?? bottom;
   const X = (u: number) => pl.ox + u * pl.k, view = pl.view, y = bottom - FIRST, ox = X(origin);
   const st = [...new Set(stations.map(r3))].filter((s) => Math.abs(s - origin) > 0.5).sort((a, c) => Math.abs(a - origin) - Math.abs(c - origin));
   if (!st.length) return [];
@@ -281,9 +292,9 @@ export function runningBelow(b: Block, occ: Occupied, pl: Placement, bottom: num
   const prims: Prim[] = [{ t: "line", a: [Math.min(ox, far), y], b: [Math.max(ox, far), y], w: W.thin, layer: "DIMS", view }, { t: "circle", c: [ox, y], r: 1.1, w: W.thin, layer: "DIMS", view }];
   for (const s of st) {
     const x = X(s);
-    prims.push({ t: "line", a: [x, bottom - GAP], b: [x, y - PAST], w: W.thin, layer: "DIMS", view }, { t: "line", a: [x - TICK, y - TICK], b: [x + TICK, y + TICK], w: W.visible, layer: "DIMS", view });
+    prims.push({ t: "line", a: [x, fy(s) - GAP], b: [x, y - PAST], w: W.thin, layer: "DIMS", view }, { t: "line", a: [x - TICK, y - TICK], b: [x + TICK, y + TICK], w: W.visible, layer: "DIMS", view });
   }
-  prims.push({ t: "line", a: [ox, bottom - GAP], b: [ox, y - PAST], w: W.thin, layer: "DIMS", view });
+  prims.push({ t: "line", a: [ox, fy(origin) - GAP], b: [ox, y - PAST], w: W.thin, layer: "DIMS", view });
   addPrims(b, prims);
   occ.addPrims(prims);
   const metas: DimMeta[] = [];
@@ -291,7 +302,7 @@ export function runningBelow(b: Block, occ: Occupied, pl: Placement, bottom: num
   for (const s of st) {
     const x = X(s), v = mm(Math.abs(s - origin));
     let t: Text | null = null;
-    for (const dx of [0, 1, -1, 2, -2, 3, -3].map((k) => k * (TH.note + 1))) {
+    for (const dx of (inOrder ? [0, 1, 2, 3, 4, 5].map((k) => (far < ox ? -k : k)) : [0, 1, -1, 2, -2, 3, -3]).map((k) => k * (TH.note + 1))) {
       const c = text([x + dx, y - PAST - 0.7], v, TH.note, { anchor: "end", base: "middle", rot: 90, layer: "DIMS", role: "dim", view });
       if (!occ.free(textBox(c)) || (last && boxesHit(textBox(c), last, 0.2))) continue;
       t = c;
@@ -301,7 +312,7 @@ export function runningBelow(b: Block, occ: Occupied, pl: Placement, bottom: num
     t ??= text([x, y - PAST - 0.7], v, TH.note, { anchor: "end", base: "middle", rot: 90, layer: "DIMS", role: "dim", view });
     addPrims(b, [t]);
     occ.texts.push((last = textBox(t)));
-    metas.push({ view, line: [[ox, y], [x, y]], text: textBox(t), value: Math.abs(s - origin), key: keyOf(origin, s), chain: `${chain}~running`, feet: [[ox, bottom], [x, bottom]] });
+    metas.push({ view, line: [[ox, y], [x, y]], text: textBox(t), value: Math.abs(s - origin), key: keyOf(origin, s), chain: `${chain}~running`, feet: [[ox, fy(origin)], [x, fy(s)]] });
   }
   // the origin's name, beyond the circle
   const left = ox <= far;
@@ -315,30 +326,37 @@ export function runningBelow(b: Block, occ: Occupied, pl: Placement, bottom: num
   return metas;
 }
 
-/** Levels up the right side, as running sizes from the floor: each height written across, with what is there. */
-export function levelsRight(b: Block, occ: Occupied, pl: Placement, right: number, levels: { v: number; what: string }[], keyOf: (a: number, b: number) => string, chain: string): DimMeta[] {
-  const Y = (v: number) => pl.oy + v * pl.k, view = pl.view, x = right + FIRST, y0 = Y(0);
-  const ls = [...levels].filter((l) => l.v > 0.5).sort((a, c) => a.v - c.v);
+/**
+ * Levels up the right side, as running sizes from the floor: each height written across, with what is there.
+ * o, for running sizes up the side of a plan: where they start and its name (from the top, they run down), and where
+ * each one's line starts on the page when the edge it starts on is stepped (else the right-hand edge given).
+ */
+export function levelsRight(b: Block, occ: Occupied, pl: Placement, right: number, levels: { v: number; what: string }[], keyOf: (a: number, b: number) => string, chain: string, o: { from?: number; name?: string; footOf?: (v: number) => number } = {}): DimMeta[] {
+  const v0 = o.from ?? 0, fx = (v: number) => o.footOf?.(v) ?? right;
+  const Y = (v: number) => pl.oy + v * pl.k, view = pl.view, x = right + FIRST, y0 = Y(v0);
+  const ls = [...levels].filter((l) => (o.from === undefined ? l.v > 0.5 : Math.abs(l.v - v0) > 0.5)).sort((a, c) => a.v - c.v);
   if (!ls.length) return [];
-  const prims: Prim[] = [{ t: "line", a: [x, y0], b: [x, Y(ls[ls.length - 1].v)], w: W.thin, layer: "DIMS", view }, { t: "circle", c: [x, y0], r: 1.1, w: W.thin, layer: "DIMS", view }, { t: "line", a: [right + GAP, y0], b: [x + PAST, y0], w: W.thin, layer: "DIMS", view }];
-  for (const l of ls) prims.push({ t: "line", a: [right + GAP, Y(l.v)], b: [x + PAST, Y(l.v)], w: W.thin, layer: "DIMS", view }, { t: "line", a: [x - TICK, Y(l.v) - TICK], b: [x + TICK, Y(l.v) + TICK], w: W.visible, layer: "DIMS", view });
+  const down = ls[0].v < v0, sgn = down ? -1 : 1;
+  const prims: Prim[] = [{ t: "line", a: [x, y0], b: [x, Y(ls[down ? 0 : ls.length - 1].v)], w: W.thin, layer: "DIMS", view }, { t: "circle", c: [x, y0], r: 1.1, w: W.thin, layer: "DIMS", view }, { t: "line", a: [fx(v0) + GAP, y0], b: [x + PAST, y0], w: W.thin, layer: "DIMS", view }];
+  for (const l of ls) prims.push({ t: "line", a: [fx(l.v) + GAP, Y(l.v)], b: [x + PAST, Y(l.v)], w: W.thin, layer: "DIMS", view }, { t: "line", a: [x - TICK, Y(l.v) - TICK], b: [x + TICK, Y(l.v) + TICK], w: W.visible, layer: "DIMS", view });
   addPrims(b, prims);
   occ.addPrims(prims);
   const metas: DimMeta[] = [];
-  // each line of words at its level, moved up just enough to clear the one below (a short jog back to the level)
-  let floor = y0 + TH.note / 2 + 1.9;
-  addPrims(b, [text([x + PAST + 0.8, y0], "FLOOR", TH.note, { base: "middle", layer: "DIMS", role: "note", view })]);
-  occ.texts.push(textBox(text([x + PAST + 0.8, y0], "FLOOR", TH.note, { base: "middle" })));
-  for (const l of ls) {
-    const y = Y(l.v), at = Math.max(y, floor + TH.note / 2 + 0.6);
-    floor = at + TH.note / 2;
-    const tx = x + PAST + 0.8 + (at > y + 0.05 ? 1.2 : 0);
-    if (at > y + 0.05) addPrims(b, [{ t: "line", a: [x + PAST, y], b: [tx - 0.3, at], w: W.thin, layer: "DIMS", view }]);
-    const v = text([tx, at], mm(l.v), TH.note, { base: "middle", layer: "DIMS", role: "dim", view });
-    const what = text([tx + textWidth(mm(l.v), TH.note) + 1.8, at], l.what, TH.note, { base: "middle", layer: "DIMS", role: "note", view });
-    addPrims(b, [v, what]);
-    occ.texts.push(textBox(v), textBox(what));
-    metas.push({ view, line: [[x, y0], [x, y]], text: textBox(v), value: l.v, key: keyOf(0, l.v), chain: `${chain}~running`, feet: [[right, y0], [right, y]] });
+  // each line of words at its level, moved on just enough to clear the one before (a short jog back to the level)
+  let floor = y0 + sgn * (TH.note / 2 + 1.9);
+  addPrims(b, [text([x + PAST + 0.8, y0], o.name ?? "FLOOR", TH.note, { base: "middle", layer: "DIMS", role: "note", view })]);
+  occ.texts.push(textBox(text([x + PAST + 0.8, y0], o.name ?? "FLOOR", TH.note, { base: "middle" })));
+  for (const l of down ? [...ls].reverse() : ls) {
+    const y = Y(l.v), at = down ? Math.min(y, floor - TH.note / 2 - 0.6) : Math.max(y, floor + TH.note / 2 + 0.6);
+    floor = at + (sgn * TH.note) / 2;
+    const moved = Math.abs(at - y) > 0.05, size = Math.abs(l.v - v0);
+    const tx = x + PAST + 0.8 + (moved ? 1.2 : 0);
+    if (moved) addPrims(b, [{ t: "line", a: [x + PAST, y], b: [tx - 0.3, at], w: W.thin, layer: "DIMS", view }]);
+    const v = text([tx, at], mm(size), TH.note, { base: "middle", layer: "DIMS", role: "dim", view });
+    const what = l.what === "" ? null : text([tx + textWidth(mm(size), TH.note) + 1.8, at], l.what, TH.note, { base: "middle", layer: "DIMS", role: "note", view });
+    addPrims(b, what ? [v, what] : [v]);
+    occ.texts.push(textBox(v), ...(what ? [textBox(what)] : []));
+    metas.push({ view, line: [[x, y0], [x, y]], text: textBox(v), value: size, key: keyOf(v0, l.v), chain: `${chain}~running`, feet: [[fx(v0), y0], [fx(l.v), y]] });
   }
   return metas;
 }
@@ -707,10 +725,12 @@ const memberRows = (marks: [number, number][], info: (mark: number) => PartInfo)
 export function makeFrameSet(inp: FrameSetInput): DrawingSet {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const m = inp.model, built = buildModel(m), { parts, marks } = analyseParts(m, built);
-  const walls = frameWalls(m, inp.frames.filter((f) => f.kind !== "roof" && f.kind !== "stair"), parts);
+  const walls = frameWalls(m, inp.frames.filter((f) => (f.kind ?? "wall") === "wall"), parts);
   const roofs = frameRoofs(m, inp.frames.filter((f) => f.kind === "roof"), parts);
   const stairs = frameStairs(m, inp.frames.filter((f) => f.kind === "stair"), parts, built);
-  if (!walls.length && !roofs.length && !stairs.length) throw new FrameError("There are no wall frames or roofs to draw.");
+  const floors = frameFloors(m, inp.frames.filter((f) => f.kind === "floor"), parts, built);
+  const decks = frameDecks(m, inp.frames.filter((f) => f.kind === "deck"), parts, built);
+  if (!walls.length && !roofs.length && !stairs.length && !floors.length && !decks.length) throw new FrameError("There are no wall frames or roofs to draw.");
   neighbours(walls);
   const arr = m.arrangement;
   // (a roof gets sheets of its own, so it isn't an outline on the frame plan)
@@ -721,16 +741,19 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
     const bx = boxOf(pts.map((p) => [p[0], p[1]] as P2));
     return { name: pc.name, corners: [[bx[0], bx[1]], [bx[2], bx[1]], [bx[2], bx[3]], [bx[0], bx[3]]] as P2[] };
   });
-  const info: FrameInfo = { walls, roofs, stairs, others, ...(arr?.base ? { base: [arr.base.size[0], arr.base.size[1]] as [number, number] } : {}), skewed: walls.filter((w) => !square(w)).map((w) => w.tag) };
+  const info: FrameInfo = { walls, roofs, stairs, floors, decks, others, ...(arr?.base ? { base: [arr.base.size[0], arr.base.size[1]] as [number, number] } : {}), skewed: walls.filter((w) => !square(w)).map((w) => w.tag) };
   const firstOf = new Map<number, PartInfo>(marks.map((mk) => [mk.mark, mk.first]));
   const spec = (p: PartInfo) => materialOf(inp.materials, p);
-  const timber = [...new Set([...walls.flatMap((w) => w.members.map((mb) => spec(parts[mb.index]))), ...roofs.flatMap((r) => r.members.map((mb) => spec(parts[mb.index]))), ...stairs.flatMap((r) => r.members.map((mb) => spec(parts[mb.index])))])];
+  const timber = [...new Set([...walls.flatMap((w) => w.members.map((mb) => spec(parts[mb.index]))), ...roofs.flatMap((r) => r.members.map((mb) => spec(parts[mb.index]))), ...[...stairs, ...floors, ...decks].flatMap((r) => r.members.map((mb) => spec(parts[mb.index])))])];
+  const alone = !walls.length && !roofs.length;
   const standing = [
     "ALL DIMENSIONS IN MILLIMETRES. DO NOT SCALE FROM THIS DRAWING.",
     "VERIFY ALL DIMENSIONS ON SITE BEFORE FABRICATION.",
     "THIRD ANGLE PROJECTION.",
     `TIMBER: ${timber.length > 1 ? "AS SCHEDULED" : timber[0] === "TBC" ? "TO BE CONFIRMED" : timber[0]}.`,
-    stairs.length && !walls.length && !roofs.length ? "STAIR SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FIXINGS, BALUSTRADES NOT MODELLED AND STRUCTURAL ADEQUACY BY OTHERS." : "FRAMING SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. BRACING, TIE-DOWNS AND STRUCTURAL ADEQUACY BY OTHERS.",
+    stairs.length && alone ? "STAIR SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FIXINGS, BALUSTRADES NOT MODELLED AND STRUCTURAL ADEQUACY BY OTHERS."
+      : (floors.length || decks.length) && alone ? `${floors.length ? "FLOOR FRAME" : "DECK"} SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FOOTINGS, FIXINGS, BRACING, SPANS AND STRUCTURAL ADEQUACY BY OTHERS.`
+      : "FRAMING SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. BRACING, TIE-DOWNS AND STRUCTURAL ADEQUACY BY OTHERS.",
     ...(inp.notes ?? []).map((n) => n.toUpperCase()),
   ];
   // does a list of notes go in the right-hand column without running into the revisions?
@@ -823,6 +846,8 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
   for (const R of roofs) pages.push(...roofPages(R, { standing, split, firstOf, spec, title: inp.title, inArrangement: !!arr }));
   // ---- a stair: its plan, each flight, its strings laid flat, its schedule (stair-sheets.ts) ----
   for (const S of stairs) pages.push(...stairPages(S, { standing, split, firstOf, spec, title: inp.title, inArrangement: !!arr }));
+  // ---- a floor frame or a deck: its plans, its sections, its members laid flat, its lists (platform-sheets.ts) ----
+  for (const F of [...floors, ...decks]) pages.push(...platformPages(F, { standing, split, firstOf, spec, title: inp.title, inArrangement: !!arr }));
   if (arr && walls.length) {
     // ---- the plan first, with the sheet list ----
     const of = pages.length + 1;
@@ -890,6 +915,8 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
     if (r) r.sheets.push(sh.meta.sheet);
     const st = stairs.find((x) => x.tag === sh.meta.frame?.stair);
     if (st) st.sheets.push(sh.meta.sheet);
+    const fl = floors.find((x) => x.tag === sh.meta.frame?.floor) ?? decks.find((x) => x.tag === sh.meta.frame?.deck);
+    if (fl) fl.sheets.push(sh.meta.sheet);
   });
   const ms = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
   return { model: m, sheets, parts, marks, built, ms, logoAt, joints: { insts: [], types: [], buttsInScheduleOnly: false }, details: [], extras: [], frames: info };

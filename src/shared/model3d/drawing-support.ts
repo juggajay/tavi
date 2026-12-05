@@ -8,12 +8,17 @@ export function shopDrawingRefusal(_model: ModelPayload): string | null {
   return null;
 }
 
+/** The recipes whose models, on their own, have drawing sheets of their own, and the kind the frame drawings know each by. */
+const OWN: Record<string, "stair" | "floor" | "deck"> = { stair: "stair", floor_frame: "floor", deck: "deck" };
+
 /**
  * The sheets of its own a model on its own is drawn on, as the frame drawings take them: a stair's (the general sheets
- * fail their issue checks on a stair's strings, so it is never drawn on those). Empty for anything else.
+ * fail their issue checks on a stair's strings, so it is never drawn on those), a floor frame's and a deck's (their
+ * plans, sections and cutting list, not a pile of parts). Empty for anything else.
  */
-export function ownFrames(model: ModelPayload): { piece: null; params: Record<string, unknown>; kind: "stair" }[] {
-  return !model.arrangement && model.made_by?.recipe === "stair" ? [{ piece: null, params: model.made_by.params as Record<string, unknown>, kind: "stair" }] : [];
+export function ownFrames(model: ModelPayload): { piece: null; params: Record<string, unknown>; kind: "stair" | "floor" | "deck" }[] {
+  const kind = model.arrangement ? undefined : OWN[model.made_by?.recipe ?? ""];
+  return kind ? [{ piece: null, params: model.made_by!.params as Record<string, unknown>, kind }] : [];
 }
 
 export class DrawingUnavailable extends Error {}

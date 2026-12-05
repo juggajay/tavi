@@ -25,8 +25,8 @@ function isFrame(payload: ModelPayload, parts: string[]) {
 }
 
 /**
- * Which of the five apply, in menu order. A model on its own has all five: a wall frame, a roof and a stair are drawn on
- * sheets of their own, floor, deck, pergola and ceiling solids (and any other piece) on the general sheets.
+ * Which of the five apply, in menu order. A model on its own has all five: a wall frame, a roof, a stair, a floor frame
+ * and a deck are drawn on sheets of their own, pergola and ceiling solids (and any other piece) on the general sheets.
  * An arrangement of several models has the cut list, the cutting layout and the labels (each covers every piece, the
  * base left out), shop drawings only when a piece is a wall or roof frame, and no pulled-apart view (assembly_view takes
  * one model at a time). The cutting layout takes at most MAX_LAYOUT_PIECES pieces at once, so it is left out above that.
