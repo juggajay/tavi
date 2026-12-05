@@ -36,7 +36,8 @@ export type CamState = { pos: [number, number, number]; target: [number, number,
 export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean; actions?: HTMLElement[]; onReady?: (v: Viewer3D) => void; onError?: (message: string) => void; make?: MakeOpts };
 type P3 = [number, number, number];
 /** What the project space asks to see: parts lit (picked), one under the pointer, and parts hidden; the rest dim while any are lit. */
-export type SpaceLook = { lit?: number[]; hover?: number; hidden?: number[]; pick?: string; dim?: number; paper?: string };
+/** marks: a change drawn before it is saved: parts that would be new, changed, and removed (those as ghosts), each in its colour. */
+export type SpaceLook = { lit?: number[]; hover?: number; hidden?: number[]; pick?: string; dim?: number; paper?: string; marks?: { added: number[]; changed: number[]; removed: number[]; colours: [string, string, string] } };
 /** A cut through the model: across axis (0 x, 1 y, 2 z) at a point in mm, keeping the side below it (-1) or above it (1). */
 export type SpaceClip = { axis: 0 | 1 | 2; at: number; keep: -1 | 1 };
 export type SpaceHit = { index: number; id: string; point: P3; normal: P3; distance: number };
@@ -1077,7 +1078,8 @@ export class Viewer3D {
   setLook(look: SpaceLook) {
     const lit = new Set(look.lit ?? []), hidden = new Set(look.hidden ?? []);
     const pick = new THREE.Color(look.pick ?? "#2E7FD6"), paper = new THREE.Color(look.paper ?? "#F5EEE5"), dim = look.dim ?? 0.35;
-    const key = `${look.pick}|${look.paper}|${dim}`, all = key !== this.lookKey || !this.looks;
+    const m = look.marks, marked = m ? [new Set(m.added), new Set(m.changed), new Set(m.removed)] : null, tints = m ? m.colours.map((c) => new THREE.Color(c)) : [];
+    const key = `${look.pick}|${look.paper}|${dim}|${m?.colours.join()}`, all = key !== this.lookKey || !this.looks;
     this.lookKey = key;
     this.looks ??= new Uint8Array(this.built.parts.length);
     let shadows = false;
@@ -1085,22 +1087,31 @@ export class Viewer3D {
       if (!v) return;
       const hide = hidden.has(n);
       if (hide !== this.hiddenSet.has(n)) (v.group.visible = !hide), (shadows = true);
-      const state = lit.has(n) ? 2 : n === look.hover ? 3 : lit.size ? 1 : 0;
+      // (4 new, 5 changed, 6 removed: a change drawn before it is saved; the rest dims a little so they stand out)
+      const mark = marked ? (marked[0].has(n) ? 4 : marked[1].has(n) ? 5 : marked[2].has(n) ? 6 : 0) : 0;
+      const state = lit.has(n) ? 2 : mark || (n === look.hover ? 3 : lit.size || marked ? 1 : 0);
       if (!all && state === this.looks![n]) return;
+      if ((state === 6) !== (this.looks![n] === 6)) shadows = true;
       this.looks![n] = state;
-      this.paint(v, state, pick, paper, dim);
+      this.paint(v, state, state >= 4 ? tints[state - 4] : pick, paper, dim);
     });
     this.hiddenSet = hidden;
     if (shadows) this.renderer.shadowMap.needsUpdate = true;
     this.root.dataset.lit = [...lit].map((n) => this.byIndex[n]?.id).filter(Boolean).join(",");
     this.root.dataset.hidden = String(hidden.size);
+    this.root.dataset.marks = m ? `${m.added.length},${m.changed.length},${m.removed.length}` : "";
+    this.root.dataset.hover = String(look.hover ?? -1);
     this.redraw();
   }
   private paint(v: PartView, state: number, pick: THREE.Color, paper: THREE.Color, dim: number) {
     const mats = new Set(Array.isArray(v.mesh.material) ? v.mesh.material : [v.mesh.material]) as Set<THREE.MeshStandardMaterial>;
     for (const m of mats) {
       const base = (m.userData.base ??= m.color.clone()) as THREE.Color;
-      if (state === 2) (m.color.copy(base).lerp(pick, 0.8), m.emissive.copy(pick).multiplyScalar(0.3));
+      // a removed part is a ghost: see-through, in its colour, casting no shadow
+      const ghost = state === 6;
+      if (ghost !== !!m.userData.ghost) (m.userData.ghost = ghost), (m.transparent = ghost), (m.opacity = ghost ? 0.45 : 1), (m.depthWrite = !ghost), (m.needsUpdate = true), (v.mesh.castShadow = !ghost);
+      if (state === 2 || state === 4 || state === 5) (m.color.copy(base).lerp(pick, 0.8), m.emissive.copy(pick).multiplyScalar(0.3));
+      else if (ghost) (m.color.copy(pick), m.emissive.copy(pick).multiplyScalar(0.25));
       else if (state === 3) (m.color.copy(base).lerp(pick, 0.3), m.emissive.copy(pick).multiplyScalar(0.12));
       else if (state === 1) (m.color.copy(base).multiplyScalar(1 - dim * 0.45), m.emissive.copy(paper).multiplyScalar(dim * 0.5));
       else (m.color.copy(base), m.emissive.setRGB(0, 0, 0));

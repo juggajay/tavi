@@ -18,6 +18,7 @@ import { parseWall, resolveWall } from "./wall-frame.js";
 import { changeArrangement, type ChangeArg } from "./arrange.js";
 import { FLOOR, FLOOR_STYLE, FLOOR_OVERRIDE, FloorError, buildFloor, parseFloor, resolveFloor, round, type FloorInput, type FloorMade } from "./floor-frame.js";
 import { fitsRect, unique, type Point, type Rect } from "./floor-plan.js";
+import { offerPreview, previewing } from "../gateway/preview.js";
 type Model = Extract<Item, { kind: "model" }>;
 const text = (v: unknown) => typeof v === "string" ? v.trim() : "";
 const fail = (s: string): never => { throw new FloorError(s); };
@@ -184,8 +185,10 @@ export function checkFloor(turn: TurnInfo, a: Record<string, unknown>) {
     const old = text(a.item) || a.changes !== undefined ? workshopModel(turn, text(a.item) || undefined) : undefined;
     const input = old ? floorChanges(turn, old, a.changes) : prepare(turn, a), got = floorRows(input);
     const note = got.missing.length ? `Needs ${got.missing.join(", ")}; ask for all of these at once.` : "Nothing is built until you say yes.";
-    const shown = showTable(turn, { title: `Floor ${input.tag} to check`, columns: FLOOR_COLUMNS, rows: got.rows, note, source: "Floor frame to check" });
+    const shown = showTable(turn, { title: `Floor ${input.tag} to check`, columns: FLOOR_COLUMNS, rows: got.rows, note, source: "Floor frame to check", quiet: !!got.made && previewing(turn, old) });
     if (!got.missing.length && turn.persist) setSetting(`floor_check:${shown.item.id}`, digest({ input, old: old?.id ?? "" }));
+    // (a checked change to a floor he has open in the project space is drawn there before anything is saved)
+    if (old && got.made) offerPreview(turn, { old, payload: got.made.payload, tool: "change_floor_frame", how: `change_floor_frame with the same item and changes, checked ${shown.item.id} and confirmed true` });
     return { shown: shown.item.title, item: shown.item.id, rows: got.rows, ...(got.missing.length ? { missing: got.missing, ask: "Ask for everything missing in one question." } : {}), ...(got.made ? { facts: got.made.facts } : {}), next: got.missing.length ? "Supply those values and check again." : "Wait for his yes, then give checked (this table item) and confirmed true with exactly these values." };
   } catch (e) { const refused = e instanceof Error ? e.message : String(e); return { refused, next: "Correct this and check the floor again." }; }
 }

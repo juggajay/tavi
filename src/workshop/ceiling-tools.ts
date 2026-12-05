@@ -17,6 +17,7 @@ import { changeArrangement } from "./arrange.js";
 import { workshopModel } from "./tools.js";
 import { CEILING, CEILING_OVERRIDE, CeilingError, makeCeilingFrame, parseCeiling, resolveCeiling, type CeilingMade, type CeilingSite } from "./ceiling-frame.js";
 import { axisOf, inside, outlineOfPlates, rounded, type P2, type Rect, type WallLine } from "./ceiling-plan.js";
+import { offerPreview, previewing } from "../gateway/preview.js";
 
 type Model = Extract<Item, { kind: "model" }>;
 const text = (v: unknown) => typeof v === "string" ? v.trim() : "";
@@ -201,13 +202,16 @@ export function ceilingRows(raw: Record<string, unknown>) {
 
 export function checkCeiling(turn: TurnInfo, a: Record<string, unknown>) {
   let rows: string[][] = [], missing: string[] = [], refused: string | undefined, hash: string | undefined;
+  let change: { old: Model; made: CeilingMade } | undefined;
   try {
     const plan = planned(turn, a), got = ceilingRows(plan.input);
     ({ rows, missing, refused } = got);
-    if (!missing.length && !refused) { preflight(turn, got.made!, plan.old); hash = signature(plan.input, plan.old); }
+    if (!missing.length && !refused) { preflight(turn, got.made!, plan.old); hash = signature(plan.input, plan.old); if (plan.old) change = { old: plan.old, made: got.made! }; }
   } catch (e) { refused = e instanceof Error ? e.message : String(e); }
-  const { item } = showTable(turn, { title: text(a.title) ? `${text(a.title)}: ceiling to check` : "Ceiling to check", columns: CEILING_COLUMNS, rows: rows.length ? rows : [[text(a.tag) || "Ceiling", "Not ready", refused ?? "?", ""]], note: refused ?? (missing.length ? `Give ${missing.join(", ")} together.` : "Nothing is saved as a model until you say yes."), source: "Ceiling frame to check" });
+  const { item } = showTable(turn, { title: text(a.title) ? `${text(a.title)}: ceiling to check` : "Ceiling to check", columns: CEILING_COLUMNS, rows: rows.length ? rows : [[text(a.tag) || "Ceiling", "Not ready", refused ?? "?", ""]], note: refused ?? (missing.length ? `Give ${missing.join(", ")} together.` : "Nothing is saved as a model until you say yes."), source: "Ceiling frame to check", quiet: !!hash && previewing(turn, change?.old) });
   if (hash) { if (checks.size >= 100) checks.delete(checks.keys().next().value!); checks.set(item.id, { hash, owner: owner(turn) }); }
+  // (a checked change to a ceiling he has open in the project space is drawn there before anything is saved)
+  if (hash && change) offerPreview(turn, { old: change.old, payload: change.made.payload, tool: "change_ceiling_frame", how: `change_ceiling_frame with the same item and changes, check_item ${item.id} and confirmed true` });
   return { shown: item.title, item: item.id, ...(missing.length ? { missing, ask: "Ask for all missing values together in one question." } : {}), ...(refused ? { refused } : {}), next: hash ? "Wait for his yes, then give this item as check_item with confirmed true and the same values to make_ceiling_frame or change_ceiling_frame." : "Resolve these values, then check_ceiling again." };
 }
 function approval(turn: TurnInfo, a: Record<string, unknown>, input: Record<string, unknown>, old?: Model) {

@@ -18,6 +18,7 @@ import { parseWall, resolveWall } from "./wall-frame.js";
 import { changedParts, getStyle, noStyle } from "./wall-tools.js";
 import { changeArrangement } from "./arrange.js";
 import { workshopModel } from "./tools.js";
+import { checkedOnly } from "../gateway/preview.js";
 
 type Model = Extract<Item, { kind: "model" }>;
 type P2 = [number, number];
@@ -290,6 +291,23 @@ type Change = { action?: unknown; roof?: Record<string, unknown>; override?: Roo
 
 /** Change a roof by talking: each change in order on what made_by keeps, then it is made again in the old one's place. */
 export function changeRoof(turn: TurnInfo, a: { item?: string; changes?: unknown }) {
+  const { old, made } = remadeRoof(turn, a);
+  const shown = showModel(turn, { title: old.title, payload: made.payload, replaces: old.id }, "change_roof_frame");
+  if ("error" in shown) throw new RoofError(shown.error);
+  const sets = recentItems(500).flatMap((i) => (i.kind === "model" && i.payload.arrangement && mayUseItem(turn, i) ? i.payload.arrangement.pieces.filter((p) => p.item === old.id || p.title.toLowerCase() === old.title.toLowerCase()).map((p) => ({ arrangement: i.title, item: i.id, piece: p.name })) : []));
+  return {
+    ...shownFacts(made, shown.item, shown.facts),
+    changed: changedParts(old.payload.parts, made.payload.parts),
+    ...(sets.length ? { in_arrangements: sets, arrangement_note: "Those arrangements still show the roof as it was. To bring this one in, use change_arrangement with refresh on that piece: it goes back on its walls where it belongs." } : {}),
+  };
+}
+/** The same changes worked out and said, with nothing saved; drawn in his project space when he has the roof or its set open there. */
+export function checkRoofChange(turn: TurnInfo, a: { item?: string; changes?: unknown }) {
+  const { old, made } = remadeRoof(turn, a);
+  return checkedOnly(turn, { old, payload: made.payload, tool: "change_roof_frame", how: "change_roof_frame with the same item and changes, without check" }, { changed: changedParts(old.payload.parts, made.payload.parts) });
+}
+/** A roof with its changes applied in order and made again from what made_by keeps: nothing saved yet. */
+function remadeRoof(turn: TurnInfo, a: { item?: string; changes?: unknown }) {
   const old = roofModel(turn, a.item);
   const w = JSON.parse(JSON.stringify(old.payload.made_by.params)) as Record<string, unknown> & { overrides?: RoofOverride[]; site?: RoofSite };
   if (!Array.isArray(a.changes) || !a.changes.length) throw new RoofError(`Say what to change: ${words([...ROOF_CHANGES])}.`);
@@ -336,14 +354,7 @@ export function changeRoof(turn: TurnInfo, a: { item?: string; changes?: unknown
   if (!w.overrides?.length) delete w.overrides;
   const made = makeRoofFrame(w);
   if ("error" in made) throw new RoofError(made.error);
-  const shown = showModel(turn, { title: old.title, payload: made.payload, replaces: old.id }, "change_roof_frame");
-  if ("error" in shown) throw new RoofError(shown.error);
-  const sets = recentItems(500).flatMap((i) => (i.kind === "model" && i.payload.arrangement && mayUseItem(turn, i) ? i.payload.arrangement.pieces.filter((p) => p.item === old.id || p.title.toLowerCase() === old.title.toLowerCase()).map((p) => ({ arrangement: i.title, item: i.id, piece: p.name })) : []));
-  return {
-    ...shownFacts(made, shown.item, shown.facts),
-    changed: changedParts(old.payload.parts, made.payload.parts),
-    ...(sets.length ? { in_arrangements: sets, arrangement_note: "Those arrangements still show the roof as it was. To bring this one in, use change_arrangement with refresh on that piece: it goes back on its walls where it belongs." } : {}),
-  };
+  return { old, made };
 }
 
 /* ---------------- the tools ---------------- */
@@ -407,8 +418,8 @@ export const roofTools = (ctx: TurnCtx): SdkMcpToolDefinition<any>[] => [
   ),
   tool(
     "change_roof_frame",
-    "Change a roof made by make_roof_frame and make it again in the old one's place: give its item or exact name, or use the one on screen. Changes run in order: set (any of its values: pitch, rafters, overhangs, members; false takes an optional member out), walls (read the walls again from the arrangement, after a wall changed), style, override (his own change to a rafter: move one along the eaves, double one, remove one, or add one; r1200 means the pair on both planes, P1-r1200 one of them) and drop_override (by its number). His own changes stay with the roof and are done again every time it is made; one that no longer fits is said, not dropped. The result says which members were added, removed or moved, and whether the roof is a piece in an arrangement (change_arrangement refresh puts the new one back on its walls).",
-    { item: z.string().optional(), changes: z.array(change) },
-    async (a) => attempt(() => changeRoof(ctx.turn, a)),
+    "Change a roof made by make_roof_frame and make it again in the old one's place: give its item or exact name, or use the one on screen. Changes run in order: set (any of its values: pitch, rafters, overhangs, members; false takes an optional member out), walls (read the walls again from the arrangement, after a wall changed), style, override (his own change to a rafter: move one along the eaves, double one, remove one, or add one; r1200 means the pair on both planes, P1-r1200 one of them) and drop_override (by its number). His own changes stay with the roof and are done again every time it is made; one that no longer fits is said, not dropped. The result says which members were added, removed or moved, and whether the roof is a piece in an arrangement (change_arrangement refresh puts the new one back on its walls). check true only works it out and says what would change: nothing is saved, and in his project space it is drawn for him to Apply or refuse; after his yes send the same changes without check.",
+    { item: z.string().optional(), changes: z.array(change), check: z.boolean().optional().describe("true: say what would change and save nothing") },
+    async (a) => attempt(() => (a.check === true ? checkRoofChange(ctx.turn, a) : changeRoof(ctx.turn, a))),
   ),
 ];

@@ -16,6 +16,7 @@ import { changedParts } from "./wall-tools.js";
 import { DECK, DECK_STYLE, makeDeck, parseDeck, resolveDeck, retainedOverride } from "./deck.js";
 import { PERGOLA, PERGOLA_STYLE, makePergola, parsePergola, resolvePergola } from "./pergola.js";
 import { fail, merge, override, parse } from "./outdoor.js";
+import { offerPreview, previewing } from "../gateway/preview.js";
 
 type Kind = "deck" | "pergola";
 type Model = Extract<Item, { kind: "model" }>;
@@ -87,6 +88,7 @@ const make = (kind: Kind, values: unknown) => kind === "deck" ? makeDeck(values)
 export function checkOutdoor(kind: Kind, turn: TurnInfo, a: Record<string, unknown>) {
   let rows: string[][] = [], missing: string[] = [], refused: string | undefined, hash: string | undefined;
   let overrides: { number: number; result: string }[] = [];
+  let change: { old: Model; payload: Model["payload"] } | undefined;
   try {
     const values = prepare(kind, turn, a);
     const resolved = kind === "deck" ? resolveDeck(parseDeck(values)) : resolvePergola(parsePergola(values));
@@ -104,6 +106,7 @@ export function checkOutdoor(kind: Kind, turn: TurnInfo, a: Record<string, unkno
       if ("error" in made) refused = made.error;
       else {
         hash = fingerprint(kind, made.payload.made_by!.params);
+        if (a.changes !== undefined) change = { old: model(kind, turn, a.item), payload: made.payload };
         overrides = made.facts.overrides;
         for (const o of overrides) rows.push([`Override ${o.number} result`, o.result, "worked out"]);
         rows.push(["Members", Object.entries(made.facts.counts).map(([k, n]) => `${k}: ${n}`).join("; "), "worked out"]);
@@ -118,7 +121,9 @@ export function checkOutdoor(kind: Kind, turn: TurnInfo, a: Record<string, unkno
     }
   } catch (e) { refused = e instanceof Error ? e.message : String(e); }
   const note = refused ?? (missing.length ? `Give all missing values together: ${missing.join(", ")}.` : `Nothing is saved as a model until your yes; check:${hash}`);
-  const shown = showTable(turn, { title: `${kind === "deck" ? "Deck" : "Pergola"} to check`, columns: ["What", "Understood", "From"], rows: rows.length ? rows : [[kind, "?", "missing"]], note, source: `${kind} maker check` });
+  const shown = showTable(turn, { title: `${kind === "deck" ? "Deck" : "Pergola"} to check`, columns: ["What", "Understood", "From"], rows: rows.length ? rows : [[kind, "?", "missing"]], note, source: `${kind} maker check`, quiet: !!hash && previewing(turn, change?.old) });
+  // (a checked change to a deck or pergola he has open in the project space is drawn there before anything is saved)
+  if (hash && change) offerPreview(turn, { old: change.old, payload: change.payload, tool: `change_${kind}`, how: `change_${kind} with the same item and changes, check_item ${shown.item.id} and confirmed true` });
   return { shown: shown.item.title, item: shown.item.id, rows, overrides, ...(missing.length ? { missing, ask: "Ask for all missing values at once, in one question." } : {}), ...(refused ? { refused } : {}), ready: !!hash, next: hash ? `Wait for his yes, then call make_${kind} or change_${kind} with confirmed true and check_item ${shown.item.id}; changing any value needs a fresh check.` : `Correct these values, then check_${kind} again.` };
 }
 

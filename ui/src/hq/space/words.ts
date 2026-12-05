@@ -14,6 +14,19 @@ const NUMBERS = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "E
 export const countWord = (n: number) => NUMBERS[n] ?? String(n);
 const MATERIAL: Record<string, string> = { concrete: "Concrete", steel: "Steel", ply: "Plywood", mdf: "MDF", plain: "" };
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** When a step was made, as a person would say it: "Today, 2:14 pm", "Yesterday, 9:05 am", "3 Dec, 4:30 pm" (the year too when it isn't this one). */
+export function whenWords(at: string, now = new Date()): string {
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return "";
+  const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const days = Math.round((day(now) - day(d)) / 86_400_000), h = d.getHours();
+  const date = days === 0 ? "Today" : days === 1 ? "Yesterday" : `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === now.getFullYear() ? "" : ` ${d.getFullYear()}`}`;
+  return `${date}, ${h % 12 || 12}:${String(d.getMinutes()).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`;
+}
+/** How many parts a change touches, for the preview bar: "2 new", "1 changed", "none removed". */
+export const partCount = (n: number, what: "new" | "changed" | "removed") => `${n || "none"} ${what}`;
+
 /** A name for more than one: "Stud" → "Studs", "Bottom plate" → "Bottom plates"; a name ending in a tag ("Lintel D01") stays. */
 export function plural(name: string, n: number) {
   if (n === 1 || !/[a-z]$/.test(name)) return name;

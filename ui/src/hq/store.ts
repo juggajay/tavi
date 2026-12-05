@@ -3,7 +3,7 @@ import { savedValue } from "../../../src/shared/earlier";
 import { checkScreens } from "./lib/selfUpdate";
 import { create } from "zustand";
 import { createGateway, type Gateway } from "../shared/gateway";
-import type { Approval, Item, ClientMessage, Pin } from "../../../src/shared/protocol";
+import type { Approval, Item, ClientMessage, ModelPayload, Pin, SpacePreview } from "../../../src/shared/protocol";
 import type { TeamBot, Row, Live, Safety, HqState, EngineInfo, Subscription, UpdateState } from "./types";
 import { request, oldRequest, setFixtureRequest } from "./lib/api";
 import { fixtureMode, makeFixtures, toolGroups, fixtureItems, fixtureApproval, newFixtureBot } from "./dev/fixtures";
@@ -34,8 +34,14 @@ type State = {
   spaceChip: { text: string; clear: () => void } | null;
   /** For each item that took another's place (a changed model), the one it replaced. */
   replaced: Record<string, string>;
+  /** A change a bot has checked, drawn in the project space before it is saved (nothing is saved until Apply). */
+  preview: SpacePreview | null;
+  /** Why the last preview went without his answer ("changed", "expired", "replaced"), for one plain line in the space. */
+  previewGone: string | null;
+  /** What the space draws in place of the open model's own parts: a preview over it, or an earlier step of it. */
+  spaceShow: { item: string; key: string; payload: ModelPayload } | null;
 };
-export const useStore = create<State>(() => ({ unread: {}, computers: {}, subscriptions: [], composeDraft: null, bots: [], selected: null, transcripts: {}, live: {}, safety: { level: "walled", until: null, pinSet: false }, guard: "down", engines: {}, items: {}, approvals: {}, connected: false, loaded: false, error: null, page: "chat", viewer: null, modal: null, collapsed: false, detailsOpen: false, setupBot: null, call: null, room: null, update: null, space: false, stripFolded: false, spaceChip: null, replaced: {} }));
+export const useStore = create<State>(() => ({ unread: {}, computers: {}, subscriptions: [], composeDraft: null, bots: [], selected: null, transcripts: {}, live: {}, safety: { level: "walled", until: null, pinSet: false }, guard: "down", engines: {}, items: {}, approvals: {}, connected: false, loaded: false, error: null, page: "chat", viewer: null, modal: null, collapsed: false, detailsOpen: false, setupBot: null, call: null, room: null, update: null, space: false, stripFolded: false, spaceChip: null, replaced: {}, preview: null, previewGone: null, spaceShow: null }));
 export const set = useStore.setState;
 // Leave the request in the composer's draft; only the owner sends it.
 export function startBotSetup(bot?: TeamBot) {
@@ -132,7 +138,12 @@ export function handleEvent(message: unknown) {
     case "hello": void checkScreens(); if (Array.isArray(m.approvals)) set({ approvals: Object.fromEntries(m.approvals.map((a: Approval) => [a.id, a])) }); break;
     case "approval": if (m.approval?.nonce) set(s => ({ approvals: { ...s.approvals, [m.approval.id]: m.approval } })); break;
     case "approval_gone": set(s => { const approvals = { ...s.approvals }; delete approvals[m.id]; return { approvals }; }); break;
-    case "item": if (m.item?.id) set(s => ({ items: { ...s.items, [m.item.id]: m.item }, ...(m.open ? { viewer: m.item } : {}), ...(typeof m.replaces === "string" ? { replaced: { ...s.replaced, [m.item.id]: m.replaces } } : {}) })); break;
+    case "item": if (m.item?.id) set(s => ({ items: { ...s.items, [m.item.id]: m.item }, ...(m.open ? { viewer: m.item } : {}), ...(typeof m.replaces === "string" ? { replaced: { ...s.replaced, [m.item.id]: m.replaces },
+      // the model a preview or an earlier step was drawn over has been made again: the newer version is what shows
+      ...(s.preview?.item === m.replaces ? { preview: null } : {}), ...(s.spaceShow?.item === m.replaces ? { spaceShow: null } : {}) } : {}) })); break;
+    // a change a bot has checked, for the project space (only the desktop with that model open there is sent it)
+    case "preview": if (m.preview?.id && typeof m.preview.item === "string" && Array.isArray(m.preview.payload?.parts)) set({ preview: m.preview, previewGone: null });
+      else if (!m.preview) set(s => s.preview?.item === m.item ? { preview: null, previewGone: ["changed", "expired", "replaced"].includes(m.gone) ? m.gone : null } : {}); break;
     case "item_update": set(s => { const before = s.items[m.id]; if (!before) return {}; const item = { ...before, ...m.patch } as Item; return { items: { ...s.items, [m.id]: item }, ...(s.viewer?.id === m.id ? { viewer: item } : {}) }; }); break;
     case "outcome": void refresh(); break;
   }

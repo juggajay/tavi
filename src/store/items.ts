@@ -24,6 +24,7 @@ import { SKETCH } from "./sketch.js";
 import { MODEL } from "./model.js";
 import { SHOPDRAWING } from "./shopdrawings.js";
 import { itemBot, makerForJob, rememberMaker } from "../hq/ownership.js";
+import { recordStep } from "./steps.js";
 
 const KEEP = 500;
 
@@ -202,6 +203,8 @@ export function previewItem(id: string, n: NewItem): Item {
 export function publishItem(item: Item, turn: TurnInfo | null, open = true, v1 = true, replaces?: string) {
   const bot = itemBot(item);
   if (bot && turn?.persist !== false) db.prepare("UPDATE items SET payload_json = ? WHERE id = ?").run(storedPayload(item), item.id);
+  // a model made again in an older one's place is a step in its history (store/steps.ts)
+  if (replaces && item.kind === "model") recordStep(item, replaces, turn);
   bus.emit("item", { item, open, turn, v1, ...(replaces ? { replaces } : {}) });
 }
 

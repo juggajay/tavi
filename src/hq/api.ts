@@ -134,6 +134,8 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
     if (await (await import("./screens/code-asks.js")).codeRoute(req, res, route)) return true;
     if (await (await import("./engines/approvals.js")).engineApprovalRoute(req, res, route)) return true;
+    // the desktop project space: his answer to a checked change, a model's steps, and going back to one
+    if (route.startsWith("/space/")) { if (method !== "GET") hq.seen(); return (await import("./space-route.js")).spaceRoute(req, res, route, url, hq); }
     if (route === "/engine-route" && (method === "GET" || method === "POST")) {
       const { getSettings, updateSettings } = await import("../store/settings.js");
       if (method === "POST") { if (!pc()) return true; const data = await body(req); only(data, ["route"]); updateSettings({ "engine.route": data.route }, "local"); }
@@ -350,7 +352,7 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       send(res, 202, hq.ask(bot.id, { ...message(data), via: "typed", origin })); return true;
     }
     if (action === "stop" && method === "POST") { hq.stopBot(bot.id); send(res, 200, { ok: true }); return true; }
-    if (action === "fresh" && method === "POST") { send(res, 200, hq.fresh(bot.id)); return true; }
+    if (action === "fresh" && method === "POST") { (await import("../gateway/preview.js")).dropPreviewsOf(bot.id); send(res, 200, hq.fresh(bot.id)); return true; }
     if (action === "engine" && method === "GET") { send(res, 200, await hq.engineState(bot)); return true; }
     if ((action === "engine" || !action) && method === "PATCH") {
       const data = await body(req);

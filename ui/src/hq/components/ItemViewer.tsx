@@ -11,7 +11,7 @@ import { SheetViewer, type Zoomable } from "../../shared/sheet-viewer/viewer";
 import { SketchView } from "../../shared/items/sketch";
 import { modelView, type ModelView } from "../../shared/items/model";
 import type { Viewer3D } from "../../shared/model3d-viewer/viewer";
-import { keep, keptFor } from "../space/lineage";
+import { keep, keptFor, keptOf } from "../space/lineage";
 import { refViewer } from "../../shared/items/describe";
 import { fixtureMode, drawingUrl, fixtureItems } from "../dev/fixtures";
 import { set, sendSocket, reportError, useStore } from "../store";
@@ -41,6 +41,10 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
   const inSpace = useStore(s => s.space) && item?.kind === "model";
   const spaceOn = useRef(inSpace);
   spaceOn.current = inSpace;
+  // in the space, the same model drawn another way: a checked change over it, or an earlier step of it (Space sets it)
+  const drawn = useStore(s => s.spaceShow);
+  const over = inSpace && drawn?.item === item?.id ? drawn : null;
+  const lastModel = useRef<string | null>(null);
   const [model3d, setModel3d] = useState<Viewer3D | null>(null), shown = useRef<Viewer3D | null>(null);
   const [modelState, setModelState] = useState({ apart: false, sizes: false });
   const [modelError, setModelError] = useState<string | null>(null);
@@ -53,9 +57,12 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
     if (!fixtureMode && useStore.getState().connected) sendSocket({ type: "screen", item_id: item?.id ?? null,
       pick: picks.current?.value?.item_id === item?.id ? picks.current?.value : undefined,
       view: viewer.current?.getView(), stack_depth: 0, page_index: sheet - 1,
-      page_count: item?.kind === "shopdrawing" ? item.payload.sheets.length : item ? 1 : 0, ...(m ? { model: { apart: m.apartOn, sizes: m.sizesOn } } : {}) });
+      page_count: item?.kind === "shopdrawing" ? item.payload.sheets.length : item ? 1 : 0, ...(m ? { model: { apart: m.apartOn, sizes: m.sizesOn } } : {}),
+      // (the project space is open on it: a change a bot checks is drawn there before it is saved)
+      ...(spaceOn.current && item?.kind === "model" ? { space: true } : {}) });
   };
   useEffect(() => { picks.current?.clear(); report.current(); }, [item?.id, sheet]);
+  useEffect(() => { report.current(); }, [inSpace]);
   useEffect(() => { if (connected) report.current(); }, [connected]);
   const alive = useRef(true);
   useEffect(() => () => {
@@ -93,7 +100,10 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
     if (item.kind === "model") {
       // In the space, a newer version of the model (the bot changed it) keeps the camera, and the old one stays under
       // the "Loading the model" veil until the new one has drawn.
-      const kept = spaceOn.current ? keptFor(item.id, useStore.getState().replaced)?.camera : undefined;
+      // (the same model drawn again, as a preview or an earlier step, keeps the camera it had a moment ago)
+      const again = lastModel.current === item.id;
+      lastModel.current = item.id;
+      const kept = (again ? keptOf(item.id)?.camera : undefined) ?? (spaceOn.current ? keptFor(item.id, useStore.getState().replaced)?.camera : undefined);
       const coming = retired.current;
       if (coming) el.classList.add("is-next");
       shown.current = null; setModel3d(null); setModelError(null);
@@ -105,7 +115,7 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
       open.type = "button"; open.className = "m3-btn m3-btn--go"; open.innerHTML = `${EXPAND}<span>Open project space</span>`;
       open.onclick = () => set({ space: true });
       const make = () => {
-        view = modelView(el, item.id, item.payload, { source: item.source, title: item.title, ...(!kept && place?.camera ? { camera: place.camera } : {}), onView, actions: [open], make: { item, host: desktopMake },
+        view = modelView(el, item.id, over?.payload ?? item.payload, { source: item.source, title: item.title, ...(!kept && place?.camera ? { camera: place.camera } : {}), onView, actions: [open], make: { item, host: desktopMake },
           onState: () => { const m = shown.current; if (m) (setModelState({ apart: m.apartOn, sizes: m.sizesOn }), report.current()); },
           onError: message => {
             if (dead) return;
@@ -130,16 +140,17 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
       dead = true;
       cancelAnimationFrame(wait);
       if (view && place) place.save(view.getView(), item.kind === "model" ? (view as ModelView).camera() ?? null : null, sheet);
+      // where it was looked at from, for the next version of it or the same one drawn again
+      if (item.kind === "model" && shown.current) keep(item.id, { camera: shown.current.cameraState() });
       if (item.kind === "model" && view && shown.current && spaceOn.current && alive.current) {
-        // the space keeps this one up until the next is ready, and remembers where it was looked at from
-        if (shown.current) keep(item.id, { camera: shown.current.cameraState() });
+        // the space keeps this one up until the next is ready
         if (retired.current) (retired.current.view.destroy(), retired.current.el.remove());
         retired.current = { view, el };
       } else (view?.destroy(), el.remove());
       shown.current = null;
       viewer.current = null;
     };
-  }, [item, sheet]);
+  }, [item, sheet, over?.key]);
   const pickModel = (pick: ScreenPick | null) => {
     const now = picks.current!;
     if (!pick) now.clear();

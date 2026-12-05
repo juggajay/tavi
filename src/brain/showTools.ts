@@ -107,7 +107,8 @@ export async function showList(turn: TurnInfo, a: { heading: string; sub?: strin
   return { item, linked: rows.filter((r) => r.target).length, links: rows.filter((r) => r.url).length, cut: a.rows.length > 500 };
 }
 
-export function showTable(turn: TurnInfo, a: { title: string; columns: string[]; rows: string[][]; highlight?: { row: number; col: number }[]; note?: string; source?: string }) {
+/** quiet: listed in the conversation without taking over his screen (a check whose change is drawn in the project space). */
+export function showTable(turn: TurnInfo, a: { title: string; columns: string[]; rows: string[][]; highlight?: { row: number; col: number }[]; note?: string; source?: string; quiet?: boolean }) {
   const cutCols = a.columns.length > 12;
   const cutRows = a.rows.length > 200;
   const item = createItem(turn, {
@@ -116,7 +117,7 @@ export function showTable(turn: TurnInfo, a: { title: string; columns: string[];
     source: a.source ?? "",
     payload: { columns: a.columns.slice(0, 12), rows: a.rows.slice(0, 200).map((r) => r.slice(0, 12).map(String)), highlight: a.highlight, note: a.note },
   });
-  publishItem(item, turn);
+  publishItem(item, turn, !a.quiet);
   return { item, cut: cutCols || cutRows ? `Cut to ${Math.min(12, a.columns.length)} columns and ${Math.min(200, a.rows.length)} rows.` : undefined };
 }
 

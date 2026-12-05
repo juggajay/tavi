@@ -17,6 +17,8 @@ type Events = {
   /** v2: something to show (store/items.ts). open: pop it up on the screen of whoever asked. */
   item: [{ item: Item; open: boolean; turn: TurnInfo | null; v1?: boolean; replaces?: string }];
   item_update: [{ id: string; patch: Partial<Item> }];
+  /** A checked change for one desktop's project space, or word that it has gone (gateway/preview.ts). */
+  preview: [{ client_id: string; item: string; preview: import("./shared/protocol.js").SpacePreview | null; gone?: "applied" | "refused" | "replaced" | "changed" | "expired" }];
   /** The pins changed (store/pins.ts): every pin, as the apps get them. */
   pins: [Pin[]];
   /** Something on the desktop's Activity or Memory page changed: it refetches (debounced in the gateway). */

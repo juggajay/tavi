@@ -15,6 +15,7 @@ import { MAX_ARRANGED_PARTS, MAX_COORD, MAX_NAME, MAX_PIECES, ROOF_RECIPE, WALL_
 import { createItem, findItems, getItem, publishItem } from "../store/items.js";
 import { itemAccess, mayUseItem } from "../hq/ownership.js";
 import { workshopModel } from "./tools.js";
+import { checkedOnly, landing } from "../gateway/preview.js";
 
 type Model = Extract<Item, { kind: "model" }>;
 export type Piece = { name: string; item: string; title: string; at: V3; turn: number; size: V3; parts: ModelPart[]; line?: PlanLine };
@@ -334,8 +335,8 @@ export function ownPlace(m: Model): V3 | null {
   return Number.isFinite(b.min[0]) ? [b.min[0], b.min[1], b.min[2]] : null;
 }
 
-/** Check the whole arrangement, save it as a model and show it (in the old one's place when it changed one). */
-function present(turn: TurnInfo, title: string, pieces: Piece[], base: V3 | undefined, replaces?: string, notes: string[] = []) {
+/** The whole arrangement put together and checked against its limits, without saving anything. */
+function assembled(pieces: Piece[], base: V3 | undefined) {
   const seen = new Set<string>();
   for (const pc of pieces) {
     if (seen.has(pc.name.toLowerCase())) throw new Error(`Two pieces are called "${pc.name}"; give each its own name.`);
@@ -346,6 +347,15 @@ function present(turn: TurnInfo, title: string, pieces: Piece[], base: V3 | unde
   const made = assemble(pieces, base);
   const problem = modelProblem(made.payload);
   if (problem) throw new Error(problem);
+  return made;
+}
+
+/** Check the whole arrangement, save it as a model and show it (in the old one's place when it changed one). */
+function present(turn: TurnInfo, title: string, pieces: Piece[], base: V3 | undefined, replaces?: string, notes: string[] = []) {
+  const made = assembled(pieces, base);
+  // (a change drawn for him in the project space and not yet answered: only that one may be saved, gateway/preview.ts)
+  const refusal = replaces ? landing(turn, replaces, made.payload) : null;
+  if (refusal) throw new Error(refusal);
   const item = createItem(turn, { kind: "model", title: title.slice(0, 120) || "Arrangement", source: `Arrangement of ${pieces.length} ${pieces.length === 1 ? "model" : "models"}`, payload: made.payload }) as Model;
   publishItem(item, turn, true, true, replaces);
   return { shown: item.title, item: item.id, ...arrangementFacts(made, pieces.map(isWall), pieces.map(isRoof)), ...(notes.length ? { notes } : {}) };
@@ -377,15 +387,42 @@ function newestSource(turn: TurnInfo, pc: Piece): Model | null {
   return m;
 }
 
-export function changeArrangement(turn: TurnInfo, a: { item?: string; changes?: unknown }) {
-  const old = workshopModel(turn, a.item), arr = old.payload.arrangement;
-  if (!arr) throw new Error(`"${old.title}" isn't an arrangement. Make one with arrange_models.`);
-  if (!Array.isArray(a.changes) || !a.changes.length) throw new Error(`Say what to change: ${words([...CHANGES])}.`);
+/** An arrangement's pieces as they stand, each with its own parts, ready to change. */
+function piecesIn(old: Model): Piece[] {
   const byId = new Map(old.payload.parts.map((p) => [p.id, p]));
-  let pieces: Piece[] = arr.pieces.map((pc) => ({ name: pc.name, item: pc.item, title: pc.title, at: [...pc.at], turn: pc.turn, size: [...pc.size], parts: pc.parts.map((id) => {
+  return old.payload.arrangement!.pieces.map((pc) => ({ name: pc.name, item: pc.item, title: pc.title, at: [...pc.at], turn: pc.turn, size: [...pc.size], parts: pc.parts.map((id) => {
     const { place: _place, apart: _apart, ...rest } = byId.get(id)!;
     return rest;
   }), ...(pc.line ? { line: pc.line } : {}) }));
+}
+
+/**
+ * An arrangement as it would be with one of its pieces' models made again (a wall changed, not yet saved): that piece
+ * takes the would-be model's parts where it stands, as refresh would place it. Nothing is saved. For the project
+ * space's preview of a change to one piece (gateway/preview.ts).
+ */
+export function remadeIn(_turn: TurnInfo, set: Model, old: Model, payload: ModelPayload): ModelPayload {
+  if (!set.payload.arrangement) throw new Error("That isn't an arrangement.");
+  const pieces = piecesIn(set);
+  for (const pc of pieces) {
+    if (pc.item !== old.id && pc.title.toLowerCase() !== old.title.toLowerCase()) continue;
+    const made = pieceParts(payload, keyOf(pc));
+    if (!made) throw new Error(`${pc.name} would have nothing solid.`);
+    Object.assign(pc, { size: made.size, parts: made.parts });
+    if (pc.line) placeOnLine(pc, { line: pc.line }, pc.name, []);
+    else inPlace(pc, { ...old, payload });
+  }
+  return assembled(pieces, set.payload.arrangement.base?.size).payload;
+}
+
+/** check: work it out and say what would change, saving nothing (drawn in his project space when he has it open there). */
+export function changeArrangement(turn: TurnInfo, a: { item?: string; changes?: unknown; check?: false }): ReturnType<typeof present>;
+export function changeArrangement(turn: TurnInfo, a: { item?: string; changes?: unknown; check?: boolean }): ReturnType<typeof present> | ReturnType<typeof checkedOnly>;
+export function changeArrangement(turn: TurnInfo, a: { item?: string; changes?: unknown; check?: boolean }) {
+  const old = workshopModel(turn, a.item), arr = old.payload.arrangement;
+  if (!arr) throw new Error(`"${old.title}" isn't an arrangement. Make one with arrange_models.`);
+  if (!Array.isArray(a.changes) || !a.changes.length) throw new Error(`Say what to change: ${words([...CHANGES])}.`);
+  let pieces: Piece[] = piecesIn(old);
   let base = arr.base?.size;
   const notes: string[] = [];
   const find = (ref: unknown, doing: string) => {
@@ -439,6 +476,10 @@ export function changeArrangement(turn: TurnInfo, a: { item?: string; changes?: 
         else inPlace(pc, m);
       }
     } else throw new Error(`"${action || "nothing"}" isn't a change. Use ${words([...CHANGES])}.`);
+  }
+  if (a.check === true) {
+    const made = assembled(pieces, base);
+    return checkedOnly(turn, { old, payload: made.payload, tool: "change_arrangement", how: "change_arrangement with the same item and changes, without check" }, { ...arrangementFacts(made, pieces.map(isWall), pieces.map(isRoof)), ...(notes.length ? { notes } : {}) });
   }
   return present(turn, old.title, pieces, base, old.id, notes);
 }

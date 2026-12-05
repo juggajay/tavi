@@ -14,6 +14,7 @@ import { STAIR_RECIPE } from "../store/model.js";
 import { mayUseItem } from "../hq/ownership.js";
 import { workshopModel } from "./tools.js";
 import { STAIR, STAIR_OVERRIDE, StairError, makeStair, parseStair, resolveStair, type StairMade } from "./stair.js";
+import { offerPreview, previewing } from "../gateway/preview.js";
 
 type Model = Extract<Item, { kind: "model" }>;
 type Proposal = { input: Record<string, unknown>; owner: TurnInfo["bot"]; old?: { id: string; payload: string; superseded?: boolean } };
@@ -155,10 +156,12 @@ export function checkStair(turn: TurnInfo, args: { stair?: Record<string, unknow
     } else if (args.changes) return err("Changes need the saved stair item; give its item or exact name.");
     input = withStyle(input);
     const got = stairRows(input);
-    const shown = showTable(turn, { title: `${text(input.title) || `Stair ${text(input.tag)}`} to check`, columns: STAIR_COLUMNS, rows: got.rows, source: "Stair proposal", note: got.refused ?? (got.missing.length ? "Give all missing values together, then check again." : "Nothing is saved as a model until you say yes.") });
+    const shown = showTable(turn, { title: `${text(input.title) || `Stair ${text(input.tag)}`} to check`, columns: STAIR_COLUMNS, rows: got.rows, source: "Stair proposal", note: got.refused ?? (got.missing.length ? "Give all missing values together, then check again." : "Nothing is saved as a model until you say yes."), quiet: !!got.made && previewing(turn, old) });
     if (!got.missing.length && !got.refused) {
       if (proposals.size >= 100) proposals.delete(proposals.keys().next().value!);
       proposals.set(shown.item.id, { input: structuredClone(input), owner: turn.bot, ...(old ? { old: { id: old.id, payload: JSON.stringify(old.payload) } } : {}) });
+      // (a checked change to a stair he has open in the project space is drawn there before anything is saved)
+      if (old && got.made) offerPreview(turn, { old, payload: got.made.payload, tool: "change_stair", how: `change_stair with check ${shown.item.id} and confirmed true` });
     }
     return { shown: shown.item.title, item: shown.item.id, check: shown.item.id, ...(got.missing.length ? { missing: got.missing, ask: "Ask for all missing values at once; never fill one in." } : {}), ...(got.refused ? { refused: got.refused } : {}), ...(got.made ? { facts: got.made.facts } : {}), next: got.missing.length || got.refused ? "Resolve these values and check again." : `Wait for his yes, then call ${old ? "change_stair" : "make_stair"} with this check and confirmed true.` };
   } catch (e) { return { refused: msg(e), next: "Correct the proposal and check again." }; }

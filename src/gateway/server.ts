@@ -1461,6 +1461,8 @@ wss.on("connection", (ws) => {
           // the pages beside it and a model's camera (13.2), only in the shapes the apps send
           ...(Array.isArray(msg.set) ? { set: (msg.set as unknown[]).filter((x): x is string => typeof x === "string" && /^itm_\w{1,40}$/.test(x)).slice(0, 20) } : {}),
           ...(cameraOf(msg.camera) ? { camera: cameraOf(msg.camera)! } : {}),
+          // the desktop's project space is open on it: a checked change to it is drawn there (gateway/preview.ts)
+          ...(msg.space === true && me.kind === "desktop" && item_id ? { space: true } : {}),
         };
         return;
       }
@@ -1626,6 +1628,8 @@ server.listen(PORT, HOST, () => {
     if (v1 !== false && [...clients.values()].some((c) => c.v === 1)) void legacyCard(item, turn?.background ?? false).then((card) => card && toAll({ type: "show", card }, { type: "show", card }));
   });
   bus.on("item_update", (u) => toEach((c) => (c.v === 2 ? { type: "item_update", ...u } : null)));
+  // a checked change for the one desktop that has that model open in its project space, or word that it has gone
+  bus.on("preview", ({ client_id, ...p }) => toClient(client_id, { type: "preview", ...p }));
   bus.on("pins", (pins) => toEach((c) => (c.v === 2 ? { type: "pins", pins } : null)));
   bus.on("surface", ({ client_id, cmd }) => toClient(client_id, { type: "surface", ...cmd }));
   // The desktop's thread updates as lines are written; Activity and Memory refetch, at most once a second.

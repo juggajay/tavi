@@ -17,6 +17,7 @@ import type { Item, ModelMaterial, ModelPayload, ModelShot } from "../shared/pro
 import { DESIGN_RULES, JOINT_RULE_IDS } from "../shared/model3d/designRules.js";
 import { recordSource } from "./sourceLedger.js";
 import { itemAccess, recordFileMaker } from "../hq/ownership.js";
+import { landing } from "../gateway/preview.js";
 
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
 const err = (message: string) => json({ error: message });
@@ -59,6 +60,9 @@ export function showModel(turn: TurnInfo, a: { title: string; payload: ModelPayl
     return {
       error: `That model can't work, so it wasn't shown. Fix these and show it again:\n- ${facts.errors.join("\n- ")}\nIf you can't get it right in two more tries, tell them plainly you couldn't model that correctly, and why.`,
     };
+  // a change drawn for him in the project space and not yet answered: only that one may be saved (gateway/preview.ts)
+  const waiting = a.replaces ? landing(turn, a.replaces, a.payload) : null;
+  if (waiting) return { error: waiting };
   const item = createItem(turn, { kind: "model", title: a.title || "Model", source: a.apart ? "Assembly view" : a.payload.made_by ? `3D model · ${a.payload.made_by.recipe.replace(/_/g, " ")}` : "3D model", payload: a.payload }) as ModelItem;
   publishItem(item, turn, true, true, a.replaces);
   // the design rules its joints' proportions follow (a recipe's, or the ones the assistant named) are sources of this

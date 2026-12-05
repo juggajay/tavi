@@ -1,20 +1,29 @@
 // The project space (desktop only, loaded the first time it is opened): the open model fills the window and the owner
 // works on it with a bot. A short column of tools floats at the top left (Select, Measure, Slice, Pieces, Views, and the
-// viewer's own Pull apart and Sizes), "Back to Tavi" and the model's title sit at the top, and a card at the bottom
-// left says what is picked. The conversation is the app's own, laid out as a strip on the right (ChatView). What is
-// picked goes with the owner's next message as a pick (words.ts pickFor). It works on the viewer the pane already
-// shows (model3d-viewer/viewer.ts, its "project space" methods), so nothing is built twice.
+// viewer's own Pull apart and Sizes), "Back to Tavi", the model's title, its Steps and Plan sit at the top, and a card
+// at the bottom left says what is picked. The conversation is the app's own, laid out as a strip on the right
+// (ChatView). What is picked goes with the owner's next message as a pick (words.ts pickFor). It works on the viewer the
+// pane already shows (model3d-viewer/viewer.ts, its "project space" methods), so nothing is built twice.
+//
+// Version 2: a change a bot has checked is drawn here before it is saved (new, changed and removed parts in their own
+// colours, with Apply and Not this: his answer goes to the gateway, which sends it to the bot as his own words); every
+// change that was made is a step he can look at and go back to (his own action, confirmed here); and Plan puts the
+// model drawn flat from above beside it (Plan.tsx), picking and lighting the same parts.
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import type { Item, ScreenPick, Vec3 } from "../../../../src/shared/protocol";
+import type { Item, ModelStep, ScreenPick, Vec3 } from "../../../../src/shared/protocol";
 import type { CamState, Viewer3D } from "../../shared/model3d-viewer/viewer";
 import { mm } from "../../../../src/shared/model3d/spot";
-import { set, useStore } from "../store";
+import { diffModels, previewModel } from "../../../../src/shared/model3d/diff";
+import { reportError, set, socketId, useStore } from "../store";
+import { oldRequest } from "../lib/api";
+import { presence } from "../lib/presence";
 import { Icon } from "../components/Icon";
-import { cardFor, chipFor, groupsOf, pickFor, pieceFor, piecesOf, type Picked } from "./words";
+import { cardFor, chipFor, groupsOf, partCount, pickFor, pieceFor, piecesOf, whenWords, type Picked } from "./words";
 import { chooseSnap, endsOf, labelSpot, measure, nearestOnSegment, type Candidate, type P2, type Rect, type Snap, type V3 } from "./snap";
 import { keep, keptFor } from "./lineage";
 import { MakeTool } from "./MakeTool";
+import { Plan, type PlanHandle } from "./Plan";
 
 type Model = Extract<Item, { kind: "model" }>;
 type End = { part: string; p: V3 };
@@ -35,10 +44,26 @@ function loadViews(id: string): SavedView[] {
 function storeViews(id: string, views: SavedView[]) {
   try { if (views.length) localStorage.setItem(viewsKey(id), JSON.stringify(views)); else localStorage.removeItem(viewsKey(id)); } catch { /* kept for this visit only */ }
 }
+// The plan beside the model: whether it is open and how much of the pane it takes, kept in this browser.
+type PlanSaved = { on: boolean; w: number };
+const PLAN_KEY = "tavi-space-plan", PLAN_MIN = 260, MODEL_MIN = 420;
+function loadPlan(): PlanSaved {
+  try { const v = JSON.parse(localStorage.getItem(PLAN_KEY) ?? "{}"); return { on: v.on === true, w: typeof v.w === "number" && v.w >= 0.2 && v.w <= 0.7 ? v.w : 0.42 }; } catch { return { on: false, w: 0.42 }; }
+}
+function storePlan(p: PlanSaved) { try { localStorage.setItem(PLAN_KEY, JSON.stringify(p)); } catch { /* kept for this visit only */ } }
+/** The project space's own requests, with the gateway's own plain words when it says no. */
+async function ask<T>(path: string, body?: unknown): Promise<T> {
+  const r = await fetch(`/api/hq${path}`, { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: body === undefined ? undefined : { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof data.error === "string" ? data.error : "Couldn't do that just now. Try again.");
+  return data as T;
+}
+const GONE: Record<string, string> = { changed: "The model changed, so that change is no longer waiting.", expired: "That change is no longer waiting. Ask for it again." };
 let seq = 0;
 
 export function Space({ item, viewer, state, onPick }: Props) {
-  const payload = item.payload;
+  // what the viewer on screen is drawing: the saved model, or (below) a preview over it or an earlier step of it
+  const payload = viewer?.payload ?? item.payload;
   const replaced = useStore(s => s.replaced);
   const [tool, setTool] = useState<"select" | "measure">("select");
   const [panel, setPanel] = useState<Panel | null>(null);
@@ -50,36 +75,67 @@ export function Space({ item, viewer, state, onPick }: Props) {
   const [views, setViews] = useState<SavedView[]>(() => loadViews(item.id));
   const [open, setOpen] = useState<string[]>([]);
   const [theme, setTheme] = useState(0);
-  const root = useRef<HTMLDivElement>(null), back = useRef<HTMLButtonElement>(null);
+  const root = useRef<HTMLDivElement>(null), back = useRef<HTMLButtonElement>(null), planRef = useRef<PlanHandle>(null);
   const index = useMemo(() => new Map(payload.parts.map((p, i) => [p.id, i])), [payload]);
   const pieces = useMemo(() => piecesOf(payload, item.title), [payload, item.title]);
   const hiddenSet = useMemo(() => new Set(hidden), [hidden]);
   const facts = (id: string) => { const b = viewer?.shapes.parts[index.get(id) ?? -1]; return b ? { size: b.size as Vec3, min: b.bbox.min as Vec3, max: b.bbox.max as Vec3 } : undefined; };
+
+  /* ---------- version 2: a checked change, the steps, and the plan ---------- */
+  const preview = useStore(s => s.preview), gone = useStore(s => s.previewGone), drawn = useStore(s => s.spaceShow);
+  const busy = useStore(s => presence(s.live[s.selected ?? ""]).busy);
+  const mine = preview?.item === item.id ? preview : null;
+  // (only once the viewer on screen is the one built from it: until then the veil is up)
+  const showing = viewer && drawn?.item === item.id && viewer.payload === drawn.payload ? drawn : null;
+  const readonly = !!showing;
+  const [steps, setSteps] = useState<{ steps: ModelStep[]; more: boolean } | null>(null);
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const [earlier, setEarlier] = useState<ModelStep | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  const [sending, setSending] = useState<"apply" | "no" | "back" | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [plan, setPlan] = useState<PlanSaved>(loadPlan);
+  const [paneW, setPaneW] = useState(0);
+  const diff = useMemo(() => (mine ? diffModels(item.payload, mine.payload) : null), [mine?.id, item.id]);
+  const marks = useMemo(() => {
+    if (!diff || !showing?.key.startsWith("preview:")) return null;
+    const at = (ids: string[]) => ids.map(id => index.get(id)).filter((n): n is number => n !== undefined);
+    return { added: at(diff.added), changed: at(diff.changed), removed: at(diff.removed) };
+  }, [diff, showing, index]);
+
   // what the pointer handlers read (they are bound once per viewer)
-  const live = useRef({ tool, picked, pending, measures, slice, hidden: hiddenSet, viewer, index, payload, apart: state.apart });
-  live.current = { tool, picked, pending, measures, slice, hidden: hiddenSet, viewer, index, payload, apart: state.apart };
+  const live = useRef({ tool, picked, pending, measures, slice, hidden: hiddenSet, viewer, index, payload, apart: state.apart, readonly });
+  live.current = { tool, picked, pending, measures, slice, hidden: hiddenSet, viewer, index, payload, apart: state.apart, readonly };
   const hover = useRef(-1), pointer = useRef<P2 | null>(null), snap = useRef<Snap | null>(null), selectStart = useRef(0);
   const lines = useRef(new Map<number, SVGGElement>()), labels = useRef(new Map<number, HTMLDivElement>());
   const liveLine = useRef<SVGGElement>(null), liveLabel = useRef<HTMLDivElement>(null), marker = useRef<SVGCircleElement>(null), cut = useRef<SVGPolygonElement>(null), pin = useRef<SVGGElement>(null);
   const timings = useRef({ hover: [] as number[], snap: [] as number[] });
   // how long finding the part (or the snap) under the pointer takes, on average over the last 40, for the checks
   const timed = (k: "hover" | "snap", ms: number) => { const t = timings.current[k]; t.push(ms); if (t.length > 40) t.shift(); root.current!.dataset[`${k}Ms`] = (t.reduce((a, b) => a + b, 0) / t.length).toFixed(2); };
+  // nothing is picked while a preview or an earlier step is drawn: those parts are not the saved model's
+  const choosePick = (p: Picked | null) => { if (!live.current.readonly) setPicked(p); };
 
   /* ---------- coming in and going back ---------- */
   useEffect(() => {
     back.current?.focus({ preventScroll: true });
     const watch = new MutationObserver(() => setTheme(t => t + 1));
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    const pane = root.current!, sized = new ResizeObserver(() => setPaneW(pane.clientWidth));
+    sized.observe(pane);
+    setPaneW(pane.clientWidth);
     return () => {
-      watch.disconnect();
+      watch.disconnect(); sized.disconnect();
+      pane.parentElement?.style.removeProperty("--plan-w");
       onPick(null); set({ spaceChip: null });
+      // an earlier step is only looked at from in here; a waiting preview stays waiting (leaving is not an answer)
+      if (useStore.getState().spaceShow?.key.startsWith("step:")) set({ spaceShow: null });
       // back in the pane: the Open project space button again, for the keyboard
       requestAnimationFrame(() => document.querySelector<HTMLElement>(".item-viewer .m3-btn--go")?.focus({ preventScroll: true }));
     };
   }, []);
   const goBack = () => set({ space: false, spaceChip: null });
 
-  /* ---------- a newer version of the model: keep what still exists ---------- */
+  /* ---------- a newer version of the model, or the same one drawn another way: keep what still exists ---------- */
   const before = useRef<string | null>(null);
   useEffect(() => {
     // only while it stays open: coming in afresh starts with nothing picked
@@ -96,40 +152,144 @@ export function Space({ item, viewer, state, onPick }: Props) {
       const still = (q: Picked | null | undefined) => !q ? null : q.kind === "piece" ? (!q.piece || payload.arrangement?.pieces.some(x => x.name === q.piece) ? q : null) : q.ids.filter(has).length ? { ...q, ids: q.ids.filter(has) } : null;
       return (related ? still(p) : null) ?? (carry ? still(keptFor(item.id, replaced)?.picked as Picked | undefined) : null);
     });
-    const mine = loadViews(item.id);
-    if (!mine.length) for (let id = replaced[item.id], n = 0; id && n < 24; id = replaced[id], n++) { const before = loadViews(id); if (before.length) { storeViews(item.id, before); setViews(before); return; } }
-    setViews(mine);
-  }, [item.id]);
+    const saved = loadViews(item.id);
+    if (!saved.length) for (let id = replaced[item.id], n = 0; id && n < 24; id = replaced[id], n++) { const before = loadViews(id); if (before.length) { storeViews(item.id, before); setViews(before); return; } }
+    setViews(saved);
+  }, [item.id, payload]);
   useEffect(() => { keep(item.id, { picked: picked ?? undefined }); }, [picked, item.id]);
+
+  /* ---------- a change a bot has checked: drawn over the model before it is saved ---------- */
+  useEffect(() => {
+    const now = useStore.getState().spaceShow;
+    if (mine) {
+      const key = `preview:${mine.id}`;
+      if (now?.item !== item.id || now.key !== key) set({ spaceShow: { item: item.id, key, payload: previewModel(item.payload, mine.payload).payload } });
+      setEarlier(null); setConfirm(false); setStepsOpen(false); setPicked(null); setPending(null);
+    } else if (now?.key.startsWith("preview:")) set({ spaceShow: null });
+    setSending(null);
+  }, [mine?.id, item.id]);
+  // his answer, from his own hand: the gateway sends it on to the bot as his words. Apply saves nothing by itself.
+  const answer = async (a: "apply" | "no") => {
+    if (!mine || sending) return;
+    setSending(a);
+    try { await ask(`/space/preview/${mine.id}`, { answer: a, client_id: socketId() }); if (a === "no") set({ preview: null }); }
+    catch (e) { reportError(e); setSending(null); void sync(); }
+  };
+  // Apply was tapped and the bot has finished without making it (it said why in the conversation): the buttons come back
+  const wasBusy = useRef(false);
+  useEffect(() => { if (wasBusy.current && !busy && sending === "apply") setSending(null); wasBusy.current = busy; }, [busy]);
+  useEffect(() => {
+    if (!gone || !GONE[gone]) return;
+    setNote(GONE[gone]);
+    const t = setTimeout(() => { setNote(null); set({ previewGone: null }); }, 7000);
+    return () => clearTimeout(t);
+  }, [gone]);
+  // what the gateway has waiting for this screen, asked on the way in and whenever the link comes back: a preview he
+  // left and came back to shows again, and one the gateway no longer holds (it restarted) stops showing
+  const connected = useStore(s => s.connected);
+  const sync = () => ask<{ preview: typeof preview }>(`/space/preview?item=${encodeURIComponent(item.id)}&client=${encodeURIComponent(socketId())}`).then(r => {
+    const now = useStore.getState().preview;
+    if (r.preview?.id && r.preview.item === item.id) { if (now?.id !== r.preview.id || now.state !== r.preview.state) set({ preview: r.preview }); }
+    else if (now?.item === item.id) set({ preview: null });
+  }).catch(() => {});
+  useEffect(() => { if (connected) void sync(); }, [item.id, connected]);
+
+  /* ---------- steps: every change that was made, and going back to one ---------- */
+  useEffect(() => {
+    let live = true;
+    setEarlier(null); setConfirm(false); setStepsOpen(false); setSteps(null);
+    void ask<{ steps: ModelStep[]; more: boolean }>(`/space/steps/${encodeURIComponent(item.id)}`).then(r => { if (live && Array.isArray(r.steps)) setSteps(r); }).catch(() => {});
+    return () => { live = false; };
+  }, [item.id]);
+  const backToNow = () => { setEarlier(null); setConfirm(false); if (useStore.getState().spaceShow?.key.startsWith("step:")) set({ spaceShow: null }); };
+  const lookAt = async (s: ModelStep) => {
+    setStepsOpen(false);
+    if (s.now) return backToNow();
+    try {
+      const it = (await oldRequest<{ item: Item }>(`/api/items/${encodeURIComponent(s.item)}`)).item;
+      if (it.kind !== "model" || before.current !== item.id) return;
+      set({ spaceShow: { item: item.id, key: `step:${s.item}`, payload: it.payload } });
+      setEarlier(s); setConfirm(false); setPicked(null); setPending(null);
+    } catch { reportError(new Error("Couldn't open that step. Try again.")); }
+  };
+  // going back changes the saved model: his own action, asked once here, and done by the gateway for his app alone
+  const returnTo = async () => {
+    if (!earlier || sending) return;
+    setSending("back");
+    try { await ask(`/space/steps/${encodeURIComponent(item.id)}/back`, { to: earlier.item, client_id: socketId() }); }
+    catch (e) { reportError(e); }
+    finally { setSending(null); }
+  };
+  useEffect(() => {
+    if (!stepsOpen) return;
+    const away = (e: PointerEvent) => { if (!(e.target as HTMLElement | null)?.closest(".space-steps")) setStepsOpen(false); };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [stepsOpen]);
+
+  /* ---------- the plan beside the model: how wide ---------- */
+  const planW = plan.on && paneW ? Math.round(Math.max(PLAN_MIN, Math.min(paneW * plan.w, paneW - MODEL_MIN))) : 0;
+  const refit = useRef(false);
+  useEffect(() => {
+    root.current?.parentElement?.style.setProperty("--plan-w", `${planW}px`);
+    // opened or closed: the model is fitted to the room it now has (dragging the split leaves the view alone)
+    if (!refit.current || !viewer) return;
+    refit.current = false;
+    const t = setTimeout(() => viewer.zoomOut(), 80);
+    return () => clearTimeout(t);
+  }, [planW]);
+  const togglePlan = () => { const next = { ...plan, on: !plan.on }; refit.current = true; setPlan(next); storePlan(next); };
+  const dragSplit = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const el = e.currentTarget, left = root.current!.getBoundingClientRect().left;
+    el.setPointerCapture(e.pointerId);
+    let last = plan;
+    const move = (m: PointerEvent) => { last = { on: true, w: Math.max(0.2, Math.min(0.7, (m.clientX - left) / Math.max(1, paneW))) }; setPlan(last); };
+    const up = () => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); storePlan(last); };
+    el.addEventListener("pointermove", move); el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+  };
+  const nudgeSplit = (e: React.KeyboardEvent) => {
+    const by = e.key === "ArrowLeft" ? -0.02 : e.key === "ArrowRight" ? 0.02 : 0;
+    if (!by) return;
+    e.preventDefault();
+    const next = { on: true, w: Math.max(0.2, Math.min(0.7, plan.w + by)) };
+    setPlan(next); storePlan(next);
+  };
 
   /* ---------- the look: picked parts lit, the rest dimmed, hidden parts, the part under the pointer ---------- */
   const colours = () => {
-    const css = getComputedStyle(root.current ?? document.documentElement);
-    return { pick: css.getPropertyValue("--space-pick").trim() || "#2E7FD6", paper: css.getPropertyValue("--bg").trim() || "#F5EEE5", dim: Number(css.getPropertyValue("--space-dim")) || 0.35 };
+    const css = getComputedStyle(root.current ?? document.documentElement), v = (name: string, or: string) => css.getPropertyValue(name).trim() || or;
+    return { pick: v("--space-pick", "#2E7FD6"), paper: v("--bg", "#F5EEE5"), dim: Number(css.getPropertyValue("--space-dim")) || 0.35, marks: [v("--space-add", "#209864"), v("--space-change", "#D9930D"), v("--space-remove", "#B02C43")] as [string, string, string] };
   };
   const lit = useMemo(() => {
     if (!picked) return [];
     const ids = picked.kind === "piece" ? (picked.piece ? payload.arrangement?.pieces.find(p => p.name === picked.piece)?.parts ?? [] : payload.parts.map(p => p.id)) : picked.ids;
     return ids.map(id => index.get(id)).filter((n): n is number => n !== undefined);
   }, [picked, payload, index]);
-  const look = useRef({ lit: [] as number[], hidden: [] as number[], colours: colours() });
-  const paint = () => viewer?.setLook({ lit: look.current.lit, hidden: look.current.hidden, hover: hover.current >= 0 ? hover.current : undefined, ...look.current.colours });
+  const hiddenAt = useMemo(() => hidden.map(id => index.get(id)).filter((n): n is number => n !== undefined), [hidden, index]);
+  const look = useRef({ lit: [] as number[], hidden: [] as number[], colours: colours(), marks });
+  const paint = () => {
+    const { marks: tints, ...c } = look.current.colours, m = look.current.marks;
+    viewer?.setLook({ lit: look.current.lit, hidden: look.current.hidden, hover: hover.current >= 0 ? hover.current : undefined, ...c, ...(m ? { marks: { ...m, colours: tints } } : {}) });
+    planRef.current?.hover(hover.current);
+  };
   useEffect(() => {
-    look.current = { lit, hidden: hidden.map(id => index.get(id)).filter((n): n is number => n !== undefined), colours: colours() };
+    look.current = { lit, hidden: hiddenAt, colours: colours(), marks };
     paint();
-  }, [viewer, lit, hidden, theme]);
+  }, [viewer, lit, hiddenAt, theme, marks]);
 
   /* ---------- the pick that goes with the next message, and the chip that shows it ---------- */
   useEffect(() => {
     if (!viewer) return;
-    if (!picked) { onPick(null); set({ spaceChip: null }); return; }
+    if (!picked || readonly) { onPick(null); set({ spaceChip: null }); return; }
     onPick(pickFor(item.id, item.title, payload, picked));
     set({ spaceChip: { text: chipFor(payload, picked), clear: () => setPicked(null) } });
-  }, [picked, viewer, item.id]);
+  }, [picked, viewer, item.id, readonly]);
 
   /* ---------- the cut ---------- */
   const box = viewer ? (state.apart ? viewer.shapes.bboxApart : viewer.shapes.bbox) : null;
-  useEffect(() => { viewer?.setClip(slice ? { axis: slice.axis, at: slice.at, keep: (slice.flip ? -KEEP[slice.axis] : KEEP[slice.axis]) as -1 | 1 } : null); draw(); }, [viewer, slice]);
+  const clip = useMemo(() => (slice ? { axis: slice.axis, at: slice.at, keep: (slice.flip ? -KEEP[slice.axis] : KEEP[slice.axis]) as -1 | 1 } : null), [slice]);
+  useEffect(() => { viewer?.setClip(clip); draw(); }, [viewer, clip]);
   const hiddenSide = (p: V3) => { const s = live.current.slice; if (!s) return false; const keepSide = s.flip ? -KEEP[s.axis] : KEEP[s.axis]; return keepSide * (p[s.axis] - s.at) < -0.01; };
 
   /* ---------- drawing beside the model: measurements, the one being made, the snap ring and the cut's outline ---------- */
@@ -238,6 +398,8 @@ export function Space({ item, viewer, state, onPick }: Props) {
         draw();
         return;
       }
+      // (a preview or an earlier step: nothing to pick, so nothing glows)
+      if (live.current.readonly) { c.style.cursor = "default"; if (hover.current >= 0) (hover.current = -1), paint(); return; }
       const t0 = performance.now(), hit = v.pickAt(e.clientX, e.clientY), n = hit?.index ?? -1;
       timed("hover", performance.now() - t0);
       c.style.cursor = hit ? "pointer" : "default";
@@ -261,7 +423,7 @@ export function Space({ item, viewer, state, onPick }: Props) {
     };
     const onDouble = (e: MouseEvent) => {
       const v = live.current.viewer;
-      if (live.current.tool !== "select" || !v) return;
+      if (live.current.tool !== "select" || !v || live.current.readonly) return;
       const hit = v.pickAt(e.clientX, e.clientY);
       if (!hit) return;
       const piece = pieceFor(live.current.payload, hit.id);
@@ -281,6 +443,7 @@ export function Space({ item, viewer, state, onPick }: Props) {
     const v = live.current.viewer;
     if (!v) return;
     if (live.current.tool === "select") {
+      if (live.current.readonly) return;
       selectStart.current = performance.now();
       const hit = v.pickAt(x, y);
       setPicked(hit ? { kind: "part", ids: [hit.id], at: hit.point as V3 } : null);
@@ -301,7 +464,7 @@ export function Space({ item, viewer, state, onPick }: Props) {
     (window as unknown as { __space?: unknown }).__space = { viewer, at: (p: V3, part = -1) => { const s = viewer?.toScreen(p, part), r = viewer?.canvas.getBoundingClientRect(); return s && r ? { x: r.left + s.x, y: r.top + s.y } : null; } };
   }, [viewer]);
 
-  /* ---------- Escape: one step back at a time ---------- */
+  /* ---------- Escape: one step back at a time. It never answers a waiting change: that takes Apply or Not this. ---------- */
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented || document.querySelector(".modal-root, .safety-popover, .team-menu")) return;
@@ -310,28 +473,51 @@ export function Space({ item, viewer, state, onPick }: Props) {
       e.preventDefault();
       const now = live.current;
       if (now.pending) setPending(null);
+      else if (confirm) setConfirm(false);
+      else if (stepsOpen) setStepsOpen(false);
       else if (now.picked) setPicked(null);
       else if (panel) setPanel(null);
       else if (now.tool !== "select") setTool("select");
+      else if (earlier) backToNow();
       else goBack();
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, [panel]);
+  }, [panel, confirm, stepsOpen, earlier]);
 
   /* ---------- the parts of the screen ---------- */
   const choose = (t: "select" | "measure") => { setTool(t); setPanel(null); setPending(null); snap.current = null; if (viewer) viewer.canvas.style.cursor = t === "measure" ? "crosshair" : "default"; };
   const toggle = (p: Panel) => { setPanel(panel === p ? null : p); if (p === "slice" && !slice && box) setSlice({ axis: 1, at: Math.round((box.min[1] + box.max[1]) / 2), flip: false }); };
-  const card = picked && viewer ? cardFor(payload, facts, picked, item.title) : null;
+  const card = picked && viewer && !readonly ? cardFor(payload, facts, picked, item.title) : null;
   const firstPiece = picked?.ids[0] ? pieceFor(payload, picked.ids[0]) : null;
   const hideIds = (ids: string[], hide: boolean) => setHidden(h => hide ? [...new Set([...h, ...ids])] : h.filter(id => !ids.includes(id)));
   const stage = viewer?.root.querySelector<HTMLElement>(".m3-stage") ?? null;
-  const style = { "--card-h": card ? "150px" : "0px" } as CSSProperties;
-  return <div className="space" ref={root} style={style} data-tool={tool} data-ready={viewer ? "1" : "0"}>
+  const style = { "--card-h": card ? "150px" : "0px", "--plan-w": `${planW}px` } as CSSProperties;
+  const previewOn = !!mine && showing?.key === `preview:${mine.id}`, stepOn = !!earlier && showing?.key === `step:${earlier.item}`;
+  const applying = sending === "apply" || mine?.state === "applying";
+  const count = steps?.steps.length ?? 0;
+  // ready: the viewer on screen is the one built from what should be showing (not the one about to be replaced)
+  const settled = !!viewer && viewer.payload === (drawn?.item === item.id ? drawn.payload : item.payload);
+  const veil = !viewer ? (drawn?.item === item.id && drawn.key.startsWith("preview:") ? "Drawing the change" : drawn?.item === item.id && drawn.key.startsWith("step:") ? "Loading that step" : "Loading the model") : null;
+  return <div className={`space${planW ? " has-plan" : ""}`} ref={root} style={style} data-tool={tool} data-ready={settled ? "1" : "0"} data-showing={showing?.key ?? ""}>
     <header className="space-top">
       <button ref={back} className="space-pill space-back" onClick={goBack}><Icon name="chev_left" />Back to Tavi</button>
       <h1 className="space-pill space-title" title={item.title}>{item.title}</h1>
+      <span className="space-steps">
+        <button className={`space-pill space-steps__btn${stepOn ? " is-earlier" : ""}`} aria-expanded={stepsOpen} aria-haspopup="dialog" onClick={() => setStepsOpen(!stepsOpen)}><Icon name="steps" />{stepOn ? "An earlier step" : count ? `${count}${steps!.more ? "+" : ""} ${count === 1 ? "step" : "steps"}` : "Steps"}</button>
+        {stepsOpen && <div className="space-pop" role="dialog" aria-label="Steps">
+          <h2>Steps</h2>
+          <p className="space-pop__help">{!steps ? "Couldn't read the steps just now." : mine ? "Answer the change first. Then you can look at a step." : count > 1 ? "Choose a step to look at the model as it was." : "Each change that is made becomes a step here."}</p>
+          {steps && <ol className="space-steplist">{steps.steps.map((s, i) => { const on = stepOn ? earlier!.item === s.item : s.now; return <li key={s.item}><button className="space-step" aria-current={on ? "step" : undefined} disabled={!!mine} onClick={() => void lookAt(s)}><span className="space-step__n" aria-hidden="true">{steps.more ? "" : count - i}</span><span className="space-step__t"><b>{s.words}</b><small>{whenWords(s.at)} · {s.by}</small></span>{s.now && <em>Now</em>}</button></li>; })}</ol>}
+          {steps?.more && <p className="space-pop__help">Older steps are kept, but not listed here.</p>}
+        </div>}
+      </span>
+      <span className="space-top__gap" />
+      <button className="space-pill space-planbtn" aria-pressed={plan.on} disabled={!viewer} onClick={togglePlan}><Icon name="plan" />Plan</button>
     </header>
+    {planW > 0 && viewer && <Plan ref={planRef} viewer={viewer} payload={payload} title={item.title} lit={lit} hidden={hiddenAt} cut={clip} marks={marks} pickedPiece={picked?.kind === "piece" ? picked.piece ?? null : null} canPick={!readonly} theme={theme}
+      onPart={(n, at) => { selectStart.current = performance.now(); choosePick({ kind: "part", ids: [payload.parts[n].id], at }); }} onPiece={name => { selectStart.current = performance.now(); choosePick({ kind: "piece", ids: [], piece: name }); }} onNothing={() => choosePick(null)} onHover={n => { if (n !== hover.current) (hover.current = n), paint(); }} />}
+    {planW > 0 && <div className="space-split" role="separator" aria-orientation="vertical" aria-label="Plan width" aria-valuenow={Math.round(plan.w * 100)} aria-valuemin={20} aria-valuemax={70} tabIndex={0} onPointerDown={dragSplit} onKeyDown={nudgeSplit} />}
     <nav className="space-rail" aria-label="Tools">
       <button className="space-tool" aria-pressed={tool === "select"} disabled={!viewer} onClick={() => choose("select")}><Icon name="select" size={19} />Select</button>
       <button className="space-tool" aria-pressed={tool === "measure"} disabled={!viewer} onClick={() => choose("measure")}><Icon name="measure" size={19} />Measure</button>
@@ -345,6 +531,7 @@ export function Space({ item, viewer, state, onPick }: Props) {
       <MakeTool item={item} />
     </nav>
     {tool === "measure" && viewer && <div className="space-hint" role="status"><span>{pending ? "Now click the second point." : "Click two points. It snaps to corners and ends."}</span>{(measures.length > 0 || pending) && <button className="space-link" onClick={() => (setMeasures([]), setPending(null))}>Clear all</button>}<button className="space-link" onClick={() => choose("select")}>Done</button></div>}
+    {note && tool !== "measure" && <div className="space-hint space-hint--note" role="status"><span>{note}</span></div>}
     {panel && viewer && <section className="space-panel" aria-labelledby="space-panel-title">
       <header className="space-panel__head"><h2 id="space-panel-title">{panel === "slice" ? "Slice" : panel === "pieces" ? "Pieces" : "Views"}</h2><button className="space-icon-btn" aria-label="Close" onClick={() => setPanel(null)}><Icon name="close" /></button></header>
       {panel === "slice" && box && <div className="space-panel__body">
@@ -364,13 +551,13 @@ export function Space({ item, viewer, state, onPick }: Props) {
           return <li key={pc.key}>
             <div className="space-tree__row">
               <button className="space-tree__eye" aria-pressed={shown} aria-label={`${shown ? "Hide" : "Show"} ${pc.name}`} onClick={() => hideIds(pc.ids, shown)}><Icon name={shown ? "eye" : "eye_off"} /></button>
-              <button className="space-tree__name" aria-expanded={single ? undefined : expanded} onClick={() => single ? setPicked({ kind: "part", ids: pc.ids }) : setOpen(o => expanded ? o.filter(k => k !== pc.key) : [...o, pc.key])}>{!single && <Icon name="chev_right" size={14} />}<b>{pc.name}</b>{pc.sub && <small>{pc.sub}</small>}</button>
+              <button className="space-tree__name" aria-expanded={single ? undefined : expanded} onClick={() => single ? choosePick({ kind: "part", ids: pc.ids }) : setOpen(o => expanded ? o.filter(k => k !== pc.key) : [...o, pc.key])}>{!single && <Icon name="chev_right" size={14} />}<b>{pc.name}</b>{pc.sub && <small>{pc.sub}</small>}</button>
               <span className="space-tree__n" title={`${pc.ids.length} ${pc.ids.length === 1 ? "part" : "parts"}`}>{pc.ids.length}</span>
               {pieces.length > 1 && <button className="space-chip" onClick={() => setHidden(payload.parts.map(p => p.id).filter(id => !pc.ids.includes(id)))}>Only this</button>}
             </div>
             {expanded && !single && <ul className="space-tree__kids">
-              {groupsOf(payload, pc.ids).map(g => { const on = picked?.kind === "part" && picked.ids.length === g.ids.length && g.ids.every(id => picked.ids.includes(id)); return <li key={g.name}><button className={on ? "is-on" : ""} aria-pressed={on} onClick={() => (selectStart.current = performance.now(), setPicked({ kind: "part", ids: g.ids }))}>{g.name} ({g.ids.length})</button></li>; })}
-              <li><button className={wholeOn ? "is-on" : ""} aria-pressed={wholeOn} onClick={() => setPicked(pc.key === "model" ? { kind: "piece", ids: [] } : { kind: "piece", ids: [], piece: pc.name })}>The whole {pc.wall ? "wall" : pc.key === "model" ? "model" : "piece"} ({pc.ids.length})</button></li>
+              {groupsOf(payload, pc.ids).map(g => { const on = picked?.kind === "part" && picked.ids.length === g.ids.length && g.ids.every(id => picked.ids.includes(id)); return <li key={g.name}><button className={on ? "is-on" : ""} aria-pressed={on} disabled={readonly} onClick={() => (selectStart.current = performance.now(), choosePick({ kind: "part", ids: g.ids }))}>{g.name} ({g.ids.length})</button></li>; })}
+              <li><button className={wholeOn ? "is-on" : ""} aria-pressed={wholeOn} disabled={readonly} onClick={() => choosePick(pc.key === "model" ? { kind: "piece", ids: [] } : { kind: "piece", ids: [], piece: pc.name })}>The whole {pc.wall ? "wall" : pc.key === "model" ? "model" : "piece"} ({pc.ids.length})</button></li>
             </ul>}
           </li>;
         })}</ul>
@@ -394,7 +581,23 @@ export function Space({ item, viewer, state, onPick }: Props) {
       </div>
       <button className="space-icon-btn" aria-label="Let go of what is picked" onClick={() => setPicked(null)}><Icon name="close" /></button>
     </div>}
-    {!viewer && <div className="space-veil" role="status"><span>Loading the model</span></div>}
+    {previewOn && mine && <section className="space-pbar" aria-label="A change to look at before it is saved">
+      <div className="space-pbar__t">
+        <p><b>{mine.title ? `${mine.title}: ` : ""}{mine.words}.</b></p>
+        <p className="space-counts"><span className="space-count is-added"><i aria-hidden="true">+</i>{partCount(mine.counts.added, "new")}</span><span className="space-count is-changed"><i aria-hidden="true">~</i>{partCount(mine.counts.changed, "changed")}</span><span className="space-count is-removed"><i aria-hidden="true">−</i>{partCount(mine.counts.removed, "removed")}</span><span className="space-pbar__quiet">Nothing is saved until you apply it.</span></p>
+      </div>
+      <div className="space-pbar__acts"><button className="space-btn space-btn--quiet" disabled={!!sending || applying} onClick={() => void answer("no")}>Not this</button><button className="space-btn space-btn--go" disabled={!!sending || applying} onClick={() => void answer("apply")}>{applying ? <i className="space-spin" aria-hidden="true" /> : <Icon name="check" size={15} />}{applying ? "Applying…" : "Apply"}</button></div>
+    </section>}
+    {stepOn && earlier && <section className="space-pbar is-step" aria-label="An earlier step">
+      {confirm ? <>
+        <div className="space-pbar__t"><p><b>Go back to this step?</b></p><p className="space-pbar__quiet">It becomes the current version, as a new step. Nothing is lost.</p></div>
+        <div className="space-pbar__acts"><button className="space-btn space-btn--quiet" disabled={sending === "back"} onClick={() => setConfirm(false)}>Cancel</button><button className="space-btn space-btn--go" disabled={sending === "back"} onClick={() => void returnTo()}>Yes, go back</button></div>
+      </> : <>
+        <div className="space-pbar__t"><p><span className="space-pbar__tag">An earlier step</span><b>{earlier.words}</b></p><p className="space-pbar__quiet">{whenWords(earlier.at)}, by {earlier.by}. This is how the model was then; nothing here can be changed.</p></div>
+        <div className="space-pbar__acts"><button className="space-btn space-btn--quiet" onClick={() => setConfirm(true)}>Go back to this</button><button className="space-btn space-btn--go" onClick={backToNow}>Back to now</button></div>
+      </>}
+    </section>}
+    {veil && <div className="space-veil" role="status"><span>{veil}</span></div>}
     <p className="space-foot">Model only. Check every size before you make it.</p>
     {stage && createPortal(<div className="space-over">
       <svg className="space-lines" aria-hidden="true">

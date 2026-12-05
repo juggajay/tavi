@@ -15,6 +15,9 @@ export function keep(itemId: string, value: Kept) {
   if (kept.size > 40) kept.delete(kept.keys().next().value!);
 }
 
+/** What was kept for this very item (the same model drawn again: a preview over it, or an earlier step of it). */
+export const keptOf = (itemId: string) => kept.get(itemId);
+
 /** What was kept for the item this one replaced, or for the one that replaced, and so on back. */
 export function keptFor(itemId: string, replaced: Record<string, string>): Kept | undefined {
   for (let id = replaced[itemId], n = 0; id && n < 24; id = replaced[id], n++) {

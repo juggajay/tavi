@@ -20,6 +20,7 @@ import { DECK_STYLE } from "./deck.js";
 import { PERGOLA_STYLE } from "./pergola.js";
 import { CEILING_MEMBERS } from "./ceiling-frame.js";
 import { workshopModel } from "./tools.js";
+import { checkedOnly } from "../gateway/preview.js";
 
 type Model = Extract<Item, { kind: "model" }>;
 const KEY = "wall_style:";
@@ -160,6 +161,23 @@ type Change = { action?: unknown; wall?: Record<string, unknown>; tag?: unknown;
 
 /** Change a wall by talking: each change in order on what made_by keeps, then it is made again in the old one's place. */
 export function changeWall(turn: TurnInfo, a: { item?: string; changes?: unknown }) {
+  const { old, made } = remadeWall(turn, a);
+  const shown = showModel(turn, { title: old.title, payload: made.payload, replaces: old.id }, "change_wall_frame");
+  if ("error" in shown) throw new WallError(shown.error);
+  const sets = arrangementsWith(turn, old);
+  return {
+    ...shownFacts(made, shown.item, shown.facts),
+    changed: changedParts(old.payload.parts, made.payload.parts),
+    ...(sets.length ? { in_arrangements: sets, arrangement_note: "Those arrangements still show the wall as it was; nothing in them was changed. To bring this one in, use change_arrangement with refresh on that piece." } : {}),
+  };
+}
+/** The same changes worked out and said, with nothing saved; drawn in his project space when he has the wall or its set open there. */
+export function checkWallChange(turn: TurnInfo, a: { item?: string; changes?: unknown }) {
+  const { old, made } = remadeWall(turn, a);
+  return checkedOnly(turn, { old, payload: made.payload, tool: "change_wall_frame", how: "change_wall_frame with the same item and changes, without check" }, { changed: changedParts(old.payload.parts, made.payload.parts) });
+}
+/** A wall with its changes applied in order and made again from what made_by keeps: nothing saved yet. */
+function remadeWall(turn: TurnInfo, a: { item?: string; changes?: unknown }) {
   const old = wallModel(turn, a.item);
   const w = JSON.parse(JSON.stringify(old.payload.made_by.params)) as Record<string, unknown> & { openings?: OpeningInput[]; overrides?: Override[] };
   if (!Array.isArray(a.changes) || !a.changes.length) throw new WallError(`Say what to change: ${words([...WALL_CHANGES])}.`);
@@ -204,14 +222,7 @@ export function changeWall(turn: TurnInfo, a: { item?: string; changes?: unknown
   if (!w.overrides?.length) delete w.overrides;
   const made = makeWallFrame(w);
   if ("error" in made) throw new WallError(made.error);
-  const shown = showModel(turn, { title: old.title, payload: made.payload, replaces: old.id }, "change_wall_frame");
-  if ("error" in shown) throw new WallError(shown.error);
-  const sets = arrangementsWith(turn, old);
-  return {
-    ...shownFacts(made, shown.item, shown.facts),
-    changed: changedParts(old.payload.parts, made.payload.parts),
-    ...(sets.length ? { in_arrangements: sets, arrangement_note: "Those arrangements still show the wall as it was; nothing in them was changed. To bring this one in, use change_arrangement with refresh on that piece." } : {}),
-  };
+  return { old, made };
 }
 
 /** What changed between the wall before and after, by member id, in a short form. */
@@ -404,8 +415,8 @@ export const wallTools = (ctx: TurnCtx): SdkMcpToolDefinition<any>[] => [
     async (a) => attempt(() => checkWalls(ctx.turn, a))),
   tool("make_wall_frame", "Build one wall frame as a 3D model from its description, after he said yes to check_walls: studs on the set-out, plates, noggings, and each opening framed with jamb studs, jack studs under the lintel, the lintel, a sill trimmer for a window and short studs above and below. Sizes in mm. The wall runs along x from its start; its thickness is y; z is up from the floor. An opening's width is its clear hole between the jack studs under the lintel (the lintel sits on them and runs to the full-height jamb studs); give width_is between_jambs only when the drawing measures it between the jamb studs. Each end needs its make-up (meets through, between or free, and the style's or its own stud count), and the studs need the end they are set out from (else the start, said as assumed): when the drawings don't settle these, ask him once. Every member size comes from the wall or its style; one that neither gives is refused and named, never guessed. It is saved and shown, and the result gives its size, members by name, stud centres from the start, each opening's clear hole and the members framing it, what was left out of the set-out and why, and anything assumed.",
     wallShape, async (a) => attempt(() => makeWall(ctx.turn, a))),
-  tool("change_wall_frame", "Change a wall made by make_wall_frame and make it again in the old one's place: give its item or exact name, or use the one on screen. Changes run in order: set (any of the wall's values), add_opening, change_opening (move or resize it by tag), remove_opening, style (switch to a saved style as it is now, or none), override (his own change to one member: move a stud by mm along the wall, double a stud, remove a stud or nogging, or add a stud at a point) and drop_override (by its number). His own changes stay with the wall and are done again every time it is made; one that no longer fits is said, not dropped. The result says which members were added, removed or moved, and whether the wall is a piece in an arrangement.",
-    { item: z.string().optional(), changes: z.array(change) }, async (a) => attempt(() => changeWall(ctx.turn, a))),
+  tool("change_wall_frame", "Change a wall made by make_wall_frame and make it again in the old one's place: give its item or exact name, or use the one on screen. Changes run in order: set (any of the wall's values), add_opening, change_opening (move or resize it by tag), remove_opening, style (switch to a saved style as it is now, or none), override (his own change to one member: move a stud by mm along the wall, double a stud, remove a stud or nogging, or add a stud at a point) and drop_override (by its number). His own changes stay with the wall and are done again every time it is made; one that no longer fits is said, not dropped. The result says which members were added, removed or moved, and whether the wall is a piece in an arrangement. check true only works it out and says what would change: nothing is saved, and in his project space it is drawn for him to Apply or refuse; after his yes send the same changes without check.",
+    { item: z.string().optional(), changes: z.array(change), check: z.boolean().optional().describe("true: say what would change and save nothing") }, async (a) => attempt(() => (a.check === true ? checkWallChange(ctx.turn, a) : changeWall(ctx.turn, a)))),
   tool("save_wall_style", "Save a framing style: the values a job's walls share (stud size and spacing, set-out end, plates, noggings, corner make-up, jamb and jack studs, sill trimmer, and a lintel table by opening width), and in roof the members its roofs share (rafters, ridge, hip, valley, overhangs, tail cut, joists, ties, gable studs, battens, fascia) for make_roof_frame. Only what he said or the drawings give: a new style holds no sizes until you put them in, and you never add one he didn't give. Values given replace the saved ones of the same name; the rest stay. Also save supplied floor, stair, deck, pergola and ceiling member groups for their makers; remove recipe.member takes one group out. Each model's own values win over its style.",
     styleShape, async (a) => attempt(() => saveStyle(a))),
   tool("wall_styles", "The saved framing styles, including supplied roof, floor, stair, deck, pergola and ceiling members: with no name, their names; with a name, that style's values in words.", { name: z.string().optional() }, async (a) => attempt(() => {

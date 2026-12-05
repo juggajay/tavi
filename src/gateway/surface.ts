@@ -11,6 +11,8 @@ import { mm, pieceOfPart, sizeWords, spotOn } from "../shared/model3d/spot.js";
 import { WALL_RECIPE } from "../store/model.js";
 import { readPadReport } from "../store/pad-drawing.js";
 import { shownWaiting } from "./padLink.js";
+import { describeSpace } from "./preview.js";
+import { wentBack } from "../store/steps.js";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -134,7 +136,7 @@ export function describeScreen(clientId: string | null): string | null {
   }
   if (!item) return null;
   const pick = checkedPick(screen?.pick, item.id);
-  if (item.kind === "model" && screen?.model) return `On screen now: ${describeItem(item)}${screen.model.apart ? ", pulled apart" : ""}${screen.model.sizes ? ", sizes showing" : ""}${pick ? describePick(pick, item) : ""}`;
+  if (item.kind === "model" && screen?.model) return `On screen now: ${describeItem(item)}${screen.model.apart ? ", pulled apart" : ""}${screen.model.sizes ? ", sizes showing" : ""}${wentBack(item.id) ? "; he went back to this earlier version himself, and it is the current one" : ""}${pick ? describePick(pick, item) : ""}${clientId && screen.space ? describeSpace(clientId) : ""}`;
   const pages = screen?.page_count && screen.page_count > 1 ? ` (page ${(screen.page_index ?? 0) + 1} of ${screen.page_count}; they can say "next")` : "";
   return `On screen now: ${describeItem(item)}${pages}${item.kind === "shopdrawing" ? onSheet(item.payload, screen?.page_index ?? 0) : ""}${pick ? describePick(pick, item) : ""}`;
 }

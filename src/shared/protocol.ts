@@ -32,6 +32,8 @@ export type ScreenState = {
   set?: string[];
   /** A 3D model's camera (Stage 13.2: a pin opens it the way it was being looked at). */
   camera?: CamPlace;
+  /** The desktop has this model open in its project space: a checked change to it is drawn there before it is saved. */
+  space?: boolean;
 };
 
 export type ScreenPick = {
@@ -330,6 +332,17 @@ export type Item =
 /** replaces: the id of a model it takes the place of (Stage 9.3): a screen showing that one swaps it in, keeping the view. */
 export type ServerItem = { type: "item"; item: Item; open: boolean; replaces?: string };
 export type ServerItemUpdate = { type: "item_update"; id: string; patch: Partial<Item> };
+/**
+ * A checked change drawn in the desktop's project space before it is saved (src/gateway/preview.ts). item: the model
+ * it is drawn over (the one open there); title: the piece's own model when the change is to one piece of it, else "";
+ * words: the change in plain words; counts: parts new, changed and removed in the model shown; payload: that model as
+ * it would be; state: waiting for his answer, or being made; until: when it stops waiting.
+ */
+export type SpacePreview = { id: string; item: string; title: string; words: string; counts: { added: number; changed: number; removed: number }; payload: ModelPayload; state: "waiting" | "applying"; until: string };
+/** To the app with that model open in its project space. preview null: it has gone, and why. */
+export type ServerPreview = { type: "preview"; item: string; preview: SpacePreview | null; gone?: "applied" | "refused" | "replaced" | "changed" | "expired" };
+/** One step in a model's history (src/store/steps.ts), newest first in a list: the version it made, what changed in plain words, when, and who (a bot's name, or "You"). */
+export type ModelStep = { item: string; words: string; at: string; by: string; now: boolean };
 /** A command for the client's pull-up surface (from the voice fast path, Stage 1.4). */
 export type SurfaceCommand =
   | { cmd: "clear" | "back" | "next" | "prev" | "zoom_out" | "zoom_in" }
@@ -426,6 +439,7 @@ export type ServerMessage =
   | ServerSettings
   | ServerItem
   | ServerItemUpdate
+  | ServerPreview
   | ServerSurface
   | ServerApprovalGone
   | ServerPins
