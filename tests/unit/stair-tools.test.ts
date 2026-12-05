@@ -56,7 +56,7 @@ assert.ok(changed.in_arrangements.some((a: { piece: string }) => a.piece === "St
 const secondPreview = await call("check_stair", { item: changed.item, changes: [{ action: "set", stair: { tread: { thickness_mm: 45 } } }] });
 const second = await call("change_stair", { check: secondPreview.check, confirmed: true });
 assert.equal(second.error, undefined, second.error);
-assert.equal(second.facts.tread_sizes[0].size_mm[0], 285, "going plus the actual nosing beyond the riser front");
+assert.equal(second.facts.tread_sizes[0].size_mm[0], 303, "going, the nosing beyond the riser front, and the thickness of the riser that stands on its back");
 assert.ok((getItem(second.item) as Model).payload.parts.some(p => p.id === "F1-A1"));
 const fresh = changeArrangement(turn, { item: arranged.item, changes: [{ action: "refresh", piece: "Steps" }] });
 const refreshed = getItem(fresh.item) as Model;

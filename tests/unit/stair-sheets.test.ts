@@ -75,7 +75,7 @@ const idsOf = (m: ModelPayload, re: RegExp) => m.parts.filter((p) => re.test(p.i
   close(running(set, "S1T1.marks"), [...tips, fact.overall_mm], "string marks");
   close(tips, fact.marks.map((x) => x.rise_line_mm), "the maker's marks");
   const said = texts(set).join(" | ");
-  for (const s of ["15 RISES OF 180 = 2700, 14 GOINGS OF 260 = 3640", "PITCH 34.7°", "STRING 300 x 45, MARK 1", "300 x 45, 4404.4 LONG POINT TO LONG POINT", "14 STEPS, 316.2 APART ALONG THE TOP EDGE", "FOOT: PLUMB CUT 55.3° TO THE EDGE", "FOOT: LEVEL CUT 34.7° TO THE EDGE", "TOP: PLUMB CUT 55.3° TO THE EDGE", "LEVEL CUT 34.7° TO THE EDGE,", "260 LONG", "180 LONG", `${mm(fact.throat_mm!)} LEFT UNDER THE HEEL,`, "F1 UP", "FLOOR ABOVE (AS GIVEN)", "TREAD 2: 285 x 40", "RISER 18 THICK,", "ITS FACE 25 BEHIND THE NOSING"]) assert.ok(said.includes(s), `"${s}" is on the sheets`);
+  for (const s of ["15 RISES OF 180 = 2700, 14 GOINGS OF 260 = 3640", "PITCH 34.7°", "STRING 300 x 45, MARK 1", "300 x 45, 4404.4 LONG POINT TO LONG POINT", "14 STEPS, 316.2 APART ALONG THE TOP EDGE", "FOOT: PLUMB CUT 55.3° TO THE EDGE", "FOOT: LEVEL CUT 34.7° TO THE EDGE", "TOP: PLUMB CUT 55.3° TO THE EDGE", "LEVEL CUT 34.7° TO THE EDGE,", "260 LONG", "180 LONG", `${mm(fact.throat_mm!)} LEFT UNDER THE HEEL,`, "F1 UP", "FLOOR ABOVE (AS GIVEN)", "TREAD 2: 303 x 40", "RISER 18 THICK,", "ITS FACE 25 BEHIND THE NOSING"]) assert.ok(said.includes(s), `"${s}" is on the sheets`);
   // the step detail's rise, going and tread thickness, between two treads of the model
   const t2 = boxOf(m, "F1-T2"), t3 = boxOf(m, "F1-T3");
   const step = set.sheets[0].meta.dims.filter((d) => d.view === "S1F1D").map((d) => d.value).sort((a, b) => a - b);
@@ -141,7 +141,7 @@ for (const [name, input, tag] of [["quarter", quarterInput(), "S2"], ["dog-leg",
   assert.equal(table.filter((p) => p.s === "RISER").length, 14);
   const cut = (m.parts.find((p) => p.id === "F1-S2")!.cuts![0] as { points: number[][] }).points;
   const rowY = table.find((p) => p.s === "TREAD")!.at[1], row = table.filter((p) => Math.abs(p.at[1] - rowY) < 0.01).sort((a, b) => a.at[0] - b.at[0]).map((p) => p.s);
-  assert.deepEqual(row, ["1", mm(cut[3][0]), mm(290 - cut[3][1]), "242", "40", "12", "TREAD"]);
+  assert.deepEqual(row, ["1", mm(cut[3][0]), mm(290 - cut[3][1]), "260", "40", "12", "TREAD"]);
   // the running sizes along its edge are to the tread housings' corners and its long point
   const corners = st.facts.stringers[1].housings.filter((h) => h.kind === "tread").length;
   assert.ok(running(set, "S3T1.marks").length >= corners - 1 && Math.abs(running(set, "S3T1.marks").at(-1)! - st.facts.stringers[1].overall_mm) < 0.06);

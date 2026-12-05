@@ -184,8 +184,11 @@ export function buildStair(resolved: ReturnType<typeof resolveStair>): StairMade
     const startPart = parts.length;
     const treadY = housed ? t - hd : 0, treadWidth = housed ? W + 2 * hd : W;
     const steps = Array.from({ length: m }, (_, k) => ({ k, x: k * G, z: (k + 1) * R }));
+    // Built from the bottom up: riser, tread, riser. A closed riser stands on the back of the tread below it, so
+    // every tread with a riser above runs back under that riser by its thickness.
+    const under = (k: number) => k < N - 1 ? rt : 0;
     for (const { k, x, z } of steps) {
-      const sz: Vec3 = [G + nose, treadWidth, tt], id = `${F}-T${k + 1}`;
+      const sz: Vec3 = [G + nose + under(k), treadWidth, tt], id = `${F}-T${k + 1}`;
       box(id, "Tread", [x - rt - nose, treadY, z - tt], sz); treadSizes.push({ id, size_mm: sz });
     }
     if (!w.open_risers) for (let k = 0; k < N; k++) {
@@ -234,27 +237,40 @@ export function buildStair(resolved: ReturnType<typeof resolveStair>): StairMade
         }
       } else {
         const cy = q.y === 0 ? q.t - hd : -1, depth = hd + 1;
-        const pocket = (k: number, kind: string, x: number, z: number, dx: number, dz: number) => {
-          // Cutter coordinates are in the string's own sloping frame; the slot stays level in the flight.
+        // Each housing is listed as its own rectangle; the timber is cut to their outline.
+        const housing = (k: number, kind: string, x: number, z: number, dx: number, dz: number): P2[] => {
           const pts: P2[] = [[x, z], [x + dx, z], [x + dx, z + dz], [x, z + dz]];
           const crossDepth = pts.map(([xx, zz]) => own(xx, zz)[1]);
           if (Math.min(...crossDepth) < -EPS || Math.max(...crossDepth) > q.D + EPS) fail("A housing breaks a stringer's long edge; give more string depth or change the stated top margin.");
-          cuts.push({ type: "prism", plane: "xz", points: pts.map(([xx, zz]) => own(xx, zz)), depth, at: [0, cy, 0] });
           housings.push({ step: k + 1, kind, position_mm: [x, q.y === 0 ? q.t - hd : q.y, z], size_mm: [dx, hd, dz], depth_mm: hd });
+          return pts;
         };
-        // One L-shaped pocket per step: the actual tread and riser rectangles share their meeting face.
+        // Cutter coordinates are in the string's own sloping frame; the slot stays level in the flight.
+        const cut = (outline: P2[]) => {
+          // a point given twice running is left out; one on a straight run stays, as a housing's own corner
+          const pts = outline.filter((v, i, o) => Math.hypot(v[0] - o[(i + 1) % o.length][0], v[1] - o[(i + 1) % o.length][1]) > EPS);
+          cuts.push({ type: "prism", plane: "xz", points: pts.map(([xx, zz]) => own(xx, zz)), depth, at: [0, cy, 0] });
+        };
+        // Closed risers: each riser stands on the back of the tread below, so its pocket opens into that tread's.
+        // A step's pocket is cut as one outline, and where it meets the pocket below it dips into that one by a
+        // small point, so two cuts never end on the same face.
+        const dip = (x: number, z: number): P2[] => [[x - rt, z], [x - rt / 2, z - tt / 2], [x, z]];
         for (const { k, x, z } of steps) {
-          const xa = Math.max(0, x - rt - nose), xb = x + G - rt;
+          const xa = Math.max(0, x - rt - nose), xb = x + G - rt + under(k);
           if (xa >= xb) fail("A tread has no housing length; give a smaller nosing or riser thickness.");
-          pocket(k, "tread", xa, z - tt, xb - xa, tt);
-          if (!w.open_risers && k > 0) {
-            pocket(k, "riser", x - rt, k * R, rt, R - tt);
-            cuts.splice(-2, 2, { type: "prism", plane: "xz", depth, at: [0, cy, 0], points: [[xa, z - tt], [x - rt, z - tt], [x - rt, k * R], [x, k * R], [x, z - tt], [xb, z - tt], [xb, z], [xa, z]].filter((v, i, a) => Math.hypot(v[0] - a[(i + 1) % a.length][0], v[1] - a[(i + 1) % a.length][1]) > EPS).map(([xx, zz]) => own(xx, zz)) });
-          }
+          const treadPocket = housing(k, "tread", xa, z - tt, xb - xa, tt);
+          if (w.open_risers || k === 0) { cut(treadPocket); continue; }
+          housing(k, "riser", x - rt, k * R, rt, R - tt);
+          cut([[xa, z - tt], [x - rt, z - tt], ...dip(x, k * R), [x, z - tt], [xb, z - tt], [xb, z], [xa, z]]);
         }
-        if (!w.open_risers && !lastLevel) pocket(N - 1, "riser", (N - 1) * G - rt, (N - 1) * R, rt, terminalHeight);
         // The landing nose receives the same stated housing depth as the flight's treads.
-        if (fi < nf - 1 && rt + nose > 0) pocket(N - 1, "landing", run - rt - nose, N * R - l!.deck_mm!, rt + nose, l!.deck_mm!);
+        const nosePocket = fi < nf - 1 && rt + nose > 0 ? { x: run - rt - nose, z: N * R - l!.deck_mm! } : null;
+        if (!w.open_risers && !lastLevel) {
+          const z0 = (N - 1) * R, z1 = z0 + terminalHeight;
+          housing(N - 1, "riser", run - rt, z0, rt, terminalHeight);
+          if (nosePocket) housing(N - 1, "landing", nosePocket.x, nosePocket.z, rt + nose, l!.deck_mm!);
+          cut([...dip(run, z0), [run, z1], ...(nosePocket ? [[run, N * R], [nosePocket.x, N * R], [nosePocket.x, nosePocket.z]] as P2[] : []), [run - rt, z1]]);
+        } else if (nosePocket) cut(housing(N - 1, "landing", nosePocket.x, nosePocket.z, rt + nose, l!.deck_mm!));
       }
       const at: Vec3 = [a0 * c - b0 * s, q.y, a0 * s + b0 * c];
       const pts = raw.map(([x, z]) => own(x, z));

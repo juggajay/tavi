@@ -197,17 +197,21 @@ function audit(m: StairMade, clashes = true) {
     const startX = fl.origin_mm[0] * direction[0] + fl.origin_mm[1] * direction[1];
     const builtRun = Math.max(...strings.flatMap(p => p.polys.flatMap(poly => poly.v)).map(v => v[0] * direction[0] + v[1] * direction[1])) - startX;
     near(builtRun, (fl.goings + Number(fl.top_tread.startsWith("level"))) * fl.going_mm, "measured string stop including one-tread flights");
-    const centres = ts.map(p => (p.bbox.min[0] + p.bbox.max[0]) / 2 * direction[0] + (p.bbox.min[1] + p.bbox.max[1]) / 2 * direction[1]).sort((a, b) => a - b);
-    const going = centres[1] === undefined ? fl.going_mm : centres[1] - centres[0]; near(going, fl.going_mm);
-    centres.slice(1).forEach((x, i) => near(x - centres[i], going, "tread going"));
+    // goings are nosing to nosing: a tread under a riser is longer at its back than a level top tread with none above
+    const along = (bp: typeof ts[number]) => bp.polys.flatMap(poly => poly.v).map(v => v[0] * direction[0] + v[1] * direction[1]);
+    const front = (bp: typeof ts[number]) => Math.min(...along(bp)), rear = (bp: typeof ts[number]) => Math.max(...along(bp));
+    const noses = ts.map(front).sort((a, b) => a - b);
+    const going = noses[1] === undefined ? fl.going_mm : noses[1] - noses[0]; near(going, fl.going_mm);
+    noses.slice(1).forEach((x, i) => near(x - noses[i], going, "tread going"));
     near(Math.atan2(rise, going) * 180 / Math.PI, fl.pitch_deg, "measured pitch", 0.01);
     near(2 * rise + going, fl.two_r_plus_g_mm); near(fl.risers * rise, fl.total_rise_mm); near(fl.goings * going, fl.total_going_mm);
     assert.equal(ts.length, fl.goings + Number(fl.top_tread.startsWith("level")));
     const rs = b.parts.filter(p => p.id.startsWith(fl.id + "-R"));
     assert.equal(rs.length, m.payload.made_by!.params.open_risers ? 0 : fl.risers);
-    const front = (bp: typeof ts[number]) => Math.min(...bp.polys.flatMap(poly => poly.v).map(v => v[0] * direction[0] + v[1] * direction[1]));
     for (const [i, tp] of ts.entries()) {
       if (rs[i]) near(front(rs[i]) - front(tp), fl.nosing_mm, "actual nosing beyond riser front");
+      // built riser, tread, riser: the riser above stands on the back of this tread, flush with its back edge
+      if (rs[i + 1]) { near(rear(tp), rear(rs[i + 1]), "the tread runs back under the riser above"); near(rs[i + 1].bbox.min[2], tp.bbox.max[2], "the riser above stands on the tread"); }
     }
     if (fl.id === "F1" && f.landing) {
       const deck = b.parts.find(p => p.id === "L-deck")!;
@@ -289,7 +293,11 @@ function audit(m: StairMade, clashes = true) {
         const ys = [y, y + dy];
         for (const xx of [x, x + dx]) for (const zz of [z, z + dz]) assert.ok(verts.some(v => Math.abs(v[0] - xx) < 0.1 && Math.abs(v[2] - zz) < 0.1 && ys.some(yy => Math.abs(v[1] - yy) < 0.1)), `${string.id} pocket corner ${h.step} ${h.kind}`);
         near(dy, h.depth_mm);
+        // A riser stands on the tread below, so its housing opens into that tread's: no skin of timber between them.
+        if (h.kind === "riser") assert.ok(!p.polys.some(poly => Math.abs(Math.abs(poly.p.n[2]) - 1) < 1e-6 && poly.v.map(local).every(v => Math.abs(v[2] - z) < 0.01 && v[0] > x - 0.01 && v[0] < x + dx + 0.01)), `${string.id} riser ${h.step} housing opens into the tread housing below`);
       }
+      // The housings take out exactly their own rectangles: none cut twice, none missed.
+      near(blank.volume - p.volume, string.housings.reduce((sum, h) => sum + h.size_mm[0] * h.size_mm[1] * h.size_mm[2], 0), `${string.id} timber taken out by its housings`, 1);
     }
   }
   if (f.landing) {
