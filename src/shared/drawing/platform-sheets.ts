@@ -18,7 +18,7 @@ import type { BuiltModel } from "../model3d/build.js";
 import { type V3, applyDir } from "../model3d/math.js";
 import { type ViewLines, drawSection, partEdges } from "./hlr.js";
 import type { PartInfo } from "./parts.js";
-import { type DimSpec, Occupied, footAt, leaderNote } from "./dims.js";
+import { type DimSpec, FIRST, Occupied, footAt, leaderNote } from "./dims.js";
 import { type Box, DASH, type P2, type Prim, TH, W, mm, textBox, wrap } from "./prims.js";
 import { type HatchStyle, type Placement, sectionMarker, text, toPage } from "./render.js";
 import { type Block, type ViewBuild, addPrims, blockH, clipLines, key, placeView, titleUnder } from "./blocks.js";
@@ -37,8 +37,25 @@ export type PLayer = "post" | "lower" | "upper" | "cover";
 export type PMember = { index: number; mark: number; id: string; name: string; layer: PLayer; box: Box; z0: number; z1: number; way: 0 | 1 | 2 | -1 };
 /** A piece of the cover on the plan: a decking board, a flooring sheet or board. index: its part, when it is one. */
 export type CoverPiece = { id: string; row: number; box: Box; edges: [P2, P2][]; length: number; width: number; index?: number };
+/**
+ * What a kind built on these sheets says of itself where the floor's and the deck's own rules do not hold (a ceiling
+ * frame's joists sit on walls that are not parts; a pergola's members are cut to shapes): ceiling-sheets.ts,
+ * pergola-sheets.ts. A floor frame and a deck have none.
+ */
+export type PlatformOwn = {
+  /** where a member crosses what carries it, from its end nearest the set-out corner */
+  bearings?: (m: PMember) => number[];
+  /** the line under a member laid flat that says what its running sizes are to; and the one said when they differ */
+  below?: (m: PMember) => string;
+  differs?: (m: PMember) => string;
+  /** the plan a member's mark is on, for the schedule */
+  markedOn?: (m: PMember) => string;
+  /** a member's cuts in a few words, for the cutting list */
+  ends?: (index: number) => string;
+};
 export type PlatformInfo = {
-  kind: "floor" | "deck";
+  kind: "floor" | "deck" | "ceiling" | "pergola";
+  own?: PlatformOwn;
   tag: string;
   built: BuiltModel;
   parts: PartInfo[];
@@ -96,8 +113,8 @@ export function sameParts(m: ModelPayload, made: ModelPayload): boolean {
 export const onPlan = (P: Pick<PlatformInfo, "right" | "up" | "zero">, v: V3): P2 => [(v[0] - P.zero[0]) * P.right[0] + (v[1] - P.zero[1]) * P.right[1], (v[0] - P.zero[0]) * P.up[0] + (v[1] - P.zero[1]) * P.up[1]];
 
 /** The frame as its parts measure, on a plan whose two ways are given: each member's box, heights, layer and way. */
-export function platformOf(a: Omit<PlatformInfo, "members" | "frame" | "corner" | "views" | "sheets" | "segs" | "cuts" | "ends"> & { model: ModelPayload; joistZ: number; coverZ: number }): PlatformInfo {
-  const { model, joistZ, coverZ, ...rest } = a;
+export function platformOf(a: Omit<PlatformInfo, "members" | "frame" | "corner" | "views" | "sheets" | "segs" | "cuts" | "ends" | "own"> & { model: ModelPayload; joistZ: number; coverZ: number; layerOf?: (name: string, way: PMember["way"]) => PLayer }): PlatformInfo {
+  const { model, joistZ, coverZ, layerOf, ...rest } = a;
   const members = model.parts.map((p, i): PMember => {
     const bp = a.built.parts[i];
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
@@ -113,7 +130,8 @@ export function platformOf(a: Omit<PlatformInfo, "members" | "frame" | "corner" 
     const g = applyDir(bp.frame, bp.grain === "x" ? [1, 0, 0] : bp.grain === "y" ? [0, 1, 0] : [0, 0, 1]);
     const along = (d: V3) => Math.abs(g[0] * d[0] + g[1] * d[1] + g[2] * d[2]) > 0.999;
     const way = along(a.right) ? 0 : along(a.up) ? 1 : along([0, 0, 1]) ? 2 : -1;
-    const layer: PLayer = z0 >= coverZ - 0.05 ? "cover" : z1 > joistZ + 0.05 ? "upper" : way === 2 ? "post" : "lower";
+    // (a floor's and a deck's layers are told by height; a kind whose are not says each member's by what it is)
+    const layer: PLayer = layerOf ? layerOf(p.name, way) : z0 >= coverZ - 0.05 ? "cover" : z1 > joistZ + 0.05 ? "upper" : way === 2 ? "post" : "lower";
     return { index: i, mark: a.parts[i].mark, id: p.id, name: p.name, layer, box: [x0, y0, x1, y1], z0, z1, way };
   });
   const frame = boxOf(a.outline);
@@ -139,8 +157,8 @@ export function edgeAt(poly: P2[], at: number, side: "below" | "above" | "left" 
   return side === "below" || side === "left" ? Math.min(...vs) : Math.max(...vs);
 }
 /** The far side of the frame from the set-out corner, one way: where a running size ends at the overall size. */
-const farOf = (P: PlatformInfo, i: number) => (Math.abs(P.corner[i] - P.frame[i]) < 0.05 ? P.frame[i + 2] : P.frame[i]);
-const cornerWords = (P: PlatformInfo) => `${Math.abs(P.corner[1] - P.frame[1]) < 0.05 ? "BOTTOM" : "TOP"} ${Math.abs(P.corner[0] - P.frame[0]) < 0.05 ? "LEFT" : "RIGHT"}`;
+export const farOf = (P: PlatformInfo, i: number) => (Math.abs(P.corner[i] - P.frame[i]) < 0.05 ? P.frame[i + 2] : P.frame[i]);
+export const cornerWords = (P: PlatformInfo) => `${Math.abs(P.corner[1] - P.frame[1]) < 0.05 ? "BOTTOM" : "TOP"} ${Math.abs(P.corner[0] - P.frame[0]) < 0.05 ? "LEFT" : "RIGHT"}`;
 
 /** What the plans set out, each as places on the plan: post lines along the bearers, bearer lines across them, joist
  *  centres along the bearers, blocking rows across them. */
@@ -158,24 +176,25 @@ export function setOutOf(P: PlatformInfo) {
 
 /* ---------------- small pieces ---------------- */
 
-function stations(lines: ViewLines, extra: { across?: number[]; up?: number[] } = {}): RoofView {
+export function stations(lines: ViewLines, extra: { across?: number[]; up?: number[] } = {}): RoofView {
   const pts = lines.chains.flatMap((c) => c.pts);
   return { across: [...pts.map((p) => p[0]), ...(extra.across ?? [])], up: [...pts.map((p) => p[1]), ...(extra.up ?? [])] };
 }
-function note(b: Block, occ: Occupied, tip: P2, s: string, view: string, prefer: P2[] = []) {
+export function note(b: Block, occ: Occupied, tip: P2, s: string, view: string, prefer: P2[] = []) {
   const n = leaderNote(tip, s, occ, view, prefer);
   if (n) addPrims(b, n.prims);
   return !!n;
 }
-/** A mark on each different member of a view: on every one where there are four or fewer alike, else on one of them. */
-function markAll(b: Block, occ: Occupied, view: string, ms: { mark: number; rect: Box; angled?: boolean }[], near: P2): number[] {
+/** A mark on each different member of a view: on every one where there are four or fewer alike (or as few as "each"
+ *  says), else on one of them. */
+export function markAll(b: Block, occ: Occupied, view: string, ms: { mark: number; rect: Box; angled?: boolean }[], near: P2, each = 4): number[] {
   const by = new Map<number, Box[]>();
   // (a member lying at an angle: the mark goes to its middle, where its box's middle is on it)
   for (const m of ms) by.set(m.mark, [...(by.get(m.mark) ?? []), m.angled ? [mid(m.rect, 0) - 0.2, mid(m.rect, 1) - 0.1, mid(m.rect, 0) + 0.2, mid(m.rect, 1) + 0.1] : m.rect]);
   const missing: number[] = [];
   for (const [mark, rects] of [...by].sort((p, q) => p[1].length - q[1].length || p[0] - q[0])) {
     let placed = 0;
-    for (const group of rects.length <= 4 ? rects.map((r) => [r]) : [rects]) {
+    for (const group of rects.length <= each ? rects.map((r) => [r]) : [rects]) {
       const got = placeMark(occ, group, mark, view, near);
       if (!got) continue;
       addPrims(b, got.prims);
@@ -188,7 +207,7 @@ function markAll(b: Block, occ: Occupied, view: string, ms: { mark: number; rect
 }
 
 /** Writing on writing anywhere in a block (running sizes too close together to be read). */
-function crowded(b: Block) {
+export function crowded(b: Block) {
   const ts = b.prims.flatMap((p) => (p.t === "text" ? [textBox(p)] : [])).map((x): Box => [x[0] + 0.4, x[1] + 0.4, x[2] - 0.4, x[3] - 0.4]);
   for (let i = 0; i < ts.length; i++) for (let j = i + 1; j < ts.length; j++) if (Math.min(ts[i][2], ts[j][2]) - Math.max(ts[i][0], ts[j][0]) > 0.25 && Math.min(ts[i][3], ts[j][3]) - Math.max(ts[i][1], ts[j][1]) > 0.25) return true;
   return false;
@@ -196,8 +215,8 @@ function crowded(b: Block) {
 
 /* ---------------- a plan ---------------- */
 
-type Running = { side: "below" | "right"; from: number; to: number[]; id: string };
-type PlanSpec = {
+export type Running = { side: "below" | "right"; from: number; to: number[]; id: string };
+export type PlanSpec = {
   view: string;
   bubble: string;
   title: string;
@@ -216,7 +235,7 @@ type PlanSpec = {
   notes?: { at: P2; s: string; out?: boolean }[];
 };
 
-function planView(P: PlatformInfo, scale: number, s: PlanSpec): { b: Block; missing: number[] } {
+export function planView(P: PlatformInfo, scale: number, s: PlanSpec): { b: Block; missing: number[] } {
   const k = 1 / scale, view = s.view;
   const bb = boxOf([...s.solid, ...s.under, ...s.centres].flat());
   const lines: ViewLines = { chains: [...joinSegments(s.solid), ...joinSegments(s.under).map((c) => ({ ...c, kind: "hidden" as const }))], arcs: [], hatches: [], min: [bb[0], bb[1]], max: [bb[2], bb[3]], ms: 0 };
@@ -484,7 +503,7 @@ export function levelsOf(P: PlatformInfo): { v: number; what: string }[] {
 
 const HATCH = (scale: number): HatchStyle => ({ angle: 45, gap: scale <= 10 ? 1.6 : 0.9 });
 /** What is cut across its length is hatched; what is cut along it is left clear. */
-const hatchOf = (P: PlatformInfo, cut: Cut, scale: number) => (part: number) => {
+export const hatchOf = (P: PlatformInfo, cut: Cut, scale: number) => (part: number) => {
   const m = P.members[part];
   return m && m.way !== cut.axis && m.way !== 2 ? HATCH(scale) : null;
 };
@@ -616,6 +635,7 @@ export function endsOf(P: PlatformInfo, index: number): Ends {
 
 /** Where a member sits on what carries it: the centre of each support under it, from its end nearest the set-out corner. */
 export function bearingsOf(P: PlatformInfo, m: PMember): number[] {
+  if (P.own?.bearings) return P.own.bearings(m);
   if (m.way !== 0 && m.way !== 1) return [];
   const w = m.way, o = 1 - w;
   const under = P.members.filter((s) => s !== m && Math.abs(s.z1 - m.z0) < 0.05 && s.way !== w && s.box[o] < m.box[o + 2] - 0.05 && s.box[o + 2] > m.box[o] + 0.05 && s.box[w] < m.box[w + 2] - 0.05 && s.box[w + 2] > m.box[w] + 0.05);
@@ -659,13 +679,21 @@ export function flatView(P: PlatformInfo, ms: PMember[], scale: number, view: st
   const vm = b.views[0];
   const pl: Placement = { ox: vm.ox, oy: vm.oy, k, view };
   if (bears.length) b.dims.push(...runningBelow(b, occ, pl, vm.box[1], 0, [...bears, L], "SET-OUT END", (a, c) => key(frame, "bear", a, c), `${view}.bears`, undefined, true));
+  // (a ceiling's or a pergola's member: the end's name goes under its small circle when there was no room beside it)
+  if (bears.length && P.own && !b.prims.some((p) => p.t === "text" && p.s === "SET-OUT END")) {
+    const t = text([vm.ox - 1.5, vm.box[1] - FIRST - 4.5], "SET-OUT END", TH.note, { anchor: "end", base: "middle", layer: "DIMS", role: "note", view });
+    if (occ.free(textBox(t))) {
+      addPrims(b, [t]);
+      occ.texts.push(textBox(t));
+    }
+  }
   const carried = m.layer === "lower" ? P.words.posts : m.layer === "cover" ? "JOISTS" : "BEARERS";
   const sub = [
     `${mm(pi.W)} x ${mm(pi.T)}, ${mm(L)} ${E.square ? "LONG, CUT SQUARE AT BOTH ENDS" : E.shaped ? "LONG OVERALL" : "LONG POINT TO LONG POINT"}`,
     ...(also ? [also] : []),
     ...(E.square ? [] : [`SEEN ${E.face === "edge" ? "ON ITS EDGE" : "ON ITS FACE"}. ${E.shaped ? "CUT TO THE SHAPE DRAWN" : `ENDS: ${E.words}`}`]),
     ...(brk ? ["ITS PLAIN MIDDLE IS BROKEN OUT OF THE VIEW"] : []),
-    ...(bears.length ? [`BELOW: TO THE CENTRE OF EACH OF THE ${carried} IT SITS ON`] : E.square && all.some((x) => x.length) && !alike ? [`WHERE IT SITS ON THE ${carried} DIFFERS FROM ONE TO THE NEXT: SEE THE PLANS`] : []),
+    ...(bears.length ? [P.own?.below?.(m) ?? `BELOW: TO THE CENTRE OF EACH OF THE ${carried} IT SITS ON`] : E.square && all.some((x) => x.length) && !alike ? [P.own?.differs?.(m) ?? `WHERE IT SITS ON THE ${carried} DIFFERS FROM ONE TO THE NEXT: SEE THE PLANS`] : []),
   ].flatMap((s) => wrap(s, TH.note, E.square ? 118 : 84)).join("\n");
   titleUnder(b, vm, bubble, title, scale, undefined, sub);
   P.views[view] = stations(lines, { across: [0, L, ...bears], up: [0, D] });
@@ -710,7 +738,7 @@ export function cutGroups(P: PlatformInfo): CutGroup[] {
   const out = new Map<string, CutGroup>();
   for (const m of P.members) {
     const pi = P.parts[m.index], first = P.members.find((x) => x.mark === m.mark)!;
-    const e = endsOf(P, first.index).words, k = `${r1(pi.W)}|${r1(pi.T)}|${r1(pi.L)}|${e}`;
+    const e = P.own?.ends?.(first.index) ?? endsOf(P, first.index).words, k = `${r1(pi.W)}|${r1(pi.T)}|${r1(pi.L)}|${e}`;
     const g = out.get(k) ?? { W: pi.W, T: pi.T, L: pi.L, qty: 0, marks: [], names: new Map<string, number>(), ends: e };
     g.qty++;
     if (!g.marks.includes(m.mark)) g.marks.push(m.mark);
@@ -840,7 +868,37 @@ export function platformPages(P: PlatformInfo, ctx: RoofCtx): Page[] {
     if (!done) fail("sections");
   }
 
-  // ---- laid flat: each different member that sits on supports or has a cut at an angle (alike ones as one view) ----
+  // ---- laid flat: each different member that sits on supports or has a cut at an angle; then the lists ----
+  pages.push(...flatPages(P, ctx, common), ...listPages(P, ctx, common));
+  return pages;
+}
+
+const TWO = { floor: "floors", deck: "decks", ceiling: "ceilings", pergola: "pergolas" } as const;
+const sheetOf = (P: PlatformInfo) => (kind: string, extra: Partial<FrameSheet> = {}): FrameSheet => ({ kind: `${P.kind}-${kind}` as FrameSheet["kind"], [P.kind]: P.tag, ...extra });
+
+/** Views onto as few sheets as they go on, in order: down one column, or two, or three (the notes after the first lot). */
+export function packViews(views: Block[], extra: Block[]): Block[] | null {
+  const got: Block[] = [];
+  for (let i = 0; i < views.length; ) {
+    let placed = 0;
+    for (let n = Math.min(views.length - i, 12); n >= 1 && !placed; n--) {
+      const vs = views.slice(i, i + n), more = got.length ? [] : extra;
+      const cols = (c: number) => join(Array.from({ length: c }, (_, j) => join([...vs.slice(Math.ceil((j * n) / c), Math.ceil(((j + 1) * n) / c)), ...(j === c - 1 ? more : [])], false, 10)), true, 12);
+      const b = firstFit([1, 2, 3].filter((c) => c <= n).map(cols));
+      if (b) ((placed = n), got.push(b));
+    }
+    if (!placed) return null;
+    i += placed;
+  }
+  return got;
+}
+
+/** The members laid flat, on their sheets: each different member that sits on supports or has a cut at an angle (alike
+ *  ones as one view). */
+export function flatPages(P: PlatformInfo, ctx: RoofCtx, common: string[]): Page[] {
+  const pages: Page[] = [], NAME = P.words.NAME, sheet = sheetOf(P);
+  const v = (s: string) => `${P.tag}${s}`;
+  const fail = (what: string): never => { throw new FrameError(`${P.tag}'s ${what} doesn't fit on an A3 sheet even at 1:100. Make it as two ${TWO[P.kind]}.`); };
   const byMark = new Map<number, PMember[]>();
   for (const m of P.members) byMark.set(m.mark, [...(byMark.get(m.mark) ?? []), m]);
   const drawn = [...byMark.values()].filter((ms) => ms[0].layer !== "post" && ms[0].way !== 2 && (!endsOf(P, ms[0].index).square || (ms[0].layer !== "cover" && bearingsOf(P, ms[0]).length > 0)));
@@ -872,7 +930,7 @@ export function platformPages(P: PlatformInfo, ctx: RoofCtx): Page[] {
       "A MEMBER NOT DRAWN HERE IS A PLAIN LENGTH CUT SQUARE AT BOTH ENDS, OR ONE OF SEVERAL LENGTHS CUT ALIKE WHOSE LONGEST IS DRAWN: THE CUTTING LIST HAS A ROW FOR EVERY ONE.",
     ];
     const letters = "EFGHJKLMNQRTUVWXYZ";
-    let flatPages: Page[] | null = null;
+    let laid: Page[] | null = null;
     // a plain length goes whole, at one scale for them all; one cut at an angle goes larger, its middle broken out
     const cutAt = (ms: PMember[]) => !endsOf(P, ms[0].index).square;
     // (as large as its depth and its unbroken length let it go on the sheet)
@@ -880,22 +938,7 @@ export function platformPages(P: PlatformInfo, ctx: RoofCtx): Page[] {
     const scaleOf = new Map(shown.filter((q) => cutAt(q.ms)).map((q) => [q, larger(q)]));
     delete P.views.fit;
     const { notes, block } = ctx.split(flatOwn, [], `${P.tag} MEMBER NOTES`);
-    /** Views onto as few sheets as they go on, in order: down one column, or two, or three (the notes after the first lot). */
-    const pack = (views: Block[], extra: Block[]): Block[] | null => {
-      const got: Block[] = [];
-      for (let i = 0; i < views.length; ) {
-        let placed = 0;
-        for (let n = Math.min(views.length - i, 12); n >= 1 && !placed; n--) {
-          const vs = views.slice(i, i + n), more = got.length ? [] : extra;
-          const cols = (c: number) => join(Array.from({ length: c }, (_, j) => join([...vs.slice(Math.ceil((j * n) / c), Math.ceil(((j + 1) * n) / c)), ...(j === c - 1 ? more : [])], false, 10)), true, 12);
-          const b = firstFit([1, 2, 3].filter((c) => c <= n).map(cols));
-          if (b) ((placed = n), got.push(b));
-        }
-        if (!placed) return null;
-        i += placed;
-      }
-      return got;
-    };
+    const pack = packViews;
     const no = new Map(shown.map((q, i) => [q, i]));
     const draw = (q: { ms: PMember[]; also: string }, sc: number) => flatView(P, q.ms, sc, `${v("T")}${no.get(q)! + 1}`, letters[no.get(q)!] ?? String(no.get(q)! + 1), q.also);
     const plain = shown.filter((q) => !cutAt(q.ms)), cut = shown.filter((q) => cutAt(q.ms));
@@ -911,13 +954,31 @@ export function platformPages(P: PlatformInfo, ctx: RoofCtx): Page[] {
     const cutPages = pack(cut.map((q) => draw(q, scaleOf.get(q)!)), plain.length ? [] : block)?.map((b) => ({ b, sc: Math.min(...cut.map((q) => scaleOf.get(q)!)) })) ?? null;
     if (plainPages && cutPages) {
       const all = [...plainPages, ...cutPages];
-      flatPages = all.map((pg, n) => ({ blocks: [centre(pg.b)], subtitle: `${NAME} ${P.tag} MEMBERS LAID FLAT${all.length > 1 ? ` ${n + 1} OF ${all.length}` : ""}`, notes, legend: [], scale: pg.sc, frame: sheet("members") }));
+      laid = all.map((pg, n) => ({ blocks: [centre(pg.b)], subtitle: `${NAME} ${P.tag} MEMBERS LAID FLAT${all.length > 1 ? ` ${n + 1} OF ${all.length}` : ""}`, notes, legend: [], scale: pg.sc, frame: sheet("members") }));
     }
-    if (!flatPages) fail("members laid flat");
-    pages.push(...flatPages!);
+    if (!laid) fail("members laid flat");
+    pages.push(...laid!);
   }
+  return pages;
+}
 
-  // ---- the cutting list (alike pieces together), the member schedule and the metres of each section ----
+/**
+ * The members laid flat and the lists as one sheet, when each is one sheet and both go on it with their notes in the
+ * column (a small frame: a member or two, a short list); else as they are. Not used by a floor frame or a deck.
+ */
+export function flatWithLists(flat: Page[], lists: Page[], ctx: RoofCtx, name: string): Page[] {
+  if (flat.length !== 1 || lists.length !== 1) return [...flat, ...lists];
+  // (either sheet with its notes in a block on it, or both lots too long for the column: left as two sheets)
+  if (flat[0].notes.length <= ctx.standing.length || lists[0].notes.length <= ctx.standing.length) return [...flat, ...lists];
+  const own = [...new Set([...flat[0].notes, ...lists[0].notes])].filter((n) => !ctx.standing.includes(n));
+  const { notes, block } = ctx.split(own, [], "NOTES");
+  const both = join([flat[0].blocks[0].b, lists[0].blocks[0].b], false, 14), got = firstFit(block.length ? [join([both, ...block], false, 14), join([both, ...block], true, 14)] : [both]);
+  return got ? [{ ...lists[0], blocks: [centre(got)], subtitle: `${name} MEMBERS AND CUTTING LIST`, notes, scale: flat[0].scale }] : [...flat, ...lists];
+}
+
+/** The cutting list (alike pieces together), the member schedule and the metres of each section, on their sheets. */
+export function listPages(P: PlatformInfo, ctx: RoofCtx, common: string[]): Page[] {
+  const pages: Page[] = [], NAME = P.words.NAME, sheet = sheetOf(P);
   const groups = cutGroups(P);
   const cutRows = groups.map((g) => [`${mm(g.W)} x ${mm(g.T)}`, mm(g.L), String(g.qty), runs(g.marks), g.ends, [...g.names].map(([n, q]) => (g.names.size > 1 ? `${n} (${q})` : n)).join(", ")]);
   const cutHead = ["SECTION", "LENGTH", "QTY", "MARKS", "ENDS", "MEMBERS"], cutCols = [false, false, false, false, true, true];
@@ -936,11 +997,11 @@ export function platformPages(P: PlatformInfo, ctx: RoofCtx): Page[] {
   const counts = new Map<number, number>();
   for (const m of P.members) counts.set(m.mark, (counts.get(m.mark) ?? 0) + 1);
   const marks = [...counts].sort((p, q) => p[0] - q[0]);
-  const where = (mk: number) => { const m = P.members.find((x) => x.mark === mk)!; return m.layer === "cover" ? `${P.cover?.what ?? "COVER"} PLAN` : m.layer === "upper" ? "JOIST PLAN" : `${P.words.posts} AND BEARERS PLAN`; };
+  const where = (mk: number) => { const m = P.members.find((x) => x.mark === mk)!; return P.own?.markedOn?.(m) ?? (m.layer === "cover" ? `${P.cover?.what ?? "COVER"} PLAN` : m.layer === "upper" ? "JOIST PLAN" : `${P.words.posts} AND BEARERS PLAN`); };
   const schedRows = marks.map(([mk, qty]) => { const pi = ctx.firstOf.get(mk)!; return [String(mk), pi.label, `${mm(pi.W)} x ${mm(pi.T)}`, mm(pi.L), String(qty), where(mk)]; });
   const schedHead = ["MARK", "MEMBER", "SECTION", "LENGTH", "QTY", "MARKED ON"], schedCols = [false, true, false, false, false, true];
   const listOwn = [...common, "THE CUTTING LIST: PIECES OF ONE SECTION, LENGTH AND END CUTS ARE ONE ROW, WHATEVER THEY ARE CALLED. LENGTHS ARE FINISHED LENGTHS, LONG POINT TO LONG POINT WHERE AN END IS CUT AT AN ANGLE. SECTIONS ARE WIDTH x THICKNESS. NO ALLOWANCE IS MADE FOR SAW CUTS OR WASTE."];
-  const schedOwn = [...common, `THE MEMBER SCHEDULE: A ROW FOR EVERY PART MARK. QTY IS FOR THIS ${K === "floor" ? "FLOOR FRAME" : "DECK"}. SECTIONS ARE WIDTH x THICKNESS; LENGTHS ARE FINISHED LENGTHS.`];
+  const schedOwn = [...common, `THE MEMBER SCHEDULE: A ROW FOR EVERY PART MARK. QTY IS FOR THIS ${NAME}. SECTIONS ARE WIDTH x THICKNESS; LENGTHS ARE FINISHED LENGTHS.`];
   const cutMeta = groups.map((g) => ({ W: g.W, T: g.T, L: g.L, qty: g.qty, marks: g.marks }));
   const schedMeta = (ms: [number, number][]) => ({
     frame: { table: ms.map(([mark, qty]) => ({ mark, qty })), lengths: ms.map(([mark]) => ({ mark, L: ctx.firstOf.get(mark)!.L })) },

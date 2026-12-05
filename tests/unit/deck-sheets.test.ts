@@ -147,7 +147,9 @@ const ledger = { size: [190, 45], sides: [0], bearing: "on_top", datum: { from: 
   close(sizes(set, "D2SB", true), [mid(lg.y), mid(br.y) - mid(lg.y), 3000 - mid(br.y)].sort((a, b) => a - b), "attached section B");
   const said = texts(set).join(" ");
   assert.ok(said.includes("THE WALL THE LEDGER IS FIXED TO (SAMPLE WALL) IS ALONG THE BOTTOM OF THE PLANS"), "the wall is said");
-  assert.ok(texts(set).some((s) => /^LEDGER, 1 OFF, MARK \d+$/.test(s)), "the ledger is laid flat");
+  // an on-top ledger's ends are square at the outline's corners: a plain length in the cutting list, with no view of its own
+  assert.deepEqual((dk.payload.parts.find((p) => p.name === "Ledger")!.stock as { points: number[][] }).points, [[0, 0], [4800, 0], [4800, 45], [0, 45]], "the ledger's ends are square");
+  assert.ok(!texts(set).some((s) => /^LEDGER, 1 OFF/.test(s)), "a square ledger fixed to the wall has no laid-flat view");
   assert.deepEqual(listed(set), cutRows(dk));
 }
 

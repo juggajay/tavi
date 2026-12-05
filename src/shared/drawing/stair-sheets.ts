@@ -171,20 +171,22 @@ export function frameStairs(m: ModelPayload, frames: FrameWall[], parts: PartInf
  * which end is on the left; a rafter's cheek cut may show dashed, so there it only settles a tie).
  * from "either": seen square on to its edge instead (across its thickness) when only that view shows a cut at an angle
  * (a mitre across the thickness of a member that lies on its edge); face says which view it is.
+ * from "notch": seen from whichever of the two shows a cut as a step in its outline (a housing in one face of a post).
  */
-export function layFlat(parts: PartInfo[], idx: number[], hiddenWeight = 4, from: "side" | "either" = "side"): { index: number; lines: ViewLines; L: number; D: number; seen: (d: V3) => P2; face: "side" | "edge" } {
+export function layFlat(parts: PartInfo[], idx: number[], hiddenWeight = 4, from: "side" | "either" | "notch" = "side"): { index: number; lines: ViewLines; L: number; D: number; seen: (d: V3) => P2; face: "side" | "edge" } {
   type Seen = { index: number; flip: boolean; turn: boolean; hl: ViewLines; score: number; face: "side" | "edge" };
   let pick: Seen | null = null;
+  const stepped = (hl: ViewLines) => hl.chains.some((c) => c.kind === "visible" && c.pts.some((p) => p[0] > hl.min[0] + 0.05 && p[0] < hl.max[0] - 0.05 && p[1] > hl.min[1] + 0.05 && p[1] < hl.max[1] - 0.05));
   const angled = (hl: ViewLines) => hl.chains.some((c) => c.pts.some((p, i) => i > 0 && Math.abs(p[0] - c.pts[i - 1][0]) > 0.05 && Math.abs(p[1] - c.pts[i - 1][1]) > 0.05));
   for (const index of idx) {
     const q = parts[index], o = apply(q.toDraw, [0, 0, 0]), along = apply(q.toDraw, [1000, 0, 0])[0] - o[0], across = apply(q.toDraw, [0, 0, 1000])[2] - o[2];
-    for (const face of from === "either" ? (["side", "edge"] as const) : (["side"] as const))
+    for (const face of from !== "side" ? (["side", "edge"] as const) : (["side"] as const))
       for (const flip of [false, true]) {
         const hl = drawView([partEdges(q.polys, index)], face === "side" ? (flip ? VIEWS.back : VIEWS.front) : flip ? VIEWS.bottom : VIEWS.top);
         const hidden = hl.chains.some((c) => c.kind === "hidden");
         for (const turn of [false, true]) {
           const footLeft = face === "side" ? along > 0 !== flip !== turn : along > 0 !== turn, topUp = face === "side" ? across > 0 !== turn : true;
-          const score = (hidden ? hiddenWeight : 0) + (topUp ? 0 : 2) + (footLeft ? 0 : 1) + (from === "either" && !angled(hl) ? 8 : 0);
+          const score = (hidden ? hiddenWeight : 0) + (topUp ? 0 : 2) + (footLeft ? 0 : 1) + (from === "either" && !angled(hl) ? 8 : 0) + (from === "notch" && !stepped(hl) ? 8 : 0);
           if (!pick || score < pick.score) pick = { index, flip, turn, hl, score, face };
         }
       }
@@ -291,7 +293,7 @@ function markAll(S: StairInfo, b: Block, occ: Occupied, view: string, idx: numbe
 }
 
 /** Running sizes along the top of a view, from an origin: a value at each station, reading up, its line from the foot. */
-function runningAbove(b: Block, occ: Occupied, pl: Placement, top: number, origin: P2, stations: P2[], label: string, keyOf: (a: number, b: number) => string, chain: string): DimMeta[] {
+export function runningAbove(b: Block, occ: Occupied, pl: Placement, top: number, origin: P2, stations: P2[], label: string, keyOf: (a: number, b: number) => string, chain: string): DimMeta[] {
   const view = pl.view, y = top + FIRST, o = toPage(pl, origin);
   const st = stations.filter((s) => Math.abs(s[0] - origin[0]) > 0.5).sort((a, c) => Math.abs(a[0] - origin[0]) - Math.abs(c[0] - origin[0]));
   if (!st.length) return [];

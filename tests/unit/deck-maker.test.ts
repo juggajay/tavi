@@ -95,6 +95,11 @@ const attached = made(attachedInput); audit(attached); downstream(attached);
 const twoLedgers = made({ ...attachedInput, ledger: { ...attachedInput.ledger, sides: [0, 3] }, fascia: { size: [140, 19] } }); audit(twoLedgers); assert.equal(twoLedgers.facts.counts.Ledger, 2); near(twoLedgers.facts.members.find(q => q.kind === "Bearer")!.length_mm, 4755);
 assert.equal(attached.facts.counts.Post, 3); assert.equal(attached.facts.counts.Bearer, 1); assert.equal(attached.facts.counts.Ledger, 1); assert.equal(attached.facts.counts.Joist, 12); assert.equal(attached.facts.boards.length, 21);
 assert.equal(attached.facts.fixings, undefined); assert.match(attached.facts.datum, /ledger top is z 738/);
+// An on-top ledger sits below the rims with nothing beside it: square ends at the outline's corners. Two on meeting walls share a mitre.
+const ledgerEnds = (m: typeof attached, id: string) => (m.payload.parts.find(p => p.id === id)!.stock as { points: number[][] }).points;
+assert.deepEqual(ledgerEnds(attached, "ledger-0"), [[0, 0], [4800, 0], [4800, 45], [0, 45]]);
+assert.deepEqual(ledgerEnds(twoLedgers, "ledger-0"), [[0, 0], [4800, 0], [4800, 45], [45, 45]]);
+near(attached.facts.members.find(q => q.kind === "Ledger")!.length_mm, 4800);
 const hang = made({ ...attachedInput, ledger: { ...attachedInput.ledger, bearing: "hangers", datum: { ...attachedInput.ledger.datum, height: 878 } } }); audit(hang);
 assert.equal(hang.facts.fixings!.bought_joist_hangers, 12); assert.ok(hang.facts.members.filter(q => q.kind === "Joist").every(q => q.length_mm === 2955));
 

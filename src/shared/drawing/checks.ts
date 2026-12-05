@@ -5,7 +5,8 @@ import { AREA, COL_X, FRAME, type DrawingSet, gaHiddenLengths } from "./sheets.j
 import { type Box, type DxfFile, PAGE, type Prim, type Text, segHitsBox, textBox } from "./prims.js";
 import { BIG_SCALE, SCALES, TITLE_LINE_STEP } from "./render.js";
 
-export type Check = { id: string; ok: boolean; why: string[] };
+/** plain: the check in plain words, when it is not the usual wording for its id (a frame check said of another kind of frame). */
+export type Check = { id: string; ok: boolean; why: string[]; plain?: string };
 
 /**
  * The checks a piece's set must pass before it's issued: its numbers. A chain that doesn't add up (or a size given

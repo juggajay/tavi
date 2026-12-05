@@ -26,10 +26,13 @@ import { type StairInfo, frameStairs, stairPages } from "./stair-sheets.js";
 import { type PlatformInfo, platformPages } from "./platform-sheets.js";
 import { frameFloors } from "./floor-sheets.js";
 import { frameDecks } from "./deck-sheets.js";
+import { type CeilingInfo, ceilingPages, frameCeilings } from "./ceiling-sheets.js";
+import { type PergolaInfo, framePergolas, pergolaPages } from "./pergola-sheets.js";
 
-/** A wall (or a roof, kind "roof"; or a stair, a floor frame or a deck on its own, kinds "stair", "floor" and "deck")
- *  to draw: its piece in an arrangement (null for one on its own) and the values it was made from. */
-export type FrameWall = { piece: string | null; params: Record<string, unknown>; kind?: "wall" | "roof" | "stair" | "floor" | "deck" };
+/** A wall (or a roof, kind "roof"; or a stair, a floor frame, a deck, a ceiling frame or a pergola on its own, kinds
+ *  "stair", "floor", "deck", "ceiling" and "pergola") to draw: its piece in an arrangement (null for one on its own)
+ *  and the values it was made from. */
+export type FrameWall = { piece: string | null; params: Record<string, unknown>; kind?: "wall" | "roof" | "stair" | "floor" | "deck" | "ceiling" | "pergola" };
 export type FrameSetInput = SetInput & { frames: FrameWall[] };
 /** A frame drawing that can't be made, in one plain sentence. */
 export class FrameError extends Error {}
@@ -58,13 +61,14 @@ export type FrameWallInfo = {
   sheet?: number;
   view?: string;
 };
-export type FrameInfo = { walls: FrameWallInfo[]; roofs: RoofInfo[]; stairs: StairInfo[]; floors: PlatformInfo[]; decks: PlatformInfo[]; others: { name: string; corners: P2[] }[]; base?: [number, number]; plan?: { sheet: number; view: string; scale: number }; skewed: string[] };
+export type FrameInfo = { walls: FrameWallInfo[]; roofs: RoofInfo[]; stairs: StairInfo[]; floors: PlatformInfo[]; decks: PlatformInfo[]; ceilings: CeilingInfo[]; pergolas: PergolaInfo[]; others: { name: string; corners: P2[] }[]; base?: [number, number]; plan?: { sheet: number; view: string; scale: number }; skewed: string[] };
 /** What a frame sheet shows, for the checks (frame-checks.ts). A roof's sheets (roof-sheets.ts) say which roof, a
- *  stair's (stair-sheets.ts) which stair, a floor frame's or a deck's (platform-sheets.ts) which floor or deck; cuts
- *  is their cutting list as written (alike pieces together). */
+ *  stair's (stair-sheets.ts) which stair, a floor frame's or a deck's (platform-sheets.ts) which floor or deck, a
+ *  ceiling frame's (ceiling-sheets.ts) which ceiling, a pergola's (pergola-sheets.ts) which pergola; cuts is their
+ *  cutting list as written (alike pieces together). */
 export type FrameSheet = {
-  kind: "plan" | "elevation" | "schedule" | "roof-plan" | "roof-section" | "roof-rafters" | "roof-schedule" | "stair-plan" | "stair-flight" | "stair-strings" | "stair-schedule" | `${"floor" | "deck"}-${"plan" | "cover" | "section" | "members" | "list" | "schedule"}`;
-  wall?: string; roof?: string; stair?: string; floor?: string; deck?: string; setOut?: { plane: string; centres: number[] }[]; view?: string; table?: { mark: number; qty: number }[]; lengths?: { mark: number; L: number }[]; tags?: string[]; sized?: boolean;
+  kind: "plan" | "elevation" | "schedule" | "roof-plan" | "roof-section" | "roof-rafters" | "roof-schedule" | "stair-plan" | "stair-flight" | "stair-strings" | "stair-schedule" | `${"floor" | "deck" | "ceiling" | "pergola"}-${"plan" | "cover" | "section" | "elevation" | "joints" | "members" | "list" | "schedule"}`;
+  wall?: string; roof?: string; stair?: string; floor?: string; deck?: string; ceiling?: string; pergola?: string; setOut?: { plane: string; centres: number[] }[]; view?: string; table?: { mark: number; qty: number }[]; lengths?: { mark: number; L: number }[]; tags?: string[]; sized?: boolean;
   cuts?: { W: number; T: number; L: number; qty: number; marks: number[] }[];
 };
 
@@ -730,7 +734,9 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
   const stairs = frameStairs(m, inp.frames.filter((f) => f.kind === "stair"), parts, built);
   const floors = frameFloors(m, inp.frames.filter((f) => f.kind === "floor"), parts, built);
   const decks = frameDecks(m, inp.frames.filter((f) => f.kind === "deck"), parts, built);
-  if (!walls.length && !roofs.length && !stairs.length && !floors.length && !decks.length) throw new FrameError("There are no wall frames or roofs to draw.");
+  const ceilings = frameCeilings(m, inp.frames.filter((f) => f.kind === "ceiling"), parts, built);
+  const pergolas = framePergolas(m, inp.frames.filter((f) => f.kind === "pergola"), parts, built);
+  if (!walls.length && !roofs.length && !stairs.length && !floors.length && !decks.length && !ceilings.length && !pergolas.length) throw new FrameError("There are no wall frames or roofs to draw.");
   neighbours(walls);
   const arr = m.arrangement;
   // (a roof gets sheets of its own, so it isn't an outline on the frame plan)
@@ -741,10 +747,10 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
     const bx = boxOf(pts.map((p) => [p[0], p[1]] as P2));
     return { name: pc.name, corners: [[bx[0], bx[1]], [bx[2], bx[1]], [bx[2], bx[3]], [bx[0], bx[3]]] as P2[] };
   });
-  const info: FrameInfo = { walls, roofs, stairs, floors, decks, others, ...(arr?.base ? { base: [arr.base.size[0], arr.base.size[1]] as [number, number] } : {}), skewed: walls.filter((w) => !square(w)).map((w) => w.tag) };
+  const info: FrameInfo = { walls, roofs, stairs, floors, decks, ceilings, pergolas, others, ...(arr?.base ? { base: [arr.base.size[0], arr.base.size[1]] as [number, number] } : {}), skewed: walls.filter((w) => !square(w)).map((w) => w.tag) };
   const firstOf = new Map<number, PartInfo>(marks.map((mk) => [mk.mark, mk.first]));
   const spec = (p: PartInfo) => materialOf(inp.materials, p);
-  const timber = [...new Set([...walls.flatMap((w) => w.members.map((mb) => spec(parts[mb.index]))), ...roofs.flatMap((r) => r.members.map((mb) => spec(parts[mb.index]))), ...[...stairs, ...floors, ...decks].flatMap((r) => r.members.map((mb) => spec(parts[mb.index])))])];
+  const timber = [...new Set([...walls.flatMap((w) => w.members.map((mb) => spec(parts[mb.index]))), ...roofs.flatMap((r) => r.members.map((mb) => spec(parts[mb.index]))), ...[...stairs, ...floors, ...decks, ...ceilings, ...pergolas].flatMap((r) => r.members.map((mb) => spec(parts[mb.index])))])];
   const alone = !walls.length && !roofs.length;
   const standing = [
     "ALL DIMENSIONS IN MILLIMETRES. DO NOT SCALE FROM THIS DRAWING.",
@@ -753,6 +759,8 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
     `TIMBER: ${timber.length > 1 ? "AS SCHEDULED" : timber[0] === "TBC" ? "TO BE CONFIRMED" : timber[0]}.`,
     stairs.length && alone ? "STAIR SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FIXINGS, BALUSTRADES NOT MODELLED AND STRUCTURAL ADEQUACY BY OTHERS."
       : (floors.length || decks.length) && alone ? `${floors.length ? "FLOOR FRAME" : "DECK"} SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FOOTINGS, FIXINGS, BRACING, SPANS AND STRUCTURAL ADEQUACY BY OTHERS.`
+      : ceilings.length && alone ? "CEILING FRAME SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FIXINGS, TIE-DOWNS, SPANS AND STRUCTURAL ADEQUACY BY OTHERS."
+      : pergolas.length && alone ? "PERGOLA SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FOOTINGS, FIXINGS, BRACING, SPANS AND STRUCTURAL ADEQUACY BY OTHERS."
       : "FRAMING SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. BRACING, TIE-DOWNS AND STRUCTURAL ADEQUACY BY OTHERS.",
     ...(inp.notes ?? []).map((n) => n.toUpperCase()),
   ];
@@ -848,6 +856,9 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
   for (const S of stairs) pages.push(...stairPages(S, { standing, split, firstOf, spec, title: inp.title, inArrangement: !!arr }));
   // ---- a floor frame or a deck: its plans, its sections, its members laid flat, its lists (platform-sheets.ts) ----
   for (const F of [...floors, ...decks]) pages.push(...platformPages(F, { standing, split, firstOf, spec, title: inp.title, inArrangement: !!arr }));
+  // ---- a ceiling frame (ceiling-sheets.ts) or a pergola (pergola-sheets.ts): its plans, sections or elevations, members, lists ----
+  for (const C of ceilings) pages.push(...ceilingPages(C, { standing, split, firstOf, spec, title: inp.title, inArrangement: !!arr }));
+  for (const G of pergolas) pages.push(...pergolaPages(G, { standing, split, firstOf, spec, title: inp.title, inArrangement: !!arr }));
   if (arr && walls.length) {
     // ---- the plan first, with the sheet list ----
     const of = pages.length + 1;
@@ -915,7 +926,7 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
     if (r) r.sheets.push(sh.meta.sheet);
     const st = stairs.find((x) => x.tag === sh.meta.frame?.stair);
     if (st) st.sheets.push(sh.meta.sheet);
-    const fl = floors.find((x) => x.tag === sh.meta.frame?.floor) ?? decks.find((x) => x.tag === sh.meta.frame?.deck);
+    const fl = floors.find((x) => x.tag === sh.meta.frame?.floor) ?? decks.find((x) => x.tag === sh.meta.frame?.deck) ?? ceilings.find((x) => x.tag === sh.meta.frame?.ceiling) ?? pergolas.find((x) => x.tag === sh.meta.frame?.pergola);
     if (fl) fl.sheets.push(sh.meta.sheet);
   });
   const ms = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;

@@ -133,7 +133,9 @@ export function buildDeck(r: DeckResolved): DeckMade {
   if (w.fascia) { const [fd, ft] = w.fascia.size!; const outside = insetEdges(P, P.map((_, i) => ledgerSides.includes(i) ? 0 : -ft)); P.forEach((_, i) => { if (!ledgerSides.includes(i)) edgeMember(`fascia-${i}`, "Fascia", i, P, outside, fd, boardZ - fd); }); }
   if (w.ledger) {
     const [ld, lt] = w.ledger.size!;
-    const inner = w.ledger.bearing === "hangers" ? insetEdges(P, P.map((_, i) => ledgerSides.includes(i) ? lt : rimT)) : inset(P, lt);
+    // An on-top ledger sits below the rims with nothing beside it: its ends are square at the outline's corners,
+    // and only two ledgers on meeting walls share a mitre.
+    const inner = insetEdges(P, P.map((_, i) => ledgerSides.includes(i) ? lt : w.ledger!.bearing === "hangers" ? rimT : 0));
     for (const i of ledgerSides) edgeMember(`ledger-${i}`, "Ledger", i, inner, P, ld, w.ledger.datum!.height - ld);
   }
   const bearerOutline = w.ledger ? insetEdges(P, P.map((_, i) => ledgerSides.includes(i) ? w.ledger!.size![1] : 0)) : P;
