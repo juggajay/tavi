@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { ModelPart, ModelPayload, RecipeValue, Vec3 } from "../shared/protocol.js";
 import { FLOOR_RECIPE, MAKERS, modelProblem } from "../store/model.js";
 import { EPS, area, difference, fitsRect, overlap, planProblem, strip, transpose, unique, type Interval, type Point, type Rect } from "./floor-plan.js";
+import { type GapFixed, type GapLine, shareGaps } from "./joist-gaps.js";
 
 const mm = (lo: number, hi: number) => z.number().finite().min(lo).max(hi);
 const coord = mm(0, 30000), section = z.tuple([mm(19, 600), mm(10, 300)]);
@@ -267,6 +268,8 @@ export function buildFloor(r: ResolvedFloor): FloorMade {
   }
   const results: { number: number; result: string }[] = [];
   const wallResults: { number: number; result: string }[] = [];
+  /** joist lines he added, moved or doubled (or doubled from), by wall line or override: fixed for the rule below */
+  const owned = new Set<string>();
   const changes: FloorOverride[] = [...(w.wall_lines ?? []).map(l => ({ do: l.action, creation: l.creation, ...(l.action === "add" ? { at: l.at } : { member: js.find(q => Math.abs(q.at - l.at) < EPS)?.id ?? `wall${l.at}`, side: l.side }) } as FloorOverride)), ...(w.overrides ?? [])];
   changes.forEach((o, n) => {
     const wall = n < (w.wall_lines?.length ?? 0), number = wall ? n + 1 : n + 1 - (w.wall_lines?.length ?? 0);
@@ -281,10 +284,44 @@ export function buildFloor(r: ResolvedFloor): FloorMade {
     const pieces = joistPieces(at);
     if (pieces.some(q => q.rect[3] - q.rect[1] < 1 || !fitsRect(p, q.rect))) return say("not applied: that position leaves a piece under 1 mm or outside the outline");
     if (pieces.some(q => q.supports.length < 2)) return say("not applied: a candidate piece has fewer than two bearer or trimmer supports; give its support lines or another position");
-    if (o.do === "move") found!.at = round(at);
-    else js.push({ id: o.do === "add" ? `a${o.at}` : `${found!.id}-d${o.creation ?? n + 1}`, at: round(at) });
+    if (o.do === "move") (found!.at = round(at), owned.add(found!.id));
+    else {
+      const id = o.do === "add" ? `a${o.at}` : `${found!.id}-d${o.creation ?? n + 1}`;
+      js.push({ id, at: round(at) }); owned.add(id);
+      if (found) owned.add(found.id);
+    }
     say("done");
   });
+  // A common joist closer than its own thickness to a fixed member beside it is left out, and the bigger space that
+  // leaves is shared with the next joists (joist-gaps.ts). Fixed: end joists, trimming joists and his own joists. One
+  // that carries a flooring joint stays; one under a flooring joint or a wall line never moves.
+  {
+    const extent = (at: number) => { const rs = joistRuns(at); return { a: Math.min(...rs.map(q => q[0])), b: Math.max(...rs.map(q => q[1])) }; };
+    const under = (c: number, x: number) => x >= c - jt / 2 - EPS && x <= c + jt / 2 + EPS;
+    const joints = w.flooring ? w.flooring.joints : [];
+    const regular: GapLine[] = js.filter(q => !owned.has(q.id)).map(q => ({ id: q.id, c: q.at, ...extent(q.at) }));
+    const fixed: GapFixed[] = [
+      ...members.filter(m => m.kind === "end_joist" || m.kind === "trimming_joist").map(m => ({ id: m.id, what: m.kind === "end_joist" ? "end joist" : "trimming joist", c0: m.rect[0], c1: m.rect[2], a: m.rect[1], b: m.rect[3] })),
+      ...js.filter(q => owned.has(q.id)).map(q => ({ id: q.id, what: "your joist", c0: q.at - jt / 2, c1: q.at + jt / 2, ...extent(q.at) })),
+    ];
+    const keep = (line: GapLine) => { const x = joints.find(x => under(line.c, x)); return x === undefined ? undefined : `it carries the flooring joint at ${x}`; };
+    const free = (line: GapLine, to: number): string | undefined => {
+      const x = joints.find(x => under(line.c, x)), wall = (w.wall_lines ?? []).find(l => under(line.c, l.at));
+      if (x !== undefined) return `${line.id} carries the flooring joint at ${x}`;
+      if (wall) return `${line.id} is under the wall line at ${wall.at}`;
+      if (to - jt / 2 < -EPS || to + jt / 2 > U + EPS) return `${line.id} would pass the outline`;
+      const was = joistPieces(line.c), now = joistPieces(round(to));
+      if (was.length !== now.length || was.some((q, i) => Math.abs(q.rect[1] - now[i].rect[1]) > EPS || Math.abs(q.rect[3] - now[i].rect[3]) > EPS)) return `${line.id} would not run the same length there`;
+      if (was.some((q, i) => q.supports.map(s => s.id).join() !== now[i].supports.map(s => s.id).join())) return `${line.id} would not sit on the same bearers or trimmers there`;
+      return undefined;
+    };
+    const got = shareGaps({ regular, fixed, t: jt, spacing: j.spacing!, free, keep });
+    for (let i = js.length - 1; i >= 0; i--) {
+      if (got.out.has(js[i].id)) js.splice(i, 1);
+      else if (got.moved.has(js[i].id)) js[i].at = round(got.moved.get(js[i].id)!);
+    }
+    omitted.push(...got.said);
+  }
   for (const q of js) {
     const pieces = joistPieces(q.at);
     if (!pieces.length) fail(`${w.tag}: ${q.id} has no clear run; change its set-out.`);

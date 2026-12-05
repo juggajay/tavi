@@ -279,9 +279,10 @@ test("an unresolved beam section asks for potential opening clearance in the sam
 test("seeded real mixed walls keep their named internal spans and save valid laps", async () => {
   let seed = 0xcea32026, placements = 0;
   const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 2 ** 32; };
+  // (6420 long: the last common at 6300 stands 6375-6322.5=52.5 clear of the edge joist, more than a joist)
   const specs = [
-    ["W1", 6400, 0, 0, 6400, 0], ["W2", 1910, 6400, 90, 6400, 2000],
-    ["Through", 6310, 90, 2000, 6400, 2000], ["W4", 1910, 3300, 2090, 3300, 4000],
+    ["W1", 6420, 0, 0, 6420, 0], ["W2", 1910, 6420, 90, 6420, 2000],
+    ["Through", 6330, 90, 2000, 6420, 2000], ["W4", 1910, 3300, 2090, 3300, 4000],
     ["W5", 3300, 0, 4000, 3300, 4000], ["W6", 3910, 90, 90, 90, 4000],
   ] as const;
   for (let n = 0; n < 12; n++) {
@@ -293,11 +294,11 @@ test("seeded real mixed walls keep their named internal spans and save valid lap
     });
     const set = arrangeModels(turn, { title: `Mixed sample ${n}`, pieces }); assert.equal(set.overlaps, undefined);
     const site = ceilingSiteOf(turn, set.item);
-    // Measured plate: x90..6400, y2000..2090. Upper return occupies
+    // Measured plate: x90..6420, y2000..2090. Upper return occupies
     // x3210..3300, so internal span ends at 3210: 3210-90=3120.
     const internal = site.internal_walls.filter(p => p.tag === "Through"), outside = site.walls.filter(p => p.tag === "Through");
     assert.equal(internal.length, 1); near(internal[0].from[0], 90); near(internal[0].to[0], 3210);
-    assert.equal(outside.length, 1); near(outside[0].from[0], 3210); near(outside[0].to[0], 6400);
+    assert.equal(outside.length, 1); near(outside[0].from[0], 3210); near(outside[0].to[0], 6420);
     near(internal[0].from[1], 2045); near(internal[0].width, 90);
     const made = await checkedMake({ tag: "Mixed", title: `Mixed ceiling ${n}`, on: set.item, joists: { size: [140, 45], spacing: 450, direction: "y", joins: { kind: "lap", lap_length: 600, walls: ["Through"] } } });
     // Seven through runs have cuts 2345+2345=4690 and share 600.

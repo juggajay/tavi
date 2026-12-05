@@ -180,12 +180,13 @@ assert.ok(l.facts.joins.every(j => j.wall === "IW1" && j.from_mm === 1700 && j.t
 const butt = made({ ...lInput, joists: { ...base.joists, max_length: 2500, joins: { kind: "butt" } } }); audit(butt);
 assert.ok(butt.facts.joins.every(j => j.length_mm === 0));
 
-// Clear manhole x 1000..1600, y 1400..2000; framing all 140 by 45.
-// Two full trimming joists of 4000 at x 977.5 and 1622.5.
+// Clear manhole x 1050..1650, y 1400..2000; framing all 140 by 45.
+// Two full trimming joists of 4000 at x 1027.5 and 1672.5, each 1005-922.5 = 1777.5-1695 = 82.5
+// clear of the 900 and 1800 joists, more than a joist, so none is left out.
 // Set-out joists x 1350 split: near 1400 - 45 = 1355; far 4000 - 2045 = 1955.
 // Fourteen full common/edge joists remain: 14*4000 + 1355 + 1955 = 59310.
 // Two trimming joists add 8000 and two 600 trimmers add 1200: total 68510, 20 sticks.
-const holeIn = { ...base, openings: [{ tag: "M1", at: [1000, 1400], length: 600, width: 600, trimmer: { size: [140, 45] }, trimming_joist: { size: [140, 45] } }] };
+const holeIn = { ...base, openings: [{ tag: "M1", at: [1050, 1400], length: 600, width: 600, trimmer: { size: [140, 45] }, trimming_joist: { size: [140, 45] } }] };
 const hole = made(holeIn); audit(hole);
 assert.deepEqual(hole.facts.members, { "Trimming joist": 2, Trimmer: 2, "Ceiling joist": 16 });
 assert.equal(hole.payload.parts.length, 20);
@@ -362,14 +363,18 @@ test("outside plate footprints cannot block clear openings on any edge", () => {
   audit(made({ ...holeIn, openings: [{ ...holeIn.openings[0], at: [135, 1000] }] }));
 });
 
-test("touching end stations remain in joist and batten cut totals", () => {
+test("touching end stations are set out, then left out beside the edge joist", () => {
   for (const axis of ["x", "y"]) for (const end of ["start", "end"]) {
-    // 13 common centres plus 2 edges = 15; 15*4000=60000.
-    // Faces 5850+22.5 and 5895-22.5 both equal 5872.5.
+    // 13 common centres plus 2 edges set out. Faces 5850+22.5 and 5895-22.5 both equal 5872.5:
+    // the last common touches the edge joist (0 clear, under one joist), so it is left out.
+    // The space from the edge (5895) back to 5400 is 495, one joist (45) over 450: nothing moves.
+    // 12 commons + 2 edges = 14; 14*4000=56000.
     const m = made({ ...base, outline: axis === "y" ? { length: 5917.5, width: 4000 } : { length: 4000, width: 5917.5 },
       joists: { ...base.joists, direction: axis, set_out_from: end } });
-    assert.equal(m.facts.members["Ceiling joist"], 15);
-    assert.equal(m.facts.metres_by_section[0].total_mm, 60000); audit(m);
+    assert.equal(m.facts.members["Ceiling joist"], 14);
+    assert.equal(m.facts.metres_by_section[0].total_mm, 56000); audit(m);
+    const edge = end === "start" ? "room1-J-end" : "room1-J-start";
+    assert.deepEqual(m.facts.omitted, [`room1-J-s5850: left out, 0 mm clear of edge joist ${edge} (less than one joist, 45 mm); the space from ${edge} to room1-J-s5400 is 495 mm centre to centre, no more than one joist over the stated 450, so it stays`]);
     // Batten width 200, room length 4300=10*400+1.5*200.
     // Row at 4000 ends at 4100; end row starts at 4300-200=4100.
     // Start/end rows sit over plates; 10 interior rows of 6000-180=5820 remain.
@@ -431,11 +436,14 @@ test("equal centres and exactly two edge widths allow touching faces", () => {
   assert.equal(edges.facts.members["Ceiling joist"], 2);
   assert.equal(edges.facts.metres_by_section[0].total_mm, 2000); audit(edges);
   // At 100 centres, 100-wide regular sticks touch. Flush edges remove
-  // overlapping candidates at 100 and 900: 2 edges + 7 commons = 9.
-  // Nine cuts of 500 give 4500; the regular faces still meet exactly.
+  // overlapping candidates at 100 and 900. The commons at 200 and 800 stand
+  // 200-50-100=50 clear of the edges, under one joist, so they are left out; 300
+  // and 700 cannot move toward the edges (they would come within a joist of them).
+  // 2 edges + 5 commons = 7; seven cuts of 500 give 3500; regular faces still meet exactly.
   const equal = made({ ...base, outline: { length: 1000, width: 500 }, joists: { size: [140, 100], spacing: 100, direction: "y" } });
-  assert.equal(equal.facts.members["Ceiling joist"], 9);
-  assert.equal(equal.facts.metres_by_section[0].total_mm, 4500); audit(equal);
+  assert.equal(equal.facts.members["Ceiling joist"], 7);
+  assert.equal(equal.facts.metres_by_section[0].total_mm, 3500); audit(equal);
+  assert.deepEqual(equal.facts.joist_centres_mm.map(c => c.plan_centre_mm).sort((a, b) => a - b), [50, 300, 400, 500, 600, 700, 950]);
   // Flat 200-wide battens at 200 centres: interior rows 400 and 600
   // touch at 500; outside rows are over plates. 2*(6000-180)=11640.
   const battens = made({ ...base, outline: { length: 6000, width: 1000 }, battens: { size: [200, 19], spacing: 200 } });
@@ -469,19 +477,22 @@ test("widened seeded audit covers boundary contact, long room chains and refused
         const spacing = [300, 450, 600][Math.floor(rand() * 3)], t = [35, 45, 70][Math.floor(rand() * 3)];
         const k = 8 + Math.floor(rand() * 8), span = 3000 + Math.floor(rand() * 1000);
         // Across = k*spacing+1.5*t: last regular face k*spacing+t/2
-        // equals end member's inside face. k common + 2 edges, each span long.
+        // equals end member's inside face. Touching it (0 clear) it is left out;
+        // the edge to the next common is spacing+t, one joist over: k-1 commons + 2 edges.
         const m = accept({ ...common, outline: outline(k * spacing + 1.5 * t, span), joists: { ...common.joists, size: [140, t], spacing } });
-        assert.equal(m.facts.members["Ceiling joist"], k + 2);
-        assert.equal(m.facts.metres_by_section[0].total_mm, (k + 2) * span);
+        assert.equal(m.facts.members["Ceiling joist"], k + 1);
+        assert.equal(m.facts.metres_by_section[0].total_mm, (k + 1) * span);
+        assert.equal(m.facts.omitted.length, 1);
         // The same face boundary for battens: k rows of 6300-180=6120.
         // At k*400 the far face equals the end row's near face.
         const b = accept({ ...common, outline: outline(6300, k * 400 + 300), battens: { size: [200, 19], spacing: 400 } });
         assert.equal(b.facts.members["Ceiling batten"], k);
         assert.equal(b.facts.metres_by_section.find(s => s.section === "19 x 200")!.total_mm, k * 6120);
         // Equal width/centres 100: the two edge overlaps omit common
-        // candidates 100 and (k-1)*100, leaving (k-1) cuts of 500.
+        // candidates 100 and (k-1)*100; 200 and (k-2)*100 are 50 clear of the
+        // edges and left out, none free to move: (k-5) commons + 2 edges, (k-3) cuts of 500.
         const equal = accept({ ...common, outline: outline(k * 100, 500), joists: { ...common.joists, size: [140, 100], spacing: 100 } });
-        assert.equal(equal.facts.metres_by_section[0].total_mm, (k - 1) * 500);
+        assert.equal(equal.facts.metres_by_section[0].total_mm, (k - 3) * 500);
         // Any width 2*t holds precisely two flush edge members: 2*1000.
         const thick = 250 + Math.floor(rand() * 51);
         const edges = accept({ ...common, outline: outline(2 * thick, 1000), joists: { ...common.joists, size: [300, thick] } });
@@ -584,9 +595,10 @@ test("mixed plate names preserve physical spans without inventing internal suppo
   for (const axis of ["x", "y"]) {
     const swap = (p: number[]): [number, number] => axis === "y" ? [p[0], p[1]] : [p[1], p[0]];
     const line = (tag: string, from: number[], to: number[]) => ({ tag, from: swap(from), to: swap(to), width: 90 });
+    // (6420 long: the last common at 6300 stands 6375-6322.5=52.5 clear of the edge joist, more than a joist)
     const site = { item: "sample", arrangement: "Sample mixed plates", origin: [0, 0], turn: 0, plate_height: 2700,
-      outline: [[0, 0], [6400, 0], [6400, 2090], [3300, 2090], [3300, 4090], [0, 4090]].map(swap),
-      walls: [line("W1", [0, 45], [6400, 45]), line("W2", [6355, 90], [6355, 2000]), line("Through", [3210, 2045], [6400, 2045]), line("W4", [3255, 2090], [3255, 4000]), line("W5", [0, 4045], [3300, 4045]), line("W6", [45, 90], [45, 4000])],
+      outline: [[0, 0], [6420, 0], [6420, 2090], [3300, 2090], [3300, 4090], [0, 4090]].map(swap),
+      walls: [line("W1", [0, 45], [6420, 45]), line("W2", [6375, 90], [6375, 2000]), line("Through", [3210, 2045], [6420, 2045]), line("W4", [3255, 2090], [3255, 4000]), line("W5", [0, 4045], [3300, 4045]), line("W6", [45, 90], [45, 4000])],
       internal_walls: [line("Through", [90, 2045], [3210, 2045])] };
     const raw = { tag: "Mixed", site, joists: { ...base.joists, direction: axis, joins: { kind: "lap", lap_length: 600, walls: ["Through"] } } };
     const m = made(raw); audit(m);
@@ -616,12 +628,13 @@ test("ties choose a side outside opening clear space on both axes", () => {
   for (const axis of ["x", "y"]) for (const kind of ["bought_tie", "timber_tie"]) {
     const swap = (p: number[]) => axis === "y" ? p : [p[1], p[0]];
     const m = made({ ...base, outline: axis === "y" ? { length: 6300, width: 4200 } : { length: 4200, width: 6300 }, joists: { ...base.joists, direction: axis },
-      openings: [{ tag: "O", at: swap([1000, 1400]), length: 600, width: 600, clear_height: 140, trimmer: { size: [140, 45] }, trimming_joist: { size: [140, 45] } }],
+      openings: [{ tag: "O", at: swap([1050, 1400]), length: 600, width: 600, clear_height: 140, trimmer: { size: [140, 45] }, trimming_joist: { size: [140, 45] } }],
       hanging_beams: [{ tag: "H", from: swap([0, 1700]), to: swap([6300, 1700]), size: [240, 90], fixing: { kind, size: [25, 3], length: 200 } }] });
-    // Preferred 1000..1025 enters the hole. Opposite 955-25..955=930..955
-    // clears the common face 922.5 by 7.5. Tie reaches 2900-2840=60 into beam.
+    // Preferred 1050..1075 enters the hole. Opposite 1005-25..1005=980..1005
+    // clears the common face 922.5 by 57.5 (a common closer than a joist, 45, would
+    // now be left out). Tie reaches 2900-2840=60 into beam.
     const tie = m.facts.positions.find(p => p.member === "H-O-TJ-near-tie")!, k = axis === "y" ? 0 : 1;
-    assert.equal(tie.from_mm[k], 930); assert.equal(tie.to_mm[k], 955);
+    assert.equal(tie.from_mm[k], 980); assert.equal(tie.to_mm[k], 1005);
     assert.equal(tie.to_mm[2] - 2840, 60);
     assert.equal(m.geom.members.filter(p => p.axis === "z").length, 16);
     assert.equal(m.facts.parts, 37);
@@ -636,20 +649,20 @@ test("ties choose a side outside opening clear space on both axes", () => {
 test("tie choices reserve the forced end side and propagate conflicts", () => {
   for (const axis of ["x", "y"]) for (const end of ["start", "end"]) {
     const swap = (p: number[]) => axis === "y" ? p : [p[1], p[0]];
-    const input = { ...base, outline: axis === "y" ? { length: 6400, width: 4200 } : { length: 4200, width: 6400 }, joists: { ...base.joists, direction: axis, set_out_from: end },
-      hanging_beams: [{ tag: "H", from: swap([0, 2100]), to: swap([6400, 2100]), size: [240, 90], fixing: { kind: "bought_tie", size: [25, 3], length: 200 } }] };
+    const input = { ...base, outline: axis === "y" ? { length: 6412.5, width: 4200 } : { length: 4200, width: 6412.5 }, joists: { ...base.joists, direction: axis, set_out_from: end },
+      hanging_beams: [{ tag: "H", from: swap([0, 2100]), to: swap([6412.5, 2100]), size: [240, 90], fixing: { kind: "bought_tie", size: [25, 3], length: 200 } }] };
     const m = made(input); audit(m);
-    // Gap 6355-6322.5=32.5 cannot hold 2*25=50. Common tie uses
-    // 6277.5-25..6277.5=6252.5..6277.5; end tie uses 6330..6355.
-    // Reversing set-out mirrors the constrained pair at the start edge.
+    // Gap 6367.5-6322.5=45 cannot hold 2*25=50 (and is a whole joist, so the
+    // common stays). Common tie uses 6277.5-25..6277.5=6252.5..6277.5; end tie
+    // uses 6342.5..6367.5. Reversing set-out mirrors the constrained pair at the start edge.
     const k = axis === "y" ? 0 : 1;
     if (end === "start") {
       assert.equal(m.facts.positions.find(p => p.member === "H-room1-J-s6300-tie")!.from_mm[k], 6252.5);
-      assert.equal(m.facts.positions.find(p => p.member === "H-room1-J-end-tie")!.from_mm[k], 6330);
+      assert.equal(m.facts.positions.find(p => p.member === "H-room1-J-end-tie")!.from_mm[k], 6342.5);
     }
     assert.equal(m.facts.parts, 33); assert.equal(m.geom.members.filter(p => p.axis === "z").length, 16);
-    // 16*4200 + 6400 = 73600 of timber; 16*200=3200 of steel ties.
-    assert.equal(m.facts.metres_by_section.reduce((sum, s) => sum + s.total_mm, 0), 73600);
+    // 16*4200 + 6412.5 = 73612.5 of timber; 16*200=3200 of steel ties.
+    assert.equal(m.facts.metres_by_section.reduce((sum, s) => sum + s.total_mm, 0), 73612.5);
     // In a 6617.5-wide outline the last gap is 6572.5-6322.5=250.
     // Every gap holds one 210 strap but not two (regular gaps 405<420).
     // Forced inward edge sides therefore propagate through the whole chain.
@@ -697,18 +710,21 @@ test("seeded stock, shuffled joins, opening ties and end constraints", () => {
       }
       case 2: {
         const offset = Math.floor(rand() * 26), width = 20 + Math.floor(rand() * 11);
+        // (the hole from 1050+offset: its trimming joists stand 82.5+offset and 82.5-offset clear of
+        // the 900 and 1800 commons, more than a joist, so neither is left out)
         const m = accept({ ...base, outline: outline(6300, 4200), joists: { ...joists, set_out_from: "start" },
-          openings: [{ tag: "O", at: swap([1000 + offset, 1400]), length: 600, width: 600, clear_height: D, trimmer: { size: [D, 45] }, trimming_joist: { size: [D, 45] } }],
+          openings: [{ tag: "O", at: swap([1050 + offset, 1400]), length: 600, width: 600, clear_height: D, trimmer: { size: [D, 45] }, trimming_joist: { size: [D, 45] } }],
           hanging_beams: [{ tag: "H", from: swap([0, 1700]), to: swap([6300, 1700]), size: [240, 90], fixing: { kind: "bought_tie", size: [width, 3], length: D + 60 } }] });
         // 14*4200 + 1355+2155 + 2*4200 + 2*600 = 71910.
         assert.equal(m.facts.metres_by_section.find(s => s.section === `${D} x 45`)!.total_mm, 71910);
         assert.equal(m.facts.parts, 37); assert.equal(m.geom.members.filter(m => m.axis === "z").length, 16);
         const k = axis === "y" ? 0 : 1;
-        assert.equal(m.facts.positions.find(p => p.member === "H-O-TJ-near-tie")!.from_mm[k], 955 + offset - width);
+        assert.equal(m.facts.positions.find(p => p.member === "H-O-TJ-near-tie")!.from_mm[k], 1005 + offset - width);
         break;
       }
       case 3: {
-        const width = 25 + Math.floor(rand() * 6), gap = width + Math.floor(rand() * 11), across = 6300 + 67.5 + gap;
+        // (the end gap is at least a joist, 45, so the last common is not left out beside the edge)
+        const width = 25 + Math.floor(rand() * 6), gap = 45 + Math.floor(rand() * (2 * width - 45)), across = 6300 + 67.5 + gap;
         const m = accept({ ...base, outline: outline(across, 4200), joists,
           hanging_beams: [{ tag: "H", from: swap([0, 2100]), to: swap([across, 2100]), size: [240, 90], fixing: { kind: "bought_tie", size: [width, 3], length: D + 60 } }] });
         // gap >= width but gap < 2*width: exactly one strap fits the end gap.
@@ -760,6 +776,42 @@ test("visible opening-tail ids also target their whole joist run", () => {
     assert.equal(m.facts.metres_by_section[0].total_mm, 68510 + (action === "double" ? 3310 : action === "remove" ? -3310 : 0));
     if (action === "move") for (const tail of ["near", "far"]) assert.equal(m.facts.joist_centres_mm.find(c => c.member === `room1-J-s1350-${tail}`)!.plan_centre_mm, 1350 + 50);
   }
+});
+
+test("a common run almost touching a fixed member is left out and the space shared", () => {
+  const sorted = (m: CeilingMade) => m.facts.joist_centres_mm.map(c => c.plan_centre_mm).sort((a, b) => a - b);
+  // Hole x 4000..4600: the 4050 tails' face 4027.5 stands 27.5 clear of the near trimming joist (3955..4000), under
+  // one joist (45), and the trimming joist runs their whole length: left out. From it (3977.5) to the 4500 tails is
+  // 522.5, 72.5 over 450; beyond them is the far trimming joist, so only they move, by half (36.25 -> 36): 4464.
+  const tails = made({ ...base, openings: [{ tag: "M2", at: [4000, 600], length: 600, width: 600, trimmer: { size: [140, 45] }, trimming_joist: { size: [140, 45] } }] }); audit(tails);
+  assert.deepEqual(tails.facts.omitted, ["room1-J-s4050: left out, 27.5 mm clear of trimming joist M2-TJ-near (less than one joist, 45 mm); the space from M2-TJ-near to room1-J-s4500 would be 522.5 mm centre to centre, 72.5 over the stated 450, so room1-J-s4500 moved 36 mm toward M2-TJ-near, sharing it over two spaces because trimming joist M2-TJ-far beyond it is fixed: the spaces there are now 486.5 and 158.5 mm"]);
+  assert.ok(!tails.facts.joist_centres_mm.some(c => c.member.includes("s4050")));
+  assert.deepEqual(tails.facts.joist_centres_mm.filter(c => c.member.includes("s4500")).map(c => c.plan_centre_mm), [4464, 4464]);
+  // Both moved tails still end on the trimmers' faces: (600-45) and (4000-1245).
+  assert.deepEqual(tails.facts.joist_spans.filter(s => s.member.includes("s4500")).map(s => s.supports.map(q => q.kind)), [["wall", "trimmer"], ["trimmer", "wall"]]);
+  // 5940 across: the 5850 joist's face 5872.5 is 22.5 clear of the edge joist (5895..5940). From the edge (5917.5)
+  // to 5400 is 517.5, 67.5 over: 5400 moves 2/3*67.5=45 and 4950 moves 22.5 -> 23, three spaces of about 472.
+  const wide = { ...base, outline: { length: 5940, width: 4000 } };
+  const spread = made(wide); audit(spread);
+  assert.deepEqual(sorted(spread), [22.5, 450, 900, 1350, 1800, 2250, 2700, 3150, 3600, 4050, 4500, 4973, 5445, 5917.5]);
+  assert.deepEqual(spread.facts.omitted, ["room1-J-s5850: left out, 22.5 mm clear of edge joist room1-J-end (less than one joist, 45 mm); the space from room1-J-end to room1-J-s5400 would be 517.5 mm centre to centre, 67.5 over the stated 450, so room1-J-s5400 moved 45 mm and room1-J-s4950 moved 23 mm toward room1-J-end: the spaces there are now 472.5, 472 and 473 mm"]);
+  // His own moved run is fixed and never moved: with 5400 his, nothing is free and the bigger space stays.
+  const none = made({ ...wide, overrides: [{ do: "move", member: "room1-J-s5400", by: 10 }] }); audit(none);
+  assert.deepEqual(sorted(none).slice(-4), [4500, 4950, 5410, 5917.5]);
+  assert.match(none.facts.omitted[0], /would be 507\.5 mm centre to centre, 57\.5 over the stated 450, and it stays: your joist room1-J-s5400 is fixed, so no joist is free to move$/);
+  // With 4950 his, only 5400 is free: it moves half of 67.5 (34) and 4950 stays where he put it.
+  const one = made({ ...wide, overrides: [{ do: "move", member: "room1-J-s4950", by: 10 }] }); audit(one);
+  assert.deepEqual(sorted(one).slice(-4), [4500, 4960, 5434, 5917.5]);
+  // A run he moves within a joist of the edge is his: never left out.
+  const kept = made({ ...wide, overrides: [{ do: "move", member: "room1-J-s5850", by: -10 }] }); audit(kept);
+  assert.deepEqual(kept.facts.omitted, []); assert.ok(sorted(kept).includes(5840));
+  // An existing override on a run the rule moves still finds it by its id, from its stated centre.
+  assert.equal(made({ ...wide, overrides: [{ do: "remove", member: "room1-J-s4950" }] }).facts.overrides[0].result, "done");
+  // Laps over a wall are made from the final runs: 14 runs of 4000, each lapped 600 over I.
+  const lapped = made({ ...wide, internal_walls: [{ tag: "I", from: [0, 2000], to: [5940, 2000], width: 90 }], joists: { ...base.joists, joins: { kind: "lap", lap_length: 600, walls: ["I"] } } }); audit(lapped);
+  assert.equal(lapped.facts.joins.length, 14); assert.equal(lapped.facts.metres_by_section[0].total_mm, 14 * 4600);
+  assert.ok(lapped.facts.joins.some(j => j.joist === "room1-J-s5400") && !lapped.facts.joins.some(j => j.joist === "room1-J-s5850"));
+  assert.ok(lapped.facts.joist_centres_mm.some(c => c.member === "room1-J-s5400-p1" && c.plan_centre_mm === 5445));
 });
 
 test("seeded near-edge laps keep clear supported sides and visible-id rebuilds", () => {

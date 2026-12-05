@@ -203,8 +203,9 @@ const ledger = { size: [190, 45], sides: [0], bearing: "on_top", datum: { from: 
 }
 
 // ---- a long deck set out from the far end: boards joined over joists, the joints staggered row to row ----
+// (3640 across: the last of 39 rows is 3640-38*94=68, over half a board, so the rows run full from the start edge)
 {
-  const dk = made({ ...d(), tag: "D6", outline: { length: 9000, width: 3600 }, height: 1800, posts: { size: [90, 90], x: [100, 3000, 6000, 8900], y: [100, 1800, 3500] }, joists: { size: [140, 45], spacing: 450, set_out_from: "end" }, boards: { ...d().boards, width: 90, gap: 4, stock_length: 5400, joint_gap: 3 } }), set = drawn(dk.payload);
+  const dk = made({ ...d(), tag: "D6", outline: { length: 9000, width: 3640 }, height: 1800, posts: { size: [90, 90], x: [100, 3000, 6000, 8900], y: [100, 1800, 3500] }, joists: { size: [140, 45], spacing: 450, set_out_from: "end" }, boards: { ...d().boards, width: 90, gap: 4, stock_length: 5400, joint_gap: 3 } }), set = drawn(dk.payload);
   passes(set, "long");
   const joints = uniq(dk.facts.boards.flatMap((q) => q.joints_x_mm).map((x) => 9000 - x));
   assert.equal(joints.length, 2);
@@ -215,6 +216,39 @@ const ledger = { size: [190, 45], sides: [0], bearing: "on_top", datum: { from: 
   const said = texts(set).join(" | ");
   for (const s of ["39 ROWS OF 90 WIDE BOARDS, A 4 GAP BETWEEN ROWS", "EVERY 2ND ROW,", "1 TO 37", "2 TO 38", "3598.5 + 5398.5"]) assert.ok(said.includes(s), `long: "${s}" is on the sheets`);
   assert.ok(/THE SET-OUT CORNER IS THE BOTTOM RIGHT CORNER OF THE FRAME/.test(texts(set, 1).join(" ")));
+}
+
+// ---- rows balanced (first and last ripped alike) and a joist left out beside the end joist, two moved ----
+// 2950 across at 145: the last row would be 2950-20*145=50, under half a board; whole boards would need a gap
+// of 7.9 (20 rows) or 0.5 (21), neither within 1.5 of 5, so the first and last rows are both (140+50)/2=95.
+// 4590 long: the 4500 joist stands 4545-4522.5=22.5 clear of the end joist (4567.5), under one joist: left out.
+// From the end joist to 4050 is 517.5, 67.5 over 450: 4050 moves 45 and 3600 moves 23 toward it.
+{
+  const dk = made({ ...d(), tag: "D8", outline: { length: 4590, width: 2950 }, posts: { size: [90, 90], x: [100, 2400, 4490], y: [100, 2850] } }), set = drawn(dk.payload);
+  passes(set, "balanced rows, a joist left out");
+  assert.deepEqual([dk.facts.board_fit.fit, dk.facts.board_fit.how, dk.facts.board_fit.first_row_width_mm, dk.facts.board_fit.last_row_width_mm, dk.facts.board_rows], ["balanced", "chosen", 95, 95, 21]);
+  assert.deepEqual(dk.facts.omitted, ["joist-4500-0: left out, 22.5 mm clear of end joist joist-4567.5-0 (less than one joist, 45 mm); the space from joist-4567.5-0 to joist-4050-0 would be 517.5 mm centre to centre, 67.5 over the stated 450, so joist-4050-0 moved 45 mm and joist-3600-0 moved 23 mm toward joist-4567.5-0: the spaces there are now 472.5, 472 and 473 mm"]);
+  const S = solids(dk), joists = S.filter((s) => s.name === "Joist"), boards = S.filter((s) => s.name === "Decking board");
+  close(running(set, "D8P2.joists"), [...uniq(joists.map((s) => mid(s.x))), 4590], "joist centres, one left out and two moved");
+  close(uniq(joists.map((s) => mid(s.x))), [22.5, 450, 900, 1350, 1800, 2250, 2700, 3150, 3623, 4095, 4567.5], "the joists where they are");
+  // the first and last rows measure 95 across, the rest 140, 5 apart
+  const rows = [...boards].sort((p, q) => p.y[0] - q.y[0]);
+  close([rows[0].y[1] - rows[0].y[0], rows.at(-1)!.y[1] - rows.at(-1)!.y[0], rows[1].y[0] - rows[0].y[1]], [95, 95, 5], "ripped first and last rows");
+  const said = texts(set).join(" | ");
+  for (const s of ["21 ROWS OF 140 WIDE BOARDS, A 5 GAP BETWEEN ROWS", "ROW 1: 95 WIDE, ROW 21: 95 WIDE", "1, 21", "2-20"]) assert.ok(said.includes(s), `balanced: "${s}" is on the sheets`);
+  assert.deepEqual(listed(set), cutRows(dk));
+}
+
+// ---- whole boards at an even gap, rows filling a border's inner field ----
+{
+  // The D4 border's field is 4560 by 3050-2*145=2760 across: from the start edge the last row would be 2760-19*145=5,
+  // so 19 whole boards at (2760-19*140)/18=5.6 (within 1.5 of 5) fill it.
+  const dk = made({ ...d(), tag: "D9", rim: { size: [140, 45] }, fascia: { size: [140, 19] }, boards: { ...d().boards, overhang: 25, picture_frame: { width: 140, gap: 5 } } }), set = drawn(dk.payload);
+  passes(set, "even gap in a border");
+  assert.deepEqual([dk.facts.board_fit.fit, dk.facts.board_rows, dk.facts.board_fit.gap_mm], ["even_gap", 19, 5.6]);
+  const rows = solids(dk).filter((s) => s.name === "Decking board").sort((p, q) => p.y[0] - q.y[0]);
+  close(rows.slice(1).map((r, i) => r.y[0] - rows[i].y[1]), Array.from({ length: 18 }, () => 100 / 18), "the even gap between rows");
+  assert.ok(texts(set).join(" | ").includes("19 ROWS OF 140 WIDE BOARDS, A 5.6 GAP BETWEEN ROWS"));
 }
 
 // ---- so big its boards are counted by the maker, not parts: drawn and listed from that count ----

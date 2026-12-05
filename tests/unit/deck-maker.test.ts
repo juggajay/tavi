@@ -23,7 +23,8 @@ await test("rim and joist share the entire stock-joint end", () => {
   assert.deepEqual(m.facts.boards.filter(q => q.row === 1).map(q => q.length_mm), [2700, 2100]);
   supportedJoints(m); audit(m);
   // Last row:3000-2980=20, entirely over the45 rim; its joint still uses a joist station.
-  const thin = made({ ...m.input, boards: { ...m.input.boards, width: 140, gap: 9 } });
+  // (A 20 strip is under half a board: stated from_start keeps it, as this case is about that strip's joint.)
+  const thin = made({ ...m.input, boards: { ...m.input.boards, width: 140, gap: 9, fit: "from_start" } });
   near(thin.facts.last_row_width_mm, 20); supportedJoints(thin); audit(thin);
   // Removing a joist also removes its joint station.
   const removed = makeDeck({ ...m.input, overrides: [{ do: "remove", member: "joist-3150-0" }] });
@@ -63,6 +64,7 @@ await test("seeded U and comb refusals have complete supported schedules", () =>
   // With two pieces per row these yield38,44,56.
   // Case301: first joint2964, gap2 ->2963+399=3364-2; next2564 ->2563+799.
   // Comb: five full-width rows plus sixteen rows of five fingers:5*2+16*5=90.
+  // (Three of these leave a last row under half a board; their fit is stated as from_start to keep these schedules.)
   const cases = [
     { L:4338, B:2253, h:949, height:1545, width:120, stock:3338, gap:9, rim:52, count:38 },
     { L:4221, B:3016, h:1152, height:1073, width:140, stock:3764, gap:9, rim:37, count:44 },
@@ -71,7 +73,7 @@ await test("seeded U and comb refusals have complete supported schedules", () =>
   ];
   for (const c of cases) {
     const outline = c.count === 90 ? [[0,0],[5911,0],[5911,3949],[5254,3949],[5254,932],[4597,932],[4597,3949],[3941,3949],[3941,932],[3284,932],[3284,3949],[2627,3949],[2627,932],[1970,932],[1970,3949],[1314,3949],[1314,932],[657,932],[657,3949],[0,3949]] : [[0,0],[c.L,0],[c.L,c.B],[c.L-650,c.B],[c.L-650,c.h],[650,c.h],[650,c.B],[0,c.B]];
-    const m = made({ ...input, outline, height:c.height, posts:{size:[90,90],x:[200,c.L-200],y:[200,c.B-200]}, joists:{size:[140,45],spacing:400,set_out_from:"end"}, boards:{...input.boards,width:c.width,gap:3,stock_length:c.stock,joint_gap:c.gap,picture_frame:false}, rim:{size:[140,c.rim]},fascia:{size:[140,19]},fixings:{board_per_crossing:2,post_per_bearer:2} });
+    const m = made({ ...input, outline, height:c.height, posts:{size:[90,90],x:[200,c.L-200],y:[200,c.B-200]}, joists:{size:[140,45],spacing:400,set_out_from:"end"}, boards:{...input.boards,width:c.width,gap:3,stock_length:c.stock,joint_gap:c.gap,picture_frame:false,fit:"from_start"}, rim:{size:[140,c.rim]},fascia:{size:[140,19]},fixings:{board_per_crossing:2,post_per_bearer:2} });
     assert.equal(m.facts.boards.length, c.count); assert.ok(m.facts.boards.every(q => q.length_mm <= c.stock));
     supportedJoints(m); audit(m);
     if (c.L === 3364) {
@@ -264,6 +266,94 @@ await test("edited concave outlines retain their boundary in solids and counted 
     }
   }
 });
+await test("board fits: stated, chosen and refused", () => {
+  const bands = (m: DeckMade) => [...new Set(m.facts.boards.filter(q => q.row >= 0).map(q => q.row))].sort((a, c) => a - c).map(row => {
+    const ys = m.facts.boards.filter(q => q.row === row).flatMap(q => q.outline_mm.map(p => p[1]));
+    return [Math.min(...ys), Math.max(...ys)];
+  });
+  // 3000 across at 145: from the start edge 20 full rows then 3000-20*145=100.
+  // from_start: as before; 100 is over half a board, so unstated it is chosen and nothing changes.
+  const plain = made({ ...input, boards: { ...input.boards, fit: "from_start" } });
+  assert.deepEqual(plain.payload.parts, d.payload.parts);
+  assert.deepEqual([plain.facts.board_fit.how, d.facts.board_fit.fit, d.facts.board_fit.how], ["stated", "from_start", "chosen"]);
+  assert.match(d.facts.board_fit.why!, /last row is 100 mm, at least half a board/);
+  // even_gap: whole boards only; 20 rows need (3000-2800)/19=10.5, 21 rows (3000-2940)/20=3, nearer 5: 21 at 3.
+  const even = made({ ...input, boards: { ...input.boards, fit: "even_gap" } }); audit(even);
+  assert.deepEqual([even.facts.board_fit.fit, even.facts.board_rows, even.facts.board_fit.gap_mm, even.facts.last_row_width_mm, even.facts.last_edge_gap_mm], ["even_gap", 21, 3, 140, 0]);
+  assert.ok(even.facts.boards.every(q => Math.abs(q.width_mm - 140) < 1e-6));
+  bands(even).forEach(([lo, hi], i) => { near(lo, i * 143); near(hi, i * 143 + 140); });
+  // balanced: the stated 5 gap, first and last (140+100)/2=120, 19 full rows between: 120+19*140+20*5+120=3000.
+  const balanced = made({ ...input, boards: { ...input.boards, fit: "balanced" } }); audit(balanced);
+  assert.deepEqual([balanced.facts.board_rows, balanced.facts.board_fit.first_row_width_mm, balanced.facts.board_fit.last_row_width_mm, balanced.facts.board_fit.gap_mm], [21, 120, 120, 5]);
+  const b = bands(balanced);
+  near(b[0][1] - b[0][0], 120); near(b[20][1] - b[20][0], 120); near(b[1][0], 125); near(b[20][0], 2880); near(b[20][1], 3000);
+  assert.ok(balanced.facts.boards.filter(q => q.row > 0 && q.row < 20).every(q => Math.abs(q.width_mm - 140) < 1e-6));
+  near(balanced.facts.last_row_width_mm, 120); assert.equal(balanced.facts.last_edge_gap_mm, 0);
+  // Unstated, a thin last row: 2915 leaves 2915-20*145=15; 20 whole boards at (2915-2800)/19=6.05, within 1.5 of 5.
+  const evenChosen = made({ ...input, outline: { length: 4800, width: 2915 }, posts: { ...input.posts, y: [100, 2815] } }); audit(evenChosen);
+  assert.deepEqual([evenChosen.facts.board_fit.fit, evenChosen.facts.board_fit.how, evenChosen.facts.board_rows, evenChosen.facts.board_fit.gap_mm], ["even_gap", "chosen", 20, 6.1]);
+  assert.match(evenChosen.facts.board_fit.why!, /15 mm strip, under half a board, so the gap is 6\.1 mm instead of 5/);
+  // 2950 leaves 50; whole boards would need 7.9 or 0.5, neither within 1.5 of 5: balanced, (140+50)/2=95 each.
+  const balancedChosen = made({ ...input, outline: { length: 4800, width: 2950 }, posts: { ...input.posts, y: [100, 2850] } }); audit(balancedChosen);
+  assert.deepEqual([balancedChosen.facts.board_fit.fit, balancedChosen.facts.board_fit.how, balancedChosen.facts.board_fit.first_row_width_mm, balancedChosen.facts.board_fit.last_row_width_mm], ["balanced", "chosen", 95, 95]);
+  assert.match(balancedChosen.facts.board_fit.others, /from_start would rip the last row to 50 mm; even_gap would keep every board whole at a 7\.9 mm gap \(20 rows\)/);
+  // The same deck at 45 degrees keeps the plain set-out when the fit is not stated.
+  const diagonalThin = made({ ...input, outline: { length: 4800, width: 2950 }, posts: { ...input.posts, y: [100, 2850] }, boards: { ...input.boards, angle: 45 } }); audit(diagonalThin);
+  assert.equal(diagonalThin.facts.board_fit.fit, "from_start");
+  assert.deepEqual(diagonalThin.payload.parts, made({ ...diagonalThin.input, boards: { ...diagonalThin.input.boards, fit: "from_start" } }).payload.parts);
+  // A border's inner field: 4850-290=4560 by 3050-290=2760; from the start edge the last row would be 5, so 19
+  // whole boards at (2760-2660)/18=5.6 fill the field from edge to edge.
+  const framed = made({ ...input, rim: { size: [140, 45] }, boards: { ...input.boards, overhang: 25, picture_frame: { width: 140, gap: 5 } } }); audit(framed);
+  assert.deepEqual([framed.facts.board_fit.fit, framed.facts.board_rows], ["even_gap", 19]);
+  const fb = bands(framed), field = framed.geometry.board_outline.map(p => p[1]);
+  near(fb[0][0], Math.min(...field)); near(fb[18][1], Math.max(...field)); near(fb[1][0] - fb[0][1], 100 / 18);
+  // Owner board edits replay on the rows as laid: board-0-0-0 is the 95 first row of the balanced deck.
+  const edited = made({ ...balancedChosen.input, overrides: [{ do: "remove", member: "board-0-0-0" }, { do: "move", member: "board-1-0-0", by: [0, -5, 0] }] }); audit(edited);
+  assert.ok(edited.facts.overrides.every(q => q.result === "done"));
+  assert.equal(edited.facts.boards.length, 20); assert.equal(edited.facts.board_rows, 20);
+  near(Math.min(...edited.facts.boards.find(q => q.id === "board-1-0-0")!.outline_mm.map(p => p[1])), 95);
+  // Stated even_gap with no whole-board gap from 0 to 30: 200 across holds one 140 board and no second.
+  refuse({ ...input, outline: { length: 4800, width: 200 }, posts: { ...input.posts, y: [100] }, boards: { ...input.boards, fit: "even_gap" } }, /No whole number of 140 mm boards fills the 200 mm across the rows with a gap from 0 to 30 mm/);
+  // The fit is allowed in a saved deck style too.
+  const { boards: _own, ...unboarded } = input;
+  assert.equal(made({ ...unboarded, style: { name: "Sample", deck: { boards: { ...input.boards, fit: "balanced" } } } }).facts.board_fit.fit, "balanced");
+});
+
+await test("a common joist almost touching an end joist is left out and the space shared", () => {
+  const long = { ...input, outline: { length: 4590, width: 3000 }, posts: { ...input.posts, x: [100, 2400, 4490] } };
+  // 4590 long: end joist 4545..4590; the 4500 joist's face 4522.5 is 22.5 clear, under one joist (45): left out.
+  // From the end joist (4567.5) to 4050 is 517.5, 67.5 over 450: 4050 moves 2/3*67.5=45, 3600 moves 22.5 -> 23.
+  const m = made({ ...long, boards: { ...input.boards, stock_length: 3300 } }); audit(m); downstream(m); supportedJoints(m);
+  assert.deepEqual(Object.values(m.facts.joist_centres_mm), [22.5, 450, 900, 1350, 1800, 2250, 2700, 3150, 3623, 4095, 4567.5]);
+  assert.ok(!("joist-4500-0" in m.facts.joist_centres_mm) && m.facts.joist_centres_mm["joist-4050-0"] === 4095);
+  assert.deepEqual(m.facts.omitted, ["joist-4500-0: left out, 22.5 mm clear of end joist joist-4567.5-0 (less than one joist, 45 mm); the space from joist-4567.5-0 to joist-4050-0 would be 517.5 mm centre to centre, 67.5 over the stated 450, so joist-4050-0 moved 45 mm and joist-3600-0 moved 23 mm toward joist-4567.5-0: the spaces there are now 472.5, 472 and 473 mm"]);
+  // board joints land on the joists where they now are
+  const centres = Object.values(m.facts.joist_centres_mm);
+  for (const x of m.facts.boards.flatMap(q => q.joints_x_mm)) assert.ok(centres.some(c => Math.abs(c - x) < 0.1), `joint ${x} on a final joist`);
+  // 4567.5 long: the 4500 joist touches the end joist (0 clear): left out; 4545-4050=495 is one joist over: nothing moves.
+  const touching = made({ ...long, outline: { length: 4567.5, width: 3000 }, posts: { ...input.posts, x: [100, 2400, 4467.5] } }); audit(touching);
+  assert.deepEqual(Object.values(touching.facts.joist_centres_mm), [22.5, 450, 900, 1350, 1800, 2250, 2700, 3150, 3600, 4050, 4545]);
+  assert.match(touching.facts.omitted[0], /joist-4500-0: left out, 0 mm clear .* is 495 mm centre to centre, no more than one joist over the stated 450, so it stays$/);
+  // 990 long: 900 stands 945-922.5=22.5 clear; beyond 450 is the start's end joist, so only 450 moves, by 67.5/2 -> 34.
+  const short = made({ ...input, outline: { length: 990, width: 3000 }, posts: { ...input.posts, x: [100, 890] } }); audit(short);
+  assert.deepEqual(Object.values(short.facts.joist_centres_mm), [22.5, 484, 967.5]);
+  assert.match(short.facts.omitted[0], /joist-450-0 moved 34 mm toward joist-967\.5-0, sharing it over two spaces because end joist joist-22\.5-0 beyond it is fixed: the spaces there are now 483\.5 and 461\.5 mm$/);
+  // His own edits win. Moving 3600 himself makes it fixed: only 4050 can move, by half (34).
+  const own = made({ ...long, overrides: [{ do: "move", member: "joist-3600-0", by: [10, 0, 0] }] }); audit(own);
+  assert.equal(own.facts.overrides[0].result, "done");
+  assert.deepEqual([own.facts.joist_centres_mm["joist-3600-0"], own.facts.joist_centres_mm["joist-4050-0"]], [3610, 4084]);
+  // Moving 4050 himself: the next member beyond is his, so nothing can move and the bigger space stays.
+  const none = made({ ...long, overrides: [{ do: "move", member: "joist-4050-0", by: [10, 0, 0] }] }); audit(none);
+  assert.deepEqual([none.facts.joist_centres_mm["joist-3600-0"], none.facts.joist_centres_mm["joist-4050-0"]], [3600, 4060]);
+  assert.match(none.facts.omitted[0], /would be 507\.5 mm centre to centre, 57\.5 over the stated 450, and it stays: your joist joist-4050-0 is fixed, so no joist is free to move$/);
+  // A joist he moved is never left out, even within a joist of the end joist.
+  const kept = made({ ...long, overrides: [{ do: "move", member: "joist-4500-0", by: [-10, 0, 0] }] }); audit(kept);
+  assert.equal(kept.facts.joist_centres_mm["joist-4500-0"], 4490); assert.deepEqual(kept.facts.omitted, []);
+  // A rim beside the end: the rim (45) is fixed too; 4500 is 22.5 clear of it, as of the end joist above.
+  const rimmed = made({ ...long, rim: { size: [140, 45] } }); audit(rimmed);
+  assert.match(rimmed.facts.omitted[0], /^joist-4500-0: left out, 22\.5 mm clear of rim joist rim-1/);
+});
+
 const rng = random(7123); let accepted = 0;
 for (let i = 0; i < 120; i++) {
   const L = 2400 + Math.floor(rng() * 13) * 300 + i % 17, B = 1800 + Math.floor(rng() * 9) * 150 - i % 19, H = 600 + Math.floor(rng() * 12) * 100;
@@ -317,8 +407,18 @@ for (let i = 0; i < 48; i++) {
   };
   const rects = [[[0, 0], [L, 0], [L, h], [0, h]], right ? [[a, h], [L, h], [L, B], [a, B]] : [[0, h], [a, h], [a, B], [0, B]]];
   const start = Math.min(...outline.map(p => p[0] * n[0] + p[1] * n[1])), end = Math.max(...outline.map(p => p[0] * n[0] + p[1] * n[1]));
+  // Each row's band by the fit the maker reports, worked out here from the stated 140 boards and 5 gap:
+  // from_start at 145 pitch; even_gap whole boards at (width-rows*140)/(rows-1); balanced first and last at (140+left)/2.
+  const fit = m.facts.board_fit.fit, across = end - start, count = m.facts.board_rows;
+  if (angle) assert.equal(fit, "from_start", "45 degree boards keep the plain set-out");
+  else assert.equal(fit, across - (Math.ceil(across / 145) - 1) * 145 < 70 ? (Math.abs((across - Math.ceil(across / 145) * 140) / (Math.ceil(across / 145) - 1) - 5) <= 1.5 || Math.abs((across - (Math.ceil(across / 145) - 1) * 140) / (Math.ceil(across / 145) - 2) - 5) <= 1.5 ? "even_gap" : "balanced") : "from_start");
+  const bandOf = (row: number): [number, number] => {
+    if (fit === "even_gap") { const g = (across - count * 140) / (count - 1); return [start + row * (140 + g), start + row * (140 + g) + 140]; }
+    if (fit === "balanced") { const f = (140 + across - (count - 1) * 145) / 2; return row === 0 ? [start, start + f] : row === count - 1 ? [end - f, end] : [start + f + 5 + (row - 1) * 145, start + f + 5 + (row - 1) * 145 + 140]; }
+    return [start + row * 145, Math.min(end, start + row * 145 + 140)];
+  };
   for (let row = 0; row < m.facts.board_rows; row++) {
-    const lo = start + row * 145, hi = Math.min(end, lo + 140);
+    const [lo, hi] = bandOf(row);
     const expected = rects.reduce((s, p) => s + Math.abs(area2(clip(clip(p, lo, true), hi, false) as [number, number][])), 0);
     const boards = m.facts.boards.filter(q => q.row === row);
     near(boards.reduce((s, q) => s + area2(q.outline_mm), 0), expected, "independent return coverage");

@@ -186,6 +186,21 @@ const base = { tag: "F2", outline: { length: 6000, width: 4000 }, floor_height: 
   assert.deepEqual(listed(set), cutRows(m));
 }
 
+// ---- a joist left out beside an opening's trimming joist, the next one moved: drawn where they are ----
+// The 900 joist's face (922.5) stands 32.5 clear of H2's trimming joist (955..1000), under one joist (45): left out.
+// From that trimming joist (977.5) to 450 is 527.5, 77.5 over 450; beyond 450 is the end joist, so only 450 moves,
+// by half (39): 489, and the spaces are 488.5 and 466.5.
+{
+  const fl = made({ ...base, tag: "F7", blocking: false, openings: [{ tag: "H2", at: [1000, 400], length: 600, width: 600, trimmer: [140, 45], trimmer_pieces: 1, trimming_joist: [140, 45], trimming_pieces: 1 }] }), m = fl.payload, set = drawn(m);
+  passes(set, "a joist left out");
+  assert.equal(fl.facts.omitted.length, 1);
+  assert.match(fl.facts.omitted[0], /^j900: left out, 32\.5 mm clear of trimming joist H2-side0-0 \(less than one joist, 45 mm\); the space from H2-side0-0 to j450 would be 527\.5 mm centre to centre, 77\.5 over the stated 450, so j450 moved 39 mm toward H2-side0-0, sharing it over two spaces because end joist end_joists-\d-0 beyond it is fixed: the spaces there are now 488\.5 and 466\.5 mm$/);
+  const centres = uniq(named(m, "joist", "end joist", "trimming joist").map((b) => mid(b, 0)));
+  close(centres.slice(0, 4), [22.5, 489, 977.5, 1350], "the joists where they are");
+  close(running(set, "F7P2.joists"), [...centres, 6000], "joist centres with one left out and one moved");
+  assert.deepEqual(listed(set), cutRows(m));
+}
+
 // ---- an L-shaped floor: the running sizes still start on the frame, the steps of the outline are sized ----
 {
   const fl = made({ ...base, tag: "F4", end_joists: { size: [140, 45], connections: "rim" }, outline: { points: [[0, 0], [6000, 0], [6000, 2000], [3000, 2000], [3000, 4000], [0, 4000]] }, supports: { ...base.supports, grid: { lines: [100, 1500, 2900, 4500, 5900] } }, bearers: { ...base.bearers, grid: { lines: [100, 1900, 3900] } }, blocking: { ...base.blocking, rows: [1000, 3000] } }), m = fl.payload, set = drawn(m);

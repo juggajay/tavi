@@ -120,9 +120,24 @@ function auditJoistRuns(m: FloorMade) {
   };
   const obstacles = [...fixed.map(q => q.rect), ...m.facts.openings.map(q => q.clear)];
   const ys = [...new Set([0, V, ...poly.map(p => p[1]), ...obstacles.flatMap(r => [r[1], r[3]])])].sort((a, b) => a - b);
+  const said = m.facts.omitted.join(" | ");
   for (let distance = spacing; distance <= U; distance += spacing) {
-    const x = m.input.joists!.set_out_from === "start" ? distance : U - distance, lo = x - t / 2, hi = x + t / 2;
-    if (lo < 0 || hi > U) continue;
+    const x0 = m.input.joists!.set_out_from === "start" ? distance : U - distance, id = `j${distance}`;
+    if (x0 - t / 2 < 0 || x0 + t / 2 > U) continue;
+    // A station standing clear of an end or trimming joist by less than its own thickness is left out (or kept and
+    // said, when it runs on past that member); a station moved to share the bigger space is said with its move.
+    const within = (q: (typeof fixed)[number], a: number, c: number) => { const g = Math.max(q.rect[0] - c, a - q.rect[2]); return g > -1e-6 && g < t - 1e-6; };
+    const sides = fixed.filter(q => q.kind === "end_joist" || q.kind === "trimming_joist"), pieces = m.geom.members.filter(q => q.kind === "joist" && (q.id === id || q.id.startsWith(`${id}-p`)));
+    if (new RegExp(`(^| )${id}: left out`).test(said)) {
+      assert.ok(sides.some(q => within(q, x0 - t / 2, x0 + t / 2)), `${id} is said to be left out but no fixed member is within a joist of it`);
+      assert.equal(pieces.length, 0, `${id} is said to be left out but is there`);
+      continue;
+    }
+    // (one beside such a member, within a joist of it, for any part of its length must have been said kept)
+    if (pieces.length && sides.some(q => within(q, pieces[0].rect[0], pieces[0].rect[2]) && pieces.some(p => Math.min(p.rect[3], q.rect[3]) - Math.max(p.rect[1], q.rect[1]) > 1e-6))) assert.ok(new RegExp(`(^| )${id}: kept`).test(said), `${id} is within a joist of a fixed member and neither left out nor said kept`);
+    const shift = Number(new RegExp(`(^| )${id} moved (\\d+) mm`).exec(said)?.[2] ?? 0);
+    const x = shift ? pieces[0].rect[0] + t / 2 : x0, lo = x - t / 2, hi = x + t / 2;
+    if (shift) near(Math.abs(x - x0), shift, `${id}'s move`);
     const xs = [lo, ...poly.map(p => p[0]).filter(v => v > lo && v < hi), hi].sort((a, b) => a - b);
     for (let k = 1; k < ys.length; k++) {
       const a = ys[k - 1], b = ys[k];
@@ -350,12 +365,57 @@ const holeBoards = make({ ...openingInput, floor_height: 1019, flooring: { kind:
 near(holeBoards.facts.flooring!.area_mm2, 4000 * 3000 - 800 * 600);
 refuse({ ...sheetInput, flooring: { ...sheetInput.flooring, joints: [2200, 4400] } }, /misses a joist/);
 
+// A common joist almost touching a fixed member is left out, and the bigger space is shared.
+{
+  const commons = (m: FloorMade) => m.geom.members.filter(q => q.kind === "joist").map(q => (q.rect[0] + q.rect[2]) / 2).filter((v, i, all) => all.indexOf(v) === i).sort((a, b) => a - b);
+  // 5940 long: end joists 0..45 and 5895..5940. The 5850 joist's face 5872.5 is 22.5 clear, under one joist (45),
+  // and the end joist runs its whole length: left out. From the end joist (5917.5) to 5400 is 517.5, 67.5 over 450:
+  // 5400 moves 2/3*67.5=45 and 4950 moves 22.5 -> 23, three spaces of about 472.
+  const wide = { ...base, outline: { length: 5940, width: 4000 }, supports: { ...base.supports, grid: { lines: [100, 3000, 5840] } } };
+  const spread = make(wide); audit(spread); auditJoistRuns(spread);
+  assert.deepEqual(commons(spread), [450, 900, 1350, 1800, 2250, 2700, 3150, 3600, 4050, 4500, 4973, 5445]);
+  assert.deepEqual(spread.facts.omitted, ["j5850: left out, 22.5 mm clear of end joist end_joists-1-0 (less than one joist, 45 mm); the space from end_joists-1-0 to j5400 would be 517.5 mm centre to centre, 67.5 over the stated 450, so j5400 moved 45 mm and j4950 moved 23 mm toward end_joists-1-0: the spaces there are now 472.5, 472 and 473 mm"]);
+  assert.equal(spread.facts.members.find(q => q.id === "j5400")!.centre_mm, 5445);
+  // the blocking row is cut between the joists where they now are: 12 commons and 2 end joists, 13 bays
+  const vertical = spread.geom.members.filter(q => q.kind === "joist" || q.kind === "end_joist").map(q => q.rect).sort((a, b) => a[0] - b[0]);
+  const blocks = spread.geom.members.filter(q => q.kind === "blocking").map(q => q.rect).sort((a, b) => a[0] - b[0]);
+  assert.deepEqual(blocks.map(r => [r[0], r[2]]), vertical.slice(1).map((r, i) => [vertical[i][2], r[0]]));
+  // 5917.5 long: 5850 touches the end joist (0 clear): left out; 5895-5400=495 is one joist over: nothing moves.
+  const touching = make({ ...wide, outline: { length: 5917.5, width: 4000 } }); audit(touching); auditJoistRuns(touching);
+  assert.deepEqual(commons(touching).slice(-2), [4950, 5400]);
+  assert.match(touching.facts.omitted[0], /^j5850: left out, 0 mm clear .* is 495 mm centre to centre, no more than one joist over the stated 450, so it stays$/);
+  // His own: with 5400 moved by him, nothing beyond is free and the space stays; with 4950 his, only 5400 moves, by half (34).
+  const none = make({ ...wide, overrides: [{ do: "move", member: "j5400", by: 10 }] }); audit(none);
+  assert.deepEqual(commons(none).slice(-2), [4950, 5410]);
+  assert.match(none.facts.omitted[0], /57\.5 over the stated 450, and it stays: your joist j5400 is fixed, so no joist is free to move$/);
+  const one = make({ ...wide, overrides: [{ do: "move", member: "j4950", by: 10 }] }); audit(one);
+  assert.deepEqual(commons(one).slice(-2), [4960, 5434]);
+  // A joist he moved or added within a joist of the end joist is his: never left out.
+  assert.deepEqual(make({ ...wide, overrides: [{ do: "move", member: "j5850", by: -10 }] }).facts.omitted, []);
+  // A joist under a stated flooring joint never moves; one carrying a joint is kept although close.
+  const boards = (joints: number[]) => ({ ...wide, floor_height: 1019, flooring: { kind: "boards", width: 90, thickness: 19, stock_length: 6000, joints } });
+  const underJoint = make(boards([5400])); audit(underJoint);
+  assert.deepEqual(commons(underJoint).slice(-2), [4950, 5400]);
+  assert.match(underJoint.facts.omitted[0], /and it stays because j5400 carries the flooring joint at 5400$/);
+  const carrying = make(boards([5850])); audit(carrying);
+  assert.deepEqual(carrying.facts.omitted, ["j5850: kept although 22.5 mm clear of end joist end_joists-1-0, because it carries the flooring joint at 5850"]);
+  // Tails inside an opening: hole u 1300..1900; the 1350 tails stand 1327.5-1300=27.5 clear of the trimming joist
+  // (1255..1300), which runs their whole length: left out. From it (1277.5) to the 1800 tails is 522.5, 72.5 over;
+  // beyond them is the far trimming joist, so only they move, by half (36): 1764.
+  const hole = make({ ...base, blocking: false, openings: [{ tag: "H3", at: [1300, 400], length: 600, width: 600, trimmer: [140, 45], trimmer_pieces: 1, trimming_joist: [140, 45], trimming_pieces: 1 }] }); audit(hole); auditJoistRuns(hole);
+  assert.deepEqual(hole.facts.omitted, ["j1350: left out, 27.5 mm clear of trimming joist H3-side0-0 (less than one joist, 45 mm); the space from H3-side0-0 to j1800 would be 522.5 mm centre to centre, 72.5 over the stated 450, so j1800 moved 36 mm toward H3-side0-0, sharing it over two spaces because trimming joist H3-side1-0 beyond it is fixed: the spaces there are now 486.5 and 158.5 mm"]);
+  assert.deepEqual(hole.geom.members.filter(q => q.id.startsWith("j1800")).map(q => [q.id, (q.rect[0] + q.rect[2]) / 2, q.supports.length]), [["j1800-p1", 1764, 2], ["j1800-p2", 1764, 3]]);
+  assert.ok(!hole.geom.members.some(q => q.id.startsWith("j1350")));
+}
+
 // Boundaries, exact divisions and an exact end landing (it is reported and omitted).
 assert.ok(make({ ...base, joists: { ...base.joists, spacing: 600 } }).facts.omitted.includes("j6000: on the end or side framing"));
 const tiny = make({ tag: "Tiny", outline: { length: 300, width: 300 }, floor_height: 100, bearer_direction: "x", supports: { grid: { lines: [50, 250] }, size: [50, 50], height: 62 }, bearers: { size: [19, 10], grid: { lines: [50, 250] }, ends: "outline", stock_length: 300 }, joists: { size: [19, 10], spacing: 100, set_out_from: "start", ends: "outline" } }); audit(tiny); assert.equal(tiny.facts.parts, 8);
 const large = make({ tag: "Large", outline: { length: 30000, width: 30000 }, floor_height: 11200, bearer_direction: "x", supports: { grid: { lines: [300, 15000, 29700] }, size: [600, 600], height: 10000 }, bearers: { size: [600, 300], grid: { lines: [300, 15000, 29700] }, ends: "outline", stock_length: 30000 }, joists: { size: [600, 300], spacing: 1500, set_out_from: "end", ends: "outline" } }); audit(large); assert.equal(large.facts.parts, 31);
 const house = make({ ...base, tag: "House", outline: { length: 15000, width: 10000 }, floor_height: 1219, supports: { ...base.supports, grid: { lines: [100, 3000, 6000, 9000, 12000, 14900] }, height: 770 }, bearers: { size: [240, 90], grid: { lines: [100, 3300, 6600, 9900] }, ends: "outline", stock_length: 6000, joins: [100, 3300, 6600, 9900].map(line => ({ line, at: [6000, 12000] })) }, joists: { ...base.joists, size: [190, 45] }, rim: { size: [190, 45] }, end_joists: { size: [190, 45] }, blocking: { size: [190, 45], rows: [2500, 5000, 8000] }, flooring: { kind: "boards", width: 90, thickness: 19, stock_length: 15000, joints: [] } }); audit(house); assert.equal(house.facts.parts, 175); assert.equal(house.facts.flooring!.count, 112);
-const limitInput = { ...base, joists: { ...base.joists, spacing: 100 }, blocking: { ...base.blocking, rows: [500, 1000, 1500, 2500, 3000] }, overrides: Array.from({ length: 25 }, (_, n) => ({ do: "double", member: `j${(n + 1) * 100}`, side: "end" })) };
+// 30-thick joists at 100: 40 clear of each other, of the 45 end joists and of each double's copy, more than a
+// joist, so none is left out: 9+3+2+2 + 59 joists + 5*60 blocking + 25 doubles = 400.
+const limitInput = { ...base, joists: { ...base.joists, size: [140, 30], spacing: 100 }, blocking: { ...base.blocking, rows: [500, 1000, 1500, 2500, 3000] }, overrides: Array.from({ length: 25 }, (_, n) => ({ do: "double", member: `j${(n + 1) * 100}`, side: "end" })) };
 const limit = make(limitInput); assert.equal(limit.facts.parts, 400); audit(limit);
 refuse({ ...limitInput, overrides: [...limitInput.overrides, { do: "double", member: "j2600", side: "end" }] }, /401 members/);
 const missing = makeFloorFrame({ tag: "Missing", openings: [{ tag: "H1", at: [100, 100], length: 300, width: 300 }] }); assert.ok("error" in missing && missing.missing && missing.missing.length >= 15);

@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { ModelPart, ModelPayload, RecipeValue, Vec3 } from "../shared/protocol.js";
 import { CEILING_RECIPE, MAKERS, modelProblem } from "../store/model.js";
 import { axisOf, inside, polygonProblem, rectInside, roomsOf, rounded, type P2, type Rect, type WallLine } from "./ceiling-plan.js";
+import { type GapFixed, type GapLine, shareGaps } from "./joist-gaps.js";
 
 const num = (lo: number, hi: number) => z.number().finite().min(lo).max(hi);
 const N = num(-30000, 30000), PT = z.tuple([N, N]);
@@ -165,7 +166,9 @@ export function resolveCeiling(w: CeilingInput): ResolvedCeiling {
   return { input: w, poly, walls, internal, height, joists, battens, from, missing };
 }
 
-type Lane = { id: string; axis: "x" | "y"; c: number; a: number; b: number; room: string; boundary?: boolean };
+/** A joist run across the set-out. line: the set-out station it came from (an opening's two tails share it); owner: he
+ *  added, moved or doubled it (or doubled from it) himself. */
+type Lane = { id: string; axis: "x" | "y"; c: number; a: number; b: number; room: string; boundary?: boolean; line?: string; owner?: boolean };
 export type CeilingMember = Rect & { id: string; name: string; axis: "x" | "y" | "z"; z0: number; z1: number; length_mm: number; section_mm: [number, number]; room?: string; material?: "steel"; supports?: Support[] };
 export type Support = { tag: string; at_mm: number; kind: "wall" | "beam" | "trimmer"; width_mm: number };
 export type CeilingJoin = { joist: string; wall: string; kind: "lap" | "butt"; at_mm: number; from_mm: number; to_mm: number; length_mm: number; members: string[] };
@@ -237,7 +240,7 @@ export function buildCeiling(r: ResolvedCeiling): CeilingMade {
   for (const b of rooms) {
     const ax = b.direction, lo = ax === "x" ? b.y0 : b.x0, hi = ax === "x" ? b.y1 : b.x1;
     if (2 * t - (hi - lo) > E) fail(`${w.tag}: ${b.tag} is too narrow for its edge joists; give a wider room or smaller stated section.`);
-    for (const s of stations(lo, hi, t, spacing, end)) lanes.push({ id: `${b.tag}-J-${s.key}`, axis: ax, c: s.c, a: ax === "x" ? b.x0 : b.y0, b: ax === "x" ? b.x1 : b.y1, room: b.tag, boundary: s.boundary });
+    for (const s of stations(lo, hi, t, spacing, end)) lanes.push({ id: `${b.tag}-J-${s.key}`, line: `${b.tag}-J-${s.key}`, axis: ax, c: s.c, a: ax === "x" ? b.x0 : b.y0, b: ax === "x" ? b.x1 : b.y1, room: b.tag, boundary: s.boundary });
   }
   // Collinear rooms with the same set-out share a continuous run over their common wall.
   for (let i = 0; i < lanes.length; i++) for (let j = lanes.length - 1; j > i; j--) {
@@ -276,7 +279,9 @@ export function buildCeiling(r: ResolvedCeiling): CeilingMade {
     const rect = laneRect(q, t);
     const clash = lanes.find(l => l !== (o.do === "move" ? m : undefined) && rectOverlap(rect, laneRect(l, t)));
     if (!rectInside(rect, r.poly) || clash) return say(`no longer fits: ${clash ? `it would overlap ${clash.id}` : "it would pass the outline"}`);
-    if (o.do === "move") Object.assign(m!, q); else lanes.push(q);
+    // (his own runs are fixed: the near-joist rule below never leaves one out or moves it)
+    q.owner = true; q.line = q.id;
+    if (o.do === "move") Object.assign(m!, q); else { lanes.push(q); if (o.do === "double") m!.owner = true; }
     say("done");
   });
   const members: CeilingMember[] = [], joins: CeilingJoin[] = [], memberOrder = new Map<string, number>();
@@ -333,6 +338,40 @@ export function buildCeiling(r: ResolvedCeiling): CeilingMade {
     if (b.axis === l.axis || l.c - thickness / 2 < (l.axis === "x" ? b.y0 : b.x0) - E || l.c + thickness / 2 > (l.axis === "x" ? b.y1 : b.x1) + E) return [];
     return [{ tag: b.id, kind: b.name === "Trimmer" ? "trimmer" as const : "beam" as const, at_mm: l.axis === "x" ? (b.x0 + b.x1) / 2 : (b.y0 + b.y1) / 2, width_mm: b.section_mm[1] }];
   });
+  // A common run closer than its own thickness to a fixed member beside it is left out, and the bigger space that
+  // leaves is shared with the next runs (joist-gaps.ts). Fixed: each room's edge joists, the trimming joists and the
+  // runs he placed, moved or doubled. Laps, ties, spans and facts below all use the final runs.
+  const omitted: string[] = [];
+  for (const ax of ["x", "y"] as const) {
+    const across = (m: Rect): [number, number] => ax === "x" ? [m.y0, m.y1] : [m.x0, m.x1], along = (m: Rect): [number, number] => ax === "x" ? [m.x0, m.x1] : [m.y0, m.y1];
+    const groups = new Map<string, Lane[]>();
+    for (const l of lanes) if (l.axis === ax && !l.boundary && !l.owner) groups.set(l.line ?? l.id, [...(groups.get(l.line ?? l.id) ?? []), l]);
+    if (!groups.size) continue;
+    const regular: GapLine[] = [...groups].map(([id, ls]) => ({ id, c: ls[0].c, a: Math.min(...ls.map(l => l.a)), b: Math.max(...ls.map(l => l.b)) }));
+    const fixed: GapFixed[] = [
+      ...lanes.filter(l => l.axis === ax && (l.boundary || l.owner)).map(l => ({ id: l.id, what: l.owner ? "your joist" : "edge joist", c0: l.c - t / 2, c1: l.c + t / 2, a: l.a, b: l.b })),
+      ...members.filter(m => m.name === "Trimming joist" && m.axis === ax).map(m => { const [c0, c1] = across(m), [a, b] = along(m); return { id: m.id, what: "trimming joist", c0, c1, a, b }; }),
+    ];
+    const supportsAt = (l: Lane, c: number) => [...wallSupports(ax, c, t, [...r.walls, ...r.internal]).map(s => `${s.tag}@${s.at_mm}`), ...extraSupports({ ...l, c }).map(s => s.tag)].sort().join();
+    const free = (line: GapLine, to: number): string | undefined => {
+      for (const l of groups.get(line.id)!) {
+        const rect = laneRect({ ...l, c: rounded(to) }, t);
+        if (!rectInside(rect, r.poly)) return `${line.id} would pass the outline`;
+        const hit = members.find(m => (m.name === "Trimming joist" || m.name === "Trimmer") && rectOverlap(rect, m));
+        if (hit) return `${line.id} would meet ${hit.id}`;
+        if (supportsAt(l, l.c) !== supportsAt(l, rounded(to))) return `${line.id} would not cross the same walls, beams or trimmers there`;
+      }
+      return undefined;
+    };
+    const got = shareGaps({ regular, fixed, t, spacing, free });
+    for (let i = lanes.length - 1; i >= 0; i--) {
+      const l = lanes[i], key = l.line ?? l.id;
+      if (l.axis !== ax || !groups.has(key)) continue;
+      if (got.out.has(key)) lanes.splice(i, 1);
+      else if (got.moved.has(key)) l.c = rounded(got.moved.get(key)!);
+    }
+    omitted.push(...got.said);
+  }
   const lapOptions: CeilingMember[][] = [];
   for (const l of lanes) {
     const ws = wallSupports(l.axis, l.c, t, [...r.walls, ...r.internal]);
@@ -482,10 +521,10 @@ export function buildCeiling(r: ResolvedCeiling): CeilingMade {
   const payload: ModelPayload = { parts, note: `${w.tag}: flat ceiling, joists ${section([D, t])} at ${spacing} centres; lengths square end to square end${batten_family.length ? "; battens counted separately" : ""}`.slice(0, 200), made_by: { recipe: CEILING_RECIPE, params: JSON.parse(JSON.stringify(w)) as Record<string, RecipeValue> } };
   const problem = modelProblem(payload); if (problem) fail(`The ceiling cannot be saved (${problem.replace(/[.!]+$/g, "")}); reduce its extent or description instead.`);
   const geom = { rooms, members, joins, r, batten_family };
-  return { payload, geom, facts: factsOf(geom, results) };
+  return { payload, geom, facts: factsOf(geom, results, omitted) };
 }
 
-function factsOf(g: { rooms: CeilingRoom[]; members: CeilingMember[]; joins: CeilingJoin[]; r: ResolvedCeiling; batten_family: CeilingMember[] }, overrides: { n: number; result: string }[]) {
+function factsOf(g: { rooms: CeilingRoom[]; members: CeilingMember[]; joins: CeilingJoin[]; r: ResolvedCeiling; batten_family: CeilingMember[] }, overrides: { n: number; result: string }[], omitted: string[] = []) {
   const all = [...g.members, ...g.batten_family], r = g.r;
   const lengths = new Map<string, { kind: string; section_mm: [number, number]; length_mm: number; count: number }>();
   const totals = new Map<string, { section: string; members: number; total_mm: number; metres: number }>();
@@ -522,8 +561,9 @@ function factsOf(g: { rooms: CeilingRoom[]; members: CeilingMember[]; joins: Cei
     positions: all.map(m => ({ member: m.id, from_mm: [m.x0, m.y0, m.z0], to_mm: [m.x1, m.y1, m.z1], axis: m.axis, angle_deg: (m.axis === "x" ? 0 : m.axis === "y" ? 90 : 0) + (r.input.site?.turn ?? 0), length_mm: m.length_mm, modelled: !g.batten_family.includes(m) })),
       ...(g.batten_family.length ? { batten_family: { count: g.batten_family.length, members: g.batten_family, note: "These battens are counted separately in these facts and saved parameters; the unchanged cut list, labels and layout include the solid members only." } } : {}),
     overrides,
+    omitted,
     sources: r.from,
-    notes: ["Pine is the display material unless another is stated.", "Hanging beam bearings and unrequested ties are not shown; beam spans use the wall lines below them.", "A bought tie is shown only as the stated rectangular strap; shaped hangers need a separate detail.", "Batten centres run from each room's start edge; battens stop at plate faces and clear holes, and any row wholly over a wall plate is omitted."],
+    notes: ["Pine is the display material unless another is stated.", "Hanging beam bearings and unrequested ties are not shown; beam spans use the wall lines below them.", "A bought tie is shown only as the stated rectangular strap; shaped hangers need a separate detail.", "Batten centres run from each room's start edge; battens stop at plate faces and clear holes, and any row wholly over a wall plate is omitted.", "A common joist closer than its own thickness to an edge joist, a trimming joist or one he placed is left out, and the next joists may move to share the bigger space; omitted says each case."],
     parts: g.members.length,
   };
 }

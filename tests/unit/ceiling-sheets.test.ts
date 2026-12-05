@@ -186,7 +186,12 @@ const hole = { tag: "M1", at: [4000, 600], length: 600, width: 600, clear_height
   close(running(set, "C6SA.levels"), [140, hb.at[2] + hb.size[2] - under], "levels with a beam");
   assert.equal(Math.min(...battens.map((b) => b.at[2])), 2665);
   const said = texts(set).join(" | ");
-  for (const s of ["19 JOISTS AND 1 BEAM OVER THEM, THE WALLS UNDER THEM DASHED", "TOP OF HANGING BEAMS", "6 ROWS OF 70 WIDE BATTENS UNDER THE JOISTS, 8 PIECES", "C6 BATTEN ROWS", "600 TO 3600 AT 600 CENTRES (6)", "C6 BATTENS, 35 THICK", "ALONG HANGING BEAM HB1 (MARK 1), 2000 FROM THE SET-OUT CORNER: THE", "HANGING BEAM 240 x 90", "TIMBER TIE"]) assert.ok(said.includes(s), `beam: "${s}" is on the sheets`);
+  // The 4050 tails would stand 4027.5-4000=27.5 clear of M1's near trimming joist, under one joist (45): left out.
+  // From that trimming joist (3977.5) to the 4500 tails is 522.5, 72.5 over 450; beyond them is the far trimming
+  // joist, so only they move, by half (36): spaces 486.5 and 158.5. 13 full commons and edges + 2 tails + 2 = 17.
+  assert.deepEqual(c.facts.omitted, ["room1-J-s4050: left out, 27.5 mm clear of trimming joist M1-TJ-near (less than one joist, 45 mm); the space from M1-TJ-near to room1-J-s4500 would be 522.5 mm centre to centre, 72.5 over the stated 450, so room1-J-s4500 moved 36 mm toward M1-TJ-near, sharing it over two spaces because trimming joist M1-TJ-far beyond it is fixed: the spaces there are now 486.5 and 158.5 mm"]);
+  assert.deepEqual(joists.filter((b) => /s4500-(near|far)$/.test(b.id)).map((b) => mid(b, 0)), [4464, 4464]);
+  for (const s of ["17 JOISTS AND 1 BEAM OVER THEM, THE WALLS UNDER THEM DASHED", "TOP OF HANGING BEAMS", "6 ROWS OF 70 WIDE BATTENS UNDER THE JOISTS, 8 PIECES", "C6 BATTEN ROWS", "600 TO 3600 AT 600 CENTRES (6)", "C6 BATTENS, 35 THICK", "ALONG HANGING BEAM HB1 (MARK 1), 2000 FROM THE SET-OUT CORNER: THE", "HANGING BEAM 240 x 90", "TIMBER TIE"]) assert.ok(said.includes(s), `beam: "${s}" is on the sheets`);
   assert.ok(/THE BATTENS' UNDERSIDE IS 2665 ABOVE THE FLOOR/.test(said.replace(/ \| /g, " ")));
   // laid flat: the beam on the two walls it spans between, a joist under it
   assert.ok(set.sheets.some((s) => s.meta.views.some((v) => /^HANGING BEAM, 1 OFF, MARK 1$/.test(v.title))), "the beam is laid flat");

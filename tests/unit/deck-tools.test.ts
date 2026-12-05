@@ -21,6 +21,13 @@ const empty = await call("check_deck", {}); assert.ok(empty.missing.includes("ta
 assert.equal(recentItems(100).filter(i => i.kind === "model").length, 0);
 assert.match((await call("make_deck", deckInput())).error, /before your yes/);
 const check = await call("check_deck", { ...deckInput(), from: "Sample plan A" }); assert.equal(check.ready, true); assert.ok(check.rows.some((r: string[]) => r[0] === "joists size" && r[2] === "given (Sample plan A)"));
+// The board fit is in the table: which, why it was chosen and what the others would give.
+assert.ok(check.rows.some((r: string[]) => r[0] === "Board fit" && /^from start: 21 rows at a 5 gap, first row 140 wide, last 100\. The last row is 100 mm, at least half a board.*Other fits: even_gap would keep every board whole at a 3 mm gap \(21 rows\); balanced would rip the first and last rows to 120 mm each\.$/.test(r[1]) && r[2] === "worked out"));
+// A joist left out beside the end joist is a row of its own; a stated fit is "given".
+const close = await call("check_deck", { ...deckInput(), outline: { length: 4590, width: 2950 }, posts: { ...deckInput().posts, x: [100, 2400, 4490], y: [100, 2850] }, boards: { ...deckInput().boards, fit: "even_gap" } });
+assert.equal(close.ready, true, close.refused);
+assert.ok(close.rows.some((r: string[]) => r[0] === "Joist left out or moved" && /^joist-4500-0: left out, 22\.5 mm clear of end joist/.test(r[1])));
+assert.ok(close.rows.some((r: string[]) => r[0] === "Board fit" && /^even gap: 20 rows at a 7\.9 gap/.test(r[1]) && r[2] === "given"));
 assert.equal(recentItems(100).filter(i => i.kind === "model").length, 0, "checking saves a table only");
 const forged = await call("make_deck", { ...deckInput(), from: "Sample plan A", height: 1000, confirmed: true, check_item: check.item }); assert.match(forged.error, /do not match/);
 const made = await call("make_deck", { ...deckInput(), from: "Sample plan A", confirmed: true, check_item: check.item }); assert.equal(made.error, undefined, made.error); assert.equal(made.facts.counts.Post, 6);
