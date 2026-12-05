@@ -1,23 +1,30 @@
 // Stair drawings: the sheets for a stair made by the stair maker (src/workshop/stair.ts), drawn by frames.ts with the
 // frame drawings' title block, notes and checks, from the model's own parts, measured:
-//   - the plan: the whole stair seen from above, each flight's way up, the landing, the overall sizes;
+//   - the plan: the whole stair seen from above, each flight's way up, the landing, the overall sizes, and where each
+//     string and carriage sits across its flight;
 //   - each flight seen from its right-hand side going up: the goings as running sizes from the face of the first riser,
 //     every tread's level above the lower floor, where its strings start and stop, its pitch, and a step at a larger
 //     scale with its rise, going and thicknesses;
 //   - each different string laid flat: every mark along its top edge as a running size from the foot's long point, its
 //     end cuts and their angles (a cut string's level and plumb cuts; a housed string's housings, each in a table);
+//   - a framed landing's own frame from above (trimmers, joists, posts under them, the deck's edge) with running sizes
+//     from its bottom left corner, and from the side with its levels;
+//   - each guard seen from outside the stair: its balusters as running sizes from the lower newel's inside face, its
+//     newels' heights, its rail's height above the nosings; its rail and its longest baluster laid flat with their end
+//     cuts, and a table of every different baluster;
 //   - the member schedule, the steps of each flight, and the strings' cuts.
-// Every number is measured from the model's solids or is a cut the model records. Checks: frame-checks.ts (F9, F10).
+// A stair that is a piece of an arrangement is drawn the same, from the stair its values make, in its own frame.
+// Every number is measured from the model's solids or is a cut the model records. Checks: frame-checks.ts (F9, F10, F16).
 import type { ModelPayload } from "../protocol.js";
-import type { BuiltModel } from "../model3d/build.js";
+import { type BuiltModel, buildModel } from "../model3d/build.js";
 import { type V3, apply } from "../model3d/math.js";
 import { type ViewDir, type ViewLines, VIEWS, drawView, partEdges, prepare } from "./hlr.js";
-import type { PartInfo } from "./parts.js";
-import { type DimSpec, FIRST, GAP, Occupied, PAST, TICK, leaderNote } from "./dims.js";
-import { type Box, DASH, type DimMeta, type P2, type Prim, TH, W, mm, textBox, textWidth } from "./prims.js";
+import { type PartInfo, analyseParts } from "./parts.js";
+import { type DimSpec, FIRST, GAP, Occupied, PAST, TICK, footAt, leaderNote } from "./dims.js";
+import { type Box, DASH, type DimMeta, type P2, type Prim, TH, W, mm, textBox, textWidth, wrap } from "./prims.js";
 import { type Placement, arrow, text, toPage } from "./render.js";
 import { type Block, type ViewBuild, addPrims, key, placeView, titleUnder } from "./blocks.js";
-import { AREA_W, type FrameSheet, type FrameWall, FrameError, type Page, centre, firstFit, fitsArea, join, levelsRight, placeMark, runningBelow, tableBlock } from "./frames.js";
+import { AREA_W, type FrameSheet, type FrameWall, FrameError, type Page, centre, firstFit, fitsArea, join, joinSegments, levelsRight, placeMark, rectSegs, runningBelow, tableBlock } from "./frames.js";
 import type { RoofCtx, RoofView } from "./roof-sheets.js";
 import { type StairMade, makeStair } from "../../workshop/stair.js";
 
@@ -81,6 +88,8 @@ export type StringDrawn = {
 };
 export type StairInfo = {
   tag: string;
+  /** its piece in an arrangement (null for a stair on its own) */
+  piece: string | null;
   made: StairMade;
   built: BuiltModel;
   parts: PartInfo[];
@@ -94,6 +103,8 @@ export type StairInfo = {
   said: Record<string, { flight: string; levels: number[]; run: number[] }>;
   /** what each string's view says: the running sizes along its top edge */
   marked: Record<string, { mark: number; run: number[] }>;
+  /** each guard view: the guards it draws (their members' name in the model), and where its set-out starts along the flight */
+  guarded: Record<string, { ids: string[]; origin: number }>;
   plan?: ViewLines;
   sheets: number[];
 };
@@ -111,18 +122,38 @@ const dirOf = (turn: number): { U: V3; A: V3; dir: ViewDir } => {
 
 /* ---------------- the stair, from the values it was made from, measured from its parts ---------------- */
 
-/** Each stair made again from its values and matched part by part to the model drawn; a mismatch is refused. */
-export function frameStairs(m: ModelPayload, frames: FrameWall[], parts: PartInfo[], built: BuiltModel): StairInfo[] {
+/** Each stair made again from its values and matched part by part to the model drawn; a mismatch is refused. A stair
+ *  that is a piece of an arrangement is drawn from the stair its values make, in its own frame (before the arrangement
+ *  turns and moves it), with the part numbers its parts have in the arrangement. */
+export function frameStairs(model: ModelPayload, frames: FrameWall[], allParts: PartInfo[], allBuilt: BuiltModel): StairInfo[] {
+  const index = new Map(model.parts.map((p, i) => [p.id, i]));
+  const tags = frames.map((f) => String((f.params as { tag?: unknown }).tag ?? "The stair"));
+  const twice = tags.find((t, i) => tags.indexOf(t) !== i);
+  if (twice) throw new FrameError(`Two stairs in the arrangement are both tagged ${twice}, so their sheets can't be told apart. Give one another tag with change_stair, refresh it in the arrangement, then draw again.`);
   return frames.map((f) => {
     const tag = String((f.params as { tag?: unknown }).tag ?? "The stair");
-    if (f.piece !== null) throw new FrameError(`${f.piece}: a stair is drawn from its own model, not as a piece of an arrangement.`);
     const made = makeStair(f.params);
-    if ("error" in made) throw new FrameError(`${tag}: its values can't be made into a stair now (${made.error}).`);
-    const stale = () => new FrameError(`${tag}'s model doesn't match its own values. Make it again with change_stair, then draw again.`);
+    if ("error" in made) throw new FrameError(`${f.piece ?? tag}: its values can't be made into a stair now (${made.error}).`);
+    const pc = f.piece === null ? null : model.arrangement?.pieces.find((p) => p.name === f.piece);
+    if (f.piece !== null && !pc) throw new FrameError(`${f.piece} isn't in the arrangement any more.`);
+    const stale = () => new FrameError(pc ? `${pc.name} in the arrangement isn't the stair its values make now. Bring it in with change_arrangement refresh, then draw again.` : `${tag}'s model doesn't match its own values. Make it again with change_stair, then draw again.`);
     // (compared whatever order a saved model keeps a solid's values in)
     const sorted = (_k: string, v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
     const shape = (p: ModelPayload["parts"][number]) => JSON.stringify([p.id, p.stock, p.at ?? [0, 0, 0], p.rot ?? [0, 0, 0], p.cuts ?? []], sorted);
-    if (m.parts.length !== made.payload.parts.length || made.payload.parts.some((p, i) => shape(p) !== shape(m.parts[i]))) throw stale();
+    if (pc) {
+      // (in an arrangement every part of the piece is the same solid, moved by the same amount before it is placed)
+      const idx = pc.parts.map((id) => index.get(id) ?? -1), solid = (p: ModelPayload["parts"][number]) => JSON.stringify([p.stock, p.rot ?? [0, 0, 0], p.cuts ?? []], sorted);
+      if (idx.length !== made.payload.parts.length || idx.some((i) => i < 0)) throw stale();
+      let shift: number[] | null = null;
+      made.payload.parts.forEach((p, i) => {
+        const q = model.parts[idx[i]], at = p.at ?? [0, 0, 0], qa = q.at ?? [0, 0, 0], d = [qa[0] - at[0], qa[1] - at[1], qa[2] - at[2]];
+        shift ??= d;
+        if (solid(p) !== solid(q) || d.some((v, k) => Math.abs(v - shift![k]) > 1e-3)) throw stale();
+      });
+    } else if (model.parts.length !== made.payload.parts.length || made.payload.parts.some((p, i) => shape(p) !== shape(model.parts[i]))) throw stale();
+    // what is drawn and measured: the model itself, or for a piece the stair its values make, numbered as in the arrangement
+    const m = pc ? made.payload : model, built = pc ? buildModel(m) : allBuilt;
+    const parts = pc ? analyseParts(m, built).parts.map((q, i) => ({ ...q, mark: allParts[index.get(pc.parts[i])!].mark })) : allParts;
     const ext = (i: number, d: V3): [number, number] => {
       let lo = Infinity, hi = -Infinity;
       for (const poly of built.parts[i].polys) for (const v of poly.v) {
@@ -156,7 +187,7 @@ export function frameStairs(m: ModelPayload, frames: FrameWall[], parts: PartInf
         s0: Math.min(...strings.map((i) => ext(i, U)[0])), s1: Math.max(...strings.map((i) => ext(i, U)[1])), toe: Math.min(...strings.map((i) => ext(i, Z)[0])),
       };
     });
-    const S: StairInfo = { tag, made, built, parts, members: m.parts.map((p, i) => ({ index: i, mark: parts[i].mark, id: p.id, name: p.name })), flights, strings: [], landing, views: {}, said: {}, marked: {}, sheets: [] };
+    const S: StairInfo = { tag, piece: f.piece, made, built, parts, members: m.parts.map((p, i) => ({ index: i, mark: parts[i].mark, id: p.id, name: p.name })), flights, strings: [], landing, views: {}, said: {}, marked: {}, guarded: {}, sheets: [] };
     const marks = [...new Set(flights.flatMap((F) => F.strings.map((i) => parts[i].mark)))];
     S.strings = marks.map((mk) => stringDrawn(S, m, mk));
     return S;
@@ -330,6 +361,21 @@ export function runningAbove(b: Block, occ: Occupied, pl: Placement, top: number
 
 /* ---------------- the plan ---------------- */
 
+/** Where each flight's strings and carriages sit across its width, as the plan sizes them: each one's two faces and the
+ *  flight's own edges, the side of the plan they are written on, and a line seen from above right across the flight
+ *  (its first nosing or the back of its last tread) that an extension line can start on. */
+export function stringsAcross(S: StairInfo): { flight: string; side: "left" | "above"; axis: 0 | 1; stations: number[]; foot: number }[] {
+  return S.flights.map((F) => {
+    const { U } = dirOf(F.turn), alongX = Math.abs(U[0]) > 0.5, i = alongX ? 0 : 1, a = alongX ? 1 : 0;
+    const bb = (p: number) => S.built.parts[p].bbox;
+    // (the treads' edges too where they run past the outside strings; let in to housed strings, they are inside them)
+    const faces = F.strings.flatMap((p) => [bb(p).min[a], bb(p).max[a]]), edges = F.treads.flatMap((t) => [bb(t.index).min[a], bb(t.index).max[a]]);
+    const stations = uniq([...faces, ...edges.filter((e) => e < Math.min(...faces) - 0.05 || e > Math.max(...faces) + 0.05)], 0.05);
+    const ends = [F.treads[0].front * U[i], F.treads.at(-1)!.back * U[i]];
+    return { flight: F.id, side: alongX ? "left" : "above", axis: a, stations, foot: alongX ? Math.min(...ends) : Math.max(...ends) };
+  });
+}
+
 export function stairPlan(S: StairInfo, scale: number, view: string): { b: Block; missing: number[] } {
   const k = 1 / scale;
   const lines = (S.plan ??= drawView(prepare(S.built), VIEWS.top));
@@ -339,16 +385,25 @@ export function stairPlan(S: StairInfo, scale: number, view: string): { b: Block
     return [Math.min(...bs.map((q) => q.min[0])), Math.min(...bs.map((q) => q.min[1])), Math.max(...bs.map((q) => q.max[0])), Math.max(...bs.map((q) => q.max[1]))];
   };
   // along each side: the whole stair, each flight's width, and the landing's deck
-  const wide = S.flights.map((F) => ({ g: box(F.treads.map((t) => t.index)), alongX: Math.abs(dirOf(F.turn).U[0]) > 0.5 }));
+  // (a flight's width: over its treads and its strings, which stand outside the treads when they are housed)
+  const wide = S.flights.map((F) => ({ g: box([...F.treads.map((t) => t.index), ...F.strings]), alongX: Math.abs(dirOf(F.turn).U[0]) > 0.5 }));
   const deck = S.landing.length ? box(S.landing.filter((i) => S.members[i].name === "Landing deck")) : null;
   const xs = uniq([x0, x1, ...wide.filter((q) => !q.alongX).flatMap((q) => [q.g[0], q.g[2]]), ...(deck ? [deck[0], deck[2]] : [])]);
   const ys = uniq([y0, y1, ...wide.filter((q) => q.alongX).flatMap((q) => [q.g[1], q.g[3]]), ...(deck ? [deck[1], deck[3]] : [])]);
   const kx = (a: number, c: number) => key(`${S.tag}-plan`, "x", a, c), ky = (a: number, c: number) => key(`${S.tag}-plan`, "y", a, c);
   const dims: DimSpec[] = [];
+  // where each string and carriage sits across its flight: its two faces, on the side of the plan nearest an end of the
+  // flight (a flight that runs across the sheet: up the left; one that runs up the sheet: along the top)
+  // (each flight's on a line of its own, so two flights side by side don't crowd each other's sizes)
+  const across = stringsAcross(S), tier = (side: "left" | "above") => across.filter((q) => q.side === side).length;
+  for (const q of across) dims.push({ side: q.side, stations: q.stations, feet: q.stations.map((s) => footAt(lines, q.side, s) ?? q.foot), keys: [], keyFn: (a, c) => key(`${S.tag}-plan-strings-${q.flight}`, q.side === "left" ? "y" : "x", a, c), total: q.stations.at(-1)! - q.stations[0], tier: across.filter((o) => o.side === q.side).indexOf(q) });
+  // (a chain of the flights' widths says nothing more where one flight's chain has every one of its stations)
+  const said = (side: "left" | "above", vs: number[]) => across.some((q) => q.side === side && vs.every((v) => q.stations.some((s) => Math.abs(s - v) < 0.5)));
   if (xs.length > 2) dims.push({ side: "below", stations: xs, keys: [], keyFn: kx, total: x1 - x0, tier: 0 });
   dims.push({ side: "below", stations: [x0, x1], keys: [kx(x0, x1)], overall: true, total: x1 - x0, tier: xs.length > 2 ? 1 : 0 });
-  if (ys.length > 2) dims.push({ side: "left", stations: ys, keys: [], keyFn: ky, total: y1 - y0, tier: 0 });
-  dims.push({ side: "left", stations: [y0, y1], keys: [ky(y0, y1)], overall: true, total: y1 - y0, tier: ys.length > 2 ? 1 : 0 });
+  const widths = ys.length > 2 && !said("left", ys);
+  if (widths) dims.push({ side: "left", stations: ys, keys: [], keyFn: ky, total: y1 - y0, tier: tier("left") });
+  dims.push({ side: "left", stations: [y0, y1], keys: [ky(y0, y1)], overall: true, total: y1 - y0, tier: tier("left") + (widths ? 1 : 0) });
   const title = `${S.tag} STAIR PLAN`;
   const v: ViewBuild = { id: view, lines, min: lines.min, max: lines.max, scale, dims, kind: "ga", title };
   const occ = new Occupied();
@@ -383,7 +438,7 @@ export function stairPlan(S: StairInfo, scale: number, view: string): { b: Block
     else note(b, occ, c, "LANDING", view);
   }
   // a mark on each kind of member seen from above
-  const seen = S.members.filter((x) => /^(Tread|Landing deck|Newel|Handrail|Baluster)$/.test(x.name) || S.strings.some((q) => q.housed && q.mark === x.mark)).map((x) => x.index);
+  const seen = S.members.filter((x) => /^(Tread|Landing deck|Newel|Handrail)$/.test(x.name) || S.strings.some((q) => q.housed && q.mark === x.mark)).map((x) => x.index);
   const missing = markAll(S, b, occ, view, seen, VIEWS.top, pl, [(vm.box[0] + vm.box[2]) / 2, (vm.box[1] + vm.box[3]) / 2]);
   titleUnder(b, vm, "P", title, scale);
   S.views[view] = stations(lines);
@@ -453,7 +508,7 @@ export function flightView(S: StairInfo, F: StairFlight, scale: number, view: st
   const footWords = `FOOT OF STRING:\n${F.toe < 0.05 ? "ON THE LOWER FLOOR" : `${mm(F.toe)} ABOVE THE LOWER FLOOR`}`;
   note(b, occ, foot, footWords, view, spots(foot, footWords, vm.box));
   // (a string's mark goes to a point in its body, well along it; its box's middle is on its steps)
-  const missing = markAll(S, b, occ, view, F.id === S.flights[0].id ? F.idx : F.own, dir, pl, [(vm.box[0] + vm.box[2]) / 2, (vm.box[1] + vm.box[3]) / 2], (i) => (F.strings.includes(i) ? P(...bodyOf(S, F, 0.62)) : null));
+  const missing = markAll(S, b, occ, view, (F.id === S.flights[0].id ? F.idx : F.own).filter((i) => S.members[i].name !== "Baluster"), dir, pl, [(vm.box[0] + vm.box[2]) / 2, (vm.box[1] + vm.box[3]) / 2], (i) => (F.strings.includes(i) ? P(...bodyOf(S, F, 0.62)) : null));
   titleUnder(b, vm, bubble, title, scale, undefined, stepsOf(F).words);
   S.views[view] = stations(lines, { across: [...F.faces], up: [0, ...lv.map((l) => l.v)] });
   S.said[view] = { flight: F.id, levels: lv.map((l) => l.v), run: F.faces.slice(1).map((f) => Math.abs(f - origin)) };
@@ -466,15 +521,17 @@ export function stepDetail(S: StairInfo, F: StairFlight, scale: number, view: st
   // (housed strings hide the steps from the side: the nearest string is left out of the detail, and its title says so)
   const housed = S.strings.some((q) => q.flight === F.id && q.housed), { A } = dirOf(F.turn);
   const nearest = [...F.strings].sort((p, q) => S.built.parts[p].bbox.min[0] * A[0] + S.built.parts[p].bbox.min[1] * A[1] - (S.built.parts[q].bbox.min[0] * A[0] + S.built.parts[q].bbox.min[1] * A[1]))[0];
-  const inside = () => (F.inside ??= drawView(F.idx.filter((i) => i !== nearest).map((i) => partEdges(S.built.parts[i].polys, i)), dirOf(F.turn).dir));
-  const j = Math.min(1, F.treads.length - 2), a = F.treads[j], c = F.treads[j + 1], k = 1 / scale, lines = housed ? inside() : flightLines(S, F);
+  // (a guard on the near side stands in front of the steps too: left out the same way, and said)
+  const guard = F.own.filter((i) => /^F\d+-G[LR]-/.test(S.members[i].id));
+  const inside = () => (F.inside ??= drawView(F.idx.filter((i) => !(housed && i === nearest) && !guard.includes(i)).map((i) => partEdges(S.built.parts[i].polys, i)), dirOf(F.turn).dir));
+  const j = Math.min(1, F.treads.length - 2), a = F.treads[j], c = F.treads[j + 1], k = 1 / scale, lines = housed || guard.length ? inside() : flightLines(S, F);
   const clip: [number, number, number, number] = [a.front - 70, a.bottom - 0.8 * (c.top - a.top), c.back + 50, c.top + 60];
   const frame = `${S.tag}-${F.id}-step`;
   const dims: DimSpec[] = [
     { side: "above", stations: [a.front, c.front], feet: [a.top, c.top], keys: [], keyFn: (p, q) => key(frame, "u", p, q), partial: true, tier: 0 },
     { side: "left", stations: [a.bottom, a.top, c.top], feet: [a.front, a.front, c.front], keys: [], keyFn: (p, q) => key(frame, "z", p, q), partial: true, tier: 0 },
   ];
-  const title = `STEP DETAIL, FLIGHT ${F.id}${housed ? ", NEAR STRING NOT SHOWN" : ""}`;
+  const title = `STEP DETAIL, FLIGHT ${F.id}${housed && guard.length ? ", NEAR STRING AND GUARD NOT SHOWN" : housed ? ", NEAR STRING NOT SHOWN" : guard.length ? ", GUARD NOT SHOWN" : ""}`;
   const v: ViewBuild = { id: view, lines, min: lines.min, max: lines.max, clip, scale, dims, kind: "detail", title };
   const occ = new Occupied();
   const b = placeView(v, 0, 0, occ);
@@ -605,9 +662,318 @@ export function stringEnd(S: StairInfo, Q: StringDrawn, end: "foot" | "top", sca
   return b;
 }
 
-/* ---------------- the pages ---------------- */
+/* ---------------- the landing's own frame ---------------- */
 
+const boxOf = (pts: P2[]): Box => [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])), Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))];
+const mid = (q: Box, i: number) => (q[i] + q[i + 2]) / 2;
 const sectionOf = (p: PartInfo) => `${mm(p.W)} x ${mm(p.T)}`;
+/** A part's box on the plan, and its bottom and top. */
+const planBox = (S: StairInfo, i: number): Box => { const q = S.built.parts[i].bbox; return [q.min[0], q.min[1], q.max[0], q.max[1]]; };
+const zOf = (S: StairInfo, i: number): [number, number] => [S.built.parts[i].bbox.min[2], S.built.parts[i].bbox.max[2]];
+
+/** A framed landing as its parts measure: its deck, trimmers, joists and posts, the frame over its trimmers and joists
+ *  on the plan, the deck's outline, and the axis its trimmers are spaced along (0 across the sheet, 1 up it). */
+export type StairLanding = { deck: number; trimmers: number[]; joists: number[]; posts: number[]; frame: Box; outline: P2[]; a: 0 | 1 };
+export function landingOf(S: StairInfo): StairLanding | null {
+  const of = (name: string) => S.landing.filter((i) => S.members[i].name === name);
+  const deck = of("Landing deck")[0], trimmers = of("Landing trimmer"), joists = of("Landing joist"), posts = of("Landing post");
+  if (deck === undefined || !trimmers.length || !joists.length) return null;
+  const frame = boxOf([...trimmers, ...joists].flatMap((i) => { const q = planBox(S, i); return [[q[0], q[1]], [q[2], q[3]]] as P2[]; }));
+  // the deck's outline: its own shape where it is cut round the strings (a prism lying flat), else its box
+  const p = S.made.payload.parts[deck], at = p.at ?? [0, 0, 0], db = planBox(S, deck);
+  const own: P2[] = p.stock.type === "prism" && p.stock.plane === "xy" ? p.stock.points.map(([x, y]) => [at[0] + x, at[1] + y] as P2) : [];
+  const fits = own.length > 2 && boxOf(own).every((v, i) => Math.abs(v - db[i]) < 0.05);
+  const t = planBox(S, trimmers[0]);
+  return { deck, trimmers, joists, posts, frame, outline: fits ? own : [[db[0], db[1]], [db[2], db[1]], [db[2], db[3]], [db[0], db[3]]], a: t[2] - t[0] <= t[3] - t[1] ? 0 : 1 };
+}
+/** How far a closed outline reaches at a place along one axis, on the side asked for. */
+function reachOf(poly: P2[], at: number, side: "above" | "left"): number {
+  const i = side === "above" ? 0 : 1, j = 1 - i, vs: number[] = [];
+  poly.forEach((p, n) => { const q = poly[(n + 1) % poly.length]; if (Math.min(p[i], q[i]) - 0.05 <= at && at <= Math.max(p[i], q[i]) + 0.05) vs.push(p[j], q[j]); });
+  return side === "above" ? Math.max(...vs) : Math.min(...vs);
+}
+
+/** The landing's frame seen from above, the same way up as the stair plan: trimmers and joists solid, posts under them
+ *  dashed, the deck a thin chain line; running sizes from the frame's bottom left corner to each trimmer's and each
+ *  joist's centre, the posts' faces and the deck's nose as chains, a mark on each kind of member. */
+export function landingPlan(S: StairInfo, scale: number, view: string, bubble: string): { b: Block; missing: number[] } | null {
+  const Ld = landingOf(S);
+  if (!Ld) return null;
+  const k = 1 / scale, f = Ld.frame, a = Ld.a, c = (1 - a) as 0 | 1, frame = `${S.tag}-landing`;
+  const pb = (i: number) => planBox(S, i);
+  const solid = [...Ld.trimmers, ...Ld.joists].flatMap((i) => rectSegs(...pb(i))), under = Ld.posts.flatMap((i) => rectSegs(...pb(i)));
+  const bb = boxOf([...Ld.outline, [f[0], f[1]], [f[2], f[3]]]);
+  const lines: ViewLines = { chains: [...joinSegments(solid), ...joinSegments(under).map((ch) => ({ ...ch, kind: "hidden" as const }))], arcs: [], hatches: [], min: [bb[0], bb[1]], max: [bb[2], bb[3]], ms: 0 };
+  // along the top and up the left: the deck's nose past the frame, the trimmers' faces, the posts' faces
+  const chainOf = (i: 0 | 1, side: "above" | "left"): DimSpec[] => {
+    const st = uniq([bb[i], bb[i + 2], f[i], f[i + 2], ...(i === a ? Ld.trimmers.flatMap((t) => [pb(t)[i], pb(t)[i + 2]]) : []), ...Ld.posts.flatMap((t) => [pb(t)[i], pb(t)[i + 2]])], 0.5);
+    // (nothing between the frame's faces: the running sizes' last value already says it)
+    if (st.length < 3) return [];
+    const foot = (v: number) => (v < f[i] - 0.05 || v > f[i + 2] + 0.05 ? reachOf(Ld.outline, v, side) : side === "above" ? f[3] : f[0]);
+    return [{ side, stations: st, feet: st.map(foot), keys: [], keyFn: (p, q) => key(frame, i === 0 ? "x" : "y", p, q), total: bb[i + 2] - bb[i], tier: 0 }];
+  };
+  const draw = (pl: Placement): Prim[] => [{ t: "poly", pts: Ld.outline.map((p) => toPage(pl, p)), closed: true, w: W.thin, dash: DASH.centre, layer: "CENTRE", view }];
+  const title = `${S.tag} LANDING FRAME PLAN`;
+  const v: ViewBuild = { id: view, lines, min: lines.min, max: lines.max, scale, dims: [...chainOf(0, "above"), ...chainOf(1, "left")], kind: "ga", title, draw };
+  const occ = new Occupied();
+  const b = placeView(v, 0, 0, occ);
+  const vm = b.views[0];
+  const pl: Placement = { ox: vm.ox, oy: vm.oy, k, view };
+  // running sizes from the frame's bottom left corner (the small circles marked 0), the last one the frame's own size
+  const run = landingRuns(S, Ld);
+  for (const i of [0, 1] as const) {
+    const to = [...(i === a ? run.trimmers : run.joists).map((x) => x + f[i]), f[i + 2]], id = i === a ? "trimmers" : "joists";
+    const keyOf = (p: number, q: number) => key(`${frame}-${id}`, "run", Math.abs(p - f[i]), Math.abs(q - f[i]));
+    if (i === 0) b.dims.push(...runningBelow(b, occ, pl, vm.box[1], f[0], to, "0", keyOf, `${view}.${id}`, () => toPage(pl, [0, f[1]])[1], true));
+    else b.dims.push(...levelsRight(b, occ, pl, vm.box[2], to.map((y) => ({ v: y, what: "" })), keyOf, `${view}.${id}`, { from: f[1], name: "0", footOf: () => toPage(pl, [f[2], 0])[0] }));
+  }
+  // where each flight meets it
+  const meets = S.flights.map((F, fi) => {
+    const g = boxOf(F.treads.flatMap((t) => { const q = pb(t.index); return [[q[0], q[1]], [q[2], q[3]]] as P2[]; }));
+    return { tip: toPage(pl, [Math.min(Math.max(mid(g, 0), bb[0]), bb[2]), Math.min(Math.max(mid(g, 1), bb[1]), bb[3])]), s: `FLIGHT ${F.id} ${fi === 0 ? "ARRIVES" : "LEAVES"}` };
+  });
+  // a mark on each kind of member of the frame (the deck is left off: its mark is under the title)
+  const missing = markAll(S, b, occ, view, [...Ld.trimmers, ...Ld.joists, ...Ld.posts], VIEWS.top, pl, [mid(vm.box, 0), mid(vm.box, 1)]);
+  for (const m of meets) note(b, occ, m.tip, m.s, view);
+  const t0 = S.parts[Ld.trimmers[0]], j0 = S.parts[Ld.joists[0]], dz = zOf(S, Ld.deck);
+  const sub = [
+    `TOP OF DECK ${mm(dz[1])} ABOVE THE LOWER FLOOR. DECK ${mm(dz[1] - dz[0])} THICK, MARK ${S.parts[Ld.deck].mark}: THE THIN CHAIN LINE`,
+    `${Ld.trimmers.length} TRIMMERS ${sectionOf(t0)}, ${Ld.joists.length} JOISTS ${sectionOf(j0)} BETWEEN THEM`,
+    Ld.posts.length ? `${Ld.posts.length} POSTS ${sectionOf(S.parts[Ld.posts[0]])} UNDER THE TRIMMERS (DASHED)` : "NO POSTS: THE TRIMMERS BEAR ON WALLS AT THEIR ENDS (THE WALLS ARE NOT DRAWN)",
+  ].join("\n");
+  titleUnder(b, vm, bubble, title, scale, undefined, sub);
+  S.views[view] = stations(lines, { across: [bb[0], bb[2], ...Ld.outline.map((p) => p[0]), ...run.trimmers.map((x) => x + f[a]).filter(() => a === 0), ...run.joists.map((x) => x + f[c]).filter(() => c === 0)], up: [bb[1], bb[3], ...Ld.outline.map((p) => p[1]), ...run.trimmers.map((x) => x + f[a]).filter(() => a === 1), ...run.joists.map((x) => x + f[c]).filter(() => c === 1)] });
+  return { b, missing };
+}
+/** The landing's set-out: each trimmer's centre along the frame and each joist's across it, from its bottom left corner. */
+export function landingRuns(S: StairInfo, Ld: StairLanding) {
+  const a = Ld.a, c = 1 - a;
+  return { trimmers: uniq(Ld.trimmers.map((i) => mid(planBox(S, i), a) - Ld.frame[a]), 0.05), joists: uniq(Ld.joists.map((i) => mid(planBox(S, i), c) - Ld.frame[c]), 0.05) };
+}
+/** The landing's levels above the lower floor: its posts' top, its joists' underside, its frame's top, its deck's top. */
+export function landingLevels(S: StairInfo, Ld: StairLanding): { v: number; what: string }[] {
+  const tops = (idx: number[]) => Math.max(...idx.map((i) => zOf(S, i)[1])), unders = (idx: number[]) => Math.min(...idx.map((i) => zOf(S, i)[0]));
+  const raw: { v: number; what: string }[] = [
+    ...(Ld.posts.length ? [{ v: tops(Ld.posts), what: "TOP OF POSTS" }] : []),
+    { v: unders(Ld.trimmers), what: "UNDERSIDE OF TRIMMERS" }, { v: unders(Ld.joists), what: "UNDERSIDE OF JOISTS" },
+    { v: Math.max(tops(Ld.trimmers), tops(Ld.joists)), what: "TOP OF TRIMMERS AND JOISTS" }, { v: zOf(S, Ld.deck)[1], what: "TOP OF DECK (LANDING)" },
+  ];
+  // (two things at one level share a line)
+  const out: { v: number; what: string }[] = [];
+  for (const l of raw.sort((p, q) => p.v - q.v)) {
+    const same = out.find((o) => Math.abs(o.v - l.v) < 0.05);
+    if (same) same.what = `${same.what}, ${l.what}`;
+    else out.push({ ...l });
+  }
+  return out;
+}
+
+/** The landing seen from the first flight's right-hand side, standing on the lower floor: its levels up the right. */
+export function landingSide(S: StairInfo, scale: number, view: string, bubble: string): Block | null {
+  const Ld = landingOf(S);
+  if (!Ld) return null;
+  const k = 1 / scale, F = S.flights[0], { dir } = dirOf(F.turn);
+  const hl = drawView(S.landing.map((i) => partEdges(S.built.parts[i].polys, i)), dir);
+  const lines: ViewLines = { ...hl, chains: [...hl.chains, { pts: [[hl.min[0], 0], [hl.max[0], 0]], kind: "visible", part: Ld.deck }], min: [hl.min[0], 0], max: hl.max };
+  const title = `LANDING SEEN FROM THE RIGHT-HAND SIDE OF FLIGHT ${F.id}`;
+  const v: ViewBuild = { id: view, lines, min: lines.min, max: lines.max, scale, dims: [], kind: "ga", title };
+  const occ = new Occupied();
+  const b = placeView(v, 0, 0, occ);
+  const vm = b.views[0];
+  const pl: Placement = { ox: vm.ox, oy: vm.oy, k, view };
+  const lv = landingLevels(S, Ld);
+  b.dims.push(...levelsRight(b, occ, pl, vm.box[2], lv, (p, q) => key(`${S.tag}-landing`, "lvl", p, q), `${view}.levels`, { clear: 1.8 }));
+  if (!Ld.posts.length) {
+    const t = text([mid(vm.box, 0), toPage(pl, [0, lv[0].v / 2])[1]], "ON WALLS (NOT DRAWN)", TH.note, { anchor: "middle", base: "middle", layer: "NOTES", role: "label", view });
+    if (occ.free(textBox(t))) (addPrims(b, [t]), occ.texts.push(textBox(t)));
+  }
+  titleUnder(b, vm, bubble, title, scale, undefined, "LEVELS ARE ABOVE THE LOWER FLOOR");
+  S.views[view] = stations(lines, { up: [0, ...lv.map((l) => l.v)] });
+  return b;
+}
+
+/* ---------------- a guard: its newels, its rail, its balusters ---------------- */
+
+/** A guard's member as its solid measures along its flight (u) and above the lower floor: its two faces, its bottom,
+ *  its top, and the height of its top at each face (a baluster's top is cut to the rail's slope). */
+export type GuardPart = { index: number; mark: number; u0: number; u1: number; z0: number; z1: number; lo: number; hi: number };
+export type StairGuard = {
+  /** its members' name in the model ("F1-GR"), and any other guard of the flight made alike */
+  id: string;
+  ids: string[];
+  flight: StairFlight;
+  /** the side of the flight it is on going up, as its solids stand (and the other's, when two are alike) */
+  sides: ("left" | "right")[];
+  newels: GuardPart[];
+  rail: GuardPart | null;
+  balusters: GuardPart[];
+  /** where its set-out starts along the flight, and what is there */
+  origin: number;
+  from: string;
+  /** its top (the rail's, else the balusters') above the line of the nosings, measured plumb; null when not parallel */
+  height: number | null;
+};
+/** One member of a guard, measured from its solid along a flight's heading. */
+function guardPart(S: StairInfo, i: number, U: V3): GuardPart {
+  const vs = S.built.parts[i].polys.flatMap((q) => q.v.map((x) => [x[0] * U[0] + x[1] * U[1], x[2]] as P2));
+  const u0 = Math.min(...vs.map((p) => p[0])), u1 = Math.max(...vs.map((p) => p[0]));
+  const topAt = (u: number) => Math.max(...vs.filter((p) => Math.abs(p[0] - u) < 0.05).map((p) => p[1]));
+  return { index: i, mark: S.parts[i].mark, u0, u1, z0: Math.min(...vs.map((p) => p[1])), z1: Math.max(...vs.map((p) => p[1])), lo: topAt(u0), hi: topAt(u1) };
+}
+/** The height of a sloping top's line at a place along the flight. */
+const topAt = (q: GuardPart, u: number) => q.lo + ((q.hi - q.lo) * (u - q.u0)) / (q.u1 - q.u0);
+/** Every guard of the stair, measured from its parts; two of one flight that measure alike are one, on both sides. */
+export function guardsOf(S: StairInfo): StairGuard[] {
+  const out: StairGuard[] = [];
+  for (const F of S.flights) {
+    const { U, A } = dirOf(F.turn);
+    const keys = [...new Set(F.own.flatMap((i) => /^(F\d+-G[LR])-/.exec(S.members[i].id)?.[1] ?? []))].sort();
+    const midOf = (idx: number[]) => { const vs = idx.flatMap((i) => S.built.parts[i].polys.flatMap((q) => q.v.map((x) => x[0] * A[0] + x[1] * A[1]))); return (Math.min(...vs) + Math.max(...vs)) / 2; };
+    for (const id of keys) {
+      const mine = F.own.filter((i) => S.members[i].id.startsWith(`${id}-`)), of = (re: RegExp) => mine.filter((i) => re.test(S.members[i].id.slice(id.length + 1))).map((i) => guardPart(S, i, U)).sort((p, q) => p.u0 - q.u0);
+      const newels = of(/^N\d+$/), rail = of(/^H$/)[0] ?? null, balusters = of(/^B\d+$/);
+      // (A points to the left of someone going up: a guard further that way than the treads is on the left)
+      const side: "left" | "right" = midOf(mine) > midOf(F.treads.map((t) => t.index)) ? "left" : "right";
+      const origin = newels.length ? newels[0].u1 : rail ? rail.u0 : F.faces[0];
+      const from = newels.length ? "INSIDE FACE OF NEWEL" : rail ? "LOW END OF RAIL" : F.closed ? "FACE OF RISER 1" : "NOSING OF TREAD 1";
+      const top = rail ?? balusters[0] ?? null;
+      const hs = top ? F.treads.map((t) => topAt(top, t.front) - t.top) : [];
+      const G: StairGuard = { id, ids: [id], flight: F, sides: [side], newels, rail, balusters, origin, from, height: hs.length && same(hs) ? hs[0] : null };
+      const shape = (g: StairGuard) => JSON.stringify([g.newels, g.rail ? [g.rail] : [], g.balusters].map((ps) => ps.map((q) => [q.u0, q.u1, q.z0, q.z1, q.lo, q.hi].map(r1))));
+      const twin = out.find((o) => o.flight === F && shape(o) === shape(G));
+      if (twin) (twin.ids.push(id), twin.sides.push(side));
+      else out.push(G);
+    }
+  }
+  return out;
+}
+/** Where a guard's lower newel stands along its flight, in words: from the face of riser 1 (or the first nosing). */
+export const newelStart = (G: StairGuard) => G.newels[0].u0 - G.flight.faces[0];
+const newelPlace = (G: StairGuard) => { const d = newelStart(G), from = G.flight.closed ? "THE FACE OF RISER 1" : "THE NOSING OF TREAD 1"; return Math.abs(d) < 0.05 ? `THE LOWER ONE STARTS AT ${from}` : `THE LOWER ONE STARTS ${mm(Math.abs(d))} ${d > 0 ? "PAST" : "BEFORE"} ${from}`; };
+const sideWords = (G: StairGuard) => (G.sides.length > 1 ? "BOTH SIDES" : `${G.sides[0].toUpperCase()}-HAND SIDE GOING UP`);
+/** A guard's clear gaps along the flight: from its lower newel (or where it starts) to the first baluster, between
+ *  balusters, and from the last to the upper newel. */
+export function guardGaps(G: StairGuard): number[] {
+  const end = G.newels.length > 1 ? G.newels.at(-1)!.u0 : G.rail ? G.rail.u1 : null;
+  const faces = [G.origin, ...G.balusters.flatMap((q) => [q.u0, q.u1]), ...(end === null ? [] : [end])];
+  return Array.from({ length: Math.floor(faces.length / 2) }, (_, n) => faces[2 * n + 1] - faces[2 * n]);
+}
+
+/** A guard seen from outside the stair, with the treads and risers behind it: running sizes along the bottom from its
+ *  lower newel's inside face to each baluster's near face, the newels' places and heights, the rail's height. */
+export function guardView(S: StairInfo, G: StairGuard, scale: number, view: string, bubble: string): { b: Block; missing: number[] } {
+  const k = 1 / scale, F = G.flight, { U, A } = dirOf(F.turn), sgn = G.sides[0] === "right" ? 1 : -1, frame = `${S.tag}-${G.id}`;
+  const dir: ViewDir = sgn > 0 ? dirOf(F.turn).dir : { f: [-A[0], -A[1], 0], right: [-U[0], -U[1], 0], up: [0, 0, 1] };
+  const X = (u: number) => sgn * u;
+  const own = [...G.newels, ...(G.rail ? [G.rail] : []), ...G.balusters], idx = own.map((q) => q.index);
+  const hl = drawView([...idx, ...F.treads.map((t) => t.index), ...F.risers.map((r) => r.index)].map((i) => partEdges(S.built.parts[i].polys, i)), dir);
+  // the level the flight starts from (the lower floor, or the landing), as a line under it
+  const base = F.levels[0];
+  const lines: ViewLines = { ...hl, chains: [...hl.chains, { pts: [[hl.min[0], base], [hl.max[0], base]], kind: "visible", part: idx[0] }], min: [hl.min[0], Math.min(base, hl.min[1])], max: hl.max };
+  const dims: DimSpec[] = [];
+  // each newel's height, beside it
+  G.newels.forEach((q, n) => {
+    const low = n === 0, side = low === sgn > 0 ? "left" : "right";
+    dims.push({ side, stations: [q.z0, q.z1], feet: [X(low ? q.u0 : q.u1), X(low ? q.u0 : q.u1)], keys: [key(`${frame}-N${n + 1}`, "z", q.z0, q.z1)], overall: true, total: q.z1 - q.z0, tier: 0 });
+  });
+  // the line of the nosings, for the rail's height to be read from
+  const noses = F.treads.map((t) => [X(t.front), t.top] as P2);
+  const draw = (pl: Placement): Prim[] => (noses.length > 1 ? [{ t: "line", a: toPage(pl, noses[0]), b: toPage(pl, noses.at(-1)!), w: W.thin, dash: DASH.centre, layer: "CENTRE", view }] : []);
+  const title = `GUARD, FLIGHT ${F.id}, ${sideWords(G)}`;
+  const v: ViewBuild = { id: view, lines, min: lines.min, max: lines.max, scale, dims, kind: "ga", title, draw };
+  const occ = new Occupied();
+  const b = placeView(v, 0, 0, occ);
+  const vm = b.views[0];
+  const pl: Placement = { ox: vm.ox, oy: vm.oy, k, view };
+  const P = (u: number, z: number) => toPage(pl, [X(u), z]);
+  // the balusters: running sizes along the bottom from where the set-out starts, to the face of each nearest it
+  const run = G.balusters.map((q) => q.u0), end = G.newels.length > 1 ? [G.newels.at(-1)!.u0] : G.rail && G.balusters.length ? [G.rail.u1] : [];
+  if (run.length) b.dims.push(...runningBelow(b, occ, pl, vm.box[1], X(G.origin), [...run, ...end].map(X), G.from, (p, q) => key(frame, "run", Math.abs(p - X(G.origin)), Math.abs(q - X(G.origin))), `${view}.balusters`));
+  // the rail (or the balusters' tops): its size, its slope, its height above the nosings
+  const top = G.rail ?? G.balusters[Math.floor(G.balusters.length / 2)] ?? null;
+  if (top) {
+    const u = G.rail ? top.u0 + (top.u1 - top.u0) * 0.72 : (top.u0 + top.u1) / 2, tip = P(u, topAt(top, u));
+    const words = [...(G.rail ? [`RAIL ${sectionOf(S.parts[G.rail.index])}, MARK ${G.rail.mark}`] : []), ...(G.height !== null ? [`${G.rail ? "ITS TOP" : "BALUSTER TOPS"} ${mm(G.height)} PLUMB`, "ABOVE THE NOSING LINE"] : []), `PITCH ${deg(F.pitch)}`].join("\n");
+    // (in the clear corner over the low end of the rail, nearest its tip; on a short flight they run on past the view)
+    const corner: Box = sgn > 0 ? [vm.box[0] - 70, tip[1] + 4, tip[0] - 4, vm.box[3]] : [tip[0] + 4, tip[1] + 4, vm.box[2] + 70, vm.box[3]];
+    note(b, occ, tip, words, view, spots(tip, words, corner));
+  }
+  // what the line under it is
+  {
+    const e = toPage(pl, [sgn > 0 ? lines.max[0] : lines.min[0], base]);
+    const t = text([e[0] + sgn * 1.5, e[1]], base < 0.5 ? "LOWER FLOOR" : "LANDING", TH.note, { anchor: sgn > 0 ? "start" : "end", base: "middle", layer: "NOTES", role: "label", view });
+    if (occ.free(textBox(t))) (addPrims(b, [t]), occ.texts.push(textBox(t)));
+  }
+  if (noses.length > 1) {
+    const at = P(F.treads[Math.min(1, F.treads.length - 1)].front, F.treads[Math.min(1, F.treads.length - 1)].top);
+    note(b, occ, at, "NOSING LINE", view, [[at[0] - sgn * 10, at[1] + 9], [at[0] - sgn * 14, at[1] + 5]]);
+  }
+  // a mark on each newel and the rail (each baluster's is in its table)
+  const missing = markAll(S, b, occ, view, [...G.newels, ...(G.rail ? [G.rail] : [])].map((q) => q.index), dir, pl, [mid(vm.box, 0), mid(vm.box, 1)], (i) => (G.rail && i === G.rail.index ? P(G.rail.u0 + (G.rail.u1 - G.rail.u0) * 0.4, topAt(G.rail, G.rail.u0 + (G.rail.u1 - G.rail.u0) * 0.4) - 1) : null));
+  const gaps = guardGaps(G), between = diffs(run), bal = G.balusters[0];
+  const sub = [
+    `SEEN FROM OUTSIDE THE STAIR, THE TREADS${F.risers.length ? " AND RISERS" : ""} BEHIND IT; THE STRINGS ARE NOT SHOWN`,
+    ...(bal ? [`${G.balusters.length} BALUSTERS ${sectionOf(S.parts[bal.index])}${between.length ? (same(between) ? ` AT ${mm(between[0])} CENTRES` : " (CENTRES NOT ALL ALIKE)") : ""}: FIRST GAP ${mm(gaps[0])}${gaps.length > 2 ? `, THEN ${same(gaps.slice(1, -1)) ? mm(gaps[1]) : "AS SIZED"} CLEAR` : ""}${gaps.length > 1 ? `, LAST GAP ${mm(gaps.at(-1)!)}` : ""}`] : []),
+    ...(G.newels.length ? [`${G.newels.length} NEWEL${G.newels.length > 1 ? "S" : ""} ${sectionOf(S.parts[G.newels[0].index])}, MARK ${[...new Set(G.newels.map((q) => q.mark))].join(" AND ")}. ${newelPlace(G)}`] : []),
+    ...(G.ids.length > 1 ? [`NAMED ${G.ids.map((x) => `${x}-`).join(" AND ")} IN THE MODEL: THE OTHER SIDE THE SAME, OPPOSITE HAND`] : [`NAMED ${G.id}- IN THE MODEL`]),
+  ].flatMap((s) => wrap(s, TH.note, 150)).join("\n");
+  titleUnder(b, vm, bubble, title, scale, undefined, sub);
+  S.views[view] = stations(lines, { across: [X(G.origin), X(F.faces[0]), ...own.flatMap((q) => [X(q.u0), X(q.u1)])], up: [base, ...own.flatMap((q) => [q.z0, q.z1])] });
+  S.guarded[view] = { ids: G.ids, origin: G.origin };
+  return { b, missing };
+}
+
+/** A guard's rail or its longest baluster laid flat: its long and short sides, its end cuts and their angle. */
+export function guardMember(S: StairInfo, G: StairGuard, q: GuardPart, what: "RAIL" | "BALUSTER", count: number, scale: number, view: string, bubble: string): Block {
+  // (seen on the face that shows its end cuts at their angle: a square baluster's top slopes one way only)
+  const k = 1 / scale, { lines, L, D } = layFlat(S.parts, [q.index], 0.5, "either"), frame = `${S.tag}-${q.mark}`, pi = S.parts[q.index];
+  const pts = lines.chains.filter((ch) => ch.kind === "visible").flatMap((ch) => ch.pts);
+  const at = (y: number) => { const xs = pts.filter((p) => Math.abs(p[1] - y) < 0.05).map((p) => p[0]); return [Math.min(...xs), Math.max(...xs)] as [number, number]; };
+  const top = at(D), under = at(0);
+  // each end: square, or cut at an angle to the long edge
+  const ends = ([0, 1] as const).map((e) => (Math.abs(top[e] - under[e]) < 0.05 ? 90 : slope([top[e], D], [under[e], 0])));
+  // (a baluster stands plumb, so the cut across its top follows the slope; a rail lies on the slope, so its ends are plumb)
+  const endWords = (a: number) => (a === 90 ? "SQUARE" : `${what === "BALUSTER" ? "CUT TO THE SLOPE," : cutName(a, G.flight.pitch)} ${deg(a)} TO THE EDGE`);
+  const side = (e: [number, number], name: string, s: "above" | "below", tier = 0): DimSpec => ({ side: s, stations: e, feet: [s === "above" ? (e[0] < top[0] - 0.05 ? 0 : D) : 0, s === "above" ? (e[1] > top[1] + 0.05 ? 0 : D) : 0], keys: [key(frame, name, e[0], e[1])], overall: true, total: e[1] - e[0], tier });
+  const plain = ends.every((a) => a === 90), len = (e: [number, number]) => e[1] - e[0];
+  const span = Math.max(1.5 * D + 4 * scale, 12 * scale);
+  const brk = L > 110 * scale && L > 2 * span + 30 * scale ? { u0: span, u1: L - span, gap: 6 } : undefined;
+  // its top edge; its underside when that is another length; its long point to long point when neither edge is that
+  const whole = Math.abs(len(top) - L) > 0.05 && Math.abs(len(under) - L) > 0.05;
+  const dims: DimSpec[] = [side(top, "top", "above"), ...(whole ? [side([0, L], "a", "above", 1)] : []), ...(Math.abs(len(under) - len(top)) > 0.05 ? [side(under, "under", "below")] : []), { side: "left", stations: [0, D], keys: [key(frame, "b", 0, D)], overall: true, total: D, tier: 0 }];
+  const title = `${what}, ${count} OFF, MARK ${q.mark}`;
+  const v: ViewBuild = { id: view, lines, min: [0, 0], max: [L, D], scale, dims, kind: "detail", title, mark: q.mark, ...(brk ? { brk } : {}) };
+  const occ = new Occupied();
+  const b = placeView(v, 0, 0, occ);
+  const vm = b.views[0];
+  const sub = [
+    `${sectionOf(pi)}, ${mm(L)} ${plain ? "LONG, SQUARE AT BOTH ENDS" : whole ? `LONG POINT TO LONG POINT, ${mm(len(top))} ALONG ITS TOP EDGE` : `ON ITS LONG SIDE, ${mm(Math.min(len(top), len(under)))} ON ITS SHORT SIDE`}`,
+    ...(plain ? [] : [Math.abs(ends[0] - ends[1]) < 0.05 ? `BOTH ENDS ${endWords(ends[0])}` : `ENDS: ${endWords(ends[0])} AND ${endWords(ends[1])}`]),
+    ...(what === "BALUSTER" && new Set(G.balusters.map((x) => x.mark)).size > 1 ? ["THE LONGEST: EVERY ONE'S LENGTHS ARE IN THE TABLE"] : []),
+    ...(brk ? ["ITS PLAIN MIDDLE IS BROKEN OUT OF THE VIEW"] : []),
+  ].join("\n");
+  titleUnder(b, vm, bubble, title, scale, undefined, sub);
+  S.views[view] = stations(lines, { across: [0, L, ...top, ...under], up: [0, D] });
+  return b;
+}
+
+/** A guard's balusters, a row for each different one: its long and short sides, and which ones they are, counted from the lower end. */
+export function balusterRows(S: StairInfo, G: StairGuard): { mark: number; qty: number; long: number; short: number; which: number[] }[] {
+  const rows = new Map<number, { mark: number; qty: number; long: number; short: number; which: number[] }>();
+  G.balusters.forEach((q, n) => {
+    const r = rows.get(q.mark) ?? { mark: q.mark, qty: 0, long: Math.max(q.lo, q.hi) - q.z0, short: Math.min(q.lo, q.hi) - q.z0, which: [] };
+    r.qty += G.ids.length;
+    r.which.push(n + 1);
+    rows.set(q.mark, r);
+  });
+  return [...rows.values()].sort((p, q) => p.which[0] - q.which[0]);
+}
+function balusterTable(S: StairInfo, G: StairGuard): Block {
+  const rows = balusterRows(S, G).map((r) => [String(r.mark), String(r.qty), mm(r.long), mm(r.short), r.which.join(", ")]);
+  return tableBlock(`${S.tag} BALUSTERS, FLIGHT ${G.flight.id}, ${sideWords(G)}`, ["MARK", "QTY", "LONG SIDE", "SHORT SIDE", "WHICH, COUNTED FROM THE LOWER END"], rows, [false, false, false, false, true], 150);
+}
+
+/* ---------------- the pages ---------------- */
 
 /** A stair's pages: its plan, each flight with a step detail, its strings laid flat, and its schedule. */
 export function stairPages(S: StairInfo, ctx: RoofCtx): Page[] {
@@ -618,15 +984,18 @@ export function stairPages(S: StairInfo, ctx: RoofCtx): Page[] {
   const common = [
     `STAIR ${S.tag}, ${S.flights.length === 1 ? "ONE STRAIGHT FLIGHT" : `${S.flights.length} FLIGHTS AND A LANDING`}. ${pitches.join(". ")}.`,
     `RISES ARE MEASURED PLUMB FROM TREAD TOP TO TREAD TOP; GOINGS LEVEL FROM ${S.flights.every((F) => F.closed) ? "RISER FACE TO RISER FACE" : "NOSING TO NOSING"}. LEVELS ARE ABOVE THE LOWER FLOOR.`,
-    "PART MARKS ARE THE 3D MODEL'S PART NUMBERS. FIXINGS ARE NOT DRAWN.",
+    ctx.inArrangement ? `PART MARKS ARE THE 3D MODEL'S PART NUMBERS IN ${ctx.title.toUpperCase()}. FIXINGS ARE NOT DRAWN.` : "PART MARKS ARE THE 3D MODEL'S PART NUMBERS. FIXINGS ARE NOT DRAWN.",
+    ...(S.piece ? [`THIS STAIR IS THE PIECE ${S.piece.toUpperCase()} OF THE ARRANGEMENT, DRAWN THE WAY IT WAS MADE: WHERE IT STANDS AND HOW IT IS TURNED ARE AS THE 3D MODEL HAS IT.`] : []),
   ];
   // ---- each flight at the largest scale it goes at, with a step at a larger scale when both go on the sheet ----
   const letters = "ABCDEFGHJKLMNQRTUVWXYZ";
   let li = 0;
+  // (a view's letter: one each, two letters once the alphabet has been used)
+  const next = () => { const n = li++; return n < letters.length ? letters[n] : `${letters[Math.floor(n / letters.length) - 1] ?? "Z"}${letters[n % letters.length]}`; };
   const flightPages: Page[] = [], waiting: { F: StairFlight; bubble: string }[] = [];
   for (const F of S.flights) {
     const own = [...common, `FLIGHT ${F.id} IS SEEN FROM ITS RIGHT-HAND SIDE GOING UP${S.flights.length > 1 ? ", WITH THE LANDING; THE OTHER FLIGHT IS NOT SHOWN" : ""}. THE SIZES ALONG THE BOTTOM ARE RUNNING SIZES FROM THE ${F.closed ? "FACE OF RISER 1 TO EACH RISER'S FACE" : "NOSING OF TREAD 1 TO EACH NOSING"}; THE LEVELS ON THE RIGHT ARE EACH TREAD'S TOP ABOVE THE LOWER FLOOR.`, ...(F.arrives && F.arrives.what !== "LANDING" ? ["THE FLOOR ABOVE IS NOT PART OF THE MODEL: ITS LEVEL IS THE FLOOR-TO-FLOOR RISE AS GIVEN."] : [])];
-    const A = letters[li++], B = letters[li++];
+    const A = next(), B = next();
     let page: Page | null = null;
     for (const sc of STAIR_SCALES) {
       const fv = flightView(S, F, sc, v(F.id), A);
@@ -652,7 +1021,7 @@ export function stairPages(S: StairInfo, ctx: RoofCtx): Page[] {
     flightPages.push(page);
   }
   // ---- the plan, with the step details that had no room beside their flights (else they get a sheet of their own) ----
-  const planOwn = [...common, `PLAN SEEN FROM ABOVE: WHAT IS UNDER THE TREADS${S.landing.length ? " AND THE LANDING'S DECK" : ""} IS DASHED. EACH FLIGHT'S ARROW POINTS UP IT FROM ITS FIRST NOSING.`];
+  const planOwn = [...common, `PLAN SEEN FROM ABOVE: WHAT IS UNDER THE TREADS${S.landing.length ? " AND THE LANDING'S DECK" : ""} IS DASHED. EACH FLIGHT'S ARROW POINTS UP IT FROM ITS FIRST NOSING.`, `THE CHAIN OF SIZES ACROSS EACH FLIGHT NEAREST THE PLAN IS TO THE FACES OF ITS STRINGS${S.members.some((x) => x.name === "Carriage") ? " AND CARRIAGE" : ""}: WHERE EACH SITS ACROSS THE WIDTH.`];
   const stepViews = (dsc: number) => waiting.map((x) => stepDetail(S, x.F, dsc, v(`${x.F.id}D`), x.bubble)!);
   let planPage: Page | null = null, stepsPage: Page | null = null;
   for (const sc of STAIR_SCALES) {
@@ -680,11 +1049,65 @@ export function stairPages(S: StairInfo, ctx: RoofCtx): Page[] {
   }
   if (!planPage) throw new FrameError(`${S.tag}'s plan doesn't fit on an A3 sheet even at 1:100, or its marks have nowhere to go.`);
   pages.push(planPage, ...flightPages, ...(stepsPage ? [stepsPage] : []));
+  // ---- a framed landing: its frame from above with its set-out, and from the side with its levels ----
+  const Ld = landingOf(S);
+  if (Ld) {
+    const A = next(), B = next(), along = Ld.a === 0 ? "TRIMMER" : "JOIST", up = Ld.a === 0 ? "JOIST" : "TRIMMER";
+    const own = [...common, `THE LANDING'S FRAME IS SEEN FROM ABOVE THE SAME WAY UP AS THE STAIR PLAN, ITS DECK LEFT OFF: THE THIN CHAIN LINE IS THE DECK'S EDGE. RUNNING SIZES START AT THE FRAME'S BOTTOM LEFT CORNER (THE SMALL CIRCLES MARKED 0): ALONG THE BOTTOM TO EACH ${along}'S CENTRE, UP THE RIGHT TO EACH ${up}'S CENTRE. THE LAST OF EACH IS THE FRAME'S OWN SIZE THAT WAY.`, `THE SIZES ALONG THE TOP AND UP THE LEFT ARE TO FACES: THE DECK'S NOSE PAST THE FRAME, THE TRIMMERS${Ld.posts.length ? " AND THE POSTS" : ""}.`];
+    let page: Page | null = null;
+    for (const sc of STAIR_SCALES) {
+      const pv = landingPlan(S, sc, v("LP"), A)!;
+      if (!fitsArea(pv.b) || pv.missing.length) continue;
+      const { notes, block } = ctx.split(own, [], `${S.tag} LANDING NOTES`);
+      for (const esc of STAIR_SCALES.filter((x) => x >= sc)) {
+        const ev = landingSide(S, esc, v("LS"), B)!;
+        const got = firstFit([join([pv.b, join([ev, ...block], false, 12)], true, 16), join([pv.b, join([ev, ...block], true, 16)], false, 12)]);
+        if (!got) continue;
+        page = { blocks: [centre(got)], subtitle: `STAIR ${S.tag} LANDING`, notes, legend: [], scale: sc, frame: sheet("stair-landing", { view: v("LP") }) };
+        break;
+      }
+      if (page) break;
+    }
+    if (!page) throw new FrameError(`${S.tag}'s landing doesn't fit on an A3 sheet even at 1:100, or its marks have nowhere to go.`);
+    pages.push(page);
+  }
+  // ---- each guard: seen from outside with its set-out, its rail and a baluster laid flat, its balusters' table ----
+  const laidFlat = new Set<number>();
+  guardsOf(S).forEach((G, gi) => {
+    const A = next(), B = next(), C = next(), id = v(`G${gi + 1}`);
+    const own = [...common, `THE GUARD IS SEEN FROM OUTSIDE THE STAIR. THE SIZES ALONG THE BOTTOM ARE RUNNING SIZES FROM THE ${G.from}${G.balusters.length ? ` TO THE NEAR FACE OF EACH BALUSTER${G.newels.length > 1 ? ", THE LAST TO THE UPPER NEWEL'S INSIDE FACE" : ""}` : ""}. THE THIN CHAIN LINE IS THE LINE OF THE NOSINGS.`, ...(G.balusters.length ? ["A BALUSTER STANDS PLUMB, ITS FOOT CUT SQUARE AND ITS TOP TO THE SLOPE: ITS LONG AND SHORT SIDES ARE IN THE TABLE, EVERY DIFFERENT ONE A ROW."] : []), "A GUARD'S HEIGHTS AND GAPS ARE DRAWN AS MODELLED AND ARE NOT JUDGED HERE."];
+    const sc = STAIR_SCALES.find((s) => { const g = guardView(S, G, s, id, A); return fitsArea(g.b) && !g.missing.length; });
+    if (!sc) throw new FrameError(`${S.tag}'s guard on flight ${G.flight.id} doesn't fit on an A3 sheet even at 1:100, or its marks have nowhere to go.`);
+    const main = () => guardView(S, G, sc, id, A).b;
+    const rows = balusterRows(S, G), longest = [...G.balusters].sort((p, q) => q.z1 - q.z0 - (p.z1 - p.z0))[0];
+    // (a rail or a baluster the same as one already laid flat for another guard is not drawn again: no size twice)
+    const rail = G.rail && !laidFlat.has(G.rail.mark) ? G.rail : null, bal = longest && !laidFlat.has(longest.mark) ? longest : null;
+    for (const q of [rail, bal]) if (q) laidFlat.add(q.mark);
+    const count = (mark: number) => S.members.filter((x) => x.mark === mark).length;
+    const rest = (dsc: number) => [rail ? guardMember(S, G, rail, "RAIL", count(rail.mark), dsc, `${id}R`, B) : null, bal ? guardMember(S, G, bal, "BALUSTER", count(bal.mark), dsc, `${id}B`, C) : null, rows.length ? balusterTable(S, G) : null];
+    const sub = `STAIR ${S.tag} GUARD, FLIGHT ${G.flight.id}${G.sides.length > 1 ? "" : `, ${G.sides[0].toUpperCase()}`}`;
+    const { notes, block } = ctx.split(own, [], `${S.tag} GUARD NOTES`);
+    const one = STAIR_DETAIL_SCALES.map((dsc) => firstFit([join([main(), join([...rest(dsc), ...block], false, 12)], true, 14), join([main(), join([join(rest(dsc), true, 14), ...block], false, 12)], false, 12)])).find((x) => x);
+    if (one) return void pages.push({ blocks: [centre(one)], subtitle: sub, notes, legend: [], scale: sc, frame: sheet("stair-guard", { view: id }) });
+    // (the guard alone, its notes beside it when they need a block; its members on the sheet after)
+    const m0 = main(), withNotes = block.length ? firstFit([join([m0, ...block], true, 14), join([m0, ...block], false, 12)]) : null;
+    pages.push({ blocks: [centre(withNotes ?? m0)], subtitle: sub, notes: block.length && !withNotes ? [...ctx.standing, ...own] : notes, legend: [], scale: sc, frame: sheet("stair-guard", { view: id }) });
+    if (!rail && !bal && !rows.length) return;
+    // (one under another; side by side; the two views beside the table; else the table on a sheet after the views)
+    const packs = (dsc: number) => { const [r, q, t] = rest(dsc); return [join([r, q, t], false, 12), join([r, q, t], true, 14), join([join([r, q], false, 12), t], true, 14)]; };
+    const second = STAIR_DETAIL_SCALES.map((dsc) => firstFit(packs(dsc))).find((x) => x);
+    const member = (b: Block, more = "") => void pages.push({ blocks: [centre(b)], subtitle: `${sub}, MEMBERS${more}`, notes: [...ctx.standing, ...common], legend: [], scale: STAIR_DETAIL_SCALES[0], frame: sheet("stair-guard") });
+    if (second) return member(second);
+    const views = STAIR_DETAIL_SCALES.map((dsc) => { const [r, q] = rest(dsc); return r || q ? firstFit([join([r, q], false, 12), join([r, q], true, 14)]) : null; }).find((x) => x), table = rest(STAIR_DETAIL_SCALES[0])[2];
+    if ((!views && (rail || bal)) || (table && !fitsArea(table))) throw new FrameError(`${S.tag}'s guard members on flight ${G.flight.id} don't fit on an A3 sheet.`);
+    if (views) member(views, table ? " 1 OF 2" : "");
+    if (table) member(table, views ? " 2 OF 2" : "");
+  });
   // ---- each different string laid flat, its two ends larger, a housed string's housings in a table ----
   const stringsOwn = [...common, "EACH STRING IS DRAWN LAID FLAT, ITS FOOT ON THE LEFT. THE SIZES ALONG THE TOP ARE RUNNING SIZES ALONG ITS TOP EDGE FROM THE FOOT'S LONG POINT; THOSE BELOW ARE ALONG ITS UNDERSIDE. ANGLES ARE TO THE STRING'S LONG EDGE.", ...(S.strings.some((Q) => !Q.housed) ? ["A CUT STRING: FROM EACH MARK ON THE TOP EDGE THE LEVEL CUT RUNS IN TO THE HEEL AND THE PLUMB CUT RUNS BACK UP TO THE NEXT MARK, SQUARE TO EACH OTHER."] : []), ...(S.strings.some((Q) => Q.housed) ? ["A HOUSED STRING: EACH HOUSING IS LOCATED BY ITS TOP FRONT CORNER, ALONG THE TOP EDGE FROM THE FOOT'S LONG POINT, THEN SQUARE IN FROM THE EDGE. A TREAD'S HOUSING RUNS LEVEL AND A RISER'S PLUMB."] : [])];
   const laid: { b: Block; sc: number }[] = [];
   S.strings.forEach((Q, qi) => {
-    const A = letters[li++], B = letters[li++], C = letters[li++], id = v(`T${qi + 1}`);
+    const A = next(), B = next(), C = next(), id = v(`T${qi + 1}`);
     const table = Q.housed ? housingTable(S, Q) : null;
     const sc = STAIR_SCALES.find((s) => fitsArea(stringView(S, Q, s, id, A)));
     if (!sc) throw new FrameError(`${S.tag}'s string (mark ${Q.mark}) doesn't fit on an A3 sheet even at 1:100.`);
@@ -715,7 +1138,7 @@ export function stairPages(S: StairInfo, ctx: RoofCtx): Page[] {
   const marks = [...counts].sort((a, c) => a[0] - c[0]);
   const noteOf = (mk: number) => {
     const Q = S.strings.find((q) => q.mark === mk), x = S.members.find((q) => q.mark === mk)!;
-    return Q ? `FLIGHT ${Q.flight}, LAID FLAT ON THE STRINGS SHEET` : /^F\d+-/.test(x.id) && S.flights.length > 1 ? `FLIGHT${new Set(S.members.filter((q) => q.mark === mk).map((q) => q.id.slice(0, 2))).size > 1 ? "S" : ""} ${[...new Set(S.members.filter((q) => q.mark === mk).map((q) => q.id.slice(0, 2)))].join(", ")}` : "";
+    return Q ? `FLIGHT ${Q.flight}, LAID FLAT ON THE STRINGS SHEET` : /^L-/.test(x.id) ? "LANDING" :/^F\d+-/.test(x.id) && S.flights.length > 1 ? `FLIGHT${new Set(S.members.filter((q) => q.mark === mk).map((q) => q.id.slice(0, 2))).size > 1 ? "S" : ""} ${[...new Set(S.members.filter((q) => q.mark === mk).map((q) => q.id.slice(0, 2)))].join(", ")}` : "";
   };
   const rows = marks.map(([mk, qty]) => {
     const pi = ctx.firstOf.get(mk)!;

@@ -13,12 +13,22 @@
 //      kind of rafter the maker's answer gives has the model's count and length;
 //   F7 the rafter centres on its plan are the model's, from the set-out end, every one and no other;
 //   F8 every angle and rise per run written on its sheets is the model's (its pitch, the plumb cut, square), and its
-//      plan, section and rafters say them.
+//      plan, section and rafters say them;
+//   F17 (a hip or hip-and-valley roof) each ridge laid flat is sized to the centre of every rafter that lands square on
+//      its side; each cheek cut seen from above has the corners its solid's top edge has, and its angle; each section
+//      through a hip or a valley gives the angle of each roof plane to its square top and how far that comes down its
+//      face; section A's levels are the ridge's top and underside above the plates, and its top above the floor is
+//      the solid's: all measured again here from the roof's own solids and planes.
 // A stair's sheets (stair-sheets.ts) have F1 to F3 on their own views, and their own:
 //   F9 its schedule counts what the stair has, mark by mark, at the model's lengths, every length written;
 //   F10 each flight's levels are its treads' tops and its running sizes its riser faces (or nosings), measured again
 //      from the model's solids here, every one and no other; each string's marks along its edge are the ones its
-//      view was drawn from, as many as the model's step cuts, ending at its length; every angle written is a flight's.
+//      view was drawn from, as many as the model's step cuts, ending at its length; every angle written is a flight's;
+//   F16 the sizes across each flight on its plan are its strings' faces; a framed landing's running sizes are its
+//      trimmers' and joists' centres from its frame's corner, ending at the frame's size, and its levels are tops or
+//      undersides of its own members; each guard's running sizes are its balusters' faces from where its set-out
+//      starts, its newels' heights, its height above the nosings and its count are the solids', and every baluster's
+//      long and short sides are in its table: all measured again from the solids here.
 // A floor frame's or a deck's sheets (platform-sheets.ts) have F1 to F3 on their own views, and their own:
 //   F11 its member schedule counts what the model has, mark by mark, at the model's lengths, and its cutting list has
 //      every mark in one row whose section, length and count are the model's, every row written;
@@ -43,9 +53,10 @@ import { type Box, type DimMeta, type DxfFile, type P2, type Text, type ViewMeta
 import { ELEVATION_SCALES, type FrameWallInfo, PLAN_SCALES, onSetOut, toPlan } from "./frames.js";
 import { ROOF_DETAIL_SCALES, ROOF_PLAN_SCALES, ROOF_SECTION_SCALES } from "./roof-sheets.js";
 import { STAIR_DETAIL_SCALES, STAIR_SCALES } from "./stair-sheets.js";
-import { hipAngles, planeCentres } from "./hip-sheets.js";
+import { HIP_CUT_SCALES, hipAngles, planeCentres } from "./hip-sheets.js";
 import { PLATFORM_DETAIL_SCALES, PLATFORM_SCALES, type PlatformInfo, isBearer, isJoist, onPlan } from "./platform-sheets.js";
-import { applyDir } from "../model3d/math.js";
+import { apply, applyDir, invert } from "../model3d/math.js";
+import { buildModel } from "../model3d/build.js";
 
 const KEEP = ["A1", "A2", "A3", "A6", "A8", "A9", "A10", "A11", "A13", "A14", "A16", "A21"];
 const near = (a: number, b: number, tol = 0.06) => Math.abs(a - b) <= tol;
@@ -99,7 +110,8 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
     if (k === "roof-plan") return ROOF_PLAN_SCALES;
     if (k?.startsWith("stair-")) return v.kind === "detail" ? STAIR_DETAIL_SCALES : STAIR_SCALES;
     if (k?.startsWith("floor-") || k?.startsWith("deck-") || k?.startsWith("ceiling-") || k?.startsWith("pergola-")) return v.kind === "ga" || v.kind === "section" ? PLATFORM_SCALES : [...PLATFORM_DETAIL_SCALES, ...PLATFORM_SCALES];
-    if (k?.startsWith("roof-")) return v.kind === "detail" ? ROOF_DETAIL_SCALES : ROOF_SECTION_SCALES;
+    // (a hip roof's cheek cuts and the sections through its hips are small things drawn large)
+    if (k?.startsWith("roof-")) return v.kind === "detail" ? [...ROOF_DETAIL_SCALES, ...HIP_CUT_SCALES] : ROOF_SECTION_SCALES;
     return ELEVATION_SCALES;
   };
 
@@ -360,6 +372,99 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
     }
     add("F8", why);
   }
+  // F17: a hip roof's ridges, cheek cuts, backing bevels and ridge levels are the model's, measured again here from
+  // the roof's own solids (made again from its values, in its own place) and its planes
+  if (info.roofs.some((R) => R.made.geom.skeleton)) {
+    const why: string[] = [];
+    const uniq = (xs: number[]) => [...xs].sort((a, b) => a - b).filter((v, i, a) => !i || v - a[i - 1] > 0.05);
+    const alike = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 0.06);
+    const r1 = (v: number) => Math.round(v * 10) / 10, dot = (p: number[], q: number[]) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    for (const R of info.roofs) {
+      if (!R.made.geom.skeleton) continue;
+      const g = R.made.geom, own = buildModel(R.made.payload).parts, mine = ofRoof(R.tag), drawn = R.drawn ?? { ridges: {}, cheeks: {}, tops: {} };
+      // (a member of the roof by its part in the set drawn: the roof's own parts are in the same order)
+      const k = (index: number) => R.members.findIndex((x) => x.index === index);
+      /** A part's corners in another part's own frame (along it, across its thickness, up from its underside). */
+      const inOwn = (of: number, i: number) => { const inv = invert(own[of].frame); return own[i].polys.flatMap((q) => q.v.map((v) => apply(inv, v))); };
+      const ext = (vs: number[][]) => ({ lo: [0, 1, 2].map((i) => Math.min(...vs.map((v) => v[i]))), hi: [0, 1, 2].map((i) => Math.max(...vs.map((v) => v[i]))) });
+      const sheetOf = (view: string) => mine.find((s) => s.meta.views.some((v) => v.id === view));
+      const textsOf = (view: string) => (sheetOf(view)?.prims ?? []).flatMap((p) => (p.t === "text" && p.view === view ? [p.s] : []));
+      // ---- each ridge laid flat: the centre of every rafter that lands square on its side, from one of its ends ----
+      const ridges = R.members.filter((x) => x.m.kind === "ridge");
+      if (ridges.length && !Object.keys(drawn.ridges).length) why.push(`${R.tag}: its ridge isn't laid flat on any sheet`);
+      for (const [view, index] of Object.entries(drawn.ridges)) {
+        const sh = sheetOf(view), r = k(index);
+        if (!sh || r < 0) { why.push(`${R.tag}: a ridge's view has no sheet`); continue; }
+        const box = ext(inOwn(r, r)), L = box.hi[0] - box.lo[0], want: number[] = [];
+        own.forEach((_, j) => {
+          if (j === r) return;
+          const vs = inOwn(r, j), e = ext(vs);
+          const gap = Math.min(...vs.map((v) => Math.hypot(...[0, 1, 2].map((i) => Math.max(box.lo[i] - v[i], 0, v[i] - box.hi[i])))));
+          if (gap <= 1 && e.hi[0] - e.lo[0] <= R.members[j].m.size[1] + 1 && e.lo[0] > box.lo[0] - 1 && e.hi[0] < box.hi[0] + 1) want.push((e.lo[0] + e.hi[0]) / 2 - box.lo[0]);
+        });
+        const got = sh.meta.dims.filter((d) => d.chain === `${view}.lands~running`).map((d) => d.value).sort((a, b) => a - b);
+        const one = uniq([...want.filter((s) => s > 0.5 && s < L - 0.5), L]), other = uniq([...want.map((s) => L - s).filter((s) => s > 0.5 && s < L - 0.5), L]);
+        if (want.length && !alike(got, one) && !alike(got, other)) why.push(`${R.tag}: ridge mark ${R.members[r].mark}'s running sizes ${got.slice(0, 4).map(mm).join(", ")}... aren't where its rafters land in the model ${one.slice(0, 4).map(mm).join(", ")}...`);
+        if (!want.length && got.length) why.push(`${R.tag}: ridge mark ${R.members[r].mark} has running sizes, but no rafter lands on its side in the model`);
+      }
+      // ---- each cheek cut seen from above: its corners across the top edge, the long point past the short ----
+      for (const [view, { index, end }] of Object.entries(drawn.cheeks)) {
+        const sh = sheetOf(view), m = k(index);
+        if (!sh || m < 0) { why.push(`${R.tag}: a cheek cut's view has no sheet`); continue; }
+        const vs = inOwn(m, m), e = ext(vs), T = e.hi[1] - e.lo[1];
+        // the top face's corners at that end: from the further of its two sides' corners, to the end
+        const top = vs.filter((v) => e.hi[2] - v[2] < 0.05), hi = end === "high", far = (ps: number[][]) => (hi ? Math.max(...ps.map((p) => p[0])) : Math.min(...ps.map((p) => p[0])));
+        const near = top.filter((v) => v[1] - e.lo[1] < 0.05), other = top.filter((v) => e.hi[1] - v[1] < 0.05);
+        if (!near.length || !other.length) { why.push(`${R.tag}: mark ${R.members[m].mark}'s top edge can't be measured at its ${end} end`); continue; }
+        const cutoff = hi ? Math.min(far(near), far(other)) - 0.05 : Math.max(far(near), far(other)) + 0.05;
+        const corners = top.filter((v) => (hi ? v[0] >= cutoff : v[0] <= cutoff));
+        const along = uniq(corners.map((v) => v[0])), across = uniq(corners.map((v) => v[1]));
+        const gaps = (xs: number[]) => xs.slice(1).map((x, i) => x - xs[i]).sort((a, b) => a - b);
+        const dims = sh.meta.dims.filter((d) => d.view === view), size = (h: boolean) => dims.filter((d) => horizontal(d) === h).map((d) => d.value).sort((a, b) => a - b);
+        if (!alike(size(true), gaps(along))) why.push(`${R.tag}: mark ${R.members[m].mark}'s cheek cut at its ${end} end is sized ${size(true).map(mm).join(", ")} along its edge, the model measures ${gaps(along).map(mm).join(", ")}`);
+        if (!alike(size(false), gaps(across)) || Math.abs(size(false).reduce((a, b) => a + b, 0) - T) > 0.06) why.push(`${R.tag}: mark ${R.members[m].mark}'s cheek cut at its ${end} end is sized ${size(false).map(mm).join(", ")} across its thickness, the model measures ${gaps(across).map(mm).join(", ")}`);
+        // every angle written is the angle of a line between two of those corners that lie on the hull one after another
+        const ok = new Set<number>();
+        for (const a of corners) for (const b of corners) if (Math.abs(a[0] - b[0]) > 0.05 && Math.abs(a[1] - b[1]) > 0.05) ok.add(r1((Math.atan2(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1])) * 180) / Math.PI));
+        const said = textsOf(view).flatMap((s) => [...s.matchAll(/(\d+(?:\.\d+)?)° OFF SQUARE/g)].map((x) => Number(x[1])));
+        if (!said.length) why.push(`${R.tag}: mark ${R.members[m].mark}'s cheek cut at its ${end} end has no angle written`);
+        for (const a of said) if (!ok.has(a)) why.push(`${R.tag}: mark ${R.members[m].mark}'s cheek cut at its ${end} end is written ${a}° off square, the model measures ${[...ok].join("°, ")}°`);
+      }
+      // ---- each section through a hip or a valley: the angle of each roof plane to its square top ----
+      const hips = R.members.filter((x) => x.m.kind === "hip" || x.m.kind === "valley");
+      if (hips.length && !Object.keys(drawn.tops).length) why.push(`${R.tag}: its hips' backing bevel isn't drawn on any sheet`);
+      for (const [view, index] of Object.entries(drawn.tops)) {
+        const sh = sheetOf(view), m = k(index), line = m < 0 ? undefined : g.skeleton!.lines.find((l) => l.id === R.members[m].m.id);
+        if (!sh || !line) { why.push(`${R.tag}: a section through a hip has no sheet`); continue; }
+        const f = own[m].frame, axis = (d: [number, number, number]) => applyDir(f, d), across = axis([0, 1, 0]), up = axis([0, 0, 1]), T = R.members[m].m.size[1];
+        const want = line.planes.map((id) => {
+          // (the plane's normal, turned from the roof's own plan frame into the model as the roof is placed)
+          const P = g.planes.find((q) => q.id === id)!, p = (P.pitch * Math.PI) / 180, [dx, dy] = g.r.dir, u = [P.up[0] * dx - P.up[1] * dy, P.up[0] * dy + P.up[1] * dx];
+          const n = [-u[0] * Math.sin(p), -u[1] * Math.sin(p), Math.cos(p)], angle = (Math.atan2(Math.abs(dot(n, across)), dot(n, up)) * 180) / Math.PI;
+          return { angle, down: (T / 2) * Math.tan((angle * Math.PI) / 180) };
+        });
+        const said = textsOf(view).flatMap((s) => [...s.matchAll(/^(\d+(?:\.\d+)?)° TO ITS TOP$/g)].map((x) => Number(x[1]))).sort((a, b) => a - b);
+        if (!alike(said, want.map((q) => r1(q.angle)).sort((a, b) => a - b))) why.push(`${R.tag}: mark ${R.members[m].mark}'s planes are written ${said.join("°, ")}° to its top, the model measures ${want.map((q) => r1(q.angle)).join("°, ")}°`);
+        const dims = sh.meta.dims.filter((d) => d.view === view);
+        for (const d of dims.filter((x) => !horizontal(x))) if (!want.some((q) => Math.abs(q.down - d.value) < 0.06)) why.push(`${R.tag}: mark ${R.members[m].mark}'s bevel is sized ${mm(d.value)} down its face, the model measures ${want.map((q) => mm(q.down)).join(", ")}`);
+        if (!dims.some((d) => !horizontal(d))) why.push(`${R.tag}: mark ${R.members[m].mark}'s bevel isn't sized down its face`);
+        for (const d of dims.filter(horizontal)) if (Math.abs(d.value - T) > 0.06) why.push(`${R.tag}: mark ${R.members[m].mark} is sized ${mm(d.value)} thick on its section, the model has ${mm(T)}`);
+      }
+      // ---- section A: the ridge's top and underside above the top of the plates, and its top above the floor ----
+      const sec = mine.find((s) => s.meta.frame?.kind === "roof-section"), z0 = g.r.front.z;
+      if (sec && ridges.length && R.members.some((x) => x.m.kind === "rafter")) {
+        const tops = ridges.map((x) => own[k(x.index)].bbox.max[2]), unders = ridges.map((x) => own[k(x.index)].bbox.min[2]), high = R.members.map((x) => own[k(x.index)].bbox.max[2]);
+        const levels = sec.meta.dims.filter((d) => d.chain === `${sec.meta.frame!.view}.levels~running`).map((d) => d.value);
+        if (!levels.length) why.push(`${R.tag}: section A doesn't give the ridge's level`);
+        for (const z of levels) if (![...tops, ...unders, ...high].some((v) => Math.abs(v - z0 - z) < 0.06)) why.push(`${R.tag}: level ${mm(z)} on section A isn't the top or the underside of a ridge, or the top of a rafter, above the plates`);
+        if (levels.length && !levels.some((z) => tops.some((v) => Math.abs(v - z0 - z) < 0.06))) why.push(`${R.tag}: the top of its ridge (${mm(tops[0] - z0)} above the plates) isn't among section A's levels`);
+        const said = sec.prims.flatMap((p) => (p.t === "text" ? [...p.s.matchAll(/^ITS TOP (\d+(?:\.\d+)?) ABOVE FLOOR$/g)].map((x) => Number(x[1])) : []));
+        if (levels.length && !said.length) why.push(`${R.tag}: the ridge's top above the floor isn't written on section A`);
+        for (const z of said) if (!tops.some((v) => Math.abs(Number(mm(v)) - z) < 0.051)) why.push(`${R.tag}: the ridge's top is written as ${z} above the floor, the model has it at ${tops.map(mm).join(", ")}`);
+      }
+    }
+    add("F17", why);
+  }
   // ---- a stair's own sheets ----
   const ofStair = (tag: string) => sheets.filter((s) => s.meta.frame?.stair === tag);
   // F9: the schedule counts and measures what the stair has
@@ -390,7 +495,8 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
     const running = (sh: (typeof sheets)[number], chain: string) => sh.meta.dims.filter((d) => d.chain === `${chain}~running`).map((d) => d.value).sort((a, b) => a - b);
     const alike = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 0.06);
     for (const S of info.stairs) {
-      const ids = set.model.parts.map((p) => p.id), box = (i: number) => set.built.parts[i].bbox;
+      // (a stair that is a piece of an arrangement: its own parts, as its values make them, before it is turned and placed)
+      const ids = S.made.payload.parts.map((p) => p.id), box = (i: number) => S.built.parts[i].bbox;
       const deck = ids.indexOf("L-deck");
       for (const F of S.flights) {
         const view = `${S.tag}${F.id}`, sh = ofStair(S.tag).find((s) => s.meta.frame?.kind === "stair-flight" && s.meta.frame.view === view);
@@ -418,13 +524,100 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
         }
         const shown = running(sh, `${entry[0]}.marks`);
         if (!alike(shown, entry[1].run)) why.push(`${S.tag}: string mark ${Q.mark}'s marks on its sheet aren't the ones measured`);
-        const cuts = (set.model.parts[Q.index].cuts ?? []).length;
-        if (!Q.housed && (shown.length !== cuts + 1 || Math.abs(shown.at(-1)! - set.parts[Q.index].L) > 0.06)) why.push(`${S.tag}: string mark ${Q.mark} has ${cuts} step cuts and is ${mm(set.parts[Q.index].L)} long, but its sheet marks ${shown.length} points ending at ${mm(shown.at(-1) ?? 0)}`);
+        const cuts = (S.made.payload.parts[Q.index].cuts ?? []).length;
+        if (!Q.housed && (shown.length !== cuts + 1 || Math.abs(shown.at(-1)! - S.parts[Q.index].L) > 0.06)) why.push(`${S.tag}: string mark ${Q.mark} has ${cuts} step cuts and is ${mm(S.parts[Q.index].L)} long, but its sheet marks ${shown.length} points ending at ${mm(shown.at(-1) ?? 0)}`);
       }
       const ok = S.flights.flatMap((F) => [F.pitch, 90 - F.pitch, 90]).map((v) => Math.round(v * 10) / 10);
       for (const sh of ofStair(S.tag)) for (const p of sh.prims) if (p.t === "text") for (const m of p.s.matchAll(/(\d+(?:\.\d+)?)°/g)) if (!ok.includes(Number(m[1]))) why.push(`sheet ${sh.meta.sheet}: "${p.s}" says ${m[1]}°, but ${S.tag}'s angles are ${[...new Set(ok)].join("°, ")}°`);
     }
     add("F10", why);
+  }
+  // F16: where the strings sit across each flight, the landing's frame and its levels, and each guard's set-out,
+  // heights and baluster lengths are the model's, measured again from the solids here
+  if (info.stairs.length) {
+    const why: string[] = [];
+    const running = (sh: (typeof sheets)[number], chain: string) => sh.meta.dims.filter((d) => d.chain === `${chain}~running`).map((d) => d.value).sort((a, b) => a - b);
+    const alike = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 0.06);
+    const uniq = (xs: number[]) => [...xs].sort((a, b) => a - b).filter((v, i, a) => !i || v - a[i - 1] > 0.05);
+    for (const S of info.stairs) {
+      const model = S.made.payload.parts, box = (i: number) => S.built.parts[i].bbox, mine = ofStair(S.tag);
+      const written = mine.map((s) => s.prims.flatMap((p) => (p.t === "text" ? [p.s] : [])).join(" ")).join(" ");
+      const named = (re: RegExp) => model.flatMap((p, i) => (re.test(p.id) ? [i] : []));
+      // ---- the strings across each flight, on the plan ----
+      const plan = mine.find((s) => s.meta.frame?.kind === "stair-plan"), pv = plan?.meta.views.find((v) => v.id === plan.meta.frame!.view);
+      for (const F of S.flights) {
+        const t = (F.turn * Math.PI) / 180, ux = Math.round(Math.cos(t)), a = Math.abs(ux) > 0.5 ? 1 : 0;
+        const strings = model.flatMap((p, i) => (p.id.startsWith(`${F.id}-`) && (p.name === "Stringer" || p.name === "Carriage") ? [i] : []));
+        const treads = named(new RegExp(`^${F.id}-T\\d+$`));
+        const faces = uniq(strings.flatMap((i) => [box(i).min[a], box(i).max[a]])), edges = treads.flatMap((i) => [box(i).min[a], box(i).max[a]]);
+        const dims = plan && pv ? plan.meta.dims.filter((d) => d.key.startsWith(`${S.tag}-plan-strings-${F.id}:`)) : [];
+        const got = pv ? uniq(dims.flatMap((d) => [toModel(pv, d.line[0])[a], toModel(pv, d.line[1])[a]])) : [];
+        for (const f of faces) if (!got.some((g) => Math.abs(g - f) < 0.06)) why.push(`${S.tag} ${F.id}: a string's face ${mm(f - faces[0])} across the flight isn't sized on the plan`);
+        for (const g of got) if (![...faces, ...edges].some((f) => Math.abs(g - f) < 0.06)) why.push(`${S.tag} ${F.id}: the plan sizes ${mm(g - faces[0])} across the flight, where no string's face is`);
+      }
+      // ---- a framed landing: its set-out from the frame's corner, its levels ----
+      const trimmers = model.flatMap((p, i) => (p.name === "Landing trimmer" ? [i] : [])), joists = model.flatMap((p, i) => (p.name === "Landing joist" ? [i] : [])), deck = model.findIndex((p) => p.name === "Landing deck");
+      if (trimmers.length && joists.length && deck >= 0) {
+        const sh = mine.find((s) => s.meta.frame?.kind === "stair-landing"), view = sh?.meta.frame?.view;
+        if (!sh || !view) why.push(`${S.tag}: its landing's frame has no sheet`);
+        else {
+          const frame = [...trimmers, ...joists], lo = [0, 1].map((i) => Math.min(...frame.map((p) => box(p).min[i]))), hi = [0, 1].map((i) => Math.max(...frame.map((p) => box(p).max[i])));
+          // (trimmers are spaced along the way they are narrow; joists along the other)
+          const t0 = box(trimmers[0]), a = t0.max[0] - t0.min[0] <= t0.max[1] - t0.min[1] ? 0 : 1, c = 1 - a;
+          const centres = (ps: number[], i: number) => uniq(ps.map((p) => (box(p).min[i] + box(p).max[i]) / 2 - lo[i]));
+          for (const [id, want, what] of [["trimmers", [...centres(trimmers, a), hi[a] - lo[a]], "trimmers"], ["joists", [...centres(joists, c), hi[c] - lo[c]], "joists"]] as const) {
+            const got = running(sh, `${view}.${id}`);
+            if (!alike(got, uniq([...want]))) why.push(`${S.tag}: the landing's ${what} on its plan ${got.slice(0, 4).map(mm).join(", ")}... aren't the model's ${uniq([...want]).slice(0, 4).map(mm).join(", ")}...`);
+          }
+          const all = model.flatMap((p, i) => (/^L-/.test(p.id) ? [i] : [])), ok = all.flatMap((i) => [box(i).min[2], box(i).max[2]]);
+          const levels = mine.flatMap((s) => s.meta.dims.filter((d) => d.chain === `${S.tag}LS.levels~running`).map((d) => d.value));
+          if (!levels.length) why.push(`${S.tag}: its landing's levels aren't given`);
+          for (const z of levels) if (!ok.some((v) => Math.abs(v - z) < 0.06)) why.push(`${S.tag}: landing level ${mm(z)} isn't the top or the underside of any of its members`);
+          if (levels.length && !levels.some((z) => Math.abs(z - box(deck).max[2]) < 0.06)) why.push(`${S.tag}: the top of the landing's deck (${mm(box(deck).max[2])}) isn't among its levels`);
+          for (const m of written.matchAll(/TOP OF DECK (\d+(?:\.\d+)?) ABOVE THE LOWER FLOOR/g)) if (Math.abs(Number(m[1]) - Number(mm(box(deck).max[2]))) > 0.051) why.push(`${S.tag}: the landing's deck is written as ${m[1]} above the lower floor, the model has it at ${mm(box(deck).max[2])}`);
+        }
+      }
+      // ---- each guard: its balusters from where the set-out starts, its heights, its balusters' lengths ----
+      const guardIds = [...new Set(model.flatMap((p) => /^(F\d+-G[LR])-/.exec(p.id)?.[1] ?? []))];
+      for (const id of guardIds) if (!Object.values(S.guarded).some((g) => g.ids.includes(id))) why.push(`${S.tag}: guard ${id} isn't drawn on any sheet`);
+      for (const [view, G] of Object.entries(S.guarded)) {
+        const sh = mine.find((s) => s.meta.views.some((v) => v.id === view));
+        if (!sh) { why.push(`${S.tag}: guard ${G.ids[0]} has no sheet`); continue; }
+        const id = G.ids[0], F = S.flights.find((x) => id.startsWith(`${x.id}-`))!, t = (F.turn * Math.PI) / 180, ux = Math.round(Math.cos(t)), uy = Math.round(Math.sin(t));
+        const pts = (i: number) => S.built.parts[i].polys.flatMap((q) => q.v.map((v) => [v[0] * ux + v[1] * uy, v[2]] as P2));
+        const ext = (i: number) => { const ps = pts(i), us = ps.map((p) => p[0]), u0 = Math.min(...us), u1 = Math.max(...us), top = (u: number) => Math.max(...ps.filter((p) => Math.abs(p[0] - u) < 0.05).map((p) => p[1])); return { u0, u1, z0: Math.min(...ps.map((p) => p[1])), z1: Math.max(...ps.map((p) => p[1])), lo: top(u0), hi: top(u1) }; };
+        const newels = named(new RegExp(`^${id}-N\\d+$`)).map(ext).sort((p, q) => p.u0 - q.u0), rail = named(new RegExp(`^${id}-H$`)).map(ext)[0], bals = named(new RegExp(`^${id}-B\\d+$`)).map(ext).sort((p, q) => p.u0 - q.u0);
+        const treads = named(new RegExp(`^${F.id}-T\\d+$`)).map(ext).sort((p, q) => p.u0 - q.u0), risers = named(new RegExp(`^${F.id}-R\\d+$`)).map(ext).sort((p, q) => p.u0 - q.u0);
+        const start = risers.length ? risers[0].u0 : treads[0].u0, origin = newels.length ? newels[0].u1 : rail ? rail.u0 : start;
+        const end = newels.length > 1 ? [newels.at(-1)!.u0] : rail && bals.length ? [rail.u1] : [];
+        const want = uniq([...bals.map((q) => q.u0), ...end].map((u) => u - origin).filter((u) => Math.abs(u) > 0.5)), got = running(sh, `${view}.balusters`);
+        if (bals.length && !alike(got, want)) why.push(`${S.tag}: guard ${id}'s running sizes ${got.slice(0, 4).map(mm).join(", ")}... aren't its balusters' faces in the model ${want.slice(0, 4).map(mm).join(", ")}...`);
+        const texts = sh.prims.flatMap((p) => (p.t === "text" && p.view === view ? [p.s] : [])).join(" ");
+        for (const m of texts.matchAll(/(\d+) BALUSTERS /g)) if (Number(m[1]) !== bals.length) why.push(`${S.tag}: guard ${id} is said to have ${m[1]} balusters, the model has ${bals.length}`);
+        if (bals.length && !/\d+ BALUSTERS /.test(texts)) why.push(`${S.tag}: guard ${id}'s balusters aren't counted on its sheet`);
+        // its top above the line of the nosings, plumb, at every tread
+        const top = rail ?? bals[0];
+        if (top) {
+          const hs = treads.map((q) => top.lo + ((top.hi - top.lo) * (q.u0 - top.u0)) / (top.u1 - top.u0) - q.z1);
+          const heights = [...texts.matchAll(/(?:ITS TOP|BALUSTER TOPS) (\d+(?:\.\d+)?) PLUMB/g)].map((m) => Number(m[1]));
+          if (!heights.length) why.push(`${S.tag}: guard ${id}'s height above the nosings isn't written`);
+          for (const h of heights) if (!hs.every((v) => Math.abs(Number(mm(v)) - h) < 0.051)) why.push(`${S.tag}: guard ${id}'s top is written as ${h} above the nosing line, the model measures ${mm(hs[0])}`);
+        }
+        // each newel's height beside it; where the lower one starts
+        newels.forEach((q, n) => {
+          const d = sh.meta.dims.find((x) => x.key.startsWith(`${S.tag}-${id}-N${n + 1}:z:`));
+          if (!d || Math.abs(d.value - (q.z1 - q.z0)) > 0.06) why.push(`${S.tag}: guard ${id}'s newel ${n + 1} is ${mm(q.z1 - q.z0)} high in the model, ${d ? mm(d.value) : "not sized"} on its sheet`);
+        });
+        for (const m of texts.matchAll(/THE LOWER ONE STARTS (?:AT|(\d+(?:\.\d+)?) (PAST|BEFORE)) /g)) {
+          const d = newels.length ? newels[0].u0 - start : NaN, w = m[1] === undefined ? 0 : Number(m[1]) * (m[2] === "PAST" ? 1 : -1);
+          if (!(Math.abs(Number(mm(d)) - w) < 0.051)) why.push(`${S.tag}: guard ${id}'s lower newel is written ${m[1] ?? 0} ${m[2] ?? "at"} the start of the flight, the model has it ${mm(d)} past`);
+        }
+        // every baluster's long and short sides in the table
+        const cells = new Set(mine.filter((s) => s.meta.frame?.kind === "stair-guard").flatMap((s) => s.prims.flatMap((p) => (p.t === "text" && p.layer === "TABLES" ? [p.s] : []))));
+        for (const q of bals) for (const v of [Math.max(q.lo, q.hi) - q.z0, Math.min(q.lo, q.hi) - q.z0]) if (!cells.has(mm(v))) { why.push(`${S.tag}: guard ${id} has a baluster with a side ${mm(v)} long, which its table doesn't give`); break; }
+      }
+    }
+    add("F16", why);
   }
   // ---- a floor frame's, a deck's, a ceiling frame's or a pergola's own sheets ----
   if (platforms.length) {
@@ -735,6 +928,8 @@ const PLAIN: Record<string, string> = {
   F13: "a floor frame's or deck's running sizes aren't the model's or don't end at its overall size",
   F14: "a level on a floor frame's or deck's section isn't the model's",
   F15: "a cut or a join on a sheet isn't where the model has it",
+  F16: "a stair's string positions, landing or guard on its sheets aren't the model's",
+  F17: "a hip roof's ridge set-out, cheek cut, backing bevel or ridge level on its sheets isn't the model's",
 };
 /** The failed checks in plain words, with the first detail of each. */
 export const plainFailures = (cs: Check[]) => cs.filter((c) => !c.ok).map((c) => `${c.plain ?? PLAIN[c.id] ?? `check ${c.id} failed`}${c.why[0] ? ` (${c.why[0]})` : ""}`).join("; ");

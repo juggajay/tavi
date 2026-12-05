@@ -210,7 +210,7 @@ export function buildStair(resolved: ReturnType<typeof resolveStair>): StairMade
       }
       if ((o.do === "move" && o.by === undefined) || (isAdd && o.at === undefined) || (o.do === "double" && o.side === undefined)) { result("not done: give by for move, at for add, or side for double"); continue; }
       const base = q ?? { id: "", y: 0, D: w.carriage?.[0] ?? D, t: w.carriage?.[1] ?? t, kind: "cut" as const };
-      const y = isAdd ? o.at! : o.do === "move" ? base.y + o.by! : o.side === "right" ? base.y + base.t : base.y - base.t;
+      const y = isAdd ? o.at! : o.do === "move" ? base.y + o.by! : o.side === "right" ? base.y - base.t : base.y + base.t;
       if (y < -EPS || y + base.t > B + EPS || places.some(x => (o.do !== "move" || x !== q) && Math.min(y + base.t, x.y + x.t) - Math.max(y, x.y) > EPS)) { result("no longer fits: it crosses another string or the outside edge"); continue; }
       if (o.do === "move") q!.y = y;
       else places.push({ ...base, id: isAdd ? `${F}-A${oi + 1}` : `${base.id}-D${oi + 1}`, y, fixed: false });
@@ -289,7 +289,8 @@ export function buildStair(resolved: ReturnType<typeof resolveStair>): StairMade
       };
       if (g.rail || g.baluster) guardCheck("guard height above nosings", h, `at least ${BARRIER.height.stair} mm`, h >= BARRIER.height.stair, g.rail ? BARRIER.handrail.clause : BARRIER.height.clause);
       if (run <= 2 * pd || (g.baluster && (space < bd || (g.rail && bw > rw))) || (g.newel && g.rail && pw < rw) || ((g.rail || g.baluster) && h - rd / c <= R) || pd > G) fail("The stated guard members or centres do not fit this flight; give smaller members, wider spacing or more rail height.");
-      const yy = (width: number) => g.side === "left" ? -width : B;
+      // Going up a flight (along its x), the left-hand side is the high-y side: the same hand the quarter turn and the dog-leg take.
+      const yy = (width: number) => g.side === "left" ? B : -width;
       if (lastLevel) fail("A guard changing from a slope to the level top tread is not built yet; give a below-floor top tread or leave that guard out.");
       if (g.newel) for (const [k, x] of [0, run - pd].entries()) {
         const id = `${key}-N${k + 1}`, base = k === 0 ? 0 : (Math.min(m - 1, Math.floor((x + rt) / G)) + 1) * R - tt;
@@ -394,7 +395,7 @@ export function buildStair(resolved: ReturnType<typeof resolveStair>): StairMade
   parts.forEach(q => members[q.name] = (members[q.name] ?? 0) + 1);
   return { payload, facts: {
     stair: w.tag!,
-    datum: `Lowest outside corner of all solids is [${[0, 0, 0].join(", ")}]; bottom floor is z 0; flight origins locate the first riser rear face and outside left string face; the top riser faces the external upper floor; its receiving underside is supplied separately when the top tread is below that floor`,
+    datum: `Lowest outside corner of all solids is [${[0, 0, 0].join(", ")}]; bottom floor is z 0; flight origins locate the first riser rear face and the outside face of the right-hand string going up; the top riser faces the external upper floor; its receiving underside is supplied separately when the top tread is below that floor`,
     measured: "String overall is finished long point to long point projected along the grain; blank length is before step cuts; marks locate each rise and going line on the original top edge, along the grain from the projection of the blank bottom long point; throat is normal to the original underside at full-depth notch heels, excluding the floor toe; seat and housing positions are flight-local x, y, z; housing sizes are level length, depth across, plumb height; all other lengths are finished overall along the grain; total going sums flights and excludes the landing and the level top tread extension",
     width_means: housed ? "clear between the inside faces of the two housed strings; treads enter both strings by the housing depth" : "outside width of treads and strings; intermediate strings evenly fill that width",
     risers: n, goings: n - nf, total_rise_mm: H, total_going_mm: (n - nf) * G, top_tread: w.top_tread!,

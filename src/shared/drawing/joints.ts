@@ -80,7 +80,20 @@ export type JointInst = {
   panel?: number;
   /** A scarf: where the faces its halves meet on turn (see scarfTurns). */
   turns?: Turn[];
+  /** A scarf: the model axis its halves step across (the depth of the splice). */
+  across?: number;
+  /** A scarf whose ends are not cut square (under-squinted, or a post foot's bevelled shoulders): each such end. */
+  squint?: Squint[];
 };
+
+/**
+ * An end of a scarf that is not square to the members: at which end of the splice (0 its low end along the members, 1
+ * its high end); the corner of that end's face on the member's surface and its inner corner (the top of the nib, or of
+ * the lap's butt), each along the members and across the depth; how far apart they are along the members (its
+ * set-back) and across the depth (the nib's depth); its angle off square; and whether it is undercut (the inner
+ * corner the one further out, so the halves hook together) or bevelled the other way.
+ */
+export type Squint = { end: 0 | 1; surface: [number, number]; inner: [number, number]; back: number; depth: number; angle: number; undercut: boolean };
 
 /**
  * A place where the faces two halves of a scarf meet on turn: along a model axis, where (the top of a nib, a table's
@@ -769,10 +782,12 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
     }
   }
   // a scarf: its shape and sizes from the faces where its halves meet (19.8)
-  let scarf: { name: string; text: string } | null = null;
+  let scarf: ReturnType<typeof scarfShape> | null = null;
   let turns: Turn[] | undefined;
   if (kind === "scarf" && c && hostLen >= 0) {
-    const sc = scarfShape(c, contact, hb, hostLen);
+    // (a halved scarf made with bridled ends is called that; any other with blades is a bladed scarf)
+    const made = m.made_by, bridled = made?.recipe === "repair_halved" && (made.params as Record<string, unknown>).ends === "bridled";
+    const sc = scarfShape(c, contact, hb, hostLen, bridled);
     for (const k of Object.keys(sizes)) delete sizes[k];
     Object.assign(sizes, sc.sizes);
     scarf = sc;
@@ -835,7 +850,7 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
     [guest, gf],
   ]);
   for (const f of fixings) feats.set(f.part, []);
-  return { index, host, guests: [guest], fixings, parts: [host, guest, ...fixings.map((f) => f.part)], kind, name, contact, region, d, feats, sizes, sizesText, fixNote, ...(what ? { what } : {}), ...(faces ? { faces } : {}), through, haunched, hostCut: hc, hostRuns: runs, type: -1, ...(turns?.length ? { turns } : {}) };
+  return { index, host, guests: [guest], fixings, parts: [host, guest, ...fixings.map((f) => f.part)], kind, name, contact, region, d, feats, sizes, sizesText, fixNote, ...(what ? { what } : {}), ...(faces ? { faces } : {}), through, haunched, hostCut: hc, hostRuns: runs, type: -1, ...(turns?.length ? { turns } : {}), ...(scarf ? { across: scarf.across } : {}), ...(scarf?.squint.length ? { squint: scarf.squint } : {}) };
 }
 
 /** Holes in both parts at the joint, on one line: a bolt or a dowel with no part for it in the model. */
@@ -865,9 +880,12 @@ function spliced(built: BuiltModel, A: PartInfo, B: PartInfo) {
  * A scarf's shape and sizes from the faces where its halves meet. Its length along the members is the contact's. A face
  * on a slope is a splay: with square ends, a stop-splayed scarf (its nibs the ends' height); without, a plain scarf (and
  * its slope). No slope: flat faces at two levels, a tabled scarf (the table the step between); at one level, a halved
- * splice (the lap its depth).
+ * splice (the lap its depth), or with tongues at its ends whose cheeks are inside the width a bladed scarf.
+ * An end that is neither square nor the splay (steeper than 45 degrees to the members) is a squinted end: with a splay
+ * or a lap beside it the scarf is under-squinted (undercut ends) or has bevelled shoulders (a post foot's), and its
+ * nib's depth, its set-back and its angle are measured from that face's own corners.
  */
-function scarfShape(c: Contact, contact: Box3, hb: Box3, L: number): { sizes: Record<string, number>; name: string; text: string } {
+function scarfShape(c: Contact, contact: Box3, hb: Box3, L: number, bridled = false): { sizes: Record<string, number>; name: string; text: string; across: number; squint: Squint[] } {
   const len = contact.max[L] - contact.min[L];
   const cr = [0, 1, 2].filter((i) => i !== L);
   // the way the halves step (the depth across the splice): where the faces' normals point, other than along it
@@ -883,21 +901,54 @@ function scarfShape(c: Contact, contact: Box3, hb: Box3, L: number): { sizes: Re
     return pts.length ? Math.max(...pts.map((p) => p[D])) - Math.min(...pts.map((p) => p[D])) : 0;
   };
   const ends = [endAt(contact.min[L]), endAt(contact.max[L])].filter((h) => h > 0.5);
+  const W2 = cr.find((i) => i !== D)!, out = { across: D, squint: [] as Squint[] };
+  // the ends that are not square: steep faces (nearer square than along the members) at an end of the splice
+  const steep = big.filter((f) => Math.abs(f.n[L]) < 0.99 && Math.abs(f.n[L]) > Math.abs(f.n[D]) && Math.abs(f.n[W2]) < 0.02 && (f.pts?.length ?? 0) > 2);
+  const splay = sloped.filter((f) => !steep.includes(f));
+  if (steep.length && (splay.length || flat.length)) {
+    for (const e of [0, 1] as const) {
+      const at = e === 0 ? contact.min[L] : contact.max[L];
+      const pts = steep.filter((f) => f.pts!.some((p) => Math.abs(p[L] - at) < 0.05)).flatMap((f) => f.pts!);
+      if (!pts.length) continue;
+      // its two corners in the profile: the one at the splice's very end, and the one furthest in from it
+      const far = pts.reduce((a, p) => (Math.abs(p[L] - at) > Math.abs(a[L] - at) ? p : a)), near = pts.find((p) => Math.abs(p[L] - at) < 0.05)!;
+      const onFace = (p: V3) => Math.abs(p[D] - hb.min[D]) < 0.05 || Math.abs(p[D] - hb.max[D]) < 0.05;
+      if (onFace(far) === onFace(near)) continue;
+      const surface = onFace(near) ? near : far, inner = onFace(near) ? far : near, back = Math.abs(far[L] - near[L]), deep = Math.abs(far[D] - near[D]);
+      out.squint.push({ end: e, surface: [surface[L], surface[D]], inner: [inner[L], inner[D]], back, depth: deep, angle: (Math.atan2(back, deep) * 180) / Math.PI, undercut: inner === near });
+    }
+  }
+  if (out.squint.length) {
+    const q = out.squint[0], how = q.undercut ? "UNDER-SQUINTED" : "BEVELLED SHOULDERS", endsText = `ENDS ${q.undercut ? "UNDERCUT" : "BEVELLED"} ${fmt(q.angle)}°`;
+    const more = { squint: q.angle, back: q.back };
+    if (splay.length) {
+      const nibs = [...new Set(out.squint.map((x) => r1(x.depth)))].sort((x, y) => y - x);
+      return { ...out, sizes: { splice: len, nib: nibs[0], ...(nibs.length > 1 ? { nib2: nibs[nibs.length - 1] } : {}), ...more }, name: `STOP-SPLAYED SCARF, ${how}`, text: `${fmt(len)} LONG, NIBS ${nibs.map(fmt).join(" & ")}, ${endsText}` };
+    }
+    const at = [...new Set(flat.map((f) => r1(f.c[D])))].sort((x, y) => x - y);
+    if (at.length === 1) {
+      const lap = Math.min(at[0] - hb.min[D], hb.max[D] - at[0]);
+      return { ...out, sizes: { splice: len, lap, ...more }, name: `HALVED SPLICE, ${how}`, text: `${fmt(len)} LONG, LAP ${fmt(lap)} DEEP, ${endsText}` };
+    }
+    out.squint = [];
+  }
   if (sloped.length) {
     if (ends.length) {
       const nibs = [...new Set(ends.map(r1))].sort((x, y) => y - x);
-      return { sizes: { splice: len, nib: nibs[0], ...(nibs.length > 1 ? { nib2: nibs[nibs.length - 1] } : {}) }, name: "STOP-SPLAYED SCARF", text: `${fmt(len)} LONG, NIBS ${nibs.map(fmt).join(" & ")}` };
+      return { ...out, sizes: { splice: len, nib: nibs[0], ...(nibs.length > 1 ? { nib2: nibs[nibs.length - 1] } : {}) }, name: "STOP-SPLAYED SCARF", text: `${fmt(len)} LONG, NIBS ${nibs.map(fmt).join(" & ")}` };
     }
     const slope = len / depth;
-    return { sizes: { splice: len, slope }, name: "SCARF", text: `1 IN ${fmt(slope)}, ${fmt(len)} LONG` };
+    return { ...out, sizes: { splice: len, slope }, name: "SCARF", text: `1 IN ${fmt(slope)}, ${fmt(len)} LONG` };
   }
   const levels = [...new Set(flat.map((f) => r1(f.c[D])))].sort((x, y) => x - y);
   if (levels.length >= 2) {
     const table = levels[levels.length - 1] - levels[0];
-    return { sizes: { splice: len, table }, name: "TABLED SCARF", text: `${fmt(len)} LONG, TABLE ${fmt(table)}` };
+    return { ...out, sizes: { splice: len, table }, name: "TABLED SCARF", text: `${fmt(len)} LONG, TABLE ${fmt(table)}` };
   }
   const lap = levels.length ? Math.min(levels[0] - hb.min[D], hb.max[D] - levels[0]) : depth / 2;
-  return { sizes: { splice: len, lap }, name: "HALVED SPLICE", text: `${fmt(len)} LONG, LAP ${fmt(lap)} DEEP` };
+  // blades: tongues at the ends of the lap, their cheeks faces inside the width
+  const cheeks = big.some((f) => Math.abs(f.n[W2]) > 0.99 && f.c[W2] > hb.min[W2] + 0.05 && f.c[W2] < hb.max[W2] - 0.05);
+  return { ...out, sizes: { splice: len, lap }, name: cheeks ? (bridled ? "HALVED SPLICE, BRIDLED ENDS" : "BLADED SCARF") : "HALVED SPLICE", text: `${fmt(len)} LONG, LAP ${fmt(lap)} DEEP` };
 }
 
 /**

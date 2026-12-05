@@ -374,6 +374,14 @@ assert.deepEqual(inverse.payload.parts, made({ ...baseStair, strings: { kind: "c
 const guard = { flight: 1, side: "left", newel: [90, 90], newel_height_mm: 1200, rail: [65, 45], height_mm: 900, baluster: [25, 25], spacing_mm: 130, first_gap_mm: 100 };
 const guarded = made({ ...baseStair, guards: [guard] }); audit(guarded);
 const railOnly = made({ ...baseStair, guards: [{ flight: 1, side: "right", rail: [65, 45], height_mm: 900 }] }); audit(railOnly);
+// Going up the flight (along x) the left-hand side is the high-y side, the hand the quarter turn takes: a left guard
+// stands beyond the treads' far edge and a right one before their near edge.
+for (const [m, left] of [[guarded, true], [railOnly, false]] as const) {
+  const built = buildModel(m.payload).parts, treads = built.filter(p => /^F1-T\d+$/.test(p.id)), guards = built.filter(p => /^F1-G[LR]-/.test(p.id));
+  assert.ok(guards.length > 0 && treads.length > 0, "the guard and treads are built");
+  if (left) assert.ok(guards.every(g => g.bbox.min[1] >= Math.max(...treads.map(q => q.bbox.max[1])) - 0.01), "a left guard is on the left going up");
+  else assert.ok(guards.every(g => g.bbox.max[1] <= Math.min(...treads.map(q => q.bbox.min[1])) + 0.01), "a right guard is on the right going up");
+}
 assert.equal(railOnly.facts.members.Newel, undefined); assert.equal(railOnly.facts.members.Baluster, undefined);
 const postsOnly = made({ ...baseStair, guards: [{ flight: 1, side: "right", newel: [90, 90], newel_height_mm: 1200 }] }); audit(postsOnly);
 assert.equal(postsOnly.facts.members.Handrail, undefined); assert.equal(postsOnly.facts.members.Baluster, undefined);

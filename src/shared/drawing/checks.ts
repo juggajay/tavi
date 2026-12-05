@@ -536,7 +536,8 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   }
 
   // A23: a detail's sizes are the model's cuts: each size of a part is the distance between two of that part's own
-  // stations in its frame; and the joint's own sizes (a tenon's length, a mortise's depth...) are on its detail
+  // stations in its frame; and the joint's own sizes (a tenon's length, a mortise's depth...) are on its detail; a
+  // scarf's ends that are not square have their set-back sized and their angle off square written, the faces' own
   if (want("A23")) {
     const why: string[] = [];
     for (const [letter, g] of groups) {
@@ -557,12 +558,23 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
               ["the nibs", s.nib],
               ["the table", s.table],
               ["the lap", s.lap],
+              // (ends that are not square, under-squinted or bevelled: how far each is set back along the members)
+              ["the ends' set-back", s.back],
             ]
           : [
               ["the depth of the cut", s.depth],
               ["what goes in", s.len],
             ];
       for (const [what, v] of want) if (v !== undefined && v > 0.5 && !dims.some((d) => Math.abs(d.value - v) < 0.06)) why.push(`detail ${letter}: ${what} (${mmv(v)}) isn't dimensioned`);
+      // a scarf's ends that are not square: their angle off square is written, and is the one their faces measure
+      if (jd.inst.kind === "scarf" && s.squint !== undefined) {
+        const said = sheets.flatMap((sh) => sh.prims.flatMap((p) => (p.t === "text" && p.view !== undefined && ids.has(p.view) ? [...p.s.matchAll(/(\d+(?:\.\d+)?)° OFF SQUARE/g)].map((x) => Number(x[1])) : [])));
+        if (!said.length) why.push(`detail ${letter}: the ends' angle (${mmv(s.squint)}° off square) isn't written`);
+        for (const a of said) if (Math.abs(a - Number(mmv(s.squint))) > 0.051) why.push(`detail ${letter}: the ends are written ${a}° off square, the model's are ${mmv(s.squint)}°`);
+        // (and that angle is the one the nib's depth and the set-back make)
+        const nib = s.nib ?? s.lap;
+        if (nib !== undefined && s.back !== undefined && Math.abs((Math.atan2(s.back, nib) * 180) / Math.PI - s.squint) > 0.06) why.push(`detail ${letter}: the ends' angle (${mmv(s.squint)}°) isn't the one a set-back of ${mmv(s.back)} over ${mmv(nib)} makes`);
+      }
     }
     add("A23", why);
   }

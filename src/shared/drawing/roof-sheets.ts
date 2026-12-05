@@ -40,6 +40,9 @@ export type RoofInfo = {
   sheets: number[];
   /** the model's parts as the drawings have them: a hip roof's members are drawn laid flat from their own solids */
   parts?: PartInfo[];
+  /** a hip roof's own views, for check F17: which member each ridge laid flat, each cheek cut seen from above and each
+   *  section through a hip or a valley is drawn from (hip-sheets.ts) */
+  drawn?: { ridges: Record<string, number>; cheeks: Record<string, { index: number; end: "low" | "high" }>; tops: Record<string, number> };
 };
 
 const r1 = (v: number) => Math.round(v * 10) / 10;

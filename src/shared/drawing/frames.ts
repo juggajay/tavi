@@ -67,7 +67,7 @@ export type FrameInfo = { walls: FrameWallInfo[]; roofs: RoofInfo[]; stairs: Sta
  *  ceiling frame's (ceiling-sheets.ts) which ceiling, a pergola's (pergola-sheets.ts) which pergola; cuts is their
  *  cutting list as written (alike pieces together). */
 export type FrameSheet = {
-  kind: "plan" | "elevation" | "schedule" | "roof-plan" | "roof-section" | "roof-rafters" | "roof-schedule" | "stair-plan" | "stair-flight" | "stair-strings" | "stair-schedule" | `${"floor" | "deck" | "ceiling" | "pergola"}-${"plan" | "cover" | "section" | "elevation" | "joints" | "members" | "list" | "schedule"}`;
+  kind: "plan" | "elevation" | "schedule" | "roof-plan" | "roof-section" | "roof-rafters" | "roof-schedule" | "stair-plan" | "stair-flight" | "stair-landing" | "stair-guard" | "stair-strings" | "stair-schedule" | `${"floor" | "deck" | "ceiling" | "pergola"}-${"plan" | "cover" | "section" | "elevation" | "joints" | "members" | "list" | "schedule"}`;
   wall?: string; roof?: string; stair?: string; floor?: string; deck?: string; ceiling?: string; pergola?: string; setOut?: { plane: string; centres: number[] }[]; view?: string; table?: { mark: number; qty: number }[]; lengths?: { mark: number; L: number }[]; tags?: string[]; sized?: boolean;
   cuts?: { W: number; T: number; L: number; qty: number; marks: number[] }[];
 };
@@ -334,8 +334,9 @@ export function runningBelow(b: Block, occ: Occupied, pl: Placement, bottom: num
  * Levels up the right side, as running sizes from the floor: each height written across, with what is there.
  * o, for running sizes up the side of a plan: where they start and its name (from the top, they run down), and where
  * each one's line starts on the page when the edge it starts on is stepped (else the right-hand edge given).
+ * o.clear: the least room between one line of words and the next (levels close together are spread by it).
  */
-export function levelsRight(b: Block, occ: Occupied, pl: Placement, right: number, levels: { v: number; what: string }[], keyOf: (a: number, b: number) => string, chain: string, o: { from?: number; name?: string; footOf?: (v: number) => number } = {}): DimMeta[] {
+export function levelsRight(b: Block, occ: Occupied, pl: Placement, right: number, levels: { v: number; what: string }[], keyOf: (a: number, b: number) => string, chain: string, o: { from?: number; name?: string; footOf?: (v: number) => number; clear?: number } = {}): DimMeta[] {
   const v0 = o.from ?? 0, fx = (v: number) => o.footOf?.(v) ?? right;
   const Y = (v: number) => pl.oy + v * pl.k, view = pl.view, x = right + FIRST, y0 = Y(v0);
   const ls = [...levels].filter((l) => (o.from === undefined ? l.v > 0.5 : Math.abs(l.v - v0) > 0.5)).sort((a, c) => a.v - c.v);
@@ -351,7 +352,7 @@ export function levelsRight(b: Block, occ: Occupied, pl: Placement, right: numbe
   addPrims(b, [text([x + PAST + 0.8, y0], o.name ?? "FLOOR", TH.note, { base: "middle", layer: "DIMS", role: "note", view })]);
   occ.texts.push(textBox(text([x + PAST + 0.8, y0], o.name ?? "FLOOR", TH.note, { base: "middle" })));
   for (const l of down ? [...ls].reverse() : ls) {
-    const y = Y(l.v), at = down ? Math.min(y, floor - TH.note / 2 - 0.6) : Math.max(y, floor + TH.note / 2 + 0.6);
+    const y = Y(l.v), at = down ? Math.min(y, floor - TH.note / 2 - (o.clear ?? 0.6)) : Math.max(y, floor + TH.note / 2 + (o.clear ?? 0.6));
     floor = at + (sgn * TH.note) / 2;
     const moved = Math.abs(at - y) > 0.05, size = Math.abs(l.v - v0);
     const tx = x + PAST + 0.8 + (moved ? 1.2 : 0);
@@ -750,14 +751,15 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
   const info: FrameInfo = { walls, roofs, stairs, floors, decks, ceilings, pergolas, others, ...(arr?.base ? { base: [arr.base.size[0], arr.base.size[1]] as [number, number] } : {}), skewed: walls.filter((w) => !square(w)).map((w) => w.tag) };
   const firstOf = new Map<number, PartInfo>(marks.map((mk) => [mk.mark, mk.first]));
   const spec = (p: PartInfo) => materialOf(inp.materials, p);
-  const timber = [...new Set([...walls.flatMap((w) => w.members.map((mb) => spec(parts[mb.index]))), ...roofs.flatMap((r) => r.members.map((mb) => spec(parts[mb.index]))), ...[...stairs, ...floors, ...decks, ...ceilings, ...pergolas].flatMap((r) => r.members.map((mb) => spec(parts[mb.index])))])];
+  const timber = [...new Set([...walls.flatMap((w) => w.members.map((mb) => spec(parts[mb.index]))), ...roofs.flatMap((r) => r.members.map((mb) => spec(parts[mb.index]))), ...stairs.flatMap((r) => r.members.map((mb) => spec(r.parts[mb.index]))), ...[...floors, ...decks, ...ceilings, ...pergolas].flatMap((r) => r.members.map((mb) => spec(parts[mb.index])))])];
   const alone = !walls.length && !roofs.length;
   const standing = [
     "ALL DIMENSIONS IN MILLIMETRES. DO NOT SCALE FROM THIS DRAWING.",
     "VERIFY ALL DIMENSIONS ON SITE BEFORE FABRICATION.",
     "THIRD ANGLE PROJECTION.",
     `TIMBER: ${timber.length > 1 ? "AS SCHEDULED" : timber[0] === "TBC" ? "TO BE CONFIRMED" : timber[0]}.`,
-    stairs.length && alone ? "STAIR SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FIXINGS, BALUSTRADES NOT MODELLED AND STRUCTURAL ADEQUACY BY OTHERS."
+    // (a stair with a guard in its model: the guard is drawn, so the note no longer says balustrades are by others)
+    stairs.length && alone ? (stairs.some((s) => s.members.some((x) => /^(Newel|Handrail|Baluster)$/.test(x.name))) ? "STAIR SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FIXINGS, ANY GUARD NOT MODELLED AND STRUCTURAL ADEQUACY BY OTHERS." : "STAIR SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FIXINGS, BALUSTRADES NOT MODELLED AND STRUCTURAL ADEQUACY BY OTHERS.")
       : (floors.length || decks.length) && alone ? `${floors.length ? "FLOOR FRAME" : "DECK"} SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FOOTINGS, FIXINGS, BRACING, SPANS AND STRUCTURAL ADEQUACY BY OTHERS.`
       : ceilings.length && alone ? "CEILING FRAME SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FIXINGS, TIE-DOWNS, SPANS AND STRUCTURAL ADEQUACY BY OTHERS."
       : pergolas.length && alone ? "PERGOLA SHOP DRAWING FOR FABRICATION AND SET-OUT ONLY. NOT A STRUCTURAL DESIGN OR CERTIFICATION. FOOTINGS, FIXINGS, BRACING, SPANS AND STRUCTURAL ADEQUACY BY OTHERS."
@@ -864,12 +866,15 @@ export function makeFrameSet(inp: FrameSetInput): DrawingSet {
     const of = pages.length + 1;
     const list = [["1", inp.number, "FRAME PLAN AND SHEET LIST", inp.revision], ...pages.map((pg, i) => [String(i + 2), inp.number, pg.subtitle, inp.revision])];
     const index = tableBlock("SHEET LIST", ["SHEET", "DRAWING NO.", "TITLE", "REV"], list.map((r) => [`${r[0]}/${of}`, r[1], r[2], r[3]]), [false, true, true, false]);
+    const plain = others.filter((o) => !stairs.some((s) => s.piece === o.name));
     const planOwn = [
       "PLAN SEEN FROM ABOVE, CUT THROUGH THE WALLS: OPENINGS SHOW AS GAPS (CLEAR HOLES BETWEEN JACK STUDS).",
       "OUTSIDE SIZES ARE TO THE OUTSIDE FACE OF THE FRAME. AN INSIDE WALL IS LOCATED FROM THE FACE OF THE WALL BESIDE IT.",
       "NO NORTH POINT IS GIVEN: THE FRONT OF THE BASE IS AT THE BOTTOM OF THE PLAN.",
       ...(info.base ? [`THE BASE (${mm(info.base[0])} x ${mm(info.base[1])}) IS THE THIN OUTLINE.`] : []),
-      ...(others.length ? [`${words(others.map((o) => o.name.toUpperCase()))} ${others.length === 1 ? "IS" : "ARE"} NOT A WALL FRAME: OUTLINE ONLY, NO ELEVATION.`] : []),
+      // (a stair that is a piece has sheets of its own: on the plan it is an outline, to show where it stands)
+      ...(plain.length ? [`${words(plain.map((o) => o.name.toUpperCase()))} ${plain.length === 1 ? "IS" : "ARE"} NOT A WALL FRAME: OUTLINE ONLY, NO ELEVATION.`] : []),
+      ...(stairs.some((s) => s.piece) ? [`${words(stairs.filter((s) => s.piece).map((s) => s.piece!.toUpperCase()))} (STAIR${stairs.filter((s) => s.piece).length > 1 ? "S" : ""} ${words(stairs.filter((s) => s.piece).map((s) => s.tag))}) ${stairs.filter((s) => s.piece).length === 1 ? "IS" : "ARE"} AN OUTLINE ON THIS PLAN: SEE ${stairs.filter((s) => s.piece).length === 1 ? "ITS" : "THEIR"} OWN SHEETS.`] : []),
       ...(info.skewed.length ? [`${words(info.skewed)} ${info.skewed.length === 1 ? "IS" : "ARE"} NOT SQUARE TO THE PLAN: SEE ${info.skewed.length === 1 ? "ITS ELEVATION" : "THEIR ELEVATIONS"} FOR SIZES.`] : []),
       ...(roofs.length ? [`THE ROOF${roofs.length > 1 ? "S" : ""} (${words(roofs.map((r) => r.tag))}) ${roofs.length > 1 ? "ARE" : "IS"} NOT DRAWN ON THIS PLAN: SEE ${roofs.length > 1 ? "THEIR" : "ITS"} OWN SHEETS.`] : []),
     ];

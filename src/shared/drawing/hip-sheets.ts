@@ -4,20 +4,28 @@
 //     wall plates under it dashed, the line of the eaves, each plane's rafter centres as running sizes along its own
 //     eave from its set-out corner, the overhangs, a pitch arrow on each plane pointing down its slope, a mark on each
 //     kind of member;
-//   - section A along a common rafter, with its run and rise, and its eave at a larger scale;
-//   - each hip and valley, and the longest of each other kind of rafter, laid flat as its own solid is, with every cut
-//     placed along its top edge and its underside;
+//   - section A along a common rafter, with its run and rise, the ridge it lands on cut across with its top and
+//     underside as levels above the plates, and its eave at a larger scale;
+//   - each ridge laid flat with running sizes to the centre of every rafter that lands on its side; each hip and
+//     valley, and the longest of each other kind of rafter, laid flat as its own solid is, with every cut placed along
+//     its top edge and its underside;
+//   - a section square through the top of each different hip and valley with its backing bevel (the angle of each
+//     roof plane to its square top), and each different cheek cut as the line it makes across the member's top edge
+//     seen from above, with its angle and how far the long point is past the short one;
 //   - the cutting list: a row for every different rafter and creeper, its lengths, its own pitch, its plumb, cheek and
 //     seat cuts, its drop, and the step from one creeper to the next;
 //   - the member schedule and the metres of each section.
-// Lengths and stations are measured from the model's solids; angles and steps are the ones the maker cut them to.
+// Lengths and stations are measured from the model's solids; angles and steps are the ones the maker cut them to,
+// but a backing bevel (from the member's solid and the roof's planes) and a cheek cut's angle on its view (from the
+// corners of the solid's top edge), which are measured. Checks: frame-checks.ts (F6, F7, F8, F17).
 import type { ViewLines } from "./hlr.js";
 import type { PartInfo } from "./parts.js";
 import { type DimSpec, FIRST, GAP, Occupied, PAST, TICK, leaderNote } from "./dims.js";
-import { type Box, type DimMeta, type P2, type Prim, TH, W, mm, textBox, wrap } from "./prims.js";
+import { type Box, DASH, type DimMeta, type P2, type Prim, TH, W, mm, textBox, wrap } from "./prims.js";
 import { type Placement, arrow, text, toPage } from "./render.js";
-import { type Block, type ViewBuild, addPrims, key, placeView, titleUnder } from "./blocks.js";
-import { AREA_H, AREA_W, type FrameSheet, FrameError, type Page, centre, firstFit, fitsArea, join, joinSegments, placeMark, tableBlock } from "./frames.js";
+import { type Block, type ViewBuild, addPrims, blockH, blockW, key, placeView, titleUnder } from "./blocks.js";
+import { AREA_H, AREA_W, type FrameSheet, FrameError, type Page, centre, firstFit, fitsArea, join, joinSegments, levelsRight, placeMark, runningBelow, tableBlock } from "./frames.js";
+import { type V3, apply, compose, invert, rotation } from "../model3d/math.js";
 import { ROOF_DETAIL_SCALES, ROOF_PLAN_SCALES, ROOF_SECTION_SCALES, type RoofCtx, type RoofInfo, type RoofView } from "./roof-sheets.js";
 import { layFlat } from "./stair-sheets.js";
 import type { RoofMember } from "../../workshop/roof-frame.js";
@@ -48,6 +56,8 @@ export const planeCentres = (R: RoofInfo, plane: string) => uniq(R.members.filte
 export function hipAngles(R: RoofInfo): number[] {
   const out = new Set<number>([90, 45]);
   for (const c of R.made.facts.cutting ?? []) for (const v of [c.pitch_deg, c.plumb_to_edge_deg, ...c.edge_cuts.flatMap((e) => [e.off_square_deg, e.to_side_deg])]) out.add(r1(v));
+  // (and each hip's and valley's backing bevel, measured from its solid and the two planes over it)
+  for (const x of R.members) for (const q of backingOf(R, x)?.sides ?? []) out.add(r1(q.angle));
   return [...out];
 }
 
@@ -222,19 +232,30 @@ function sectionLines(R: RoofInfo) {
   const segs: [P2, P2][] = [[[0, z0 - WALL_DROP], [0, z0]], [[w, z0 - WALL_DROP], [w, z0]], [[0, z0], [w, z0]]];
   const bb = boxOf([...pts, [0, z0 - WALL_DROP]]);
   const a = sec([top[0], flat.D]), c = sec([top.at(-1)!, flat.D]);
-  const lines: ViewLines = { chains: [...flat.lines.chains.map((ch) => ({ ...ch, pts: ch.pts.map(sec) })), ...joinSegments(segs, 0)], arcs: [], hatches: [], min: [bb[0], bb[1]], max: [bb[2], bb[3]], ms: 0 };
-  return { x, pts, z0, w, bb, lines, seat: sec([seatEnd, 0])[0], plumb: z0 - sec([foot, 0])[1], hap: a[1] + ((c[1] - a[1]) * (0 - a[0])) / (c[0] - a[0]) - z0 };
+  // the ridge it lands on, cut across: the ridge's own solid as this rafter's side view has it (its top and underside)
+  // (the one a corner of this rafter comes within a millimetre of)
+  const parts = R.parts!;
+  const met = R.members.filter((q) => q.m.kind === "ridge").map((q) => ({ q, vs: inDrawOf(parts, x.index, q.index) })).find(({ q }) => {
+    const own = parts[q.index].polys.flatMap((o) => o.v), lo = [0, 1, 2].map((i) => Math.min(...own.map((v) => v[i]))), hi = [0, 1, 2].map((i) => Math.max(...own.map((v) => v[i])));
+    return Math.min(...inDrawOf(parts, q.index, x.index).map((v) => Math.hypot(...[0, 1, 2].map((i) => Math.max(lo[i] - v[i], 0, v[i] - hi[i]))))) < 1;
+  });
+  const cut = met ? hullOf(met.vs.map((v) => sec(flat.seen(v)))) : [];
+  const ridge = met && cut.length > 2 ? { x: met.q, pts: cut, top: Math.max(...cut.map((q) => q[1])), under: Math.min(...cut.map((q) => q[1])) } : null;
+  const all = boxOf([...pts, [0, z0 - WALL_DROP], ...(ridge ? ridge.pts : [])]);
+  const lines: ViewLines = { chains: [...flat.lines.chains.map((ch) => ({ ...ch, pts: ch.pts.map(sec) })), ...joinSegments(segs, 0), ...(ridge ? ring(ridge.pts).map(([p0, p1]) => ({ pts: [p0, p1], kind: "visible" as const, part: ridge.x.index })) : [])], arcs: [], hatches: [], min: [all[0], all[1]], max: [all[2], all[3]], ms: 0 };
+  return { x, pts, z0, w, bb, lines, ridge, seat: sec([seatEnd, 0])[0], plumb: z0 - sec([foot, 0])[1], hap: a[1] + ((c[1] - a[1]) * (0 - a[0])) / (c[0] - a[0]) - z0 };
 }
 
 export function hipSection(R: RoofInfo, scale: number, view: string): Block {
-  const k = 1 / scale, { x, pts, z0, w, bb, lines, hap } = sectionLines(R), p = x.m.cutting!.pitch_deg;
+  const k = 1 / scale, { x, pts, z0, w, bb, lines, hap, ridge } = sectionLines(R), p = x.m.cutting!.pitch_deg;
   const ku = (a: number, c: number) => key(`${R.tag}-sec`, "u", a, c), kz = (a: number, c: number) => key(`${R.tag}-sec`, "z", a, c);
   const lowAt = (u: number) => Math.min(...pts.filter((q) => Math.abs(q[0] - u) < 0.05).map((q) => q[1]));
   const top = pts.reduce((a, c) => (c[1] > a[1] ? c : a));
   const us = uniq([bb[0], 0, bb[2]], 0.5);
+  // (with a ridge at its top: the levels go up the right as running sizes from the top of the plates, the ridge's among them)
   const dims: DimSpec[] = [
     { side: "below", stations: us, feet: us.map((u) => (Math.abs(u) < 0.05 ? z0 - WALL_DROP : lowAt(u))), keys: [], keyFn: ku, total: bb[2] - bb[0], tier: 0 },
-    { side: "right", stations: [z0, top[1]], feet: [w, top[0]], keys: [kz(z0, top[1])], overall: true, total: top[1] - z0, tier: 0 },
+    ...(ridge ? [] : [{ side: "right" as const, stations: [z0, top[1]], feet: [w, top[0]], keys: [kz(z0, top[1])], overall: true, total: top[1] - z0, tier: 0 }]),
   ];
   const title = "SECTION A";
   const v: ViewBuild = { id: view, lines, min: lines.min, max: lines.max, scale, dims, kind: "section", title };
@@ -246,6 +267,14 @@ export function hipSection(R: RoofInfo, scale: number, view: string): Block {
   const T = Math.tan((p * Math.PI) / 180), mid = (bb[2] + 0) / 2;
   note(b, occ, P(mid, z0 + hap + mid * T), `${deg(p)} PITCH, ${Math.round(T * 1000)} IN 1000`, view);
   note(b, occ, P(w / 2, z0), `TOP OF PLATES ${mm(z0)} ABOVE FLOOR`, view);
+  if (ridge) {
+    // the rise: each level above the top of the plates; and the ridge's top above the floor, beside it
+    const raw = [{ v: top[1], what: "TOP OF RAFTER" }, { v: ridge.under, what: "UNDERSIDE OF RIDGE" }, { v: ridge.top, what: "TOP OF RIDGE" }].sort((a, c) => a.v - c.v), levels: { v: number; what: string }[] = [];
+    for (const l of raw) { const same = levels.find((o) => Math.abs(o.v - l.v) < 0.05); if (same) same.what = `${same.what}, ${l.what}`; else levels.push({ ...l }); }
+    b.dims.push(...levelsRight(b, occ, pl, vm.box[2], levels, (a, c) => key(`${R.tag}-sec`, "lvl", a, c), `${view}.levels`, { from: z0, name: "TOP OF PLATES", clear: 1.6, footOf: (z) => (Math.abs(z - z0) < 0.05 ? P(w, z0)[0] : Math.abs(z - top[1]) < 0.05 ? P(top[0], top[1])[0] : P(Math.max(...ridge.pts.map((q) => q[0])), z)[0]) }));
+    const rp = R.parts![ridge.x.index], tip = P(Math.min(...ridge.pts.map((q) => q[0])), (ridge.top + ridge.under) / 2);
+    note(b, occ, tip, `RIDGE ${mm(rp.W)} x ${mm(rp.T)}, MARK ${ridge.x.mark}\nITS TOP ${mm(ridge.top)} ABOVE FLOOR`, view, [[tip[0] - 12, tip[1] + 10], [tip[0] - 16, tip[1] + 5], [tip[0] - 10, tip[1] + 16]]);
+  }
   titleUnder(b, vm, "A", title, scale, undefined, `ALONG ${x.m.name.toUpperCase()} ${x.m.id}, MARK ${x.mark}`);
   R.views[view] = stations(lines);
   return b;
@@ -322,6 +351,248 @@ export function memberView(R: RoofInfo, parts: PartInfo[], x: Mem, count: number
   return b;
 }
 
+/* ---------------- a ridge laid flat: where each rafter lands along it ---------------- */
+
+/** One member's solid in another member's drawing frame (length along x from 0, thickness along y, width along z). */
+function inDrawOf(parts: PartInfo[], of: number, i: number): V3[] {
+  const x = compose(parts[of].modelToDraw, invert(parts[i].modelToDraw));
+  return parts[i].polys.flatMap((q) => q.v.map((v) => apply(x, v)));
+}
+/** What lands on a ridge, measured between the solids: each rafter that meets one of its sides square on (its centre
+ *  along the ridge from the ridge's own start, and the side it is on), and what meets each of its ends. */
+export type RidgeLands = { index: number; mark: number; L: number; square: { at: number; side: -1 | 1; who: Mem }[]; ends: [Mem[], Mem[]] };
+export function ridgeLands(R: RoofInfo, parts: PartInfo[], ridge: Mem): RidgeLands {
+  const pi = parts[ridge.index], own = pi.polys.flatMap((q) => q.v);
+  const lo = [0, 1, 2].map((k) => Math.min(...own.map((v) => v[k]))), hi = [0, 1, 2].map((k) => Math.max(...own.map((v) => v[k])));
+  const out: RidgeLands = { index: ridge.index, mark: ridge.mark, L: hi[0] - lo[0], square: [], ends: [[], []] };
+  for (const x of R.members) {
+    if (x.index === ridge.index) continue;
+    const vs = inDrawOf(parts, ridge.index, x.index);
+    // (it touches the ridge: one of its corners within a millimetre of the ridge's own box)
+    const gap = Math.min(...vs.map((v) => Math.hypot(...[0, 1, 2].map((k) => Math.max(lo[k] - v[k], 0, v[k] - hi[k])))));
+    if (gap > 1) continue;
+    const xs = vs.map((v) => v[0]), a0 = Math.min(...xs), a1 = Math.max(...xs), ys = vs.map((v) => v[1]);
+    // square on to a side: no wider along the ridge than its own thickness; else it comes in at an end or at an angle
+    if (a1 - a0 <= parts[x.index].T + 1 && a0 > lo[0] - 1 && a1 < hi[0] + 1) out.square.push({ at: (a0 + a1) / 2 - lo[0], side: (Math.min(...ys) + Math.max(...ys)) / 2 < (lo[1] + hi[1]) / 2 ? -1 : 1, who: x });
+    else out.ends[(a0 + a1) / 2 - lo[0] < out.L / 2 ? 0 : 1].push(x);
+  }
+  out.square.sort((p, q) => p.at - q.at);
+  return out;
+}
+const marksOf = (xs: Mem[]) => {
+  const by = new Map<string, number[]>();
+  for (const x of xs) by.set(x.m.name, [...new Set([...(by.get(x.m.name) ?? []), x.mark])].sort((a, c) => a - c));
+  return [...by].map(([name, marks]) => `${name.toUpperCase()} MARK${marks.length > 1 ? "S" : ""} ${marks.join(", ")}`).join("; ");
+};
+
+/** A ridge laid flat: its length, and running sizes from its left end as drawn to the centre of each rafter that lands
+ *  on its side; what meets each end is written beside that end. */
+export function ridgeView(R: RoofInfo, parts: PartInfo[], x: Mem, count: number, scale: number, view: string, bubble: string, named = false): Block {
+  const k = 1 / scale, { lines, L, D, seen } = layFlat(parts, [x.index], 0.5), lands = ridgeLands(R, parts, x), pi = parts[x.index], frame = `${R.tag}-${named ? x.m.id : x.mark}`;
+  // (as the view has it: its drawing frame's start may be drawn on the right)
+  const base = Math.min(...pi.polys.flatMap((q) => q.v.map((v) => v[0]))), at = (a: number) => seen([base + a, 0, 0])[0];
+  const left = at(0) < at(L) ? 0 : 1, places = uniq(lands.square.map((q) => at(q.at)), 0.05);
+  const dims: DimSpec[] = [
+    { side: "above", stations: [0, L], keys: [key(frame, "a", 0, L)], overall: true, total: L, tier: 0 },
+    { side: "left", stations: [0, D], keys: [key(frame, "b", 0, D)], overall: true, total: D, tier: 0 },
+  ];
+  // (two ridges of one mark whose rafters land differently: each drawn, and named)
+  const title = `${x.m.name.toUpperCase()}, ${count} OFF, MARK ${x.mark}${named ? ` (${x.m.id.toUpperCase()})` : ""}`;
+  const v: ViewBuild = { id: view, lines, min: [0, 0], max: [L, D], scale, dims, kind: "part", title, mark: x.mark };
+  const occ = new Occupied();
+  const b = placeView(v, 0, 0, occ);
+  const vm = b.views[0];
+  const pl: Placement = { ox: vm.ox, oy: vm.oy, k, view };
+  if (places.length) b.dims.push(...runningBelow(b, occ, pl, vm.box[1], 0, [...places, L], "LEFT END", (p, q) => key(frame, "lands", p, q), `${view}.lands`, undefined, true));
+  // each station: a pair (one each side), or one side only
+  // each place: a rafter each side, or one side only (named by the plane its rafter is on)
+  const here = (s: number) => lands.square.filter((q) => Math.abs(at(q.at) - s) < 0.05), planeOf = (q: RidgeLands["square"][number]) => q.who.m.plane ?? "?";
+  const lone = places.filter((s) => new Set(here(s).map((q) => q.side)).size < 2), bothSides = [...new Set(lands.square.map(planeOf))].sort();
+  const single = [...new Set(lone.flatMap((s) => here(s).map(planeOf)))].sort().map((id) => `PLANE ${id}'S SIDE ONLY AT ${lone.filter((s) => here(s).some((q) => planeOf(q) === id)).map(mm).join(", ")}`);
+  const endWords = (e: 0 | 1) => { const ms = lands.ends[e === 0 ? left : 1 - left]; return ms.length ? `${e === 0 ? "LEFT" : "RIGHT"} END: ${marksOf(ms)}` : `${e === 0 ? "LEFT" : "RIGHT"} END: NOTHING MEETS IT`; };
+  const sub = [
+    `${mm(pi.W)} x ${mm(pi.T)}, ${mm(L)} LONG, LEVEL, ITS ENDS CUT ${x.m.cutting?.edge_cuts.length ? "AS THE CUTTING LIST SAYS" : "SQUARE"}`,
+    ...(places.length ? [`BELOW: FROM ITS LEFT END AS DRAWN TO THE CENTRE OF EACH RAFTER THAT LANDS ON ITS SIDE, THEN ITS LENGTH. ${lands.square.length} RAFTERS AT ${places.length} PLACES${single.length ? `: ${single.join("; ")}${lone.length < places.length ? "; ONE EACH SIDE AT THE REST" : ""}` : `, ONE EACH SIDE (PLANES ${bothSides.join(" AND ")}) AT EVERY PLACE`}`] : ["NO RAFTER LANDS SQUARE ON ITS SIDE"]),
+    endWords(0), endWords(1),
+  ].flatMap((s) => wrap(s, TH.note, 118)).join("\n");
+  titleUnder(b, vm, bubble, title, scale, undefined, sub);
+  R.views[view] = stations(lines, { across: [0, L, ...places], up: [0, D] });
+  (R.drawn ??= { ridges: {}, cheeks: {}, tops: {} }).ridges[view] = x.index;
+  return b;
+}
+
+/* ---------------- a hip's backing bevel, a valley's the same way ---------------- */
+
+/** The angle each roof plane makes with a hip's or a valley's square top, in the section square to its length: the
+ *  backing bevel. Measured from the member's own solid (the way it lies) and the roof's two planes that meet along it.
+ *  down: how far that bevel comes down each face of the member, square to its top. */
+export type Backing = { kind: "hip" | "valley"; T: number; W: number; hipPitch: number; sides: { plane: string; angle: number; down: number; left: boolean }[] };
+export function backingOf(R: RoofInfo, x: Mem): Backing | null {
+  if (x.m.kind !== "hip" && x.m.kind !== "valley") return null;
+  const g = R.made.geom, line = g.skeleton?.lines.find((l) => l.id === x.m.id), part = R.made.payload.parts[R.members.indexOf(x)];
+  if (!line || !part) return null;
+  // the member's own axes as its part is turned (along it, across its thickness, square up from its underside), put
+  // back into the roof's own plan frame, which the planes are in
+  const r = rotation(part.rot), ang = Math.atan2(g.r.dir[1], g.r.dir[0]), c = Math.cos(ang), s = Math.sin(ang);
+  const axis = (i: number): V3 => { const d: V3 = [r[i], r[3 + i], r[6 + i]]; return [d[0] * c + d[1] * s, -d[0] * s + d[1] * c, d[2]]; };
+  const along = axis(0), across = axis(1), up = axis(2), dot = (p: V3, q: V3) => p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+  const sides = line.planes.map((id) => {
+    const P = g.planes.find((q) => q.id === id)!, p = (P.pitch * Math.PI) / 180, n: V3 = [-P.up[0] * Math.sin(p), -P.up[1] * Math.sin(p), Math.cos(p)];
+    if (Math.abs(dot(n, along)) > 1e-6) return null;
+    const angle = (Math.atan2(Math.abs(dot(n, across)), dot(n, up)) * 180) / Math.PI;
+    // (looking up the member from its low end, across runs to the left: a hip's plane falls away on its own side)
+    return { plane: id, angle, down: (x.m.size[1] / 2) * Math.tan((angle * Math.PI) / 180), left: dot(n, across) > 0 === (x.m.kind === "hip") };
+  });
+  if (sides.some((q) => !q)) return null;
+  return { kind: x.m.kind, T: x.m.size[1], W: x.m.size[0], hipPitch: x.m.cutting?.pitch_deg ?? 0, sides: (sides as NonNullable<(typeof sides)[number]>[]).sort((p, q) => Number(q.left) - Number(p.left)) };
+}
+export const HIP_CUT_SCALES = [2, 5] as const;
+
+/** A section square through the top of a hip (or a valley), looking up it from its low end: the two roof planes over
+ *  it as thin chain lines, the bevel that backs it to them dashed, the angle each side and how far it comes down. */
+export function backingView(R: RoofInfo, x: Mem, B: Backing, scale: number, view: string, bubble: string, also: string): Block {
+  const k = 1 / scale, T = B.T, Dp = B.W, hip = B.kind === "hip", frame = `${R.tag}-${x.mark}-top`;
+  const [l, r] = [B.sides.find((q) => q.left) ?? B.sides[0], B.sides.find((q) => !q.left) ?? B.sides[1]], tan = (a: number) => Math.tan((a * Math.PI) / 180);
+  const reach = 26, depth = Math.max(34, 2.2 * Math.max(l.down, r.down) + 16), rise = Math.max(l.down, r.down);
+  // the planes: over a hip they fall away from above its centre and pass through its top edges (it is dropped); over a
+  // valley they rise from its top's centre line
+  const planeAt = (side: typeof l, u: number) => (hip ? Dp + side.down - Math.abs(u - T / 2) * tan(side.angle) : Dp + Math.abs(u - T / 2) * tan(side.angle));
+  const lines: ViewLines = { chains: [{ pts: [[0, Dp - depth - 6], [0, Dp], [T, Dp], [T, Dp - depth - 6]], kind: "visible", part: x.index }], arcs: [], hatches: [], min: [0, 0], max: [T, Dp], ms: 0 };
+  const clip: [number, number, number, number] = [-reach, Dp - depth, T + reach, Dp + (hip ? rise : (T / 2 + reach) * tan(Math.max(l.angle, r.angle))) + 8];
+  const levels = (side: typeof l) => (hip ? [Dp - side.down, Dp] : [Dp, Dp + side.down]);
+  const alike = Math.abs(l.angle - r.angle) < 0.05;
+  const dims: DimSpec[] = [
+    { side: "below", stations: [0, T], feet: [Dp - depth, Dp - depth], keys: [key(frame, "t", 0, T)], overall: true, total: T, tier: 0 },
+    { side: "left", stations: levels(l), feet: [0, 0], keys: [key(frame, "down-l", levels(l)[0], levels(l)[1])], partial: true, tier: 0 },
+    ...(alike ? [] : [{ side: "right" as const, stations: levels(r), feet: [T, T], keys: [key(frame, "down-r", levels(r)[0], levels(r)[1])], partial: true, tier: 0 }]),
+  ];
+  const draw = (pl: Placement): Prim[] => {
+    const P = (u: number, v: number) => toPage(pl, [u, v]);
+    const thin = (a: P2, c: P2, dash: readonly number[]): Prim => ({ t: "line", a, b: c, w: W.thin, dash, layer: "CENTRE", view });
+    return [
+      thin(P(T / 2, Dp - depth + 3), P(T / 2, clip[3] - 2), DASH.centre),
+      thin(P(-reach + 2, planeAt(l, -reach + 2)), P(T / 2, planeAt(l, T / 2)), DASH.centre), thin(P(T / 2, planeAt(r, T / 2)), P(T + reach - 2, planeAt(r, T + reach - 2)), DASH.centre),
+      // a hip backed to the planes instead of dropped: each top edge planed down from its centre line
+      ...(hip ? [{ t: "line" as const, a: P(T / 2, Dp), b: P(0, Dp - l.down), w: W.hidden, dash: DASH.hidden, layer: "HIDDEN" as const, view }, { t: "line" as const, a: P(T / 2, Dp), b: P(T, Dp - r.down), w: W.hidden, dash: DASH.hidden, layer: "HIDDEN" as const, view }] : []),
+    ];
+  };
+  const title = `SECTION THROUGH ${x.m.name.toUpperCase()}, MARK ${x.mark}`;
+  const v: ViewBuild = { id: view, lines, min: lines.min, max: lines.max, clip, scale, dims, kind: "detail", title, draw };
+  const occ = new Occupied();
+  const b = placeView(v, 0, 0, occ);
+  const vm = b.views[0];
+  const pl: Placement = { ox: vm.ox, oy: vm.oy, k, view };
+  const P = (u: number, vv: number) => toPage(pl, [u, vv]);
+  for (const [side, sgn] of [[l, -1], [r, 1]] as const) {
+    const u = sgn < 0 ? -reach * 0.55 : T + reach * 0.55, tip = P(u, planeAt(side, u));
+    note(b, occ, tip, `PLANE ${side.plane}\n${deg(side.angle)} TO ITS TOP`, view, [[tip[0] + sgn * 9, tip[1] + 9], [tip[0] + sgn * 12, tip[1] + 14], [tip[0] + sgn * 6, tip[1] + 18]]);
+  }
+  const angles = alike ? `${deg(l.angle)} EACH SIDE` : `${deg(l.angle)} TO PLANE ${l.plane}, ${deg(r.angle)} TO PLANE ${r.plane}`, downs = alike ? mm(l.down) : `${mm(l.down)} AND ${mm(r.down)}`;
+  const drop = x.m.cutting?.drop_mm ?? 0;
+  const sub = (hip
+    ? [`LOOKING UP IT FROM ITS LOW END. BACKING BEVEL ${angles}: THE ANGLE TO PLANE ITS TOP EDGES TO THE ROOF PLANES, ${downs} DOWN EACH FACE (DASHED)`, drop > 0.05 ? `AS MODELLED ITS TOP IS LEFT SQUARE AND IT IS DROPPED ${mm(drop)} (MEASURED PLUMB) INSTEAD, ITS TOP EDGES IN THE ROOF PLANES` : "AS MODELLED ITS TOP IS LEFT SQUARE"]
+    : [`LOOKING UP IT FROM ITS LOW END. THE ROOF PLANES RISE ${angles} FROM ITS TOP: TO CUT ITS TOP TO A VEE IN THEM, ${downs} DEEP AT ITS CENTRE LINE`, `AS MODELLED ITS TOP IS LEFT SQUARE, ITS CENTRE LINE IN BOTH PLANES: ITS TOP EDGES ARE ${downs} BELOW THEM, SQUARE TO ITS TOP`]
+  ).concat(also ? [also] : []).flatMap((s) => wrap(s, TH.note, 104)).join("\n");
+  titleUnder(b, vm, bubble, title, scale, undefined, sub);
+  R.views[view] = { across: [0, T], up: [Dp - depth, Dp, ...levels(l), ...levels(r)] };
+  (R.drawn ??= { ridges: {}, cheeks: {}, tops: {} }).tops[view] = x.index;
+  return b;
+}
+
+/* ---------------- a cheek cut seen from above ---------------- */
+
+/** Points round the outside of a set, in order (no three in a line). */
+function hullOf(pts: P2[]): P2[] {
+  // (each corner once: a solid's faces repeat it, a hair apart)
+  const once = new Map<string, P2>();
+  for (const p of pts) once.set(`${Math.round(p[0] * 50)}:${Math.round(p[1] * 50)}`, [Math.round(p[0] * 1e6) / 1e6, Math.round(p[1] * 1e6) / 1e6]);
+  const ps = [...once.values()].sort((a, c) => a[0] - c[0] || a[1] - c[1]);
+  if (ps.length < 3) return ps;
+  const cross = (o: P2, a: P2, c: P2) => (a[0] - o[0]) * (c[1] - o[1]) - (a[1] - o[1]) * (c[0] - o[0]);
+  const half = (list: P2[]) => { const h: P2[] = []; for (const p of list) { while (h.length >= 2 && cross(h[h.length - 2], h[h.length - 1], p) <= 0.01) h.pop(); h.push(p); } return h.slice(0, -1); };
+  return [...half(ps), ...half([...ps].reverse())];
+}
+/** A member's top edge as its solid has it, seen from above square to that edge: the outline of its top face, along
+ *  the member from its low end (a) and across its thickness (v), a true view (not handed). */
+export function topEdge(parts: PartInfo[], index: number): { pts: P2[]; T: number } {
+  const q = parts[index], vs = q.polys.flatMap((p) => p.v), o = apply(q.toDraw, [0, 0, 0]);
+  const way = (d: V3, i: number) => apply(q.toDraw, d)[i] - o[i] >= 0;
+  const lo = [0, 1, 2].map((i) => Math.min(...vs.map((v) => v[i]))), hi = [0, 1, 2].map((i) => Math.max(...vs.map((v) => v[i])));
+  // (its own length, thickness and width may each run either way in the drawing frame)
+  const upZ = way([0, 0, 1000], 2), top = vs.filter((v) => Math.abs(v[2] - (upZ ? hi[2] : lo[2])) < 0.05);
+  const pts = top.map((v): P2 => [way([1000, 0, 0], 0) ? v[0] - lo[0] : hi[0] - v[0], way([0, 1000, 0], 1) ? v[1] - lo[1] : hi[1] - v[1]]);
+  return { pts: hullOf(pts), T: hi[1] - lo[1] };
+}
+/** One end of a member's top edge: the corners of its cuts there, across its thickness, and each cut between two of them
+ *  that is not square (its angle off square, and how far its long point is past its short one along the member). */
+export type Cheek = { end: "low" | "high"; pts: P2[]; cuts: { a: P2; b: P2; angle: number; offset: number }[] };
+export function cheekOf(parts: PartInfo[], index: number, end: "low" | "high"): Cheek | null {
+  const { pts, T } = topEdge(parts, index);
+  if (pts.length < 3) return null;
+  const hiEnd = end === "high", far = (ps: P2[]) => (hiEnd ? Math.max(...ps.map((p) => p[0])) : Math.min(...ps.map((p) => p[0])));
+  const near = pts.filter((p) => p[1] < 0.05), other = pts.filter((p) => p[1] > T - 0.05);
+  if (!near.length || !other.length) return null;
+  const cutoff = hiEnd ? Math.min(far(near), far(other)) - 0.05 : Math.max(far(near), far(other)) + 0.05;
+  const corners = pts.filter((p) => (hiEnd ? p[0] >= cutoff : p[0] <= cutoff)).sort((p, q) => p[1] - q[1] || p[0] - q[0]);
+  const cuts = corners.slice(1).map((c, i) => ({ a: corners[i], b: c })).filter(({ a, b }) => Math.abs(b[0] - a[0]) > 0.05 && Math.abs(b[1] - a[1]) > 0.05).map(({ a, b }) => ({ a, b, angle: (Math.atan2(Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])) * 180) / Math.PI, offset: Math.abs(b[0] - a[0]) }));
+  return cuts.length ? { end, pts: corners, cuts } : null;
+}
+
+export function cheekView(R: RoofInfo, parts: PartInfo[], x: Mem, C: Cheek, scale: number, view: string, bubble: string, alike: number): Block {
+  const k = 1 / scale, { pts, T } = topEdge(parts, x.index), hiEnd = C.end === "high", frame = `${R.tag}-${x.mark}-${C.end}`;
+  const as = C.pts.map((p) => p[0]), a0 = Math.min(...as), a1 = Math.max(...as), span = Math.max(a1 - a0, 20) + 36;
+  const lines: ViewLines = { chains: ring(pts).map(([a, c]) => ({ pts: [a, c], kind: "visible" as const, part: x.index })), arcs: [], hatches: [], min: [Math.min(...pts.map((p) => p[0])), 0], max: [Math.max(...pts.map((p) => p[0])), T], ms: 0 };
+  const clip: [number, number, number, number] = hiEnd ? [a1 - span, -8, a1 + 8, T + 8] : [a0 - 8, -8, a0 + span, T + 8];
+  const along = uniq(as, 0.05), across = uniq(C.pts.map((p) => p[1]), 0.05);
+  // (each station's line starts on the corner there: the lowest across the thickness for sizes below, the furthest along for sizes beside)
+  const footA = (a: number) => Math.min(...C.pts.filter((p) => Math.abs(p[0] - a) < 0.05).map((p) => p[1])), footV = (v: number) => { const ps = C.pts.filter((p) => Math.abs(p[1] - v) < 0.05).map((p) => p[0]); return hiEnd ? Math.max(...ps) : Math.min(...ps); };
+  const dims: DimSpec[] = [
+    { side: "below", stations: along, feet: along.map(footA), keys: [], keyFn: (p, q) => key(frame, "a", p, q), partial: true, tier: 0 },
+    { side: hiEnd ? "right" : "left", stations: across, feet: across.map(footV), keys: [], keyFn: (p, q) => key(frame, "v", p, q), total: T, tier: 0 },
+  ];
+  const title = `${x.m.name.toUpperCase()} MARK ${x.mark}, ${hiEnd ? "HIGH" : "LOW"} END`;
+  const v: ViewBuild = { id: view, lines, min: lines.min, max: lines.max, clip, scale, dims, kind: "detail", title };
+  const occ = new Occupied();
+  const b = placeView(v, 0, 0, occ);
+  const vm = b.views[0];
+  const pl: Placement = { ox: vm.ox, oy: vm.oy, k, view };
+  // each different angle once (a point cut both ways alike: one note for both)
+  const angles = C.cuts.filter((c, i) => C.cuts.findIndex((o) => Math.abs(o.angle - c.angle) < 0.05) === i);
+  angles.forEach((c, i) => {
+    const tip = toPage(pl, [(c.a[0] + c.b[0]) / 2, (c.a[1] + c.b[1]) / 2]), sgn = hiEnd ? -1 : 1, up = i % 2 ? -1 : 1, both = C.cuts.filter((o) => Math.abs(o.angle - c.angle) < 0.05).length > 1;
+    note(b, occ, tip, `${deg(c.angle)} OFF SQUARE${both ? ", BOTH CUTS" : ""}`, view, [[tip[0] + sgn * 9, vm.box[3] + 5 + i * 4.2], [tip[0] + sgn * 9, vm.box[1] - 5 - i * 4.2], [tip[0] + sgn * 12, tip[1] + up * 10]]);
+  });
+  const said = (x.m.cutting?.edge_cuts ?? []).filter((e) => e.end === C.end).map((e) => `${deg(e.off_square_deg)} AGAINST ${e.against.toUpperCase()}`);
+  const sub = [
+    `ITS TOP EDGE SEEN SQUARE ON FROM ABOVE, ${mm(T)} THICK: THE LINE OF THE CHEEK CUT ACROSS IT`,
+    `LONG POINT ${C.cuts.map((c) => mm(c.offset)).filter((s, i, a) => a.indexOf(s) === i).join(" AND ")} PAST THE SHORT POINT ALONG THE EDGE${said.length ? `. THE MAKER'S CUTS: ${said.join("; ")}` : ""}`,
+    ...(alike > 1 ? [`${alike} MEMBERS OF THIS KIND ARE CUT LIKE THIS AT THIS END (SOME THE OTHER HAND)`] : []),
+  ].flatMap((s) => wrap(s, TH.note, 96)).join("\n");
+  titleUnder(b, vm, bubble, title, scale, undefined, sub);
+  R.views[view] = { across: [...pts.map((p) => p[0]), ...along], up: [...pts.map((p) => p[1]), ...across] };
+  (R.drawn ??= { ridges: {}, cheeks: {}, tops: {} }).cheeks[view] = { index: x.index, end: C.end };
+  return b;
+}
+
+/** Blocks set out in rows across the sheet, as many rows a sheet as go down it: a block a sheet. */
+function packRows(blocks: Block[], gapX = 14, gapY = 12): Block[] {
+  const rows: Block[] = [];
+  let row: Block[] = [];
+  for (const b of blocks) {
+    if (row.length && blockW(join([...row, b], true, gapX)) > AREA_W) (rows.push(join(row, true, gapX)), (row = []));
+    row.push(b);
+  }
+  if (row.length) rows.push(join(row, true, gapX));
+  const out: Block[] = [];
+  let stack: Block[] = [];
+  for (const r of rows) {
+    if (stack.length && blockH(join([...stack, r], false, gapY)) > AREA_H) (out.push(join(stack, false, gapY)), (stack = []));
+    stack.push(r);
+  }
+  if (stack.length) out.push(join(stack, false, gapY));
+  return out;
+}
+
 /* ---------------- the pages ---------------- */
 
 /** A hip roof's pages: its plan, section A with the eave, its members laid flat, the cutting list, its schedule. */
@@ -354,25 +625,35 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
   if (!planPage) throw new FrameError(`${R.tag}'s roof plan doesn't fit on an A3 sheet even at 1:200.`);
   pages.push(planPage);
   // ---- section A and the eave detail ----
-  const secOwn = [...common, "SECTION A IS ALONG ONE RAFTER FROM ITS TAIL TO ITS HIGH END, WITH THE TOP OF THE WALL UNDER IT. THE MEMBER IT MEETS AT THE TOP IS NOT SHOWN.", "HEIGHTS ARE ABOVE THE FLOOR (THE UNDERSIDE OF THE WALL FRAMES)."];
-  let secPage: Page | null = null;
-  for (const sc of ROOF_SECTION_SCALES) {
+  const withRidge = !!sectionLines(R).ridge;
+  const secOwn = [...common, withRidge ? "SECTION A IS ALONG ONE RAFTER FROM ITS TAIL TO ITS HIGH END, WITH THE TOP OF THE WALL UNDER IT AND THE RIDGE IT LANDS ON CUT ACROSS. THE LEVELS UP THE RIGHT ARE THE RISE ABOVE THE TOP OF THE PLATES." : "SECTION A IS ALONG ONE RAFTER FROM ITS TAIL TO ITS HIGH END, WITH THE TOP OF THE WALL UNDER IT. THE MEMBER IT MEETS AT THE TOP IS NOT SHOWN.", "HEIGHTS ARE ABOVE THE FLOOR (THE UNDERSIDE OF THE WALL FRAMES)."];
+  // (the section at the largest scale it goes at, the eave beside or under it; with the ridge's levels beside it the
+  // two may not go together: then one scale smaller is tried, and failing that the eave has the next sheet to itself)
+  let secPage: Page | null = null, eavePage: Page | null = null;
+  const fitting = ROOF_SECTION_SCALES.filter((sc) => fitsArea(hipSection(R, sc, v("S"))));
+  for (const sc of fitting.slice(0, 2)) {
     const sv = hipSection(R, sc, v("S"));
-    if (!fitsArea(sv)) continue;
     const tries: Block[] = [];
     for (const dsc of [...ROOF_DETAIL_SCALES].reverse()) {
       const dv = hipEave(R, dsc, v("D"));
       if (dv) tries.push(join([sv, dv], true), join([sv, dv], false));
     }
-    tries.push(sv);
+    if (!tries.length) tries.push(sv);
     const { notes, block } = ctx.split(secOwn, [], `${R.tag} SECTION NOTES`);
     const got = firstFit(tries.flatMap((t) => (block.length ? [join([t, ...block], true), join([t, ...block], false)] : [t])));
     if (!got) continue;
     secPage = { blocks: [centre(got)], subtitle: `ROOF ${R.tag} SECTION`, notes, legend: [], scale: sc, frame: sheet("roof-section", { view: v("S") }) };
     break;
   }
+  if (!secPage && fitting.length) {
+    const sc = fitting[0], sv = hipSection(R, sc, v("S")), { notes, block } = ctx.split(secOwn, [], `${R.tag} SECTION NOTES`);
+    const got = firstFit(block.length ? [join([sv, ...block], true), join([sv, ...block], false)] : [sv]) ?? sv;
+    secPage = { blocks: [centre(got)], subtitle: `ROOF ${R.tag} SECTION`, notes: block.length && got === sv ? [...ctx.standing, ...secOwn] : notes, legend: [], scale: sc, frame: sheet("roof-section", { view: v("S") }) };
+    const dv = [...ROOF_DETAIL_SCALES].map((dsc) => hipEave(R, dsc, v("D"))).find((x) => x && fitsArea(x));
+    if (dv) eavePage = { blocks: [centre(dv)], subtitle: `ROOF ${R.tag} EAVE DETAIL`, notes: [...ctx.standing, ...common], legend: [], scale: dv.views[0].scale, frame: sheet("roof-section") };
+  }
   if (!secPage) throw new FrameError(`${R.tag}'s section doesn't fit on an A3 sheet even at 1:100.`);
-  pages.push(secPage);
+  pages.push(secPage, ...(eavePage ? [eavePage] : []));
   // ---- laid flat: every different hip and valley; of each other kind of rafter, the longest ----
   const byMark = new Map<number, Mem[]>();
   for (const x of R.members) if (x.m.profile && x.m.kind !== "ridge") byMark.set(x.mark, [...(byMark.get(x.mark) ?? []), x]);
@@ -385,11 +666,22 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
       shown.push({ x, also: n > 1 ? ` (THE LONGEST OF ${n})` : "" });
     }
   }
-  const flatOwn = [...common, "EACH MEMBER IS DRAWN LAID FLAT AS ITS OWN SOLID IS, ITS LOW END ON THE LEFT AND ITS TOP EDGE UP. SIZES ABOVE ARE ALONG ITS TOP EDGE BETWEEN THE POINTS OF ITS CUTS; SIZES BELOW ALONG ITS UNDERSIDE, TO ITS BIRDSMOUTH AND ITS ENDS.", `EVERY HIP AND VALLEY IS DRAWN. OF EACH OTHER KIND OF RAFTER THE LONGEST IS DRAWN: THE CUTTING LIST HAS A ROW FOR EVERY ONE.`];
-  const letters = "CDEFGHJKLMNQRTUVWXYZ";
+  // ---- each ridge too: of ridges alike in length and in where their rafters land, one ----
+  const ridges: { x: Mem; count: number; named: boolean }[] = [];
+  {
+    const sig = (x: Mem) => `${x.mark}|${ridgeLands(R, parts, x).square.map((q) => `${r1(q.at)}:${q.side}`).join(",")}`, seen = new Map<string, number>();
+    for (const x of R.members.filter((q) => q.m.kind === "ridge").sort((a, c) => a.mark - c.mark)) {
+      const at = seen.get(sig(x));
+      if (at !== undefined) ridges[at].count++;
+      else (seen.set(sig(x), ridges.length), ridges.push({ x, count: 1, named: false }));
+    }
+    for (const q of ridges) q.named = ridges.filter((o) => o.x.mark === q.x.mark).length > 1;
+  }
+  const flatOwn = [...common, "EACH MEMBER IS DRAWN LAID FLAT AS ITS OWN SOLID IS, ITS LOW END ON THE LEFT AND ITS TOP EDGE UP. SIZES ABOVE ARE ALONG ITS TOP EDGE BETWEEN THE POINTS OF ITS CUTS; SIZES BELOW ALONG ITS UNDERSIDE, TO ITS BIRDSMOUTH AND ITS ENDS.", `EVERY HIP AND VALLEY IS DRAWN. OF EACH OTHER KIND OF RAFTER THE LONGEST IS DRAWN: THE CUTTING LIST HAS A ROW FOR EVERY ONE.`, ...(ridges.length ? ["A RIDGE IS LEVEL: THE SIZES UNDER IT ARE RUNNING SIZES FROM ITS LEFT END AS DRAWN TO THE CENTRE OF EACH RAFTER THAT LANDS ON ITS SIDE; WHAT MEETS EACH END IS SAID UNDER ITS TITLE."] : [])];
+  const letters = "CDEFGHJKLMNQRTUVWXYZ", letter = (i: number) => letters[i] ?? String(i + 1);
   let flatPages: Page[] | null = null;
   for (const sc of ROOF_SECTION_SCALES) {
-    const views = shown.map((q, i) => memberView(R, parts, q.x, byMark.get(q.x.mark)!.length, sc, `${v("T")}${i + 1}`, letters[i] ?? String(i + 1), q.also));
+    const views = [...ridges.map((q, i) => ridgeView(R, parts, q.x, q.count, sc, `${v("R")}${i + 1}`, letter(i), q.named)), ...shown.map((q, i) => memberView(R, parts, q.x, byMark.get(q.x.mark)!.length, sc, `${v("T")}${i + 1}`, letter(ridges.length + i), q.also))];
     if (views.some((x) => !fitsArea(x))) continue;
     const { notes, block } = ctx.split(flatOwn, [], `${R.tag} RAFTER NOTES`);
     const got: Block[] = [];
@@ -410,6 +702,39 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
   }
   if (!flatPages) throw new FrameError(`${R.tag}'s rafters don't fit on an A3 sheet even at 1:100.`);
   pages.push(...flatPages);
+  // ---- hips and valleys: a section through the top of each different one with its backing bevel; and each different
+  // cheek cut, the member's top edge seen from above ----
+  {
+    const tops: { x: Mem; B: Backing; n: number }[] = [];
+    for (const x of firsts) {
+      const B = backingOf(R, x);
+      if (!B) continue;
+      const same = tops.find((q) => q.B.kind === B.kind && Math.abs(q.B.T - B.T) < 0.05 && q.B.sides.every((sd, i) => Math.abs(sd.angle - B.sides[i].angle) < 0.05));
+      if (same) same.n += byMark.get(x.mark)!.length;
+      else tops.push({ x, B, n: byMark.get(x.mark)!.length });
+    }
+    const cheeks: { x: Mem; C: Cheek; n: number }[] = [], bySig = new Map<string, number>();
+    for (const x of [...shown.map((q) => q.x), ...R.members.filter((q) => q.m.profile && q.m.kind !== "ridge" && !shown.some((o) => o.x === q)).sort((a, c) => KIND_ORDER.indexOf(a.m.kind) - KIND_ORDER.indexOf(c.m.kind) || a.mark - c.mark)]) for (const end of ["low", "high"] as const) {
+      if (!(x.m.cutting?.edge_cuts ?? []).some((e) => e.end === end)) continue;
+      const C = cheekOf(parts, x.index, end);
+      if (!C) continue;
+      const sig = `${x.m.name}|${end}|${r1(parts[x.index].T)}|${C.pts.length}|${C.cuts.map((c) => `${r1(c.angle)}:${r1(c.offset)}`).sort().join(",")}`, at = bySig.get(sig);
+      // (the same piece under another name is the same cut: one view a part mark and end, no size twice)
+      if (at === undefined && cheeks.some((q) => q.x.mark === x.mark && q.C.end === end)) continue;
+      if (at !== undefined) cheeks[at].n++;
+      else (bySig.set(sig, cheeks.length), cheeks.push({ x, C, n: 1 }));
+    }
+    cheeks.sort((a, c) => KIND_ORDER.indexOf(a.x.m.kind) - KIND_ORDER.indexOf(c.x.m.kind) || a.x.mark - c.x.mark || (a.C.end === "low" ? 0 : 1) - (c.C.end === "low" ? 0 : 1));
+    if (tops.length || cheeks.length) {
+      const cutsOwn = [...common, ...(tops.length ? ["A SECTION SQUARE THROUGH THE TOP OF EACH DIFFERENT HIP AND VALLEY, LOOKING UP IT FROM ITS LOW END: THE THIN CHAIN LINES ARE THE TWO ROOF PLANES OVER IT AND ITS CENTRE LINE. THE ANGLE IS BETWEEN EACH PLANE AND ITS SQUARE TOP."] : []), ...(cheeks.length ? ["A CHEEK CUT IS DRAWN AS THE LINE IT MAKES ACROSS THE MEMBER'S TOP EDGE, SEEN SQUARE ON FROM ABOVE, ITS LOW END TO THE LEFT: ITS ANGLE OFF SQUARE, AND HOW FAR ITS LONG POINT IS PAST ITS SHORT POINT ALONG THE EDGE. ONE VIEW FOR EACH DIFFERENT CUT; THE CUTTING LIST SAYS WHICH MEMBERS HAVE IT."] : [])];
+      const make = (sc: number) => [...tops.map((q, i) => backingView(R, q.x, q.B, sc, `${v("B")}${i + 1}`, `S${i + 1}`, q.n > byMark.get(q.x.mark)!.length ? `${q.n} ${q.B.kind === "hip" ? "HIPS" : "VALLEYS"} ARE ALIKE IN THIS` : "")), ...cheeks.map((q, i) => cheekView(R, parts, q.x, q.C, sc, `${v("K")}${i + 1}`, `K${i + 1}`, q.n))];
+      const sc = HIP_CUT_SCALES.find((x) => make(x).every(fitsArea));
+      if (!sc) throw new FrameError(`${R.tag}'s cheek cuts don't fit on an A3 sheet even at 1:5.`);
+      const { notes, block } = ctx.split(cutsOwn, [], `${R.tag} CUT NOTES`);
+      const sheetsOf = packRows([...make(sc), ...block]);
+      sheetsOf.forEach((b, n) => pages.push({ blocks: [centre(b)], subtitle: `ROOF ${R.tag} HIP AND CHEEK CUTS${sheetsOf.length > 1 ? ` ${n + 1} OF ${sheetsOf.length}` : ""}`, notes, legend: [], scale: sc, frame: sheet("roof-rafters") }));
+    }
+  }
   // ---- the cutting list: a row for every different rafter and creeper ----
   const cutRows = firsts.map((x) => {
     const c = x.m.cutting!, n = byMark.get(x.mark)!, pi = ctx.firstOf.get(x.mark)!;

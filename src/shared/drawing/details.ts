@@ -46,6 +46,8 @@ export type DView = {
   caption: string;
   dims: DimSpec[];
   feetFix: { at: P2; s: string } | null;
+  /** Words with a leader to a point of the section (a scarf's end that is not square: its angle). */
+  notes?: { at: P2; s: string }[];
   /** A section through a scarf's blade: what it alone shows along a way (the blade's length) stays on it, though the
    *  first section has as many stations that way. */
   own?: boolean;
@@ -199,7 +201,8 @@ export function planOne(ctx: DCtx, t: JointType, inst: JointInst, letter: string
   }
   // a scarf: its profile (the splay, the nibs, the table, the bolts), looking across it: neither along the members nor
   // the way its halves step
-  if (scarf && cr.length === 2) c1 = cr.find((i) => i !== L) ?? cr[0];
+  // (halves that come apart only along the members, their ends undercut: across them still, not the way they step)
+  if (scarf && cr.length === 2) c1 = cr.find((i) => i !== L && (cr.includes(L) || i !== inst.across)) ?? cr[0];
   if (opts.normal !== undefined) c1 = opts.normal;
   const c2 = [0, 1, 2].find((i) => i !== c1 && i !== di) ?? (c1 + 1) % 3;
   const inside = boxInter3(bb(guest), bb(inst.host)) ?? inst.contact;
@@ -305,7 +308,8 @@ export function planOne(ctx: DCtx, t: JointType, inst: JointInst, letter: string
 function profileTurns(ctx: DCtx, inst: JointInst): Turn[] | null {
   const di = axisOf(inst.d);
   const s = inst.sizes;
-  if (!inst.turns || di < 0 || (s.nib === undefined && s.table === undefined && s.lap === undefined)) return null;
+  // (a scarf whose ends are not square is set out from those ends' own corners: see planDims)
+  if (inst.squint || !inst.turns || di < 0 || (s.nib === undefined && s.table === undefined && s.lap === undefined)) return null;
   const sides: number[] = [];
   for (const pi of [inst.host, ...inst.guests]) {
     const p = ctx.parts[pi];
@@ -512,6 +516,70 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
   ] as const) {
     const a = axisOf(dir);
     if (a < 0) continue;
+    // a scarf whose ends are not square (under-squinted, or a post foot's bevelled shoulders), in the section that shows
+    // its profile: set out from those faces' own corners. Across the depth, each end's nib on a chain at its own end
+    // (a lap's one level once); along the members, each end's set-back beside the face it is cut in from, any bolts'
+    // centres, and the whole length outside; and the angle of each end off square, said beside it
+    const D = inst.across ?? -1, sq = corners && inst.squint && D >= 0 && scarfL >= 0 && !v.own && guest !== undefined ? inst.squint : null;
+    if (sq && a === D && Math.abs((side === "left" ? vd.right : vd.up)[scarfL] ?? 0) > 0.5) {
+      const along = (side === "left" ? vd.right : vd.up)[scarfL], opp: Side = side === "left" ? "right" : "above", two = [host, guest];
+      const oneLevel = sq.length > 1 && Math.abs(sq[0].inner[1] - sq[1].inner[1]) < 0.05;
+      const used: Side[] = [];
+      for (const q of sq) {
+        if (oneLevel && q !== sq[0]) continue;
+        const st: St[] = [];
+        for (const pi of two) (add(st, q.inner[1], pi, a, undefined, true), add(st, hb.min[a], pi, a), add(st, hb.max[a], pi, a));
+        const where = (q.end === 0) === along > 0 ? side : opp, c = chain(st, where, a, { flexSide: false });
+        if (c) (v.dims.push(c), used.push(where));
+      }
+      // (a key's pocket: its own levels on a chain outside those)
+      const K: St[] = [];
+      for (const pi of two) stationsOf(K, pi, a, side, { only: "cuts" });
+      if (K.some((x) => Math.abs(x.s - hb.min[a]) > 0.05 && Math.abs(x.s - hb.max[a]) > 0.05)) {
+        const kc = chain(K, side, a, { tier: used.includes(side) ? 1 : 0, flexSide: false });
+        if (kc) v.dims.push(kc);
+      }
+      continue;
+    }
+    if (sq && a === scarfL && Math.abs((side === "below" ? vd.up : vd.right)[D] ?? 0) > 0.5) {
+      const sgD = (side === "below" ? vd.up : vd.right)[D], opp: Side = side === "below" ? "above" : "right";
+      const lowFace = Math.min(sgD * hb.min[D], sgD * hb.max[D]);
+      // (two ends cut alike: the set-back is sized at the first, and the words beside it say both)
+      const same = sq.length > 1 && sq.every((q) => Math.abs(q.back - sq[0].back) < 0.05 && Math.abs(q.angle - sq[0].angle) < 0.05 && q.undercut === sq[0].undercut);
+      const E: St[] = [], H: St[] = [];
+      for (const pi of members) (add(E, inst.contact.min[a], pi, a, undefined, true), add(E, inst.contact.max[a], pi, a, undefined, true));
+      for (const pi of members) stationsOf(H, pi, a, side, { faces: false, only: "holes" });
+      // (with bolts through it: a set-back on their side is a station of the bolts' own chain, not a line of its own)
+      const holes: St[] = H.length ? [...E, ...H.filter((x) => !E.some((y) => Math.abs(y.s - x.s) < 0.05))] : [];
+      let onSide = 0;
+      for (const q of same ? [sq[0]] : sq) {
+        const where = Math.abs(sgD * q.surface[1] - lowFace) < 0.05 ? side : opp;
+        if (where === side && holes.length) {
+          for (const x of [q.surface[0], q.inner[0]]) add(holes, x, -1, a, undefined, true);
+          continue;
+        }
+        const st: St[] = [];
+        (add(st, q.surface[0], -1, a, undefined, true), add(st, q.inner[0], -1, a, undefined, true));
+        const c = chain(st, where, a, { flexSide: false });
+        if (c) (v.dims.push(c), (onSide += where === side ? 1 : 0));
+      }
+      let tier = onSide ? 1 : 0;
+      if (holes.length) {
+        const hc = chain(holes, side, a, { tier: tier++, flexSide: false });
+        if (hc) v.dims.push(hc);
+      }
+      const o = chain(E, side, a, { tier, overall: true, flexSide: false });
+      if (o) v.dims.push(o);
+      // each end's angle off square, beside it (once for both when they are alike)
+      const alike = sq.length > 1 && sq.every((q) => Math.abs(q.angle - sq[0].angle) < 0.05 && q.undercut === sq[0].undercut);
+      v.notes = (alike ? [sq[0]] : sq).map((q) => {
+        const p: V3 = [0, 0, 0];
+        p[scarfL] = (q.surface[0] + q.inner[0]) / 2;
+        p[D] = (q.surface[1] + q.inner[1]) / 2;
+        return { at: [dot(p, vd.right), dot(p, vd.up)] as P2, s: `${q.undercut ? "UNDERCUT" : "BEVELLED"} ${Math.round(q.angle * 10) / 10}° OFF SQUARE${alike ? ",\nBOTH ENDS" : ""}` };
+      });
+      continue;
+    }
     if (a === di && guest !== undefined && inst.panel === undefined) {
       // along the way it goes in: the guest from where it enters, and the host's cut from the same face
       const entry = inst.d[di] > 0 ? hb.max[di] : hb.min[di];
@@ -760,7 +828,7 @@ function sectionView(ctx: DCtx, jd: JointDetail, v: DView, scale: number): ViewB
     frame: false,
     group: jd.letter,
     role: v.role,
-    leaders: v.feetFix ? [{ at: v.feetFix.at, s: v.feetFix.s }] : [],
+    leaders: [...(v.feetFix ? [{ at: v.feetFix.at, s: v.feetFix.s }] : []), ...(v.notes ?? [])],
     draw: (pl) => {
       const out: Prim[] = [];
       const page: Box = [toPage(pl, [clip[0], clip[1]])[0], toPage(pl, [clip[0], clip[1]])[1], toPage(pl, [clip[2], clip[3]])[0], toPage(pl, [clip[2], clip[3]])[1]];

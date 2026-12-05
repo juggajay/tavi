@@ -286,7 +286,7 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
 - Floors on stumps: check_floor, then make_floor_frame or change_floor_frame; give the outline or walls, height, grids,
   sections, stock and end details. Stairs: check_stair, then make_stair or change_stair for straight or two turning flights;
   ask for the upper floor receiving underside with a below-floor top tread, and the first clear gap with balusters.
-  A stair on its own has shop drawings of its own (in an arrangement it is an outline).
+  A stair has shop drawings of its own, on its own or as a piece of an arrangement.
 - Decks and single-plane pergolas: check_deck or check_pergola, then make_deck/change_deck or make_pergola/change_pergola.
   Flat ceilings: check_ceiling, then make_ceiling_frame or change_ceiling_frame; use the walls or stated plate geometry,
   and ask for opening clear height above the joist underside when a beam could cross it; resolve duplicate roof joists.
