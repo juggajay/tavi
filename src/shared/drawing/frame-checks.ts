@@ -294,20 +294,24 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
   {
     const why: string[] = [];
     for (const R of info.roofs) {
-      const sh = ofRoof(R.tag).find((s) => s.meta.frame?.kind === "roof-schedule");
-      if (!sh) {
+      // (a big hip roof's schedule runs over several sheets, each with its own rows: every mark once across them)
+      const shs = ofRoof(R.tag).filter((s) => s.meta.frame?.kind === "roof-schedule");
+      if (!shs.length) {
         why.push(`${R.tag} has no member schedule`);
         continue;
       }
       const want = new Map<number, number>();
       for (const x of R.members) want.set(x.mark, (want.get(x.mark) ?? 0) + 1);
-      const got = new Map((sh.meta.frame!.table ?? []).map((r) => [r.mark, r.qty]));
-      if (got.size !== want.size || [...want].some(([mk, n]) => got.get(mk) !== n)) why.push(`${R.tag}: its schedule doesn't count what the roof has`);
-      const cells = new Set(sh.prims.flatMap((p) => (p.t === "text" && p.layer === "TABLES" ? [p.s] : [])));
-      for (const { mark, L } of sh.meta.frame!.lengths ?? []) {
-        const model = lengthOf(mark);
-        if (model === undefined || Math.abs(model - L) > 0.05) why.push(`${R.tag}: mark ${mark} is ${L} long in the schedule but ${model} in the model`);
-        if (!cells.has(mm(L)) || !cells.has(String(mark)) || !cells.has(String(got.get(mark)))) why.push(`${R.tag}: mark ${mark}'s row isn't written in its schedule`);
+      const listed = shs.flatMap((s) => s.meta.frame!.table ?? []);
+      const got = new Map(listed.map((r) => [r.mark, r.qty]));
+      if (listed.length !== want.size || got.size !== want.size || [...want].some(([mk, n]) => got.get(mk) !== n)) why.push(`${R.tag}: its schedule doesn't count what the roof has`);
+      for (const sh of shs) {
+        const cells = new Set(sh.prims.flatMap((p) => (p.t === "text" && p.layer === "TABLES" ? [p.s] : [])));
+        for (const { mark, L } of sh.meta.frame!.lengths ?? []) {
+          const model = lengthOf(mark);
+          if (model === undefined || Math.abs(model - L) > 0.05) why.push(`${R.tag}: mark ${mark} is ${L} long in the schedule but ${model} in the model`);
+          if (!cells.has(mm(L)) || !cells.has(String(mark)) || !cells.has(String(got.get(mark)))) why.push(`${R.tag}: mark ${mark}'s row isn't written in its schedule`);
+        }
       }
       for (const k of R.made.facts.rafters) {
         const ms = R.members.filter((x) => x.m.name === k.kind && Math.abs(x.m.length - k.overall_mm) < 0.06);
@@ -328,11 +332,12 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
       }
       if (R.made.geom.skeleton) {
         // a hip roof: each plane's centres along its own eave, every one and no other
+        // (a big roof's set-out table has the sheet after its plan to itself: read the plan's sheets together)
+        const cells = ofRoof(R.tag).filter((s) => s.meta.frame?.kind === "roof-plan").flatMap((s) => s.prims).flatMap((q) => (q.t === "text" && q.layer === "TABLES" ? (q.s.match(/\d+(?:\.\d+)?/g) ?? []) : []));
         for (const plane of R.made.geom.planes) {
           const want = planeCentres(R, plane.id).filter((c) => Math.abs(c) > 0.5).map((c) => Math.abs(c)).sort((a, b) => a - b);
           // (as running sizes along its eave; an inner plane's in the set-out table, each one written there)
           const listed = sh.meta.frame!.setOut?.find((q) => q.plane === plane.id);
-          const cells = sh.prims.flatMap((q) => (q.t === "text" && q.layer === "TABLES" ? (q.s.match(/\d+(?:\.\d+)?/g) ?? []) : []));
           if (listed && listed.centres.some((c) => !cells.includes(mm(c)))) why.push(`${R.tag}: plane ${plane.id}'s centres aren't all written in the set-out table`);
           const got = listed ? [...listed.centres].sort((a, b) => a - b) : sh.meta.dims.filter((d) => d.view === sh.meta.frame!.view && d.chain?.startsWith(`${sh.meta.frame!.view}.setout-${plane.id}~`)).map((d) => d.value).sort((a, b) => a - b);
           if (got.length !== want.length || got.some((v, i) => Math.abs(v - want[i]) > 0.05)) why.push(`${R.tag}: plane ${plane.id}'s rafter centres on the plan ${got.slice(0, 4).map((v) => Math.round(v)).join(", ")}... aren't the model's ${want.slice(0, 4).map((v) => Math.round(v)).join(", ")}...`);

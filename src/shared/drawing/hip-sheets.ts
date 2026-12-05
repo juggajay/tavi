@@ -224,8 +224,11 @@ function sectionLines(R: RoofInfo) {
   const flat = layFlat(R.parts!, [x.index], 0.5), fp = flat.lines.chains.filter((c) => c.kind === "visible").flatMap((c) => c.pts);
   const und = uniq(fp.filter((q) => Math.abs(q[1]) < 0.05).map((q) => q[0])), top = uniq(fp.filter((q) => Math.abs(q[1] - flat.D) < 0.05).map((q) => q[0]));
   // the birdsmouth: its plumb cut leaves the underside at the foot, its seat at the seat's end, the heel between them
-  const foot = und[1] ?? 0, seatEnd = und[2] ?? foot;
-  const heel = fp.filter((q) => q[1] > 0.05 && q[1] < flat.D * 0.8 && q[0] > foot - 0.05 && q[0] < seatEnd + 0.05).sort((a, c) => c[1] - a[1])[0] ?? ([foot, 0] as P2);
+  // (with no eave the tail is cut plumb at the heel: no underside before the birdsmouth and no plumb cut, so the first
+  // point on the underside is the seat's end and the heel is the corner before it)
+  const flush = r.eave < 0.5;
+  const foot = flush ? (und[0] ?? 0) : (und[1] ?? 0), seatEnd = flush ? foot : (und[2] ?? foot);
+  const heel = fp.filter((q) => q[1] > 0.05 && q[1] < flat.D * 0.8 && (flush || q[0] > foot - 0.05) && q[0] < seatEnd + 0.05).sort((a, c) => c[1] - a[1])[0] ?? ([foot, 0] as P2);
   const rot = (q: P2): P2 => [q[0] * Math.cos(p) - q[1] * Math.sin(p), q[0] * Math.sin(p) + q[1] * Math.cos(p)], H = rot(heel);
   const sec = (q: P2): P2 => [rot(q)[0] - H[0], rot(q)[1] - H[1] + z0];
   const pts = fp.map(sec);
@@ -609,21 +612,35 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
     ...(ctx.inArrangement ? [`PART MARKS ARE THE 3D MODEL'S PART NUMBERS IN ${ctx.title.toUpperCase()}.`] : ["PART MARKS ARE THE 3D MODEL'S PART NUMBERS."]),
   ];
   // ---- the plan ----
-  const planOwn = (inner: boolean, missing: boolean) => [...common, `PLAN FROM ABOVE: WALL PLATES DASHED; THE THIN LINE IS THE LINE OF THE EAVES${r.eave > 0 ? `, ${mm(r.eave)} OUT` : ""}. EVERY PLANE AT ${deg(p)} PITCH; ARROWS POINT DOWN THE SLOPE.`, `RAFTER CENTRES ARE RUNNING SIZES ALONG EACH PLANE'S EAVE FROM ITS SET-OUT CORNER (THE CIRCLE WITH ITS NAME).${inner ? " AN INNER PLANE'S ARE IN THE TABLE: THE CIRCLE ON ITS PLATE'S CORNER IS ITS SET-OUT CORNER, ITS ARROW THE WAY THEY RUN." : ""}${missing ? " NOT EVERY CREEPER'S MARK HAS ROOM AT THIS SCALE: FIND IT IN THE CUTTING LIST BY ITS PLANES AND LENGTH." : ""}`];
-  let planPage: Page | null = null;
-  for (const sc of ROOF_PLAN_SCALES) {
+  const planOwn = (inner: boolean, missing: boolean, next = false) => [...common, `PLAN FROM ABOVE: WALL PLATES DASHED; THE THIN LINE IS THE LINE OF THE EAVES${r.eave > 0 ? `, ${mm(r.eave)} OUT` : ""}. EVERY PLANE AT ${deg(p)} PITCH; ARROWS POINT DOWN THE SLOPE.`, `RAFTER CENTRES ARE RUNNING SIZES ALONG EACH PLANE'S EAVE FROM ITS SET-OUT CORNER (THE CIRCLE WITH ITS NAME).${inner ? ` AN INNER PLANE'S ARE IN THE TABLE${next ? " ON THE NEXT SHEET" : ""}: THE CIRCLE ON ITS PLATE'S CORNER IS ITS SET-OUT CORNER, ITS ARROW THE WAY THEY RUN.` : ""}${missing ? " NOT EVERY CREEPER'S MARK HAS ROOM AT THIS SCALE: FIND IT IN THE CUTTING LIST BY ITS PLANES AND LENGTH." : ""}`];
+  let planPage: Page | null = null, setOutPage: Page | null = null;
+  // (first with the inner planes' table on the plan's own sheet, at any scale; only a roof too big for that at every
+  // scale has the table on the sheet after its plan)
+  for (const apart of [false, true]) for (const sc of ROOF_PLAN_SCALES) {
+    if (planPage) break;
     const pv = hipPlan(R, sc, v("P"));
     if (!fitsArea(pv.b)) continue;
     const { notes, block } = ctx.split(planOwn(pv.inner.length > 0, pv.missing.length > 0), [], `${R.tag} PLAN NOTES`);
     // (the inner planes' centres, in a table: where two eaves meet in a recess their running sizes would cross)
-    const setOut = pv.inner.length ? [tableBlock(`${R.tag} SET-OUT OF THE INNER PLANES`, ["PLANE", "RAFTER CENTRES ALONG ITS EAVE FROM ITS SET-OUT CORNER"], pv.inner.map((q) => { const way = q.centres.some((c) => c > 0.5) ? 1 : -1, list = (xs: number[]) => xs.map((c) => mm(Math.abs(c))).sort((a, c) => Number(a) - Number(c)).join(", "); const on = q.centres.filter((c) => c * way > 0.5), back = q.centres.filter((c) => c * way < -0.5); return [q.plane, `THE WAY ITS ARROW POINTS: ${list(on)}${back.length ? `\nBACK THE OTHER WAY: ${list(back)}` : ""}`]; }), [false, true], 124)] : [];
+    const innerTable = (maxW: number) => tableBlock(`${R.tag} SET-OUT OF THE INNER PLANES`, ["PLANE", "RAFTER CENTRES ALONG ITS EAVE FROM ITS SET-OUT CORNER"], pv.inner.map((q) => { const way = q.centres.some((c) => c > 0.5) ? 1 : -1, list = (xs: number[]) => xs.map((c) => mm(Math.abs(c))).sort((a, c) => Number(a) - Number(c)).join(", "); const on = q.centres.filter((c) => c * way > 0.5), back = q.centres.filter((c) => c * way < -0.5); return [q.plane, `THE WAY ITS ARROW POINTS: ${list(on)}${back.length ? `\nBACK THE OTHER WAY: ${list(back)}` : ""}`]; }), [false, true], maxW);
+    const setOut = pv.inner.length ? [innerTable(124)] : [];
+    const frame = sheet("roof-plan", { view: v("P"), ...(pv.inner.length ? { setOut: pv.inner.map((q) => ({ plane: q.plane, centres: q.centres.filter((c) => Math.abs(c) > 0.5).map((c) => Math.abs(c)) })) } : {}) });
     const got = firstFit([join([pv.b, join([...setOut, ...block], false)], true), join([pv.b, join([...setOut, ...block], true)], false), join([pv.b, ...setOut, ...block], false)]);
-    if (!got) continue;
-    planPage = { blocks: [centre(got)], subtitle: `ROOF ${R.tag} PLAN`, notes, legend: [], scale: sc, frame: sheet("roof-plan", { view: v("P"), ...(pv.inner.length ? { setOut: pv.inner.map((q) => ({ plane: q.plane, centres: q.centres.filter((c) => Math.abs(c) > 0.5).map((c) => Math.abs(c)) })) } : {}) }) };
-    break;
+    if (!apart) {
+      if (got) planPage = { blocks: [centre(got)], subtitle: `ROOF ${R.tag} PLAN`, notes, legend: [], scale: sc, frame };
+      continue;
+    }
+    // (a big roof with many inner planes: the plan goes on the sheet but not with their table, which has the next sheet)
+    if (!pv.inner.length) continue;
+    const own = planOwn(true, pv.missing.length > 0, true), alone = ctx.split(own, [], `${R.tag} PLAN NOTES`);
+    const plan = firstFit([join([pv.b, ...alone.block], true), join([pv.b, ...alone.block], false)]), table = innerTable(AREA_W - 4);
+    if (!plan || !fitsArea(table)) continue;
+    planPage = { blocks: [centre(plan)], subtitle: `ROOF ${R.tag} PLAN`, notes: alone.notes, legend: [], scale: sc, frame };
+    setOutPage = { blocks: [centre(table)], subtitle: `ROOF ${R.tag} PLAN SET-OUT`, notes: alone.block.length ? [...ctx.standing, ...own] : alone.notes, legend: [], scale: 1, frame: sheet("roof-plan") };
   }
   if (!planPage) throw new FrameError(`${R.tag}'s roof plan doesn't fit on an A3 sheet even at 1:200.`);
   pages.push(planPage);
+  if (setOutPage) pages.push(setOutPage);
   // ---- section A and the eave detail ----
   const withRidge = !!sectionLines(R).ridge;
   const secOwn = [...common, withRidge ? "SECTION A IS ALONG ONE RAFTER FROM ITS TAIL TO ITS HIGH END, WITH THE TOP OF THE WALL UNDER IT AND THE RIDGE IT LANDS ON CUT ACROSS. THE LEVELS UP THE RIGHT ARE THE RISE ABOVE THE TOP OF THE PLATES." : "SECTION A IS ALONG ONE RAFTER FROM ITS TAIL TO ITS HIGH END, WITH THE TOP OF THE WALL UNDER IT. THE MEMBER IT MEETS AT THE TOP IS NOT SHOWN.", "HEIGHTS ARE ABOVE THE FLOOR (THE UNDERSIDE OF THE WALL FRAMES)."];
@@ -773,11 +790,31 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
   const schedOwn = [...common, "QTY IS FOR THIS ROOF. SECTIONS ARE DEPTH x THICKNESS; LENGTHS ARE CUT LENGTHS, LONG POINT TO LONG POINT."];
   const { notes, block } = ctx.split(schedOwn, [], `${R.tag} SCHEDULE NOTES`);
   const got = firstFit([join([sched, join([metres, ...block], false)], true), join([sched, metres, ...block], false), join([sched2, join([metres, ...block], true)], false), join([sched2, metres], false)]);
-  if (!got) throw new FrameError(`${R.tag}'s member schedule doesn't fit on an A3 sheet.`);
-  pages.push({
-    blocks: [centre(got)], subtitle: `ROOF ${R.tag} SCHEDULE`, notes, legend: [], scale: 1,
-    frame: sheet("roof-schedule", { table: marks.map(([mark, qty]) => ({ mark, qty })), lengths: marks.map(([mark]) => ({ mark, L: ctx.firstOf.get(mark)!.L })) }),
-    schedule: marks.map(([mark, qty]) => { const pi = ctx.firstOf.get(mark)!; return { mark, qty, T: pi.T, W: pi.W, L: pi.L, material: ctx.spec(pi) }; }),
+  const schedFrame = (ms: [number, number][]) => sheet("roof-schedule", { table: ms.map(([mark, qty]) => ({ mark, qty })), lengths: ms.map(([mark]) => ({ mark, L: ctx.firstOf.get(mark)!.L })) });
+  const schedule = marks.map(([mark, qty]) => { const pi = ctx.firstOf.get(mark)!; return { mark, qty, T: pi.T, W: pi.W, L: pi.L, material: ctx.spec(pi) }; });
+  if (got) {
+    pages.push({ blocks: [centre(got)], subtitle: `ROOF ${R.tag} SCHEDULE`, notes, legend: [], scale: 1, frame: schedFrame(marks), schedule });
+    return pages;
+  }
+  // (a big roof has more marks than one sheet holds: the schedule runs on over as many sheets as it needs, two columns
+  // a sheet, each sheet's rows its own; the metres by section go under the last of them, or on a sheet after it)
+  const twoCol = (rs: string[][], name: string) => { const h = Math.ceil(rs.length / 2); return join([tableBlock(name, head, rs.slice(0, h), wordsCol, AREA_W / 2 - 8), ...(rs.length > h ? [tableBlock(`${name}, CONTINUED`, head, rs.slice(h), wordsCol, AREA_W / 2 - 8)] : [])], true); };
+  const lots: [number, number][] = [];
+  for (let i = 0; i < rows.length; ) {
+    let j = Math.min(i + 2, rows.length);
+    while (j < rows.length && fitsArea(twoCol(rows.slice(i, Math.min(j + 2, rows.length)), `${R.tag} ROOF MEMBERS 9 OF 9`))) j = Math.min(j + 2, rows.length);
+    if (!fitsArea(twoCol(rows.slice(i, j), `${R.tag} ROOF MEMBERS 9 OF 9`))) throw new FrameError(`${R.tag}'s member schedule doesn't fit on an A3 sheet.`);
+    lots.push([i, j]);
+    i = j;
+  }
+  const schedNotes = block.length ? [...ctx.standing, ...schedOwn] : notes;
+  let metresDrawn = false;
+  lots.forEach(([i, j], n) => {
+    const of = lots.length > 1 ? ` ${n + 1} OF ${lots.length}` : "", table = twoCol(rows.slice(i, j), `${R.tag} ROOF MEMBERS${of}`), last = n === lots.length - 1;
+    const withMetres = last ? firstFit([join([table, metres], false), join([table, metres], true)]) : null;
+    if (withMetres) metresDrawn = true;
+    pages.push({ blocks: [centre(withMetres ?? table)], subtitle: `ROOF ${R.tag} SCHEDULE${of}`, notes: schedNotes, legend: [], scale: 1, frame: schedFrame(marks.slice(i, j)), ...(n === 0 ? { schedule } : {}) });
   });
+  if (!metresDrawn) pages.push({ blocks: [centre(metres)], subtitle: `ROOF ${R.tag} METRES BY SECTION`, notes: schedNotes, legend: [], scale: 1, frame: schedFrame([]) });
   return pages;
 }

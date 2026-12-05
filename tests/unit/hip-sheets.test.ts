@@ -303,4 +303,53 @@ function landsOn(m: RoofMade, ridge: string): { stations: number[]; L: number } 
     assert.ok(running(set, `${m.facts.roof}S.levels`).some((v) => tops.some((t) => Math.abs(t - m.geom.r.front.z - v) < 0.06)), `${name}: the ridge's top above the plates`);
   }
 }
+
+/* ---- a hip roof with no eaves: each tail cut plumb at its heel, so no underside before the birdsmouth ---- */
+{
+  // (section A used to stand such a rafter on its high end, with the wall under the ridge: A6 and F17 failed)
+  const m = made({ ...common, tag: "H7", kind: "hip", outline: { length: 5400, width: 3600 }, pitch: 20, eave_overhang: 0 }), set = drawn(m);
+  passes(set, "no eaves");
+  const built = buildModel(m.payload), ridge = m.geom.members.findIndex((x) => x.kind === "ridge"), top = built.parts[ridge].bbox.max[2], under = built.parts[ridge].bbox.min[2];
+  // its levels are the ridge's own, above plates the section stands on at the rafter's low end
+  const levels = running(set, "H7S.levels");
+  assert.ok(levels.some((v) => Math.abs(top - 2700 - v) < 0.06) && levels.some((v) => Math.abs(under - 2700 - v) < 0.06), `no eaves: the ridge's top and underside above the plates, ${levels}`);
+  near(top - 2700, (1800 - 22.5) * Math.tan((20 * Math.PI) / 180) + 140 / Math.cos((20 * Math.PI) / 180) - 90 * Math.tan((20 * Math.PI) / 180), "no eaves: the ridge's top by hand", 0.01);
+  assert.ok(texts(set).some((s) => s.includes(`ITS TOP ${mm(top)} ABOVE FLOOR`)), "no eaves: the ridge's top above the floor is written");
+}
+
+/* ---- a big house in three stepped blocks: more inner planes and marks than one sheet holds ---- */
+{
+  // (its plan goes at 1:200 but not with the table of its inner planes' centres, and its schedule is longer than a
+  // sheet: both used to be refused as not fitting on an A3 sheet)
+  const big = [[0, 0], [9300, 0], [9300, 4100], [17200, 4100], [17200, 9050], [26500, 9050], [26500, 19400], [14150, 19400], [14150, 14300], [6250, 14300], [6250, 9050], [0, 9050]];
+  const m = made(poly(big, { tag: "H9", rafters: { size: [140, 45], spacing: 900 } })), set = drawn(m);
+  const names = titles(set);
+  assert.deepEqual(names.slice(0, 3), ["ROOF H9 PLAN", "ROOF H9 PLAN SET-OUT", "ROOF H9 SECTION"]);
+  assert.deepEqual(names.slice(-2), ["ROOF H9 SCHEDULE 1 OF 2", "ROOF H9 SCHEDULE 2 OF 2"]);
+  passes(set, "big stepped house");
+  // the plan says where the table is, and the table on the next sheet has every inner plane's centres, the model's own
+  const [plan, setOut] = set.sheets;
+  assert.equal(plan.meta.scaleText, "1:200");
+  assert.equal(setOut.meta.views.length, 0);
+  assert.ok(texts(set, "roof-plan").join(" ").includes("AN INNER PLANE'S ARE IN THE TABLE ON THE NEXT SHEET"));
+  const cells = setOut.prims.filter((p): p is Text => p.t === "text" && p.layer === "TABLES").flatMap((p) => p.s.match(/\d+(?:\.\d+)?/g) ?? []);
+  assert.ok(plan.meta.frame!.setOut!.length >= 6, "inner planes in the table");
+  for (const q of plan.meta.frame!.setOut!) {
+    assert.deepEqual(shownCentres(set, q.plane), centresOf(m, q.plane), `plane ${q.plane}'s centres`);
+    for (const c of q.centres) assert.ok(cells.includes(mm(c)), `plane ${q.plane}'s ${c} is written in the table`);
+  }
+  // the schedule over two sheets: every mark once, each row on its own sheet, the whole roof counted
+  const sheds = set.sheets.filter((s) => s.meta.frame?.kind === "roof-schedule"), rows = sheds.flatMap((s) => s.meta.frame!.table!);
+  assert.equal(sheds.length, 2);
+  assert.equal(new Set(rows.map((r) => r.mark)).size, rows.length);
+  assert.equal(rows.length, set.marks.length);
+  assert.equal(rows.reduce((n, r) => n + r.qty, 0), m.payload.parts.length);
+  assert.equal(sheds[0].meta.schedule!.reduce((n, r) => n + r.qty, 0), m.payload.parts.length);
+  assert.ok(texts(set, "roof-schedule").includes("H9 METRES BY SECTION"));
+  // each check still fails when its sheet is wrong: a centre gone from the table's sheet, a mark gone from the second schedule sheet
+  const wrong = drawn(m), one = mm(wrong.sheets[0].meta.frame!.setOut![0].centres.at(-1)!);
+  for (const p of wrong.sheets[1].prims) if (p.t === "text" && p.layer === "TABLES") p.s = p.s.replace(new RegExp(`\\b${one}\\b`, "g"), "–");
+  wrong.sheets.at(-1)!.meta.frame!.table!.pop();
+  assert.deepEqual(checkFrameSet(wrong).filter((c) => !c.ok && /^F[67]$/.test(c.id)).map((c) => c.id), ["F6", "F7"]);
+}
 console.log("hip sheets ok");
