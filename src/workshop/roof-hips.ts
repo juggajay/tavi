@@ -10,7 +10,7 @@ import { planesMeet } from "../shared/calc/roof.js";
 import { MIN_CREEPER, RoofError, type RoofInput, type Resolved, type RoofMade, type RoofMember, type MemberKind, type MemberCutting, type OverrideResult } from "./roof-frame.js";
 import { type Framed, hipTies, hipUnderpurlins } from "./roof-hip-ties.js";
 import { type P2, type Plane, type Cut, type Profile, RAD, dot2, uOf, rafterProfile, heightAbovePlate, hull, overlapDepth } from "./roof-planes.js";
-import { type RoofLine, type RoofEdge, type RoofSkeleton, area, clip, inside, outlineError, eaveOutline, edgeOverhangs, outsideCorner, roofSkeleton, faceRuns, straightCorner } from "./roof-skeleton.js";
+import { type RoofLine, type RoofEdge, type RoofSkeleton, SkeletonError, area, clip, inside, outlineError, eaveOutline, edgeOverhangs, outsideCorner, roofSkeleton, faceRuns, straightCorner } from "./roof-skeleton.js";
 import { hipCover } from "./roof-hip-cover.js";
 
 const E = 1e-6, r1 = (v: number) => Math.round(v * 10) / 10;
@@ -22,6 +22,27 @@ export function eaveWords(edges: RoofEdge[], each: number[]): string {
   edges.forEach((e, i) => { if (e.kind === "eave") by.set(each[i], [...(by.get(each[i]) ?? []), i + 1]); });
   const list = (xs: number[]) => (xs.length > 1 ? `edges ${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : `edge ${xs[0]}`);
   return [...by].map(([o, xs]) => `${list(xs)}: ${o > 0 ? r1(o) : "none"}`).join("; ");
+}
+
+/** The roof's planes and faces (roofSkeleton), or, where the skeleton can't place a face, a refusal in plain words naming
+ *  the edges nearest that place and what to give instead; never a raw error. */
+export function skeletonOf(tag: string, ...args: Parameters<typeof roofSkeleton>): RoofSkeleton {
+  try {
+    return roofSkeleton(...args);
+  } catch (e) {
+    if (e instanceof RoofError) throw e;
+    const [, edges, , plates, overhang = 0, dutch = []] = args, near = e instanceof SkeletonError ? e.edges : [];
+    const eaveOnes = edges.flatMap((edge, i) => (edge.kind === "eave" ? [i] : []));
+    const differ = (values: number[]) => eaveOnes.some(i => Math.abs(values[i] - values[eaveOnes[0]]) > E);
+    const list = (xs: number[]) => (xs.length > 1 ? `edges ${xs.slice(0, -1).map(i => i + 1).join(", ")} and ${xs.at(-1)! + 1}` : `edge ${xs[0] + 1}`);
+    const them = near.length ? list(near) : "the edges";
+    const ways = [
+      ...(typeof overhang !== "number" && differ(edgeOverhangs(edges, overhang)) ? [`${them} the same eave overhang as the walls beside them`] : []),
+      ...(typeof plates !== "number" && differ(plates) ? [`${them} the plate height of the walls beside them`] : []),
+      ...(dutch.length ? ["a different Dutch gable width"] : []),
+    ];
+    return fail(tag, `the roof's planes can't be worked out ${near.length ? `near ${list(near)}` : "for this outline"} as given: ${ways.length ? `give ${ways.join(", or ")}, or change the outline there` : "change the outline there"}`);
+  }
 }
 
 /** Each different plate height with the outline edges at it: "edges 1, 5 and 6: 2692; edges 2, 3 and 4: 2435". */
@@ -100,7 +121,7 @@ export function resolveHipRoof(w: RoofInput, kind: "hip" | "hip-and-valley"): { 
     // A gable end between two eaves at different heights, or one beside a step, isn't built yet.
     for (const [i, e] of edges.entries()) if (e.kind === "gable") fail(tag, `edge ${i + 1} is a gable; a roof whose walls are at different plate heights is built with hip ends only so far: give edge ${i + 1} as an eave, or one plate height`);
   }
-  const skeleton = points.length && edges.length && pitch !== undefined && plate !== undefined && (w.plate_height !== undefined || everyEdgeHeight) ? roofSkeleton(points, edges, pitch, plates ?? plate) : undefined;
+  const skeleton = points.length && edges.length && pitch !== undefined && plate !== undefined && (w.plate_height !== undefined || everyEdgeHeight) ? skeletonOf(tag, points, edges, pitch, plates ?? plate) : undefined;
   const D = pick("rafter_size", w.rafters?.size, st?.rafters?.size, "the rafters' size"), S = pick("spacing", w.rafters?.spacing, st?.rafters?.spacing, "the rafter spacing");
   const ridge = pick("ridge", w.ridge?.size, st?.ridge?.size, skeleton && !skeleton.lines.some(l => l.kind === "ridge") ? undefined : "the ridge's size");
   const hip = pick("hip", w.hip?.size, st?.hip?.size, skeleton && !skeleton.lines.some(l => l.kind === "hip") ? undefined : "the hips' size");
@@ -149,7 +170,7 @@ export function resolveHipRoof(w: RoofInput, kind: "hip" | "hip-and-valley"): { 
   for (const [i, e] of edges.entries()) if (e.kind === "gable" && e.dutch_gable) fail(tag, `edge ${i + 1} is a gable end; a Dutch gable goes on a hip end's wall: give dutch_gable on that eave edge, or leave it out`);
   const dutch = skeleton && edges.some(e => e.dutch_gable) ? dutchGables(tag, skeleton, pitch!, eaves, plates, w.plate_width ?? 0, D?.[1] ?? 0) : undefined;
   if (dutch && rule === "corner") fail(tag, "a Dutch gable's rafters are set out from the ridge ends; leave rafters.set_out \"corner\" out");
-  const made = dutch ? roofSkeleton(points, edges, pitch!, plates ?? plate!, 0, dutch.map(g => ({ edge: g.edge, d: g.d }))) : skeleton;
+  const made = dutch ? skeletonOf(tag, points, edges, pitch!, plates ?? plate!, 0, dutch.map(g => ({ edge: g.edge, d: g.d }))) : skeleton;
   if (dutch && made && made.dutch?.length !== dutch.length) fail(tag, "a Dutch gable there doesn't leave its hip end a plain end of the ridge; give it a different width");
   const xs = points.map(q => q[0]), ys = points.map(q => q[1]);
   const size = (s: [number, number] | undefined) => s ? { D: s[0], t: s[1] } : undefined;
@@ -311,7 +332,7 @@ function wedge(n1: Vec3, w1: number, n2: Vec3, w2: number, centre: Vec3): Solid[
  *  outline under it (a wall or beam needed there, its outside line on that line), at that roof's plate height. */
 function plateStrips(r: Resolved): { a: P2; b: P2; z: number }[] {
   // (a stepped-out wall's side walls are under the slope, their tops raked to it: nothing sits on them)
-  const sk = r.skeleton!, strips = sk.edges.flatMap((edge, i) => (edge.kind === "eave" && !sk.sides?.includes(i) ? [{ a: sk.outline[i], b: sk.outline[(i + 1) % sk.outline.length], z: r.plates?.[i] ?? r.front.z }] : []));
+  const sk = r.skeleton!, strips = sk.edges.flatMap((edge, i) => (edge.kind === "eave" && !sk.sides?.includes(i) ? [{ a: sk.outline[i], b: sk.outline[(i + 1) % sk.outline.length], z: steppedPlate(r, i) ?? r.plates?.[i] ?? r.front.z }] : []));
   if (!r.plates) return strips;
   for (const line of bearingLines(r)) {
     // (carried on past an end that isn't at a corner of the outline, where a valley's foot is, far enough for its seat)
@@ -320,6 +341,18 @@ function plateStrips(r: Resolved): { a: P2; b: P2; z: number }[] {
     strips.push({ a: forward ? a : b, b: forward ? b : a, z: pl.z0 });
   }
   return strips;
+}
+
+/** A wall stepped out or in under another wall's slope (its plate given on that slope to a millimetre): the slope's own
+ *  height on its line, where the rafters over it are seated, so its plate is not taken a fraction above their seats
+ *  (a plate given 0.03 over put the seats of the rafters on it a sliver below the plate: no bearing found). Undefined for
+ *  any other wall. */
+function steppedPlate(r: Resolved, i: number): number | undefined {
+  const sk = r.skeleton!, plates = r.plates;
+  if (!plates || sk.edges[i].kind !== "eave") return undefined;
+  const a = sk.outline[i], b = sk.outline[(i + 1) % sk.outline.length], T = Math.tan(r.pitch * RAD);
+  const pl = sk.planes.find(p => Math.abs(uOf(p, a)) > E && Math.abs(uOf(p, a) - uOf(p, b)) < E && Math.abs(p.z0 + uOf(p, a) * T - plates[i]) < 1 && dot2([b[0] - a[0], b[1] - a[1]], p.dir) > 0);
+  return pl ? pl.z0 + uOf(pl, a) * T : undefined;
 }
 
 /** With different plate heights: each line where a higher roof's rafters bear with no wall of the outline under them
@@ -513,7 +546,7 @@ export function buildHipRoof(r: Resolved): RoofMade {
     const b = boundary[(i + 1) % boundary.length], oldA = sk.outline[i], oldB = sk.outline[(i + 1) % boundary.length];
     return !gone.includes(i) && dot2([b[0] - a[0], b[1] - a[1]], [oldB[0] - oldA[0], oldB[1] - oldA[1]]) <= 0;
   })) fail(tag, "the eave overhang closes or reverses a recess or makes the outline cross itself; reduce eave_overhang");
-  const faces = roofSkeleton(sk.outline, sk.edges, p, plates ?? r.front.z, oneEave ? eaveOnes[0] ?? 0 : each, (r.dutch ?? []).map(g => ({ edge: g.edge, d: g.d })));
+  const faces = skeletonOf(tag, sk.outline, sk.edges, p, plates ?? r.front.z, oneEave ? eaveOnes[0] ?? 0 : each, (r.dutch ?? []).map(g => ({ edge: g.edge, d: g.d })));
   // A Dutch gable: where the ridge ends on its line, and where its hips stop (its feet).
   const dutch = sk.dutch ?? [], dutchAt = (q: Vec3) => dutch.find(g => distance(q, g.gable) < 1e-4);
   const dutchFoot = (q: Vec3) => dutch.find(g => g.feet.some(f => distance(q, f) < 1e-4));
@@ -979,15 +1012,24 @@ export function buildHipRoof(r: Resolved): RoofMade {
   }
   // A side of a ridge with a rafter at one end of it (or a gable there) but none at the other (a valley in the way):
   // its commons are still set out between the two ends, from the one at the roof's start, so they line up with the
-  // other side's; and a rafter goes at that end where the plane runs up to it.
+  // other side's; and a rafter goes at that end where the plane runs up to it. A side with none at either end (a valley
+  // or a broken hip at both, as on the inside of a U between its legs), where the other side has a rafter at an end,
+  // may get the same at both ends (bothEnds, below, once the stretches and their hips are known).
   const onGable = (node: Vec3) => sk.edges.some((edge, i) => edge.kind === "gable" && onLine(xy(node), sk.outline[i], sk.outline[(i + 1) % sk.outline.length]));
+  const realAt = (pl: Plane, w: number) => anchors.some(q => q.pl.id === pl.id && !q.virtual && Math.abs(q.v - w) < tooNear - E);
+  const bothEnds: Anchor[] = [];
   if (ridgeEnds) for (const ridge of hosts.filter(h => h.kind === "ridge")) for (const [node, other] of [[ridge.a, ridge.b], [ridge.b, ridge.a]]) {
     if (onGable(node)) continue;
     for (const id of ridge.line!.planes) {
-      const pl = sk.planes.find(p => p.id === id)!, v = vOn(pl, xy(node)), real = (w: number) => anchors.some(q => q.pl.id === pl.id && !q.virtual && Math.abs(q.v - w) < tooNear - E);
+      const pl = sk.planes.find(p => p.id === id)!, v = vOn(pl, xy(node)), real = (w: number) => realAt(pl, w);
       if (!faces.faces.some(f => f.plane === pl.id && f.points.some(q => Math.hypot(q[0] - node[0], q[1] - node[1]) < 1e-3)) || real(v)) continue;
-      if (!onGable(other) && !real(vOn(pl, xy(other)))) continue;
-      anchors.push({ pl, v, datum: v, id: `${ridge.id}'s end`, what: "ridge end with no rafter of its own", virtual: true });
+      const end: Anchor = { pl, v, datum: v, id: `${ridge.id}'s end`, what: "ridge end with no rafter of its own", virtual: true };
+      if (!onGable(other) && !real(vOn(pl, xy(other)))) {
+        const across = sk.planes.find(p => p.id === ridge.line!.planes.find(o => o !== id))!;
+        if ([node, other].some(q => realAt(across, vOn(across, xy(q))))) bothEnds.push(end);
+        continue;
+      }
+      anchors.push(end);
     }
   }
   // Each separate stretch of a plane along its eave (collinear eaves share a plane), with the places the roof's shape
@@ -1022,6 +1064,21 @@ export function buildHipRoof(r: Resolved): RoofMade {
     const datum = other.here.length ? other.here.reduce((best, q) => (Math.abs(q.v - oc) < Math.abs(best.v - oc) ? q : best)).datum : other.datum!;
     return vc + Math.sign(vOn(part.pl, top) - vc) * Math.sign(vOn(other.pl, top) - oc) * (datum - oc);
   };
+  // (a side of a ridge with no rafter at either end, the other side with one: set out from that ridge's two ends, so its
+  // commons line up across the ridge, where its stretch has no rafter the roof's shape places and would otherwise be set
+  // out from its eave's corner (no hip from a plate corner), which lines up with nothing; or where it has hips at both
+  // ends that one set-out across a hip can't pair both of (a T's back wall either side of its stem) and its
+  // two ends pair them all (the end nearest each corner on the grid the plane across that hip gives). A stretch whose
+  // hips one set-out pairs keeps it, as before)
+  const onGrid = (a: number, b: number) => { const k = (a - b) / S; return Math.abs(k - Math.round(k)) * S < 0.5; };
+  if (ridgeEnds) for (const part of [...partsOf.values()].flat()) {
+    const ends = bothEnds.filter(q => partAt(q.pl, q.v) === part).sort((p, o) => p.v - o.v);
+    if (!ends.length || part.here.length) continue;
+    const all = hipsOf(part), hips = all.filter(h => h.other.here.length).map(h => ({ ...h, want: across(part, h.l, h.other) }));
+    const nearest = (l: RoofLine) => { const vc = vOn(part.pl, xy(l.a)); return Math.abs(vc - ends[0].v) <= Math.abs(vc - ends.at(-1)!.v) ? ends[0] : ends.at(-1)!; };
+    if (all.length && (hips.length < 2 || hips.every(h => onGrid(h.want, hips[0].want)) || !hips.every(h => onGrid(nearest(h.l).datum, h.want)))) continue;
+    part.here.push(...ends); anchors.push(...ends);
+  }
   if (ridgeEnds) {
     const open = () => [...partsOf.values()].flat().filter(p => !known(p));
     for (;;) {

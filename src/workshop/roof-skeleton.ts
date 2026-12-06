@@ -53,6 +53,47 @@ function dutchOf(lines: RoofLine[], planes: Plane[], dutch: DutchAt[]): DutchGab
     return [{ edge: g.edge, plane: p.id, sides, d: g.d, width: Math.hypot(hips[1].b[0] - hips[0].b[0], hips[1].b[1] - hips[0].b[1]), feet: [hips[0].b, hips[1].b], gable, ridge: ridge.id }];
   });
 }
+/** Where no plane of the roof is the roof's own at a place in plan, so no face can be placed there: the outline's eave
+ *  edges (by index) whose walls are nearest that place. The maker refuses it in words naming them. */
+export class SkeletonError extends Error {
+  constructor(readonly edges: number[], readonly at: P2) {
+    super(`No plane of the roof is the roof's own near edge${edges.length > 1 ? "s" : ""} ${edges.map(i => i + 1).join(", ")}.`);
+  }
+}
+/** The eave edges whose walls are nearest a place (square measure, past a wall's ends too): the nearest, and any other
+ *  within the widest eave of it. */
+function edgesNear(points: P2[], edges: RoofEdge[], each: number[], q: P2): number[] {
+  const away = edges.map((e, i) => {
+    if (e.kind !== "eave") return Infinity;
+    const a = points[i], b = points[(i + 1) % points.length], k = Math.abs(a[1] - b[1]) < E ? 0 : 1, v = 1 - k;
+    return Math.max(Math.abs(q[v] - a[v]), Math.min(a[k], b[k]) - q[k], q[k] - Math.max(a[k], b[k]));
+  });
+  const least = Math.min(...away), within = Math.max(1, ...each);
+  return away.flatMap((d, i) => (d <= least + within ? [i] : []));
+}
+/** The lines of the walls (x or y of each corner), as partition lines n . q = d. */
+const wallLines = (points: P2[]): { n: P2; d: number }[] => [0, 1].flatMap(axis => [...new Set(points.map(q => q[axis]))].map(d => ({ n: (axis === 0 ? [1, 0] : [0, 1]) as P2, d })));
+/** Does a piece cross the line (some of it each side)? */
+const crosses = (p: P2[], { n, d }: { n: P2; d: number }) => p.some(q => dot2(n, q) < d - E) && p.some(q => dot2(n, q) > d + E);
+/** Pieces cut on each line they cross. */
+function cutOn(pieces: P2[][], lines: { n: P2; d: number }[]): P2[][] {
+  let out = pieces;
+  for (const l of lines) out = out.flatMap(p => (crosses(p, l) ? [clip(p, l.n, l.d), clip(p, [-l.n[0], -l.n[1]], -l.d)].filter(q => q.length >= 3 && Math.abs(area(q)) > E) : [p]));
+  return out;
+}
+/** A piece of the roof in plan, with the plane that owns it: the one whose height is the roof's at its middle. With a
+ *  different eave on each wall (byParts) the cells are cut on the eaves' lines, not the walls', and over the walls a
+ *  place is owned by the walls, in an eave by that eave's strip: a piece across a wall's line has its middle on that
+ *  line or either side of it, so it is the plane that owns each of its parts cut on the walls' lines (the piece is kept
+ *  whole, so its edges still meet its neighbours'; one whose parts two planes own is cut beforehand). A piece no plane
+ *  owns, or one whose parts two planes own, is refused (SkeletonError), naming the edges nearest it. */
+function placed(piece: P2[], ownerOf: (q: P2) => Plane | undefined, points: P2[], edges: RoofEdge[], each: number[], byParts = false): RoofFace {
+  const walls = wallLines(points), owner = byParts && walls.some(l => crosses(piece, l)) ? undefined : ownerOf(mid(piece));
+  if (owner) return { plane: owner.id, points: piece };
+  const parts = cutOn([piece], walls), owners = parts.map(p => ownerOf(mid(p)));
+  if (owners.some(o => !o || o !== owners[0])) { const m = mid(parts[owners.findIndex(o => !o || o !== owners[0])] ?? piece); throw new SkeletonError(edgesNear(points, edges, each, m), m); }
+  return { plane: owners[0]!.id, points: piece };
+}
 /** Is the outline's corner at point k a straight one (its two edges in one line)? Only a step between two plate heights. */
 export const straightCorner = (points: P2[], k: number) => {
   const n = points.length, a = points[(k + n - 1) % n], b = points[k], c = points[(k + 1) % n];
@@ -217,11 +258,20 @@ export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, pla
   };
   const overWalls = byArrival(arrivalFrom(points, 0));
   const ownerOf = even ? byArrival(arrivalFrom(boundary, one)) : (q: P2) => inside(points, q) ? overWalls(q) : inEave(q);
-  const faces: RoofFace[] = pieces.filter(points => points.length >= 3 && Math.abs(area(points)) > E).map(points => {
-    const owner = ownerOf(mid(points));
-    if (!owner) throw new Error("The roof offset has no plane at a face.");
-    return { plane: owner.id, points };
-  });
+  // (different eaves: the cells are cut on the eaves' lines, not the walls'. A piece across a wall's line whose parts
+  // either side are two planes' can't be one plane's; every piece is then cut on that line too, so all the cells still
+  // see the same lines. A roof with no such piece keeps its pieces as they were)
+  if (!even) {
+    const need = new Set<{ n: P2; d: number }>(), walls = wallLines(points);
+    for (const piece of pieces) {
+      const across = walls.filter(l => crosses(piece, l));
+      if (!across.length) continue;
+      const owners = cutOn([piece], across).map(p => ownerOf(mid(p)));
+      if (owners.some(o => o !== owners[0])) for (const l of across) need.add(l);
+    }
+    if (need.size) pieces = cutOn(pieces, walls.filter(l => need.has(l)));
+  }
+  const faces: RoofFace[] = pieces.filter(piece => piece.length >= 3 && Math.abs(area(piece)) > E).map(piece => placed(piece, ownerOf, points, edges, each, !even));
   // All cells saw the same lines, so their shared edges have the same end points.
   const key = (p: P2) => p.map(x => Math.round(x * 1e5)).join(",");
   const map = new Map<string, { f: RoofFace; a: P2; b: P2 }[]>();
@@ -396,7 +446,7 @@ function roofSkeletonHeights(points: P2[], edges: RoofEdge[], pitch: number, pla
   for (const piece of pieces) {
     if (piece.length < 3 || Math.abs(area(piece)) <= E) continue;
     const m = mid(piece), within = inside(points, m), owner = within ? wallOwner(m) : topOwner(m);
-    if (!owner) throw new Error("The roof offset has no plane at a face.");
+    if (!owner) throw new SkeletonError(edgesNear(points, edges, each, m), m);
     const face = { plane: owner.id, points: piece };
     faces.push(face);
     if (within) {
