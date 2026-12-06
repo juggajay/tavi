@@ -53,7 +53,7 @@ import { type Box, type DimMeta, type DxfFile, type P2, type Text, type ViewMeta
 import { ELEVATION_SCALES, type FrameWallInfo, PLAN_SCALES, onSetOut, toPlan } from "./frames.js";
 import { ROOF_DETAIL_SCALES, ROOF_PLAN_SCALES, ROOF_SECTION_SCALES } from "./roof-sheets.js";
 import { STAIR_DETAIL_SCALES, STAIR_SCALES } from "./stair-sheets.js";
-import { HIP_CUT_SCALES, hipAngles, hullOf, planeCentres } from "./hip-sheets.js";
+import { HIP_CUT_SCALES, hipAngles, hullOf, planeCentres, sectionPlate } from "./hip-sheets.js";
 import { PLATFORM_DETAIL_SCALES, PLATFORM_SCALES, type PlatformInfo, isBearer, isJoist, onPlan } from "./platform-sheets.js";
 import { apply, applyDir, invert } from "../model3d/math.js";
 import { buildModel } from "../model3d/build.js";
@@ -457,7 +457,8 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
         for (const d of dims.filter(horizontal)) if (Math.abs(d.value - T) > 0.06) why.push(`${R.tag}: mark ${R.members[m].mark} is sized ${mm(d.value)} thick on its section, the model has ${mm(T)}`);
       }
       // ---- section A: the ridge's top and underside above the top of the plates, and its top above the floor ----
-      const sec = mine.find((s) => s.meta.frame?.kind === "roof-section"), z0 = g.r.front.z;
+      // (the top of the plate section A's rafter bears on: with different plate heights, its own plane's)
+      const sec = mine.find((s) => s.meta.frame?.kind === "roof-section"), z0 = sec ? sectionPlate(R) : g.r.front.z;
       if (sec && ridges.length && R.members.some((x) => x.m.kind === "rafter")) {
         const tops = ridges.map((x) => own[k(x.index)].bbox.max[2]), unders = ridges.map((x) => own[k(x.index)].bbox.min[2]), high = R.members.map((x) => own[k(x.index)].bbox.max[2]);
         const levels = sec.meta.dims.filter((d) => d.chain === `${sec.meta.frame!.view}.levels~running`).map((d) => d.value);

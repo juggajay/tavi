@@ -149,6 +149,8 @@ export type Resolved = {
   eave: number;
   /** A hip roof: each outline edge's own overhang, in the outline's order (a gable edge has none). */
   eaves?: number[];
+  /** A hip roof whose eaves bear at different heights: each outline edge's plate height, in the outline's order. */
+  plates?: number[];
   high: number;
   tail: "plumb" | "square";
   seat: number;
@@ -368,6 +370,8 @@ export type RoofMember = {
   cutting?: MemberCutting;
   /** "a" for a member running across the roof (its section is its side), "x" for one along it (its section is its end). */
   runs: "a" | "x";
+  /** A hip roof with different plate heights: the top of the plate its birdsmouth sits on. */
+  plate?: number;
 };
 export type MemberCutting = {
   id: string; kind: MemberKind; length_mm: number; top_edge_mm: number; setout_length_mm: number; measured: string;
@@ -400,6 +404,8 @@ export type RoofFacts = {
   members: Record<string, number>;
   metres_by_section: { section: string; metres: number; members: number }[];
   overhangs: Record<string, string>;
+  /** A hip roof with different plate heights: each edge's in words, and what happens where two heights meet, corner by corner. */
+  plate_heights?: { by_edge: string; where: string[] };
   bears: string[];
   battens?: string;
   left_out?: string[];
