@@ -56,8 +56,8 @@ export type Cover = {
 };
 
 /** A plane's own terms: s along its eave (to the right looking up the slope), u up the slope (level, from its line). */
-type Local = { pl: Plane; e: P2; s: (q: P2) => number; u: (q: P2) => number; at: (s: number, u: number) => P2; toPlan: (n: P2, d: number) => [P2, number] };
-function local(pl: Plane): Local {
+export type Local = { pl: Plane; e: P2; s: (q: P2) => number; u: (q: P2) => number; at: (s: number, u: number) => P2; toPlan: (n: P2, d: number) => [P2, number] };
+export function local(pl: Plane): Local {
   const e: P2 = [pl.up[1], -pl.up[0]];
   return {
     pl,
@@ -303,11 +303,12 @@ function squareWhy(I: CoverInput, b: Board, e: FEnd): string {
 /* ---------------- battens ---------------- */
 
 /** One half-plane n . (s, u) > d taken off a batten's end, in its plane's own terms; on which roof line, its slope. */
-type Half = { n: P2; d: number; seg: [P2, P2]; m: number };
-type Piece = { sa: number; sb: number; halves: Half[]; length: number; solid: P2[]; smin: number; smax: number };
+export type Half = { n: P2; d: number; seg: [P2, P2]; m: number };
+export type Piece = { sa: number; sb: number; halves: Half[]; length: number; solid: P2[]; smin: number; smax: number };
 
-/** The pieces of one row: the strip u0..u1 across a plane's faces (convex, in its own terms), swept along the row. */
-function rowPieces(cells: P2[][], u0: number, u1: number, lean: number): Piece[] {
+/** The pieces of one row: the strip u0..u1 across a plane's faces (convex, in its own terms), swept along the row
+ *  (the battens' rows here; a hip roof's underpurlins too, roof-hip-ties.ts). */
+export function rowPieces(cells: P2[][], u0: number, u1: number, lean: number): Piece[] {
   const polys = cells.map((q) => clip(clip(q, [0, 1], u1), [0, -1], -u0)).filter((q) => q.length >= 3 && Math.abs(area(q)) > 1e-4);
   if (!polys.length) return [];
   const xs = polys.flatMap((q) => q.map((v) => v[0])).sort((a, b) => a - b).filter((v, i, a) => !i || v - a[i - 1] > 1e-6);

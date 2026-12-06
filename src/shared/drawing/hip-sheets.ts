@@ -21,7 +21,7 @@
 import type { ViewLines } from "./hlr.js";
 import type { PartInfo } from "./parts.js";
 import { type DimSpec, FIRST, GAP, Occupied, PAST, TICK, leaderNote } from "./dims.js";
-import { type Box, DASH, type DimMeta, type P2, type Prim, TH, W, mm, textBox, wrap } from "./prims.js";
+import { type Box, DASH, type DimMeta, type P2, type Prim, TH, type Text, W, mm, segHitsBox, textBox, textWidth, wrap } from "./prims.js";
 import { type Placement, arrow, text, toPage } from "./render.js";
 import { type Block, type ViewBuild, addPrims, blockH, blockW, key, placeView, titleUnder } from "./blocks.js";
 import { AREA_H, AREA_W, type FrameSheet, FrameError, type Page, centre, firstFit, fitsArea, join, joinSegments, levelsRight, placeMark, runningBelow, tableBlock } from "./frames.js";
@@ -148,14 +148,17 @@ function runAlong(b: Block, occ0: Occupied, pl: Placement, P: Plane, eave: numbe
 }
 const addTo = (b: Block, ps: Prim[]) => addPrims(b, ps);
 
-/** free: a Dutch gable's name may go out past the plan as drawn so far (the plan still fitting a sheet). */
-export function hipPlan(R: RoofInfo, scale: number, view: string, free = false): { b: Block; missing: number[]; inner: { plane: string; centres: number[] }[]; crowded: string[] } {
+/** free: a Dutch gable's name may go out past the plan as drawn so far (the plan still fitting a sheet). quiet: no line
+ *  under its title for collar ties and underpurlins (a plan that won't fit a sheet with it). */
+export function hipPlan(R: RoofInfo, scale: number, view: string, free = false, quiet = false): { b: Block; missing: number[]; inner: { plane: string; centres: number[] }[]; crowded: string[] } {
   const g = R.made.geom, r = g.r, sk = g.skeleton!, eave = g.faces?.outline ?? sk.outline, k = 1 / scale;
-  // (the fascias and battens are not drawn on the plan: the cutting list has each fascia, the schedule the battens)
-  const framed = R.members.filter((x) => x.m.kind !== "batten" && x.m.kind !== "fascia");
+  // (the fascias and battens are not drawn on the plan: the cutting list has each fascia, the schedule the battens; nor
+  // are collar ties, under the rafters; each underpurlin is a dashed line along its top face's centre)
+  const framed = R.members.filter((x) => !["batten", "fascia", "collar_tie", "underpurlin"].includes(x.m.kind));
   const vis = framed.flatMap((x) => ring(x.m.plan));
+  const purlins = R.members.filter((x) => x.m.kind === "underpurlin" && x.m.cutting).map((x) => ({ pts: x.m.cutting!.setout_ends.map((q): P2 => [q[0], q[1]]), kind: "hidden" as const, part: x.index }));
   // (with different plate heights, dashed too: each line a higher roof bears on with no wall of the outline under it)
-  const plates = [...ring(sk.outline), ...(sk.steps ?? []).filter((s) => s.wall === null).map((s): [P2, P2] => [s.a, s.b])].map(([a, c]) => ({ pts: [a, c], kind: "hidden" as const, part: 0 }));
+  const plates = [...ring(sk.outline), ...(sk.steps ?? []).filter((s) => s.wall === null).map((s): [P2, P2] => [s.a, s.b])].map(([a, c]) => ({ pts: [a, c], kind: "hidden" as const, part: 0 })).concat(purlins);
   const bb = boxOf([...framed.flatMap((x) => x.m.plan), ...eave]), pb = boxOf(sk.outline);
   const lines: ViewLines = { chains: [...joinSegments([...vis, ...ring(eave)]), ...plates], arcs: [], hatches: [], min: [bb[0], bb[1]], max: [bb[2], bb[3]], ms: 0 };
   const kx = (a: number, c: number) => key(`${R.tag}-plan`, "x", a, c), ky = (a: number, c: number) => key(`${R.tag}-plan`, "y", a, c);
@@ -268,7 +271,10 @@ export function hipPlan(R: RoofInfo, scale: number, view: string, free = false):
   // (said under the plan's title, not in the sheet's notes, which a big roof's plan has full)
   const fasciaHere = R.members.some((x) => x.m.kind === "fascia"), battensHere = R.members.some((x) => x.m.kind === "batten") || !!R.made.facts.batten_planes?.length;
   const notDrawn = fasciaHere || battensHere ? `${fasciaHere && battensHere ? "FASCIAS AND BATTENS" : fasciaHere ? "FASCIAS" : "BATTENS"} NOT DRAWN: SEE THE ${fasciaHere && battensHere ? "CUTTING LIST AND SCHEDULE" : fasciaHere ? "CUTTING LIST" : "SCHEDULE"}` : undefined;
-  titleUnder(b, vm, R.tag, title, scale, undefined, notDrawn);
+  // (collar ties and underpurlins: said on a line of their own, so the line above stays as it was)
+  const tiesHere = R.members.some((x) => x.m.kind === "collar_tie"), purlinsHere = purlins.length > 0;
+  const under = !quiet && (tiesHere || purlinsHere) ? `${purlinsHere ? `UNDERPURLINS DASHED${tiesHere ? "; " : ""}` : ""}${tiesHere ? "COLLAR TIES NOT DRAWN: SEE THE SCHEDULE" : ""}` : undefined;
+  titleUnder(b, vm, R.tag, title, scale, undefined, [notDrawn, under].filter(Boolean).join("\n") || undefined);
   R.views[view] = stations(lines, { across, up });
   return { b, missing, inner, crowded };
 }
@@ -352,7 +358,8 @@ export function hipSection(R: RoofInfo, scale: number, view: string): Block {
   }
   // (the section is the rafter's own solid: a fascia or batten on it isn't drawn, and says so)
   const cover = ["fascia", "batten"].filter((kd) => R.members.some((q) => q.m.kind === kd) || (kd === "batten" && !!R.made.facts.batten_planes?.length));
-  titleUnder(b, vm, "A", title, scale, undefined, `ALONG ${x.m.name.toUpperCase()} ${x.m.id}, MARK ${x.mark}${cover.length ? `\n${cover.length > 1 ? "FASCIA AND BATTENS" : cover[0] === "fascia" ? "FASCIA" : "BATTENS"} NOT SHOWN` : ""}`);
+  const under = ["collar_tie", "underpurlin"].filter((kd) => R.members.some((q) => q.m.kind === kd));
+  titleUnder(b, vm, "A", title, scale, undefined, `ALONG ${x.m.name.toUpperCase()} ${x.m.id}, MARK ${x.mark}${cover.length ? `\n${cover.length > 1 ? "FASCIA AND BATTENS" : cover[0] === "fascia" ? "FASCIA" : "BATTENS"} NOT SHOWN` : ""}${under.length ? `\n${under.length > 1 ? "COLLAR TIES AND UNDERPURLINS" : under[0] === "collar_tie" ? "COLLAR TIES" : "UNDERPURLINS"} NOT SHOWN` : ""}`);
   R.views[view] = stations(lines);
   return b;
 }
@@ -403,6 +410,7 @@ function cutWords(x: Mem): string[] {
     ...(end("low").length ? [`LOW END: ${end("low").join("; ")}`] : []),
     ...(end("high").length ? [`HIGH END: ${end("high").join("; ")}`] : []),
     ...(c.drop_mm > 0.05 ? [`DROPPED ${mm(c.drop_mm)} (MEASURED PLUMB), ITS TOP SQUARE`] : []),
+    ...(c.notches ?? []).map((n) => `NOTCHED ${mm(n.depth_mm)} DEEP ACROSS ITS UNDERSIDE (SQUARE TO IT) OVER UNDERPURLIN${n.over.length > 1 ? "S" : ""} ${n.over.join(" AND ").toUpperCase()}, ${mm(n.from_mm)} TO ${mm(n.to_mm)} ALONG IT FROM ITS LOW LONG POINT`),
   ];
 }
 
@@ -446,7 +454,8 @@ export function ridgeLands(R: RoofInfo, parts: PartInfo[], ridge: Mem): RidgeLan
   const lo = [0, 1, 2].map((k) => Math.min(...own.map((v) => v[k]))), hi = [0, 1, 2].map((k) => Math.max(...own.map((v) => v[k])));
   const out: RidgeLands = { index: ridge.index, mark: ridge.mark, L: hi[0] - lo[0], square: [], ends: [[], []] };
   for (const x of R.members) {
-    if (x.index === ridge.index) continue;
+    // (a collar tie under the ridge, or an underpurlin, never lands on it)
+    if (x.index === ridge.index || x.m.kind === "collar_tie" || x.m.kind === "underpurlin") continue;
     const vs = inDrawOf(parts, ridge.index, x.index);
     // (it touches the ridge: one of its corners within a millimetre of the ridge's own box)
     const gap = Math.min(...vs.map((v) => Math.hypot(...[0, 1, 2].map((k) => Math.max(lo[k] - v[k], 0, v[k] - hi[k])))));
@@ -465,9 +474,56 @@ const marksOf = (xs: Mem[]) => {
   return [...by].map(([name, marks]) => `${name.toUpperCase()} MARK${marks.length > 1 ? "S" : ""} ${marks.join(", ")}`).join("; ");
 };
 
+/** Running sizes below a ridge laid flat, set out as runningBelow sets them out, for rafters that land closer together
+ *  than their values can be written side by side at the scale (a big roof's two sides set out half a space apart): a
+ *  value with no room under its own tick goes one row further down, on a line on from its tick between the values
+ *  either side of it; failing that it steps on the way the sizes run, as runningBelow's do. */
+function runningStaggered(b: Block, occ: Occupied, pl: Placement, bottom: number, stations: number[], label: string, keyOf: (a: number, c: number) => string, chain: string): DimMeta[] {
+  const X = (u: number) => pl.ox + u * pl.k, view = pl.view, y = bottom - FIRST, ox = X(0);
+  const st = [...new Set(stations.map((s) => Math.round(s * 1000) / 1000))].filter((s) => Math.abs(s) > 0.5).sort((a, c) => Math.abs(a) - Math.abs(c));
+  if (!st.length) return [];
+  const far = X(st[st.length - 1]), way = far < ox ? -1 : 1;
+  const prims: Prim[] = [{ t: "line", a: [Math.min(ox, far), y], b: [Math.max(ox, far), y], w: W.thin, layer: "DIMS", view }, { t: "circle", c: [ox, y], r: 1.1, w: W.thin, layer: "DIMS", view }];
+  for (const s of st) prims.push({ t: "line", a: [X(s), bottom - GAP], b: [X(s), y - PAST], w: W.thin, layer: "DIMS", view }, { t: "line", a: [X(s) - TICK, y - TICK], b: [X(s) + TICK, y + TICK], w: W.visible, layer: "DIMS", view });
+  prims.push({ t: "line", a: [ox, bottom - GAP], b: [ox, y - PAST], w: W.thin, layer: "DIMS", view });
+  addPrims(b, prims);
+  occ.addPrims(prims);
+  // (the second row's tops: below the longest value in the first)
+  const row1 = y - PAST - 0.7, row2 = row1 - Math.max(...st.map((s) => textWidth(mm(Math.abs(s)), TH.note))) - 1.6;
+  const metas: DimMeta[] = [];
+  for (const s of st) {
+    const x = X(s), v = mm(Math.abs(s));
+    let t: Text | null = null, lead: [P2, P2] | null = null;
+    for (const [top, k] of [[row1, 0], [row2, 0], ...[1, 2, 3, 4, 5].flatMap((n) => [[row1, n], [row2, n]])]) {
+      const dx = way * k * (TH.note + 1), c = text([x + dx, top], v, TH.note, { anchor: "end", base: "middle", rot: 90, layer: "DIMS", role: "dim", view });
+      const line: [P2, P2] | null = top === row2 ? [[x, y - PAST], [x + dx, top + 0.3]] : k ? [[x, y - PAST], [x + dx, y - PAST - 0.6]] : null;
+      if (!occ.free(textBox(c)) || (line && occ.texts.some((q) => segHitsBox(line[0], line[1], q)))) continue;
+      t = c;
+      lead = line;
+      break;
+    }
+    t ??= text([x, row1], v, TH.note, { anchor: "end", base: "middle", rot: 90, layer: "DIMS", role: "dim", view });
+    addPrims(b, [t, ...(lead ? [{ t: "line" as const, a: lead[0], b: lead[1], w: W.thin, layer: "DIMS" as const, view }] : [])]);
+    occ.texts.push(textBox(t));
+    if (lead) occ.lines.push(lead);
+    metas.push({ view, line: [[ox, y], [x, y]], text: textBox(t), value: Math.abs(s), key: keyOf(0, s), chain: `${chain}~running`, feet: [[ox, bottom], [x, bottom]] });
+  }
+  // the origin's name, beyond the circle
+  const left = ox <= far;
+  for (const [dx, dy, anchor] of [[left ? -2.2 : 2.2, 0, left ? "end" : "start"], [0, -4.5, "middle"]] as const) {
+    const t = text([ox + dx, y + dy], label, TH.note, { anchor, base: "middle", layer: "DIMS", role: "note", view });
+    if (!occ.free(textBox(t))) continue;
+    addPrims(b, [t]);
+    occ.texts.push(textBox(t));
+    break;
+  }
+  return metas;
+}
+
 /** A ridge laid flat: its length, and running sizes from its left end as drawn to the centre of each rafter that lands
- *  on its side; what meets each end is written beside that end. */
-export function ridgeView(R: RoofInfo, parts: PartInfo[], x: Mem, count: number, scale: number, view: string, bubble: string, named = false): Block {
+ *  on its side; what meets each end is written beside that end. stagger: its running sizes as runningStaggered sets
+ *  them out, for rafters too close together to write each value under its own tick. */
+export function ridgeView(R: RoofInfo, parts: PartInfo[], x: Mem, count: number, scale: number, view: string, bubble: string, named = false, stagger = false): Block {
   const k = 1 / scale, { lines, L, D, seen } = layFlat(parts, [x.index], 0.5), lands = ridgeLands(R, parts, x), pi = parts[x.index], frame = `${R.tag}-${named ? x.m.id : x.mark}`;
   // (as the view has it: its drawing frame's start may be drawn on the right)
   const base = Math.min(...pi.polys.flatMap((q) => q.v.map((v) => v[0]))), at = (a: number) => seen([base + a, 0, 0])[0];
@@ -483,7 +539,7 @@ export function ridgeView(R: RoofInfo, parts: PartInfo[], x: Mem, count: number,
   const b = placeView(v, 0, 0, occ);
   const vm = b.views[0];
   const pl: Placement = { ox: vm.ox, oy: vm.oy, k, view };
-  if (places.length) b.dims.push(...runningBelow(b, occ, pl, vm.box[1], 0, [...places, L], "LEFT END", (p, q) => key(frame, "lands", p, q), `${view}.lands`, undefined, true));
+  if (places.length) b.dims.push(...(stagger ? runningStaggered(b, occ, pl, vm.box[1], [...places, L], "LEFT END", (p, q) => key(frame, "lands", p, q), `${view}.lands`) : runningBelow(b, occ, pl, vm.box[1], 0, [...places, L], "LEFT END", (p, q) => key(frame, "lands", p, q), `${view}.lands`, undefined, true)));
   // each station: a pair (one each side), or one side only
   // each place: a rafter each side, or one side only (named by the plane its rafter is on)
   const here = (s: number) => lands.square.filter((q) => Math.abs(at(q.at) - s) < 0.05), planeOf = (q: RidgeLands["square"][number]) => q.who.m.plane ?? "?";
@@ -656,6 +712,13 @@ export function cheekView(R: RoofInfo, parts: PartInfo[], x: Mem, C: Cheek, scal
   return b;
 }
 
+/** Writing on writing in a block, as check A6 finds it on a sheet (each box in by 0.4 all round, over by more than 0.25). */
+function writingClashes(b: Block): boolean {
+  const bs = b.prims.flatMap((p): Box[] => (p.t === "text" ? [textBox(p)] : [])).map((q): Box => [q[0] + 0.4, q[1] + 0.4, q[2] - 0.4, q[3] - 0.4]);
+  for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) if (Math.min(bs[i][2], bs[j][2]) - Math.max(bs[i][0], bs[j][0]) > 0.25 && Math.min(bs[i][3], bs[j][3]) - Math.max(bs[i][1], bs[j][1]) > 0.25) return true;
+  return false;
+}
+
 /** Blocks set out in rows across the sheet, as many rows a sheet as go down it: a block a sheet. */
 function packRows(blocks: Block[], gapX = 14, gapY = 12): Block[] {
   const rows: Block[] = [];
@@ -701,17 +764,30 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
   let dutchOnPlan = dutchNote.length > 0;
   const planOwn = (inner: boolean, missing: boolean, next = false, crowded: string[] = []) => [...common, ...heightNote, ...(dutchOnPlan ? dutchNote : []), `PLAN FROM ABOVE: WALL PLATES DASHED; THE THIN LINE IS THE LINE OF THE EAVES${each ? `, EACH OUT FROM ITS WALL BY ITS OWN OVERHANG: ${each}` : r.eave > 0 ? `, ${mm(r.eave)} OUT` : ""}. EVERY PLANE AT ${deg(p)} PITCH; ARROWS POINT DOWN THE SLOPE.`, `RAFTER CENTRES ARE RUNNING SIZES ALONG EACH PLANE'S EAVE FROM ITS SET-OUT CORNER (THE CIRCLE WITH ITS NAME).${inner ? ` AN INNER PLANE'S ARE IN THE TABLE${next ? " ON THE NEXT SHEET" : ""}${crowded.length ? ` (AND ${crowded.join(", ")}'S, WITH NO ROOM ALONG ${crowded.length > 1 ? "THEIR EAVES" : "ITS EAVE"} AT THIS SCALE)` : ""}: THE CIRCLE ON ITS PLATE'S CORNER IS ITS SET-OUT CORNER, ITS ARROW THE WAY THEY RUN.` : ""}${missing ? " NOT EVERY CREEPER'S MARK HAS ROOM AT THIS SCALE: FIND IT IN THE CUTTING LIST BY ITS PLANES AND LENGTH." : ""}`];
   let planPage: Page | null = null, setOutPage: Page | null = null;
+  // (a sheet's column for a plan whose own notes don't all go in it: the standing notes and as many of its own as go
+  // with them (and with also), tried in turn: the two on reading the plan (its last two), the plate heights and Dutch
+  // gables, then the roof's notes every sheet has; each kept one in its own order)
+  const inColumn = (own: string[], also: string[] = []) => {
+    const kept = new Set<string>();
+    for (const n of [...own.slice(-2), ...own.slice(common.length, -2), ...own.slice(0, common.length)]) if (!ctx.split([...own.filter((x) => kept.has(x) || x === n), ...also], [], "").block.length) kept.add(n);
+    return [...ctx.standing, ...own.filter((x) => kept.has(x))];
+  };
+  // (the inner planes' centres, in a table: where two eaves meet in a recess their running sizes would cross)
+  type PlanView = ReturnType<typeof hipPlan>;
+  const innerTableOf = (pv: PlanView, maxW: number) => tableBlock(`${R.tag} SET-OUT OF THE ${pv.crowded.length ? "INNER AND CROWDED" : "INNER"} PLANES`, ["PLANE", "RAFTER CENTRES ALONG ITS EAVE FROM ITS SET-OUT CORNER"], pv.inner.map((q) => { const way = q.centres.some((c) => c > 0.5) ? 1 : -1, list = (xs: number[]) => xs.map((c) => mm(Math.abs(c))).sort((a, c) => Number(a) - Number(c)).join(", "); const on = q.centres.filter((c) => c * way > 0.5), back = q.centres.filter((c) => c * way < -0.5); return [q.plane, `THE WAY ITS ARROW POINTS: ${list(on)}${back.length ? `\nBACK THE OTHER WAY: ${list(back)}` : ""}`]; }), [false, true], maxW);
+  const planFrame = (pv: PlanView) => sheet("roof-plan", { view: v("P"), ...(pv.inner.length ? { setOut: pv.inner.map((q) => ({ plane: q.plane, centres: q.centres.filter((c) => Math.abs(c) > 0.5).map((c) => Math.abs(c)) })) } : {}) });
   // (first with the inner planes' table on the plan's own sheet, at any scale; only a roof too big for that at every
   // scale has the table on the sheet after its plan)
-  for (const withDutch of dutchOnPlan ? [true, false] : [false]) for (const apart of [false, true]) for (const sc of ROOF_PLAN_SCALES) for (const free of dutchNote.length ? [true, false] : [false]) {
+  // (a plan that fits a sheet only without its line for collar ties and underpurlins goes without it: last of all)
+  const quiets = R.members.some((x) => x.m.kind === "collar_tie" || x.m.kind === "underpurlin") ? [false, true] : [false];
+  for (const quiet of quiets) for (const withDutch of dutchNote.length ? [true, false] : [false]) for (const apart of [false, true]) for (const sc of ROOF_PLAN_SCALES) for (const free of dutchNote.length ? [true, false] : [false]) {
     if (planPage) break;
     dutchOnPlan = withDutch;
-    const pv = hipPlan(R, sc, v("P"), free);    if (!fitsArea(pv.b)) continue;
+    const pv = hipPlan(R, sc, v("P"), free, quiet);    if (!fitsArea(pv.b)) continue;
     const { notes, block } = ctx.split(planOwn(pv.inner.length > 0, pv.missing.length > 0, false, pv.crowded), [], `${R.tag} PLAN NOTES`);
-    // (the inner planes' centres, in a table: where two eaves meet in a recess their running sizes would cross)
-    const innerTable = (maxW: number) => tableBlock(`${R.tag} SET-OUT OF THE ${pv.crowded.length ? "INNER AND CROWDED" : "INNER"} PLANES`, ["PLANE", "RAFTER CENTRES ALONG ITS EAVE FROM ITS SET-OUT CORNER"], pv.inner.map((q) => { const way = q.centres.some((c) => c > 0.5) ? 1 : -1, list = (xs: number[]) => xs.map((c) => mm(Math.abs(c))).sort((a, c) => Number(a) - Number(c)).join(", "); const on = q.centres.filter((c) => c * way > 0.5), back = q.centres.filter((c) => c * way < -0.5); return [q.plane, `THE WAY ITS ARROW POINTS: ${list(on)}${back.length ? `\nBACK THE OTHER WAY: ${list(back)}` : ""}`]; }), [false, true], maxW);
+    const innerTable = (maxW: number) => innerTableOf(pv, maxW);
     const setOut = pv.inner.length ? [innerTable(124)] : [];
-    const frame = sheet("roof-plan", { view: v("P"), ...(pv.inner.length ? { setOut: pv.inner.map((q) => ({ plane: q.plane, centres: q.centres.filter((c) => Math.abs(c) > 0.5).map((c) => Math.abs(c)) })) } : {}) });
+    const frame = planFrame(pv);
     const got = firstFit([join([pv.b, join([...setOut, ...block], false)], true), join([pv.b, join([...setOut, ...block], true)], false), join([pv.b, ...setOut, ...block], false)]);
     if (!apart) {
       if (got) planPage = { blocks: [centre(got)], subtitle: `ROOF ${R.tag} PLAN`, notes, legend: [], scale: sc, frame };
@@ -722,11 +798,36 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
     const own = planOwn(true, pv.missing.length > 0, true, pv.crowded), alone = ctx.split(own, [], `${R.tag} PLAN NOTES`);
     const plan = firstFit([join([pv.b, ...alone.block], true), join([pv.b, ...alone.block], false)]), table = innerTable(AREA_W - 4);    if (!plan || !fitsArea(table)) continue;
     planPage = { blocks: [centre(plan)], subtitle: `ROOF ${R.tag} PLAN`, notes: alone.notes, legend: [], scale: sc, frame };
-    setOutPage = { blocks: [centre(table)], subtitle: `ROOF ${R.tag} PLAN SET-OUT`, notes: alone.block.length ? [...ctx.standing, ...own] : alone.notes, legend: [], scale: 1, frame: sheet("roof-plan") };
+    // (the plan's notes too many for the column, in a block beside the plan: the table's sheet has as many of them in
+    // its column as go there, its two notes on reading the plan first; all of them ran into its revisions before)
+    setOutPage = { blocks: [centre(table)], subtitle: `ROOF ${R.tag} PLAN SET-OUT`, notes: alone.block.length ? inColumn(planOwn(true, pv.missing.length > 0, false, pv.crowded)) : alone.notes, legend: [], scale: 1, frame: sheet("roof-plan") };
+  }
+  // (a big roof's plan that goes on a sheet only by itself, its notes too many to go with it: those that go in the
+  // column stay with it, its two notes on reading the plan first, and all of them are on the next sheet with the table
+  // of its inner planes' centres, or by themselves; tried only when nothing above goes, so a smaller roof is as it was)
+  const after: Page[] = [];
+  for (const quiet of planPage ? [] : quiets) for (const sc of ROOF_PLAN_SCALES) for (const free of dutchNote.length ? [true, false] : [false]) {
+    if (planPage) break;
+    dutchOnPlan = true;
+    const pv = hipPlan(R, sc, v("P"), free, quiet);
+    if (!fitsArea(pv.b)) continue;
+    // (on the plan's sheet its inner planes' table is on the next sheet; on that sheet, the table)
+    const own = planOwn(pv.inner.length > 0, pv.missing.length > 0, pv.inner.length > 0, pv.crowded), here = planOwn(pv.inner.length > 0, pv.missing.length > 0, false, pv.crowded), all = ctx.split(here, [], `${R.tag} PLAN NOTES`);
+    const table = pv.inner.length ? innerTableOf(pv, AREA_W - 4) : null;
+    if (table && !fitsArea(table)) continue;
+    const together = table || all.block.length ? firstFit([join([table, ...all.block], false), join([table, ...all.block], true)]) : null;
+    const more = together || !table ? "THE REST OF THE PLAN'S NOTES ARE ON THE NEXT SHEET." : "THE REST OF THE PLAN'S NOTES ARE ON THE SHEET AFTER ITS SET-OUT TABLE.";
+    const whole = inColumn(own).length === ctx.standing.length + own.length, kept = whole ? inColumn(own) : inColumn(own, [more]), rest = own.filter((n) => !kept.includes(n));
+    planPage = { blocks: [centre(pv.b)], subtitle: `ROOF ${R.tag} PLAN`, notes: [...kept, ...(rest.length ? [more] : [])], legend: [], scale: sc, frame: planFrame(pv) };
+    const page = (b: Block | null, what: string, notes: string[]): Page => ({ blocks: b ? [centre(b)] : [], subtitle: `ROOF ${R.tag} PLAN ${what}`, notes, legend: [], scale: 1, frame: sheet("roof-plan") });
+    if (together) after.push(page(together, table ? "SET-OUT" : "NOTES", all.notes));
+    else if (table) after.push(page(table, "SET-OUT", inColumn(here)), ...all.block.map((b) => page(b, "NOTES", all.notes)));
+    else if (rest.length) after.push(page(null, "NOTES", all.notes));
   }
   if (!planPage) throw new FrameError(`${R.tag}'s roof plan doesn't fit on an A3 sheet even at 1:200.`);
   pages.push(planPage);
   if (setOutPage) pages.push(setOutPage);
+  pages.push(...after);
   // ---- section A and the eave detail ----
   const withRidge = !!sectionLines(R).ridge;
   const secOwn = [...common, withRidge ? "SECTION A IS ALONG ONE RAFTER FROM ITS TAIL TO ITS HIGH END, WITH THE TOP OF THE WALL UNDER IT AND THE RIDGE IT LANDS ON CUT ACROSS. THE LEVELS UP THE RIGHT ARE THE RISE ABOVE THE TOP OF THE PLATES." : "SECTION A IS ALONG ONE RAFTER FROM ITS TAIL TO ITS HIGH END, WITH THE TOP OF THE WALL UNDER IT. THE MEMBER IT MEETS AT THE TOP IS NOT SHOWN.", "HEIGHTS ARE ABOVE THE FLOOR (THE UNDERSIDE OF THE WALL FRAMES).", ...(each ? [`THE EAVES DIFFER BY WALL: ${each}. SECTION A'S TAIL IS ITS OWN PLANE'S (${sectionLines(R).x.m.plane} ${(() => { const o = eaveOf(R, sectionLines(R).x.m.plane!); return o > 0 ? mm(o) : "NONE"; })()}); EACH OTHER RAFTER'S TAIL IS IN ITS LAID-FLAT VIEW.`] : []), ...(heights ? [`THE WALL PLATES ARE AT DIFFERENT HEIGHTS: ${heights}. SECTION A IS ON ${sectionLines(R).x.m.plane}, ITS PLATE AT ${mm(sectionPlate(R))}; ITS LEVELS ARE ABOVE THAT PLATE. EVERY OTHER RAFTER'S BIRDSMOUTH IS IN ITS LAID-FLAT VIEW.`] : [])];
@@ -783,24 +884,49 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
   const flatOwn = [...common, "EACH MEMBER IS DRAWN LAID FLAT AS ITS OWN SOLID IS, ITS LOW END ON THE LEFT AND ITS TOP EDGE UP. SIZES ABOVE ARE ALONG ITS TOP EDGE BETWEEN THE POINTS OF ITS CUTS; SIZES BELOW ALONG ITS UNDERSIDE, TO ITS BIRDSMOUTH AND ITS ENDS.", `EVERY HIP AND VALLEY IS DRAWN. OF EACH OTHER KIND OF RAFTER THE LONGEST IS DRAWN: THE CUTTING LIST HAS A ROW FOR EVERY ONE.`, ...(ridges.length ? ["A RIDGE IS LEVEL: THE SIZES UNDER IT ARE RUNNING SIZES FROM ITS LEFT END AS DRAWN TO THE CENTRE OF EACH RAFTER THAT LANDS ON ITS SIDE; WHAT MEETS EACH END IS SAID UNDER ITS TITLE."] : [])];
   const letters = "CDEFGHJKLMNQRTUVWXYZ", letter = (i: number) => letters[i] ?? String(i + 1);
   let flatPages: Page[] | null = null;
-  for (const sc of ROOF_SECTION_SCALES) {
-    const views = [...ridges.map((q, i) => ridgeView(R, parts, q.x, q.count, sc, `${v("R")}${i + 1}`, letter(i), q.named)), ...shown.map((q, i) => memberView(R, parts, q.x, byMark.get(q.x.mark)!.length, sc, `${v("T")}${i + 1}`, letter(ridges.length + i), q.also))];
-    if (views.some((x) => !fitsArea(x))) continue;
-    const { notes, block } = ctx.split(flatOwn, [], `${R.tag} RAFTER NOTES`);
+  const { notes: flatNotes, block: flatBlock } = ctx.split(flatOwn, [], `${R.tag} RAFTER NOTES`);
+  // (as many views a sheet as go, six at most, the notes that don't go in the column with the first; every: with each)
+  const packFlat = (views: Block[], every = false): Block[] | null => {
     const got: Block[] = [];
     let i = 0;
     while (i < views.length) {
       let placed = 0;
       for (let n = Math.min(views.length - i, 6); n >= 1 && !placed; n--) {
-        const vs = views.slice(i, i + n), half = Math.ceil(vs.length / 2), extra = got.length ? [] : block;
+        const vs = views.slice(i, i + n), half = Math.ceil(vs.length / 2), extra = got.length && !every ? [] : flatBlock;
         const b = firstFit([join([...vs, ...extra], false), join([join(vs.slice(0, half), false), join([...vs.slice(half), ...extra], false)], true)]);
         if (b) ((placed = n), got.push(b));
       }
       if (!placed) break;
       i += placed;
     }
-    if (i < views.length) continue;
-    flatPages = got.map((b, n) => ({ blocks: [centre(b)], subtitle: `ROOF ${R.tag} RAFTERS${got.length > 1 ? ` ${n + 1} OF ${got.length}` : ""}`, notes, legend: [], scale: sc, frame: sheet("roof-rafters") }));
+    return i < views.length ? null : got;
+  };
+  const flatSheets = (got: Block[], what: string, sc: number): Page[] => got.map((b, n) => ({ blocks: [centre(b)], subtitle: `ROOF ${R.tag} ${what}${got.length > 1 ? ` ${n + 1} OF ${got.length}` : ""}`, notes: flatNotes, legend: [], scale: sc, frame: sheet("roof-rafters") }));
+  const ridgeViews = (sc: number, stagger = false) => ridges.map((q, i) => ridgeView(R, parts, q.x, q.count, sc, `${v("R")}${i + 1}`, letter(i), q.named, stagger));
+  for (const sc of ROOF_SECTION_SCALES) {
+    const rv = ridgeViews(sc), mv = shown.map((q, i) => memberView(R, parts, q.x, byMark.get(q.x.mark)!.length, sc, `${v("T")}${i + 1}`, letter(ridges.length + i), q.also)), views = [...rv, ...mv];
+    if (views.some((x) => !fitsArea(x))) continue;
+    // (a ridge whose rafters land too close together to write each one's running size clear at this scale, a big
+    // roof's long hip having put every member at 1:100: the ridges have sheets of their own at the largest scale that
+    // writes them all clear, the other members stay at this one; the sizes were written over each other before)
+    if (rv.some(writingClashes)) {
+      const rsc = ROOF_SECTION_SCALES.find((s) => { if (s >= sc) return false; const xs = ridgeViews(s); return xs.every(fitsArea) && !xs.some(writingClashes); });
+      const rGot = rsc === undefined ? null : packFlat(ridgeViews(rsc), true), mGot = packFlat(mv);
+      if (rGot && mGot) {
+        flatPages = [...flatSheets(rGot, "RIDGES", rsc!), ...flatSheets(mGot, "RAFTERS", sc)];
+        break;
+      }
+      // (no larger scale has room for a ridge that long: at this one, each crowded ridge's values two rows deep)
+      const deep = ridgeViews(sc, true), two = rv.map((x, i) => (writingClashes(x) ? deep[i] : x));
+      const got = two.every(fitsArea) && !two.some(writingClashes) ? packFlat([...two, ...mv]) : null;
+      if (got) {
+        flatPages = flatSheets(got, "RAFTERS", sc);
+        break;
+      }
+    }
+    const got = packFlat(views);
+    if (!got) continue;
+    flatPages = flatSheets(got, "RAFTERS", sc);
     break;
   }
   if (!flatPages) throw new FrameError(`${R.tag}'s rafters don't fit on an A3 sheet even at 1:100.`);
@@ -857,15 +983,37 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
     };
     cutRows.push([String(x.mark), pi.label, [...new Set(xs.map((q) => q.m.plane).filter(Boolean))].join(" "), String(xs.length), mm(pi.L), mm(c.top_edge_mm), "LEVEL", "–", "–", "–", "–", `ONE END ${end(0)}; THE OTHER ${end(1)}`]);
   }
+  // (each different collar tie: level, its ends cut to the rafters' backs; each different underpurlin: level, seated
+  // square to the rafters, its ends a plumb mitre in plan on a hip's or valley's line, or square)
+  const levelMarks = (kd: string) => { const by = new Map<number, Mem[]>(); for (const x of R.members) if (x.m.kind === kd) by.set(x.mark, [...(by.get(x.mark) ?? []), x]); return [...by.values()].sort((a, c) => a[0].mark - c[0].mark); };
+  const planesOf = (xs: Mem[]) => [...new Set(xs.flatMap((q) => (q.m.plane ? [q.m.plane] : (q.m.cutting?.meets ?? []).flatMap((id) => R.members.find((o) => o.m.id === id)?.m.plane ?? []))))].sort((a, c) => a.localeCompare(c, undefined, { numeric: true })).join(" ");
+  const tieMarks = levelMarks("collar_tie"), purlinMarks = levelMarks("underpurlin");
+  for (const xs of tieMarks) {
+    const x = xs[0], c = x.m.cutting!, pi = ctx.firstOf.get(x.mark)!;
+    cutRows.push([String(x.mark), pi.label, planesOf(xs), String(xs.length), mm(pi.L), mm(c.top_edge_mm), "LEVEL", "–", "–", "–", "–", `BOTH ENDS CUT TO THE RAFTERS' BACKS, ${deg(p)} TO ITS EDGE`]);
+  }
+  for (const xs of purlinMarks) {
+    const x = xs[0], c = x.m.cutting!, pi = ctx.firstOf.get(x.mark)!;
+    const end = (k: 0 | 1) => { const cut = c.edge_cuts.find((e) => e.end === (k ? "end" : "start")); return cut ? `MITRE ${deg(cut.off_square_deg)} IN PLAN, PLUMB, ON THE ${/^valley/.test(cut.against) ? "VALLEY" : "HIP"}` : "SQUARE"; };
+    cutRows.push([String(x.mark), pi.label, planesOf(xs), String(xs.length), mm(pi.L), mm(c.top_edge_mm), "LEVEL", "–", "–", "–", "–", `ONE END ${end(0)}; THE OTHER ${end(1)}`]);
+  }
   const cutHead = ["MARK", "MEMBER", "PLANES", "QTY", "LENGTH", "TOP EDGE", "PITCH", "PLUMB", "SEAT / PLUMB", "DROP", "STEP", "CHEEK CUTS"], cutWordsCol = [false, true, true, false, false, false, false, false, false, false, false, true];
   const listOwn = [...common, ...(dutchOnPlan ? [] : dutchNote), ...(fasciaMarks.size ? ["A FASCIA IS ONE PIECE ON THE TAILS, ITS TOP LEVEL WITH THEIRS; MITRES CUT PLUMB."] : []), "THE CUTTING LIST. LENGTH IS LONG POINT TO LONG POINT; TOP EDGE IS ALONG THE TOP EDGE BETWEEN ITS END CUTS' LONG POINTS. PITCH IS THE MEMBER'S OWN SLOPE; PLUMB IS ITS PLUMB CUT'S ANGLE TO ITS EDGE. A CHEEK CUT IS ACROSS ITS THICKNESS, SO MANY DEGREES OFF SQUARE, AT THE END SAID. SEAT / PLUMB ARE ITS BIRDSMOUTH'S SEAT AND PLUMB CUT. DROP IS HOW FAR A HIP SITS DOWN, MEASURED PLUMB.", ...(has("creeper") || has("valley_creeper") || has("cripple_creeper") ? ["STEP IS THE DIFFERENCE IN LENGTH FROM ONE CREEPER TO THE NEXT AT THE RAFTER CENTRES, ALONG THE RAFTER."] : [])];
-  const chunks: string[][][] = [];
-  for (let i = 0; i < cutRows.length; ) {
-    let j = i + 1;
-    while (j < cutRows.length && tableBlock("X", cutHead, cutRows.slice(i, j + 1), cutWordsCol, AREA_W - 4).box[3] - tableBlock("X", cutHead, cutRows.slice(i, j + 1), cutWordsCol, AREA_W - 4).box[1] <= AREA_H - 40) j++;
-    chunks.push(cutRows.slice(i, j));
-    i = j;
-  }
+  const chunksOf = (room: number) => {
+    const out: string[][][] = [];
+    for (let i = 0; i < cutRows.length; ) {
+      let j = i + 1;
+      while (j < cutRows.length && tableBlock("X", cutHead, cutRows.slice(i, j + 1), cutWordsCol, AREA_W - 4).box[3] - tableBlock("X", cutHead, cutRows.slice(i, j + 1), cutWordsCol, AREA_W - 4).box[1] <= room) j++;
+      out.push(cutRows.slice(i, j));
+      i = j;
+    }
+    return out;
+  };
+  let chunks = chunksOf(AREA_H - 40);
+  // (its notes too many for the column, in a block under each sheet's rows: a sheet whose rows leave no room for the
+  // block has fewer rows, so the notes go under them; they went in the column and ran into its revisions before)
+  const listBlock = ctx.split(listOwn, [], `${R.tag} CUTTING NOTES`).block;
+  if (listBlock.length && chunks.some((rows) => !fitsArea(join([tableBlock("X", cutHead, rows, cutWordsCol, AREA_W - 4), ...listBlock], false)))) chunks = chunksOf(AREA_H - 9 - blockH(join(listBlock, false)));
   chunks.forEach((rows, n) => {
     const name = `${R.tag} CUTTING LIST${chunks.length > 1 ? ` ${n + 1} OF ${chunks.length}` : ""}`, table = tableBlock(name, cutHead, rows, cutWordsCol, AREA_W - 4);
     const { notes, block } = ctx.split(listOwn, [], `${R.tag} CUTTING NOTES`);
@@ -880,7 +1028,7 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
   const marks = [...counts].sort((a, c) => a[0] - c[0]);
   const rows = marks.map(([mk, qty]) => {
     const pi = ctx.firstOf.get(mk)!, x = R.members.find((q) => q.mark === mk)!.m;
-    return [String(mk), pi.label, `${mm(pi.W)} x ${mm(pi.T)}`, mm(pi.L), String(qty), x.cutting?.birdsmouth ? "BIRDSMOUTH ON ITS PLATE" : x.kind === "ridge" ? "" : x.profile ? "NO BIRDSMOUTH" : x.kind === "fascia" ? "SEE THE CUTTING LIST" : ""];
+    return [String(mk), pi.label, `${mm(pi.W)} x ${mm(pi.T)}`, mm(pi.L), String(qty), x.cutting?.birdsmouth ? "BIRDSMOUTH ON ITS PLATE" : x.kind === "ridge" ? "" : x.profile ? "NO BIRDSMOUTH" : x.kind === "fascia" ? "SEE THE CUTTING LIST" : x.kind === "collar_tie" ? "ENDS CUT TO THE RAFTERS' BACKS" : x.kind === "underpurlin" ? "STRUTS NOT DRAWN" : ""];
   });
   const head = ["MARK", "MEMBER", "SECTION", "LENGTH", "QTY", "NOTE"], wordsCol = [false, true, false, false, false, true];
   const half = Math.ceil(rows.length / 2);

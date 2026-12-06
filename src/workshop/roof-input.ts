@@ -23,6 +23,10 @@ export const GABLE_STUDS = z.object({ size: RSEC.optional(), spacing: num(200, 1
 export const OUTRIGGERS = z.object({ size: RSEC.optional(), spacing: num(200, 1500).optional() }, { error: "must be { size, spacing }" });
 export const VERGE = z.object({ overhang: num(0, 1200).optional(), fly_rafter: NAMED.optional(), outriggers: OUTRIGGERS.optional() }, { error: "must be { overhang, fly_rafter, outriggers }" });
 export const BATTENS = z.object({ size: FLAT.optional(), spacing: num(100, 1500).optional(), first: num(0, 1500).optional() }, { error: "must be { size: [width, thickness], spacing, first }" });
+/** Level beams under each plane's rafters (hip kinds): at "mid" (half way along the rafters' span, plate to ridge,
+ *  measured level) or a level distance in from the outside of the wall to the centre of its top face; rows with "mid"
+ *  divide the span equally. */
+export const UNDERPURLINS = z.object({ size: RSEC.optional(), at: z.union([z.literal("mid"), num(100, 15000)], { error: 'is "mid" or a level distance in mm in from the outside of the wall, such as 1500' }).optional(), rows: whole(1, 4).optional() }, { error: 'must be { size: [depth, thickness], at ("mid" or a distance in from the outside of the wall), rows }' });
 /** Optional members: a group as he stated it, or false for none (over a style that has them). */
 const or = <T extends z.ZodTypeAny>(g: T) => z.union([g, z.literal(false)], { error: "must be its sizes, or false for none" });
 
@@ -41,8 +45,9 @@ export const ROOF_STYLE_SHAPE = {
   gable_studs: or(GABLE_STUDS).optional(),
   battens: or(BATTENS).optional(),
   fascia: or(NAMED).optional(),
+  underpurlins: or(UNDERPURLINS).optional(),
 };
-export const ROOF_STYLE = z.object(ROOF_STYLE_SHAPE, { error: "must be the roof's members: rafters, ridge, hip, valley, eave_overhang, tail_cut, seat, verge, ceiling_joists, collar_ties, gable_studs, battens, fascia" }).strict();
+export const ROOF_STYLE = z.object(ROOF_STYLE_SHAPE, { error: "must be the roof's members: rafters, ridge, hip, valley, eave_overhang, tail_cut, seat, verge, ceiling_joists, collar_ties, gable_studs, battens, fascia, underpurlins" }).strict();
 export type RoofStyle = z.infer<typeof ROOF_STYLE>;
 
 /* ---------------- the same, as the tools describe them to a bot (the maker checks them) ---------------- */
@@ -64,4 +69,5 @@ export const ROOF_MEMBERS_TOOL = {
   gable_studs: off(z.object({ size: sec.optional(), spacing: n.optional() })).describe("studs on a gable end wall up to the end rafters; only where stated"),
   battens: off(z.object({ size: z.array(n).optional().describe("[width, thickness], such as [70, 35]"), spacing: n.optional().describe("centres up the slope"), first: n.optional().describe("from the tail's end to the bottom batten, up the slope; else at the tail") })).describe("only where stated"),
   fascia: off(z.object({ size: sec.optional() })).describe("on plumb-cut tails; only where stated"),
+  underpurlins: off(z.object({ size: sec.optional(), at: z.union([z.literal("mid"), n]).optional().describe('"mid" (half way up the rafters, plate to ridge, measured level) or a level distance in mm from the outside of the wall to the centre of its top face'), rows: n.optional().describe('with "mid": 2 or more divide the span equally; default 1') })).describe("hip kinds: level beams under each plane's rafters, seated square to them, mitred at hips and valleys; struts not modelled; only where stated"),
 };

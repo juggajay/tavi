@@ -109,6 +109,7 @@ function roofWords(r: RoofStyle) {
     ["gable studs", opt(r.gable_studs, (x) => `${sz(x.size)}${x.spacing ? ` at ${x.spacing}` : ""}`)],
     ["battens", opt(r.battens, (x) => `${sz(x.size)}${x.spacing ? ` at ${x.spacing}` : ""}`)],
     ["fascia", opt(r.fascia, (x) => sz(x.size))],
+    ["underpurlins", opt(r.underpurlins, (x) => `${sz(x.size)}${x.at !== undefined ? `${x.size ? ", " : ""}${x.at === "mid" ? "half way up the rafters" : `${x.at} in from the wall`}` : ""}${x.rows && x.rows > 1 ? `, ${x.rows} rows` : ""}`)],
   ];
   return parts.filter(([, v]) => v !== undefined && v !== "").map(([k, v]) => `${k}: ${v}`).join("; ");
 }
@@ -383,7 +384,7 @@ const styleShape = {
   sill_trimmer: member.optional(),
   width_is: z.enum(["clear", "between_jambs"]).optional(),
   lintels: z.array(z.object({ up_to: n, size: sec, pieces: n.optional(), on: z.enum(["edge", "flat"]).optional() })).optional().describe("by clear opening width: [{ up_to: 1200, size: [140, 45], pieces: 2, on: 'edge' }, ...]; a wider opening is refused"),
-  roof: z.object(ROOF_MEMBERS_TOOL).optional().describe("the job's roof members, as make_roof_frame takes them (rafters, ridge, hip, valley, overhangs, tail cut, joists, ties, studs, battens, fascia); each given replaces the saved one of the same name"),
+  roof: z.object(ROOF_MEMBERS_TOOL).optional().describe("the job's roof members, as make_roof_frame takes them (rafters, ridge, hip, valley, overhangs, tail cut, joists, ties, studs, battens, fascia, underpurlins); each given replaces the saved one of the same name"),
   floor: FLOOR_STYLE.optional(),
   stair: STAIR_STYLE.optional(),
   deck: DECK_STYLE.optional(),

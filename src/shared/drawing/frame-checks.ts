@@ -416,7 +416,8 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
         if (!sh || r < 0) { why.push(`${R.tag}: a ridge's view has no sheet`); continue; }
         const box = ext(inOwn(r, r)), L = box.hi[0] - box.lo[0], want: number[] = [];
         own.forEach((_, j) => {
-          if (j === r) return;
+          // (a collar tie under the ridge, or an underpurlin, never lands on it)
+          if (j === r || R.members[j].m.kind === "collar_tie" || R.members[j].m.kind === "underpurlin") return;
           const vs = inOwn(r, j), e = ext(vs);
           const gap = Math.min(...vs.map((v) => Math.hypot(...[0, 1, 2].map((i) => Math.max(box.lo[i] - v[i], 0, v[i] - box.hi[i])))));
           if (gap <= 1 && e.hi[0] - e.lo[0] <= R.members[j].m.size[1] + 1 && e.lo[0] > box.lo[0] - 1 && e.hi[0] < box.hi[0] + 1) want.push((e.lo[0] + e.hi[0]) / 2 - box.lo[0]);

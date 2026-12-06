@@ -8,6 +8,7 @@ import { contactOf } from "../shared/drawing/joints.js";
 import { MAX_ROOF_PARTS, ROOF_RECIPE, modelProblem } from "../store/model.js";
 import { planesMeet } from "../shared/calc/roof.js";
 import { MIN_CREEPER, RoofError, type RoofInput, type Resolved, type RoofMade, type RoofMember, type MemberKind, type MemberCutting, type OverrideResult } from "./roof-frame.js";
+import { type Framed, hipTies, hipUnderpurlins } from "./roof-hip-ties.js";
 import { type P2, type Plane, type Cut, type Profile, RAD, dot2, uOf, rafterProfile, heightAbovePlate, hull, overlapDepth } from "./roof-planes.js";
 import { type RoofLine, type RoofEdge, type RoofSkeleton, area, clip, inside, outlineError, eaveOutline, edgeOverhangs, outsideCorner, roofSkeleton, faceRuns, straightCorner } from "./roof-skeleton.js";
 import { hipCover } from "./roof-hip-cover.js";
@@ -123,7 +124,17 @@ export function resolveHipRoof(w: RoofInput, kind: "hip" | "hip-and-valley"): { 
   if (!w.rafters?.set_out_from && !st?.rafters?.set_out_from) assumed.push(rule === "corner" ? "the rafters are set out from each plane's representative directed eave edge's start; merged eaves share that datum" : "between the two ends of a ridge the commons are set out from the one at the start (toward the outline's first corner)");
   const verge = { ...st?.verge, ...w.verge };
   if (verge.overhang || verge.fly_rafter || verge.outriggers) fail(tag, "overhang framing at a mixed roof's gable ends isn't built yet");
-  for (const key of ["ceiling_joists", "collar_ties", "gable_studs"] as const) if ((w[key] ?? st?.[key])) fail(tag, `${key.replace(/_/g, " ")} on hip roofs aren't built yet`);
+  if (w.ceiling_joists ?? st?.ceiling_joists) fail(tag, "ceiling joists on hip roofs aren't built by the roof maker: make the ceiling as a frame of its own with make_ceiling_frame (joists, hanging beams and strutting beams), and leave ceiling_joists off the roof");
+  if (w.gable_studs ?? st?.gable_studs) fail(tag, "gable studs on hip roofs aren't built yet");
+  // Collar ties beside the commons paired across each ridge, and underpurlins under each plane (roof-hip-ties.ts).
+  const ct = pick("collar_ties", w.collar_ties, st?.collar_ties) || undefined, up = pick("underpurlins", w.underpurlins, st?.underpurlins) || undefined;
+  if (ct && !ct.size) missing.push("the collar ties' size");
+  if (ct && ct.height === undefined) missing.push("the collar ties' height (from the top of the plate to the tie's underside)");
+  if (ct && ct.every === undefined) missing.push("which rafter pairs get a collar tie (every pair, or every second or third)");
+  if (up && !up.size) missing.push("the underpurlins' size");
+  if (up && up.at === undefined) missing.push("where the underpurlins go: \"mid\" (half way up the rafters) or their distance in from the outside of the wall");
+  if (up && typeof up.at === "number" && (up.rows ?? 1) > 1) fail(tag, `rows divides the rafters' span equally, so it goes with at "mid"; for one underpurlin ${up.at} in from the wall, leave rows out`);
+  if (up?.size && typeof up.at === "number" && up.at - up.size[1] * Math.cos((pitch ?? 0) * RAD) / 2 < (w.plate_width ?? 0) + E) fail(tag, `an underpurlin ${up.at} in from the outside of the wall would sit over the wall's plate; give it further in than ${r1((w.plate_width ?? 0) + up.size[1] * Math.cos((pitch ?? 0) * RAD) / 2)}`);
   const bt = pick("battens", w.battens, st?.battens) || undefined, fa = pick("fascia", w.fascia, st?.fascia) || undefined;
   if (bt && !bt.size) missing.push("the battens' size");
   if (bt && bt.spacing === undefined) missing.push("the batten spacing");
@@ -159,6 +170,8 @@ export function resolveHipRoof(w: RoofInput, kind: "hip" | "hip-and-valley"): { 
       eave: eave ?? 0, eaves, high: 0, tail, seat, verge: { o: 0 }, beams: {}, material, from, assumed,
       ...(bt?.size && bt.spacing !== undefined ? { battens: { w: bt.size[0], t: bt.size[1], S: bt.spacing, first: bt.first ?? 0 } } : {}),
       ...(fa && fa.size ? { fascia: size(fa.size) } : {}),
+      ...(ct?.size && ct.height !== undefined && ct.every !== undefined ? { ties: { D: ct.size[0], t: ct.size[1], h: ct.height, every: ct.every } } : {}),
+      ...(up?.size && up.at !== undefined ? { purlins: { D: up.size[0], t: up.size[1], at: up.at, rows: up.rows ?? 1 } } : {}),
     },
   };
 }
@@ -1227,15 +1240,33 @@ export function buildHipRoof(r: Resolved): RoofMade {
       else throw e;
     }
   }
+  // His collar ties and underpurlins on the frame as made (roof-hip-ties.ts), before the fascias and battens.
+  let extra: { part: ModelPart; member: RoofMember }[] = [], tied: ReturnType<typeof hipTies> | undefined, purlined: ReturnType<typeof hipUnderpurlins> | undefined;
+  if (r.ties || r.purlins) {
+    const framed: Framed[] = finished.map(f => ({ part: f.part, member: f.member, frame: f.frame, kind: f.beam.kind, name: f.beam.name, plane: f.beam.plane, centre: f.beam.centre, against: f.beam.faces.map(x => x.against), line: f.beam.line }));
+    // (a ridge's end at the roof's set-out start, where its commons are set out from, as the set-out has it)
+    const startOf = (line: RoofLine): Vec3 => {
+      const d: P2 = [line.b[0] - line.a[0], line.b[1] - line.a[1]], axis = Math.abs(dot2(d, firstDir)) > 0.5 * Math.hypot(d[0], d[1]) ? firstDir : inward;
+      return (dot2(xy(line.a), axis) <= dot2(xy(line.b), axis)) === fromStart ? line.a : line.b;
+    };
+    const given = { r, sk, faces, top0, made: framed, ridges: hosts.filter(h => h.kind === "ridge" && h.line).map(h => ({ id: h.id, line: h.line! })), startOf, solidOf };
+    tied = r.ties ? hipTies(given) : undefined;
+    const ties = tied ? tied.parts.map((part, i) => ({ part, member: tied!.members[i] })) : [];
+    purlined = r.purlins ? hipUnderpurlins({ ...given, others: [...framed, ...ties] }) : undefined;
+    // (a hip or valley notched over the underpurlins that meet under it)
+    for (const [id, part] of purlined?.notched ?? []) finished.find(f => f.member.id === id)!.part = part;
+    extra =[...ties, ...(purlined ? purlined.parts.map((part, i) => ({ part, member: purlined!.members[i] })) : [])];
+    leftOut.push(...(tied?.leftOut ?? []), ...(purlined?.leftOut ?? []));
+  }
   // His fascias and battens on the frame as made (roof-hip-cover.ts): fascias as members, battens as members when the
   // whole roof stays within the limit, else counted rows.
-  const cover = r.fascia || r.battens ? hipCover({ r, sk, faces, top0, material: r.material, each, made: finished.map(f => ({ part: f.part, member: f.member })),
+  const cover = r.fascia || r.battens ? hipCover({ r, sk, faces, top0, material: r.material, each, made: [...finished.map(f => ({ part: f.part, member: f.member })), ...extra],
     eaveU: pl => { const e = planeEdges.get(pl.id)?.[0]; return e ? e.u - e.o : 0; }, eaveO: pl => planeEdges.get(pl.id)?.[0]?.o ?? 0, edgesOf: pl => (planeEdges.get(pl.id) ?? []).map(e => e.edge).filter(i => i >= 0) }) : undefined;
   if (cover) leftOut.push(...cover.leftOut);
-  const total = finished.length + (cover?.parts.length ?? 0);
+  const total = finished.length + extra.length + (cover?.parts.length ?? 0);
   if (total > MAX_ROOF_PARTS) fail(tag, `this roof has ${total} members and the limit is ${MAX_ROOF_PARTS}`);
   // (a batten has no cutting facts of its own: its plane's rows say its lengths and cuts)
-  const members = [...finished.map(f => f.member), ...(cover?.members ?? [])], parts = [...finished.map(f => f.part), ...(cover?.parts ?? [])], cutting = members.filter(m => m.kind !== "batten").map(m => m.cutting!);
+  const members = [...finished.map(f => f.member), ...extra.map(x => x.member), ...(cover?.members ?? [])], parts = [...finished.map(f => f.part), ...extra.map(x => x.part), ...(cover?.parts ?? [])], cutting = members.filter(m => m.kind !== "batten").map(m => m.cutting!);
   const counts: Record<string, number> = {}, sections = new Map<string, { metres: number; members: number }>();
   for (const m of members) { counts[m.name] = (counts[m.name] ?? 0) + 1; const key = m.kind === "batten" ? `${m.size.join(" x ")} (batten)` : m.size.join(" x "), old = sections.get(key) ?? { metres: 0, members: 0 }; old.metres += m.length / 1000; old.members++; sections.set(key, old); }
   if (cover?.counted && r.battens) sections.set(`${r.battens.w} x ${r.battens.t} (batten)`, { metres: cover.counted.metres, members: cover.counted.pieces });
@@ -1371,6 +1402,8 @@ export function buildHipRoof(r: Resolved): RoofMade {
         ...(oneEave || !cornerWords().length ? {} : { corners: `${cornerWords().join(". ")}.` }),
       },
       bears: ["Birdsmouth bearing_faces_mm gives actual finite plate contacts; a seat cut alone does not establish plate bearing. Ends without plate contact butt the real sides or ends of hips, valleys and ridges; hips are dropped with square tops; valley tops follow their centre line. Roof-plane cuts trim corners and extended caps to the finite roof faces; use the reported roof_plane_cuts for those finished faces."],
+      ...(tied?.facts ? { collar_ties: tied.facts } : {}),
+      ...(purlined?.facts ? { underpurlins: purlined.facts } : {}),
       ...(cover?.fascias ? { fascias: cover.fascias } : {}),
       ...(cover?.battens ? { battens: cover.battens, batten_planes: cover.battenPlanes } : {}),
       cutting, skeleton: sk, frame: { origin: r.origin, dir: r.dir },

@@ -15,7 +15,8 @@
 // plane P1's common rafter 1200 from the set-out end, "P1-start" and "P1-end" its end rafters, "ridge", "CJ-r1200" the
 // ceiling joist beside the rafter pair at 1200, "CT-r1200" its collar tie, "GS-start-1950" the gable stud 1950 from the
 // front on the start end, "P1-OR-start-2" the second outrigger up the slope, "P1-fly-start", "P1-B3" the third batten,
-// "P1-fascia". The owner's own changes find their rafter by that id each time.
+// "P1-fascia"; on a hip roof "CT-P1-r3000" the collar tie beside that common's pair and "P1-UP1" plane P1's first row
+// of underpurlin (roof-hip-ties.ts). The owner's own changes find their rafter by that id each time.
 import { z } from "zod";
 import type { Dim3, ModelMaterial, ModelPart, ModelPayload, RecipeValue, Solid, Vec3 } from "../shared/protocol.js";
 import { MAX_ROOF_PARTS, ROOF_RECIPE } from "../store/model.js";
@@ -31,6 +32,7 @@ export const MIN_GAP = 20; // a rafter on the set-out closer than this to an end
 export const MIN_STUD = 100; // a gable stud shorter than this is left out
 export const MIN_CREEPER = 300; // a hip roof's creeper whose finished length is under this is left out
 export const MIN_BATTEN = 300; // a hip roof's batten piece shorter than this (on the rafters, long point to long point) is left out
+export const MIN_UNDERPURLIN = 600; // a hip roof's underpurlin piece shorter than this (long point to long point) is left out
 const MATERIALS = ["pine", "hardwood", "oak", "walnut", "ply", "mdf", "steel", "concrete", "plain"] as const;
 const EPS = 1e-6;
 
@@ -167,7 +169,9 @@ export type Resolved = {
   studs?: { D: number; t: number; S: number };
   battens?: { w: number; t: number; S: number; first: number };
   fascia?: { D: number; t: number };
-  beams: { low?: { D: number; t: number }; high?: { D: number; t: number } };
+  /** A hip roof's underpurlins: their section, where (mid, or a level distance in from the wall), and how many rows. */
+  purlins?: { D: number; t: number; at: "mid" | number; rows: number };
+  beams:{ low?: { D: number; t: number }; high?: { D: number; t: number } };
   material: ModelMaterial;
   /** Where each value came from: "given", "style <name>", "walls <arrangement>" or "assumed". */
   from: Record<string, string>;
@@ -306,6 +310,7 @@ export function resolveRoof(w: RoofInput): { r: Resolved; missing: string[] } {
   const gs = group("gable_studs", w.gable_studs, st?.gable_studs);
   const bt = group("battens", w.battens, st?.battens);
   const fa = group("fascia", w.fascia, st?.fascia);
+  if (group("underpurlins", w.underpurlins, st?.underpurlins)) refuse(`${tag}: underpurlins are built on hip roofs only so far. Leave them out, or make it a hip roof.`);
   if (kind === "skillion" && (cj || ct || gs)) refuse(`${tag}: ${cj ? "ceiling joists" : ct ? "collar ties" : "gable studs"} are for a gable; a skillion's ceiling goes on its rafters, and studs under its end rafters aren't built yet. Leave them out.`);
   if (cj && !cj.size) missing.push("the ceiling joists' size");
   if (cj && !cj.beside_rafters && cj.spacing === undefined) missing.push("where the ceiling joists go: beside every rafter, or their spacing");
@@ -359,7 +364,7 @@ export function resolveRoof(w: RoofInput): { r: Resolved; missing: string[] } {
 
 /* ---------------- building ---------------- */
 
-export type MemberKind = "rafter" | "end_rafter" | "fly_rafter" | "ridge" | "hip" | "valley" | "crown_rafter" | "creeper" | "valley_creeper" | "cripple_creeper" | "outrigger" | "ceiling_joist" | "collar_tie" | "gable_stud" | "batten" | "fascia" | "beam";
+export type MemberKind = "rafter" | "end_rafter" | "fly_rafter" | "ridge" | "hip" | "valley" | "crown_rafter" | "creeper" | "valley_creeper" | "cripple_creeper" | "outrigger" | "ceiling_joist" | "collar_tie" | "gable_stud" | "batten" | "fascia" | "beam" | "underpurlin";
 /** A member in the roof's own frame, as the drawings read it: its plan outline, its outline in the section across the
  *  roof (y, z), its extent along x, and for a rafter its profile and centre. */
 export type RoofMember = {
@@ -391,6 +396,10 @@ export type MemberCutting = {
   eave_mm?: number;
   /** Unit plane normal and face vertices in member axes, x from the low top long point. */
   roof_plane_cuts?: { end: "low" | "high"; plane: string; normal: Vec3; offset_mm: number; face_mm: Vec3[] }[];
+  /** A hip roof's hip or valley deeper than the rafters, notched over the underpurlins that meet under it: a flat notch
+   *  across its underside, from and to (along it from its low top long point, as its other stations) and how deep,
+   *  square to its underside. */
+  notches?: { over: string[]; from_mm: number; to_mm: number; depth_mm: number }[];
 };
 export type RafterKind = { kind: string; count: number; planes: string; size: string; overall_mm: number; measured: string; to_each_cut_mm: Record<string, number>; plumb_cut: string; seat_cut: string; birdsmouth: string; tail: string; ids: string[] };
 export type OverrideResult = { n: number; what: string; result: string };
@@ -422,6 +431,12 @@ export type RoofFacts = {
   batten_planes?: { plane: string; rows: number; pieces: number; metres: number; row_lengths_mm: number[][]; end_cuts: string; top_row: string; left_out?: string }[];
   /** A hip roof's fascias: each board, long point to long point, with its two ends; each square end said corner by corner. */
   fascias?: { size: string; said: string; boards: { id: string; plane: string; length_mm: number; ends: string[] }[]; corners: string[]; metres: number };
+  /** A hip roof's collar ties: each beside a pair of commons across a ridge, its length long point to long point on
+   *  its underside and its underside above the floor. */
+  collar_ties?: { size: string; said: string; ties: { id: string; ridge: string; rafters: [string, string]; length_mm: number; underside_mm: number }[]; metres: number };
+  /** A hip roof's underpurlins: how they are seated and placed, then each piece (long point to long point), its row, where
+   *  its top face's centre is (in from its wall, and above the floor) and its two ends in words. */
+  underpurlins?: { size: string; said: string; rows: { row: number; at: string }[]; pieces: { id: string; plane: string; row: number; at_mm: number; top_mm: number; length_mm: number; ends: string[] }[]; metres: number };
   left_out?: string[];
   overrides?: OverrideResult[];
   warnings?: string[];
