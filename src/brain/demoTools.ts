@@ -177,6 +177,7 @@ export const TOOL_LABELS: Record<string, string> = {
   save_wall_style: "Saving the framing style",
   wall_styles: "Reading the framing styles",
   look_at_model: "Having a look at the model",
+  open_project_space: "Opening it in the project space",
   save_model: "Saving the model",
   list_computers: "Checking the other computer",
   list_computer_folder: "Looking on the other computer",

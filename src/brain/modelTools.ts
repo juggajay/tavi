@@ -18,6 +18,7 @@ import { DESIGN_RULES, JOINT_RULE_IDS } from "../shared/model3d/designRules.js";
 import { recordSource } from "./sourceLedger.js";
 import { itemAccess, recordFileMaker } from "../hq/ownership.js";
 import { landing } from "../gateway/preview.js";
+import { openProjectSpace } from "../gateway/space-open.js";
 
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
 const err = (message: string) => json({ error: message });
@@ -297,6 +298,17 @@ export const modelTools = (ctx: TurnCtx) =>
         },
       ),
       tool(
+        "open_project_space",
+        "Open a saved 3D model, or a set of models (an arrangement), in the project space on the owner's PC, the way his Open " +
+          "project space button does: only when he asks you to in his own words ('open it in the project space'). item: its item " +
+          "id or exact title. It is only a view: nothing is changed, saved, applied or answered. Say what the answer says.",
+        { item: z.string().min(1).max(200).describe("The model's item id, or its exact title") },
+        async ({ item }) => {
+          const r = openProjectSpace(ctx, item);
+          return "error" in r ? err(r.error) : json(r);
+        },
+      ),
+      tool(
         "save_model",
         "Save a model as a file the owner keeps: as 'picture' (a PNG of the view on screen), 'glb' (a 3D file with its materials, " +
           "opens in most 3D viewers), 'stl' (a 3D file in millimetres, for CAD or a 3D printer), 'blend' (the Blender scene, to polish " +
@@ -320,7 +332,7 @@ export const modelTools = (ctx: TurnCtx) =>
       ),
     ],
     // Showing and looking only read. Saving and rendering write files: on a test turn only in dev (the dev data folder).
-    ["list_joints", "repair_joints", "joint_model", "show_model", "look_at_model", "assembly_view", "room_view", "arrange_models", "change_arrangement", "check_walls", "make_wall_frame", "change_wall_frame", "wall_styles", "check_floor", "check_stair", "check_deck", "check_pergola", "check_ceiling", "check_roof", "make_roof_frame", "change_roof_frame", "make_lattice", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
+    ["list_joints", "repair_joints", "joint_model", "show_model", "look_at_model", "open_project_space", "assembly_view", "room_view", "arrange_models", "change_arrangement", "check_walls", "make_wall_frame", "change_wall_frame", "wall_styles", "check_floor", "check_stair", "check_deck", "check_pergola", "check_ceiling", "check_roof", "make_roof_frame", "change_roof_frame", "make_lattice", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
   );
 
 /** Rendering, and the proposal page (Stage 9.6b): background jobs in Blender, added to the model tools. */

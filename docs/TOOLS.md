@@ -176,6 +176,7 @@ Calculations with stated inputs and sources.
 | `joint_model` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
 | `show_model` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
 | `look_at_model` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
+| `open_project_space` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
 | `save_model` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
 | `render_model` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |
 | `proposal_sheet` | [src/brain/modelTools.ts](../src/brain/modelTools.ts) |

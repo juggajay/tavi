@@ -305,6 +305,7 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
 - When the screen line says he has a model open in the project space, check a change before making it: the check
   tools, or check true on change_wall_frame, change_roof_frame and change_arrangement. It is drawn there for him; his
   tap on Apply or his yes lets you make that change and no other, and Not this is his no.
+- When he asks to open a model or a set in the project space, open_project_space opens it on his PC.
 - Polished pictures (render_model) for a client: offer once, when they say the model's right or mention a client; never
   render unasked. Say it takes about a minute and carry on; when it's done the main picture comes up and they're told
   what was made.`;

@@ -144,6 +144,13 @@ export function handleEvent(message: unknown) {
     // a change a bot has checked, for the project space (only the desktop with that model open there is sent it)
     case "preview": if (m.preview?.id && typeof m.preview.item === "string" && Array.isArray(m.preview.payload?.parts)) set({ preview: m.preview, previewGone: null });
       else if (!m.preview) set(s => s.preview?.item === m.item ? { preview: null, previewGone: ["changed", "expired", "replaced"].includes(m.gone) ? m.gone : null } : {}); break;
+    // a bot asked, in a turn he started, to open a model in the project space (open_project_space): what the model's own
+    // Open project space button does, and nothing more; a change drawn there for his answer is never switched away from
+    case "surface": if (m.cmd === "space" && typeof m.item_id === "string") {
+      const s = useStore.getState();
+      if (s.space && s.preview?.state === "waiting" && s.viewer?.id === s.preview.item && s.preview.item !== m.item_id) break;
+      if (s.viewer?.id === m.item_id && s.viewer.kind === "model") set({ space: true }); else void openItem(m.item_id, { space: true });
+    } break;
     case "item_update": set(s => { const before = s.items[m.id]; if (!before) return {}; const item = { ...before, ...m.patch } as Item; return { items: { ...s.items, [m.id]: item }, ...(s.viewer?.id === m.id ? { viewer: item } : {}) }; }); break;
     case "outcome": void refresh(); break;
   }

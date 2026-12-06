@@ -363,7 +363,9 @@ export type SurfaceCommand =
   /** The desktop's file viewer (Stage 15.1), opened at a group, a job or the words searched for ("everything for Example Lake"). */
   | { cmd: "files"; group?: string; job?: string; q?: string }
   /** The desktop's live view of the assistant's browser (Stage 15.2), in the right-hand pane. */
-  | { cmd: "browser" };
+  | { cmd: "browser" }
+  /** Open this saved model in the desktop's project space, as its Open project space button does (open_project_space, when he asks). */
+  | { cmd: "space"; item_id: string };
 export type ModelOp = "apart" | "together" | "sizes" | "no_sizes" | "look" | "turn" | "reset";
 export type ModelSide = "top" | "front" | "side" | "back" | "underneath";
 /** A picture of a model: three-quarter assembled (hero), the same pulled apart, or straight on from one side. */
