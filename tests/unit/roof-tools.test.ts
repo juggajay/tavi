@@ -161,7 +161,8 @@ assert.equal((await call("change_roof_frame", { item: ch3.item, changes: [{ acti
 const b = await build("b");
 void b;
 assert.equal((await call("make_roof_frame", { tag: "R1", kind: "gable", on: "Set B on its slab", walls: { eaves: ["W1", "W3"] }, style: "Set A", pitch: 25 })).error, "R1: W1 and W3 don't line up end to end, so the roof's outline isn't a rectangle; use a hip or hip-and-valley roof with an outline polygon.");
-assert.match((await call("make_roof_frame", { tag: "R1", kind: "hip", on: "Set A on its slab", walls: { eaves: ["W1", "W3"] }, style: "Set A", pitch: 25 })).error, /give the hip roof as an outline polygon and one plate height/);
+// (a hip roof is made on walls now, reading them all round: named eave walls are refused, roof-hip-on-walls.test.ts)
+assert.match((await call("make_roof_frame", { tag: "R1", kind: "hip", on: "Set A on its slab", walls: { eaves: ["W1", "W3"] }, style: "Set A", pitch: 25 })).error, /^R1: a hip roof bears on its walls all round, so it takes no eave, low or high walls/);
 assert.equal((await call("make_roof_frame", { tag: "R1", kind: "gable", on: "Set A on its slab", walls: { eaves: ["W1", "W9"] }, style: "Set A", pitch: 25 })).error, "R1: there's no wall \"W9\" in Set A on its slab; its walls are W1, W2, W3, W4 and R1.".replace(", W4 and R1", " and W4"));
 assert.match((await call("make_roof_frame", { tag: "R1", kind: "gable", on: "Set A on its slab", walls: { eaves: ["W1", "W2"] }, style: "Set A", pitch: 25 })).error, /^R1: W1 and W2 aren't parallel; use a hip or hip-and-valley roof with an outline polygon\.$/);
 assert.equal((await call("make_roof_frame", { tag: "R1", kind: "gable", walls: { eaves: ["W1", "W3"] }, style: "Set A", pitch: 25 })).error, "R1: walls are named in an arrangement; give on (the arrangement's item or exact name) too.");

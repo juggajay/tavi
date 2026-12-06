@@ -7,7 +7,7 @@ import { intersect, volumeOf } from "../shared/model3d/csg.js";
 import { contactOf } from "../shared/drawing/joints.js";
 import { MAX_ROOF_PARTS, ROOF_RECIPE, modelProblem } from "../store/model.js";
 import { planesMeet } from "../shared/calc/roof.js";
-import { MIN_CREEPER, RoofError, type RoofInput, type Resolved, type RoofMade, type RoofMember, type MemberKind, type MemberCutting, type OverrideResult } from "./roof-frame.js";
+import { MIN_CREEPER, RoofError, hipSite, type HipSite, type WallEdge, type RoofInput, type Resolved, type RoofMade, type RoofMember, type MemberKind, type MemberCutting, type OverrideResult } from "./roof-frame.js";
 import { type Framed, hipTies, hipUnderpurlins } from "./roof-hip-ties.js";
 import { type P2, type Plane, type Cut, type Profile, RAD, dot2, uOf, rafterProfile, heightAbovePlate, hull, overlapDepth } from "./roof-planes.js";
 import { type RoofLine, type RoofEdge, type RoofSkeleton, SkeletonError, area, clip, inside, outlineError, eaveOutline, edgeOverhangs, outsideCorner, roofSkeleton, faceRuns, straightCorner } from "./roof-skeleton.js";
@@ -53,7 +53,31 @@ export function heightWords(edges: RoofEdge[], plates: number[]): string {
   return [...by].sort((a, b) => b[0] - a[0]).map(([h, xs]) => `${list(xs)}: ${h}`).join("; ");
 }
 
-export function resolveHipRoof(w: RoofInput, kind: "hip" | "hip-and-valley"): { r: Resolved; missing: string[] } {
+/** Each outline edge of a hip roof made on walls: its wall's top for its plate, its walls' names, and what he said by
+ *  wall name (an eave, a gable, its own overhang or a Dutch gable). */
+export function edgesOnWalls(tag: string, s: HipSite): RoofEdge[] {
+  const said = new Map(Object.entries(s.walls?.edges ?? {}).map(([k, v]) => [k.trim().toLowerCase(), { k, v }]));
+  const under = s.sides.flatMap(x => x.walls), words = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0] ?? "");
+  for (const [low, { k }] of said) if (!under.some(n => n.toLowerCase() === low)) fail(tag, `${k} isn't under an edge of the roof, so it can't take an edge's own values; the walls under its edges are ${words([...new Set(under)])}`);
+  return s.sides.map((x, i) => {
+    const own = x.walls.flatMap(n => said.get(n.toLowerCase()) ?? []);
+    if (new Set(own.map(o => JSON.stringify(o.v))).size > 1) fail(tag, `${words(own.map(o => o.k))} are one edge (edge ${i + 1}, in one line at one plate height), so they take one eave, gable or Dutch gable: give it on one of them`);
+    const v = own[0]?.v, o: Exclude<WallEdge, string> = typeof v === "string" ? { kind: v } : v ?? {};
+    return { kind: o.kind ?? "eave", plate_height: x.z, wall: x.walls.join(" and "), ...(o.overhang !== undefined ? { overhang: o.overhang } : {}), ...(o.dutch_gable ? { dutch_gable: o.dutch_gable } : {}) };
+  });
+}
+
+/** A hip roof made on walls, as if given by numbers: its outline, each edge's plate height and the plate width are theirs. */
+function fromWalls(w: RoofInput, s: HipSite): RoofInput {
+  for (const k of ["outline", "plate_height", "plate_heights", "plate_width", "low_plate_height", "high_plate_height"] as const) if (w[k] !== undefined) fail(w.tag, `it sits on the walls of ${s.arrangement}, so its ${k.replace(/_/g, " ").replace(/s$/, "")} comes from them; leave ${k} out`);
+  if (new Set(s.sides.map(x => x.width)).size > 1) fail(w.tag, "the walls under its edges aren't one thickness; a hip roof bears on one plate width");
+  return { ...w, outline: { points: s.points, edges: edgesOnWalls(w.tag, s) }, plate_width: s.sides[0].width };
+}
+
+export function resolveHipRoof(given: RoofInput, kind: "hip" | "hip-and-valley"): { r: Resolved; missing: string[] } {
+  const site = hipSite(given);
+  if (given.site && !site) fail(given.tag, "its walls were read for a gable or skillion; read them again for a hip roof with change_roof_frame walls, or give the hip roof as an outline polygon");
+  const w = site ? fromWalls(given, site) : given;
   const missing: string[] = [], from: Record<string, string> = {}, assumed: string[] = [], tag = w.tag, st = w.style?.roof;
   const pick = <T>(key: string, own: T | undefined, styled: T | undefined, need?: string): T | undefined => {
     if (own !== undefined) { from[key] = "given"; return own; }
@@ -61,7 +85,10 @@ export function resolveHipRoof(w: RoofInput, kind: "hip" | "hip-and-valley"): { 
     if (need) missing.push(need);
     return undefined;
   };
-  if (w.site) fail(tag, "give the hip roof as an outline polygon and one plate height (an edge may give its own)");
+  if (site) {
+    from.outline = from.plates = `walls ${site.arrangement}`;
+    assumed.push(`the outline is the outside of the walls of ${site.arrangement} as they stand, each corner where the two frames meet`, "each edge's plate is the top of its wall's top plate", `the plates are the walls' thickness, ${site.sides[0].width} wide`);
+  }
   if (w.low_plate_height !== undefined || w.high_plate_height !== undefined || w.low_beam || w.high_beam) fail(tag, "hip roofs need one plate height");
   if (w.high_overhang !== undefined) fail(tag, "give one eave_overhang for a hip roof");
   const pitch = w.pitch;
@@ -72,7 +99,8 @@ export function resolveHipRoof(w: RoofInput, kind: "hip" | "hip-and-valley"): { 
   if (w.plate_width === undefined) missing.push("the wall plates' width");
   let points: P2[] = [], edges: RoofEdge[] = [];
   let inverseTurn = false;
-  let origin: P2 = w.outline?.at ?? [0, 0], roofDir: P2 = [1, 0];
+  // (on walls: the frame the walls' outline was read in, square to them)
+  let origin: P2 = site ? site.origin : w.outline?.at ?? [0, 0], roofDir: P2 = site ? site.dir : [1, 0];
   if (!w.outline) missing.push("the outline's points and an eave or gable value for each edge");
   else if (w.outline.points) {
     if (w.outline.length !== undefined || w.outline.width !== undefined) fail(tag, "give points or length and width for the outline");
@@ -177,10 +205,10 @@ export function resolveHipRoof(w: RoofInput, kind: "hip" | "hip-and-valley"): { 
   return {
     missing: [...new Set(missing)],
     r: {
-      input: w, kind, skeleton: made, ...(dutch ? { dutch } : {}),
+      input: given, kind, skeleton: made, ...(dutch ? { dutch } : {}),
       L: points.length ? Math.max(...xs) - Math.min(...xs) : 0,
       B: points.length ? Math.max(...ys) - Math.min(...ys) : 0,
-      origin, dir: roofDir, on: null,
+      origin, dir: roofDir, on: site ? site.arrangement : null,
       // (with different plate heights, the lowest: each plane bears at its own, r.plates)
       front: { z: plates ? Math.min(...known) : plate ?? 0, w: w.plate_width ?? 0 },
       back: { z: plates ? Math.min(...known) : plate ?? 0, w: w.plate_width ?? 0 },

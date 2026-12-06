@@ -66,6 +66,25 @@ const STYLE_REF = z.object({ name: z.string().max(40), from: z.string().max(80).
 /** A hip end finished in a Dutch gable, on its wall's edge: one of the gable's width, its setback from the end wall's
  *  outside, or its barge length (foot to ridge along the rafter); the waling plate's size if not the rafters'. */
 const DUTCH = z.object({ width: num(1, 30000).optional(), setback: num(0, 15000).optional(), barge: num(1, 20000).optional(), trimmer: SIZED.optional() }, { error: "must be { width }, { setback } or { barge } in mm, and trimmer: { size } if it isn't the rafters' size" }).strict();
+/** A hip roof's edge said by its wall's piece name (a roof made on an arrangement's walls): eave or gable, or its own
+ *  overhang or Dutch gable. Its place and plate height are the wall's own. */
+export const WALL_EDGE = z.union([z.enum(["eave", "gable"]), z.object({ kind: z.enum(["eave", "gable"]).optional(), overhang: num(0, 1500).optional(), dutch_gable: DUTCH.optional() }).strict()], { error: 'must be "eave", "gable" or { kind, overhang, dutch_gable }' });
+/**
+ * A hip roof on an arrangement's walls (roof-walls.ts): its outline in its own frame (origin and dir put that frame on the
+ * plan), the outside of the walls; each edge's walls (one, or more in one line at one height), their top and thickness;
+ * the walls inside the outline, and any not named in around; and what he said by wall name (walls: around, edges).
+ */
+const HIP_SITE = z.object({
+  arrangement: z.string().max(200),
+  item: z.string().max(200),
+  origin: PT,
+  dir: PT,
+  points: z.array(PT).min(4).max(24),
+  sides: z.array(z.object({ walls: z.array(z.string().max(40)).min(1).max(24), z: n, width: n }).strict()).min(4).max(24),
+  inside: z.array(z.string().max(40)).max(24),
+  others: z.array(z.string().max(40)).max(24).optional(),
+  walls: z.object({ around: z.array(z.string().max(40)).max(24).optional(), edges: z.record(z.string().max(40), WALL_EDGE).optional() }).strict().optional(),
+}).strict();
 export const ROOF = z.object({
   tag: TAG,
   title: z.string().max(120).optional(),
@@ -81,7 +100,7 @@ export const ROOF = z.object({
   low_plate_height: num(300, 12000).optional(),
   high_plate_height: num(300, 12000).optional(),
   plate_width: num(35, 400).optional(),
-  site: SITE.optional(),
+  site: z.union([SITE, HIP_SITE]).optional(),
   ...ROOF_STYLE_SHAPE,
   high_overhang: num(0, 1500).optional(),
   low_beam: SIZED.optional(),
@@ -94,6 +113,10 @@ export const ROOF = z.object({
 export type RoofInput = z.infer<typeof ROOF>;
 export type RoofOverride = z.infer<typeof OVERRIDE>;
 export type RoofSite = z.infer<typeof SITE>;
+export type HipSite = z.infer<typeof HIP_SITE>;
+export type WallEdge = z.infer<typeof WALL_EDGE>;
+/** A hip roof's walls, when it was made on them (its site has an outline). */
+export const hipSite = (w: RoofInput): HipSite | undefined => (w.site && "points" in w.site ? w.site : undefined);
 const KEYS = Object.keys(ROOF.shape);
 
 /** A roof that can't be made, in one sentence naming the roof. */
@@ -182,7 +205,14 @@ export type Resolved = {
 export function resolveRoof(w: RoofInput): { r: Resolved; missing: string[] } {
   const tag = w.tag;
   const kind = roofKind(tag, w.kind);
-  if (kind === "hip" || kind === "hip-and-valley") return resolveHipRoof(w, kind);
+  if (kind === "hip" || kind === "hip-and-valley") {
+    try {
+      return resolveHipRoof(w, kind);
+    } catch (e) {
+      throw wallWords(e, w);
+    }
+  }
+  if (hipSite(w)) refuse(`${tag}: its walls were read for a hip roof's outline; read them again for a ${kind} with change_roof_frame walls, naming ${kind === "gable" ? "the two walls its eaves bear on" : "its low and high walls"}.`);
   if (w.outline?.points || w.outline?.edges) refuse(`${tag}: give a hip or hip-and-valley kind for an outline polygon.`);
   if (w.pitches?.some(p => p !== w.pitch)) refuse(`${tag}: unequal pitches aren't built yet.`);
   if (w.plate_heights?.some(h => h !== w.plate_height)) refuse(`${tag}: different plate heights aren't built for this roof.`);
@@ -213,7 +243,7 @@ export function resolveRoof(w: RoofInput): { r: Resolved; missing: string[] } {
   let ends: EndWall[] = [];
   let on: string | null = null;
   if (w.site) {
-    const s = w.site;
+    const s = w.site as RoofSite;
     ({ length: L, width: B, origin, dir } = s);
     front = { z: s.front.z, w: s.front.width, wall: s.front.wall, plates: s.front.plates };
     back = { z: s.back.z, w: s.back.width, wall: s.back.wall, plates: s.back.plates };
@@ -438,6 +468,9 @@ export type RoofFacts = {
    *  its top face's centre is (in from its wall, and above the floor) and its two ends in words. */
   underpurlins?: { size: string; said: string; rows: { row: number; at: string }[]; pieces: { id: string; plane: string; row: number; at_mm: number; top_mm: number; length_mm: number; ends: string[] }[]; metres: number };
   left_out?: string[];
+  /** A hip roof made on an arrangement's walls: its outline as read from them, edge by edge (plan points), the walls
+   *  inside it, any not named in around, and all that in words. */
+  on_walls?: { arrangement: string; edges: { edge: number; walls: string[]; from_mm: P2; to_mm: P2; length_mm: number; plate_mm: number; width_mm: number }[]; inside: string[]; not_read?: string[]; said: string };
   overrides?: OverrideResult[];
   warnings?: string[];
   assumed?: string[];
@@ -454,7 +487,15 @@ type Raft = { id: string; kind: "end" | "common" | "added" | "double"; x0: numbe
 
 /** Build the roof from what resolveRoof found (a missing size has already stopped it). Refusals are one sentence. */
 export function buildRoof(r: Resolved): RoofMade {
-  if (r.kind === "hip" || r.kind === "hip-and-valley") return buildHipRoof(r);
+  if (r.kind === "hip" || r.kind === "hip-and-valley") {
+    const s = hipSite(r.input);
+    try {
+      const made = buildHipRoof(r);
+      return s ? onItsWalls(made, s) : made;
+    } catch (e) {
+      throw wallWords(e, r.input);
+    }
+  }
   const tag = r.input.tag, { L, B, kind } = r;
   const p = r.pitch, c = Math.cos(p * RAD), s = Math.sin(p * RAD), T = Math.tan(p * RAD);
   const { D, t, S } = r.rafters;
@@ -942,6 +983,36 @@ function roofFacts(r: Resolved, members: RoofMember[], g: { top0: number; uHigh:
     parts: members.length,
   };
   return facts;
+}
+
+/* ---------------- a hip roof on an arrangement's walls ---------------- */
+
+/** A hip roof on walls: a refusal naming its outline's edges ("edge 3") says each one's walls too ("edge 3 (W3)"). */
+function wallWords(e: unknown, w: RoofInput): unknown {
+  const s = hipSite(w);
+  if (!s || !(e instanceof RoofError)) return e;
+  const who = (k: string) => (s.sides[Number(k) - 1] ? `${k} (${s.sides[Number(k) - 1].walls.join(" and ")})` : k);
+  const said = e.message.replace(/\b(edges?) (\d+(?:(?:, | and )\d+)*)/g, (_all, word: string, list: string) => `${word} ${list.replace(/\d+/g, who)}`);
+  return said === e.message ? e : new RoofError(said);
+}
+
+/** Its plan point from a point in the roof's own frame. */
+const onPlan = (s: { origin: P2; dir: P2 }, p: P2): P2 => [s.origin[0] + s.dir[0] * p[0] - s.dir[1] * p[1], s.origin[1] + s.dir[1] * p[0] + s.dir[0] * p[1]];
+
+/** A hip roof made on walls: its facts say the outline as read from them, edge by edge, and the walls inside it. */
+function onItsWalls(made: RoofMade, s: HipSite): RoofMade {
+  const n = s.points.length;
+  const edges = s.sides.map((x, i) => {
+    const a = s.points[i], b = s.points[(i + 1) % n];
+    return { edge: i + 1, walls: x.walls, from_mm: onPlan(s, a).map(r1) as P2, to_mm: onPlan(s, b).map(r1) as P2, length_mm: r1(Math.hypot(b[0] - a[0], b[1] - a[1])), plate_mm: x.z, width_mm: x.width };
+  });
+  const inside = s.inside.length ? ` ${words(s.inside)} ${s.inside.length > 1 ? "are" : "is"} inside the outline, so no edge bears on ${s.inside.length > 1 ? "them" : "it"}.` : "";
+  const unused = s.others?.length ? ` Not named in around, so not read: ${words(s.others)}.` : "";
+  const said = `Its outline is the outside of the walls of ${s.arrangement} as they stand, each corner where the two frames meet: ${edges.map((e) => `edge ${e.edge} on ${words(e.walls)} (${e.length_mm} long, plate ${e.plate_mm})`).join("; ")}. Each edge's plate is its wall's top and the plates are the walls' ${s.sides[0].width} thickness.${inside}${unused}`;
+  made.facts.on_walls = { arrangement: s.arrangement, edges, inside: s.inside, ...(s.others?.length ? { not_read: s.others } : {}), said };
+  made.facts.geometry = `${made.facts.geometry} It sits on the walls of ${s.arrangement}.`;
+  made.payload.note = `${made.payload.note ?? ""}, on ${s.arrangement}`.slice(0, 200);
+  return made;
 }
 
 /** A roof from its description (its style already in it): the model and its facts, or a sentence saying why not. */

@@ -276,8 +276,9 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
   on the wall or the arrangement): the drawings and the model come from the same wall values. If he changes a wall,
   refresh it in the arrangement and reissue the drawings.
 - Roofs (check_roof, make_roof_frame, change_roof_frame): stick-framed gable, skillion, hip and hip-and-valley roofs.
-  Gable and skillion roofs can read an arrangement's walls; hip roofs take an outline polygon, each edge marked eave
-  or gable, at one pitch and one plate height. Put it up with check_roof first and
+  Every kind can be made on an arrangement's walls (on): a hip roof reads its outline and plate heights from them,
+  each edge said by its wall; without walls, hip roofs take an outline polygon, each edge marked eave or gable, at
+  one pitch. Put it up with check_roof first and
   wait for his yes; nothing is built before it. Never guess a member size, the pitch, a spacing or an overhang: list
   everything missing and ask once, including hip and valley sizes. Every kind has shop drawings; a hip roof's include
   a cutting list with a row for every different rafter and creeper. Read every length, count and angle, the dropped
