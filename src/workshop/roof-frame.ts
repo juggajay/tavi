@@ -30,6 +30,7 @@ import { resolveHipRoof, buildHipRoof } from "./roof-hips.js";
 export const MIN_GAP = 20; // a rafter on the set-out closer than this to an end rafter is left out
 export const MIN_STUD = 100; // a gable stud shorter than this is left out
 export const MIN_CREEPER = 300; // a hip roof's creeper whose finished length is under this is left out
+export const MIN_BATTEN = 300; // a hip roof's batten piece shorter than this (on the rafters, long point to long point) is left out
 const MATERIALS = ["pine", "hardwood", "oak", "walnut", "ply", "mdf", "steel", "concrete", "plain"] as const;
 const EPS = 1e-6;
 
@@ -416,6 +417,11 @@ export type RoofFacts = {
   dutch_gables?: { edge: number; plane: string; width_mm: number; setback_mm: number; height_mm: number; foot_mm: number; barge_mm: number; span_mm: number; gable_rafters: string[]; waling_plate: string; jack_rafters: string[]; said: string }[];
   bears: string[];
   battens?: string;
+  /** A hip roof's battens, plane by plane: its rows, each row's pieces (long point to long point on the rafters), how
+   *  their ends are cut, where the top row stops, and the metres. */
+  batten_planes?: { plane: string; rows: number; pieces: number; metres: number; row_lengths_mm: number[][]; end_cuts: string; top_row: string; left_out?: string }[];
+  /** A hip roof's fascias: each board, long point to long point, with its two ends; each square end said corner by corner. */
+  fascias?: { size: string; said: string; boards: { id: string; plane: string; length_mm: number; ends: string[] }[]; corners: string[]; metres: number };
   left_out?: string[];
   overrides?: OverrideResult[];
   warnings?: string[];

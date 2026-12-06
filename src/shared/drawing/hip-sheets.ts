@@ -151,10 +151,12 @@ const addTo = (b: Block, ps: Prim[]) => addPrims(b, ps);
 /** free: a Dutch gable's name may go out past the plan as drawn so far (the plan still fitting a sheet). */
 export function hipPlan(R: RoofInfo, scale: number, view: string, free = false): { b: Block; missing: number[]; inner: { plane: string; centres: number[] }[]; crowded: string[] } {
   const g = R.made.geom, r = g.r, sk = g.skeleton!, eave = g.faces?.outline ?? sk.outline, k = 1 / scale;
-  const vis = R.members.flatMap((x) => ring(x.m.plan));
+  // (the fascias and battens are not drawn on the plan: the cutting list has each fascia, the schedule the battens)
+  const framed = R.members.filter((x) => x.m.kind !== "batten" && x.m.kind !== "fascia");
+  const vis = framed.flatMap((x) => ring(x.m.plan));
   // (with different plate heights, dashed too: each line a higher roof bears on with no wall of the outline under it)
   const plates = [...ring(sk.outline), ...(sk.steps ?? []).filter((s) => s.wall === null).map((s): [P2, P2] => [s.a, s.b])].map(([a, c]) => ({ pts: [a, c], kind: "hidden" as const, part: 0 }));
-  const bb = boxOf([...R.members.flatMap((x) => x.m.plan), ...eave]), pb = boxOf(sk.outline);
+  const bb = boxOf([...framed.flatMap((x) => x.m.plan), ...eave]), pb = boxOf(sk.outline);
   const lines: ViewLines = { chains: [...joinSegments([...vis, ...ring(eave)]), ...plates], arcs: [], hatches: [], min: [bb[0], bb[1]], max: [bb[2], bb[3]], ms: 0 };
   const kx = (a: number, c: number) => key(`${R.tag}-plan`, "x", a, c), ky = (a: number, c: number) => key(`${R.tag}-plan`, "y", a, c);
   // the overhangs and the plates' overall sizes, outside every plane's set-out
@@ -249,7 +251,7 @@ export function hipPlan(R: RoofInfo, scale: number, view: string, free = false):
   }
   // a mark on each kind of member, beside one of them: the fewest first
   const rects = new Map<number, Box[]>();
-  for (const x of R.members) rects.set(x.mark, [...(rects.get(x.mark) ?? []), boxOf(x.m.plan.map(P))]);
+  for (const x of framed) rects.set(x.mark, [...(rects.get(x.mark) ?? []), boxOf(x.m.plan.map(P))]);
   const missing: number[] = [];
   // (ridges, hips and valleys first, then the rafters, then the creepers: on a big roof not every creeper's mark has room)
   const rank = (mark: number) => KIND_ORDER.indexOf(R.members.find((x) => x.mark === mark)!.m.kind);
@@ -263,7 +265,10 @@ export function hipPlan(R: RoofInfo, scale: number, view: string, free = false):
     addPrims(b, got.prims);
     b.balloons.push({ mark, at: got.at, view });
   }
-  titleUnder(b, vm, R.tag, title, scale);
+  // (said under the plan's title, not in the sheet's notes, which a big roof's plan has full)
+  const fasciaHere = R.members.some((x) => x.m.kind === "fascia"), battensHere = R.members.some((x) => x.m.kind === "batten") || !!R.made.facts.batten_planes?.length;
+  const notDrawn = fasciaHere || battensHere ? `${fasciaHere && battensHere ? "FASCIAS AND BATTENS" : fasciaHere ? "FASCIAS" : "BATTENS"} NOT DRAWN: SEE THE ${fasciaHere && battensHere ? "CUTTING LIST AND SCHEDULE" : fasciaHere ? "CUTTING LIST" : "SCHEDULE"}` : undefined;
+  titleUnder(b, vm, R.tag, title, scale, undefined, notDrawn);
   R.views[view] = stations(lines, { across, up });
   return { b, missing, inner, crowded };
 }
@@ -345,7 +350,9 @@ export function hipSection(R: RoofInfo, scale: number, view: string): Block {
     const rp = R.parts![ridge.x.index], tip = P(Math.min(...ridge.pts.map((q) => q[0])), (ridge.top + ridge.under) / 2);
     note(b, occ, tip, `RIDGE ${mm(rp.W)} x ${mm(rp.T)}, MARK ${ridge.x.mark}\nITS TOP ${mm(ridge.top)} ABOVE FLOOR`, view, [[tip[0] - 12, tip[1] + 10], [tip[0] - 16, tip[1] + 5], [tip[0] - 10, tip[1] + 16]]);
   }
-  titleUnder(b, vm, "A", title, scale, undefined, `ALONG ${x.m.name.toUpperCase()} ${x.m.id}, MARK ${x.mark}`);
+  // (the section is the rafter's own solid: a fascia or batten on it isn't drawn, and says so)
+  const cover = ["fascia", "batten"].filter((kd) => R.members.some((q) => q.m.kind === kd) || (kd === "batten" && !!R.made.facts.batten_planes?.length));
+  titleUnder(b, vm, "A", title, scale, undefined, `ALONG ${x.m.name.toUpperCase()} ${x.m.id}, MARK ${x.mark}${cover.length ? `\n${cover.length > 1 ? "FASCIA AND BATTENS" : cover[0] === "fascia" ? "FASCIA" : "BATTENS"} NOT SHOWN` : ""}`);
   R.views[view] = stations(lines);
   return b;
 }
@@ -838,8 +845,20 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
     const cheeks = [...new Set(c.edge_cuts.map((e) => `${deg(e.off_square_deg)} ${e.end === "low" ? "LOW" : "HIGH"}`))].join(", ");
     return [String(x.mark), pi.label, planes || "–", String(n.length), mm(pi.L), mm(c.top_edge_mm), deg(c.pitch_deg), `${deg(c.plumb_to_edge_deg)}`, c.birdsmouth ? `${mm(c.birdsmouth.seat_mm)}${c.birdsmouth.plumb_mm > 0.05 ? ` / ${mm(c.birdsmouth.plumb_mm)}` : ""}` : "–", c.drop_mm > 0.05 ? mm(c.drop_mm) : "–", c.neighbour_difference_mm && c.neighbour_difference_mm > 0.05 ? mm(c.neighbour_difference_mm) : "–", cheeks || "–"];
   });
+  // (each different fascia board: level, its ends a mitre in plan or square, as the roof's facts say each board's)
+  const boardEnds = new Map((f.fascias?.boards ?? []).map((b) => [b.id, b.ends]));
+  const fasciaMarks = new Map<number, Mem[]>();
+  for (const x of R.members) if (x.m.kind === "fascia") fasciaMarks.set(x.mark, [...(fasciaMarks.get(x.mark) ?? []), x]);
+  for (const xs of [...fasciaMarks.values()].sort((a, c) => a[0].mark - c[0].mark)) {
+    const x = xs[0], c = x.m.cutting!, pi = ctx.firstOf.get(x.mark)!, ends = boardEnds.get(x.m.id) ?? [];
+    const end = (k: 0 | 1) => {
+      const said = ends[k] ?? "", cut = c.edge_cuts.find((e) => e.end === (k ? "end" : "start"));
+      return cut ? `MITRE ${deg(cut.off_square_deg)} IN PLAN (${/internal/.test(said) ? "INSIDE CORNER, LONG POINT ON THE BACK" : "OUTSIDE CORNER, LONG POINT OUTSIDE"})` : "SQUARE";
+    };
+    cutRows.push([String(x.mark), pi.label, [...new Set(xs.map((q) => q.m.plane).filter(Boolean))].join(" "), String(xs.length), mm(pi.L), mm(c.top_edge_mm), "LEVEL", "–", "–", "–", "–", `ONE END ${end(0)}; THE OTHER ${end(1)}`]);
+  }
   const cutHead = ["MARK", "MEMBER", "PLANES", "QTY", "LENGTH", "TOP EDGE", "PITCH", "PLUMB", "SEAT / PLUMB", "DROP", "STEP", "CHEEK CUTS"], cutWordsCol = [false, true, true, false, false, false, false, false, false, false, false, true];
-  const listOwn = [...common, ...(dutchOnPlan ? [] : dutchNote), "THE CUTTING LIST. LENGTH IS LONG POINT TO LONG POINT; TOP EDGE IS ALONG THE TOP EDGE BETWEEN ITS END CUTS' LONG POINTS. PITCH IS THE MEMBER'S OWN SLOPE; PLUMB IS ITS PLUMB CUT'S ANGLE TO ITS EDGE. A CHEEK CUT IS ACROSS ITS THICKNESS, SO MANY DEGREES OFF SQUARE, AT THE END SAID. SEAT / PLUMB ARE ITS BIRDSMOUTH'S SEAT AND PLUMB CUT. DROP IS HOW FAR A HIP SITS DOWN, MEASURED PLUMB.", ...(has("creeper") || has("valley_creeper") || has("cripple_creeper") ? ["STEP IS THE DIFFERENCE IN LENGTH FROM ONE CREEPER TO THE NEXT AT THE RAFTER CENTRES, ALONG THE RAFTER."] : [])];
+  const listOwn = [...common, ...(dutchOnPlan ? [] : dutchNote), ...(fasciaMarks.size ? ["A FASCIA IS ONE PIECE ON THE TAILS, ITS TOP LEVEL WITH THEIRS; MITRES CUT PLUMB."] : []), "THE CUTTING LIST. LENGTH IS LONG POINT TO LONG POINT; TOP EDGE IS ALONG THE TOP EDGE BETWEEN ITS END CUTS' LONG POINTS. PITCH IS THE MEMBER'S OWN SLOPE; PLUMB IS ITS PLUMB CUT'S ANGLE TO ITS EDGE. A CHEEK CUT IS ACROSS ITS THICKNESS, SO MANY DEGREES OFF SQUARE, AT THE END SAID. SEAT / PLUMB ARE ITS BIRDSMOUTH'S SEAT AND PLUMB CUT. DROP IS HOW FAR A HIP SITS DOWN, MEASURED PLUMB.", ...(has("creeper") || has("valley_creeper") || has("cripple_creeper") ? ["STEP IS THE DIFFERENCE IN LENGTH FROM ONE CREEPER TO THE NEXT AT THE RAFTER CENTRES, ALONG THE RAFTER."] : [])];
   const chunks: string[][][] = [];
   for (let i = 0; i < cutRows.length; ) {
     let j = i + 1;
@@ -855,24 +874,29 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
     pages.push({ blocks: [centre(got)], subtitle: `ROOF ${name}`, notes: block.length && got === table ? [...ctx.standing, ...listOwn] : notes, legend: [], scale: 1, frame: sheet("roof-rafters") });
   });
   // ---- the member schedule and the metres by section ----
+  // (the battens are not listed piece by piece: one line for each plane, its rows, pieces and metres, below)
   const counts = new Map<number, number>();
-  for (const x of R.members) counts.set(x.mark, (counts.get(x.mark) ?? 0) + 1);
+  for (const x of R.members) if (x.m.kind !== "batten") counts.set(x.mark, (counts.get(x.mark) ?? 0) + 1);
   const marks = [...counts].sort((a, c) => a[0] - c[0]);
   const rows = marks.map(([mk, qty]) => {
     const pi = ctx.firstOf.get(mk)!, x = R.members.find((q) => q.mark === mk)!.m;
-    return [String(mk), pi.label, `${mm(pi.W)} x ${mm(pi.T)}`, mm(pi.L), String(qty), x.cutting?.birdsmouth ? "BIRDSMOUTH ON ITS PLATE" : x.kind === "ridge" ? "" : x.profile ? "NO BIRDSMOUTH" : ""];
+    return [String(mk), pi.label, `${mm(pi.W)} x ${mm(pi.T)}`, mm(pi.L), String(qty), x.cutting?.birdsmouth ? "BIRDSMOUTH ON ITS PLATE" : x.kind === "ridge" ? "" : x.profile ? "NO BIRDSMOUTH" : x.kind === "fascia" ? "SEE THE CUTTING LIST" : ""];
   });
   const head = ["MARK", "MEMBER", "SECTION", "LENGTH", "QTY", "NOTE"], wordsCol = [false, true, false, false, false, true];
   const half = Math.ceil(rows.length / 2);
   const sched = tableBlock(`${R.tag} ROOF MEMBERS`, head, rows, wordsCol), sched2 = join([tableBlock(`${R.tag} ROOF MEMBERS`, head, rows.slice(0, half), wordsCol, AREA_W / 2 - 8), tableBlock(`${R.tag} ROOF MEMBERS, CONTINUED`, head, rows.slice(half), wordsCol, AREA_W / 2 - 8)], true);
-  const metres = tableBlock(`${R.tag} METRES BY SECTION`, ["SECTION", "METRES", "MEMBERS"], f.metres_by_section.map((x) => [x.section.toUpperCase().replace(/ X /g, " x "), (Math.round(x.metres * 100) / 100).toFixed(2), String(x.members)]), [true, false, false]);
-  const schedOwn = [...common, "QTY IS FOR THIS ROOF. SECTIONS ARE DEPTH x THICKNESS; LENGTHS ARE CUT LENGTHS, LONG POINT TO LONG POINT."];
+  const byPlane = (f.batten_planes ?? []).filter((q) => q.pieces > 0), counted = !R.members.some((x) => x.m.kind === "batten");
+  const battenTable = byPlane.length && r.battens ? tableBlock(`${R.tag} BATTENS, PLANE BY PLANE`, ["PLANE", "SECTION", "ROWS", "PIECES", "METRES", "NOTE"], byPlane.map((q) => [q.plane, `${mm(r.battens!.w)} x ${mm(r.battens!.t)}`, String(q.rows), String(q.pieces), q.metres.toFixed(2), counted ? "COUNTED, NOT IN THE 3D MODEL" : "IN THE 3D MODEL"]), [false, false, false, false, false, true]) : null;
+  const metresTable = tableBlock(`${R.tag} METRES BY SECTION`, ["SECTION", "METRES", "MEMBERS"], f.metres_by_section.map((x) => [x.section.toUpperCase().replace(/ X /g, " x "), (Math.round(x.metres * 100) / 100).toFixed(2), String(x.members)]), [true, false, false]);
+  const metres = battenTable ? join([metresTable, battenTable], false) : metresTable;
+  const schedOwn = [...common, "QTY IS FOR THIS ROOF. SECTIONS ARE DEPTH x THICKNESS; LENGTHS ARE CUT LENGTHS, LONG POINT TO LONG POINT.", ...(battenTable ? [`BATTENS AT ${mm(r.battens!.S)} CENTRES UP THE SLOPE, LISTED BY PLANE, NOT BY PART NUMBER: EACH ROW CUT PLUMB ON THE HIPS AND VALLEYS.`] : [])];
   const { notes, block } = ctx.split(schedOwn, [], `${R.tag} SCHEDULE NOTES`);
   const got = firstFit([join([sched, join([metres, ...block], false)], true), join([sched, metres, ...block], false), join([sched2, join([metres, ...block], true)], false), join([sched2, metres], false)]);
-  const schedFrame = (ms: [number, number][]) => sheet("roof-schedule", { table: ms.map(([mark, qty]) => ({ mark, qty })), lengths: ms.map(([mark]) => ({ mark, L: ctx.firstOf.get(mark)!.L })) });
+  // (the sheet with the battens' table says what it lists, for check F6)
+  const schedFrame = (ms: [number, number][], withBattens = false) => sheet("roof-schedule", { table: ms.map(([mark, qty]) => ({ mark, qty })), lengths: ms.map(([mark]) => ({ mark, L: ctx.firstOf.get(mark)!.L })), ...(battenTable && withBattens ? { battens: byPlane.map((q) => ({ plane: q.plane, rows: q.rows, pieces: q.pieces, metres: q.metres })) } : {}) });
   const schedule = marks.map(([mark, qty]) => { const pi = ctx.firstOf.get(mark)!; return { mark, qty, T: pi.T, W: pi.W, L: pi.L, material: ctx.spec(pi) }; });
   if (got) {
-    pages.push({ blocks: [centre(got)], subtitle: `ROOF ${R.tag} SCHEDULE`, notes, legend: [], scale: 1, frame: schedFrame(marks), schedule });
+    pages.push({ blocks: [centre(got)], subtitle: `ROOF ${R.tag} SCHEDULE`, notes, legend: [], scale: 1, frame: schedFrame(marks, true), schedule });
     return pages;
   }
   // (a big roof has more marks than one sheet holds: the schedule runs on over as many sheets as it needs, two columns
@@ -892,8 +916,8 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
     const of = lots.length > 1 ? ` ${n + 1} OF ${lots.length}` : "", table = twoCol(rows.slice(i, j), `${R.tag} ROOF MEMBERS${of}`), last = n === lots.length - 1;
     const withMetres = last ? firstFit([join([table, metres], false), join([table, metres], true)]) : null;
     if (withMetres) metresDrawn = true;
-    pages.push({ blocks: [centre(withMetres ?? table)], subtitle: `ROOF ${R.tag} SCHEDULE${of}`, notes: schedNotes, legend: [], scale: 1, frame: schedFrame(marks.slice(i, j)), ...(n === 0 ? { schedule } : {}) });
+    pages.push({ blocks: [centre(withMetres ?? table)], subtitle: `ROOF ${R.tag} SCHEDULE${of}`, notes: schedNotes, legend: [], scale: 1, frame: schedFrame(marks.slice(i, j), !!withMetres), ...(n === 0 ? { schedule } : {}) });
   });
-  if (!metresDrawn) pages.push({ blocks: [centre(metres)], subtitle: `ROOF ${R.tag} METRES BY SECTION`, notes: schedNotes, legend: [], scale: 1, frame: schedFrame([]) });
+  if (!metresDrawn) pages.push({ blocks: [centre(metres)], subtitle: `ROOF ${R.tag} METRES BY SECTION`, notes: schedNotes, legend: [], scale: 1, frame: schedFrame([], true) });
   return pages;
 }

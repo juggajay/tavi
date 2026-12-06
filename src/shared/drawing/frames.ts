@@ -70,6 +70,8 @@ export type FrameSheet = {
   kind: "plan" | "elevation" | "schedule" | "roof-plan" | "roof-section" | "roof-rafters" | "roof-schedule" | "stair-plan" | "stair-flight" | "stair-landing" | "stair-guard" | "stair-strings" | "stair-schedule" | `${"floor" | "deck" | "ceiling" | "pergola"}-${"plan" | "cover" | "section" | "elevation" | "joints" | "members" | "list" | "schedule"}`;
   wall?: string; roof?: string; stair?: string; floor?: string; deck?: string; ceiling?: string; pergola?: string; setOut?: { plane: string; centres: number[] }[]; view?: string; table?: { mark: number; qty: number }[]; lengths?: { mark: number; L: number }[]; tags?: string[]; sized?: boolean;
   cuts?: { W: number; T: number; L: number; qty: number; marks: number[] }[];
+  /** a hip roof's schedule: the battens it lists plane by plane (not by mark) */
+  battens?: { plane: string; rows: number; pieces: number; metres: number }[];
 };
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;

@@ -10,6 +10,7 @@ import { planesMeet } from "../shared/calc/roof.js";
 import { MIN_CREEPER, RoofError, type RoofInput, type Resolved, type RoofMade, type RoofMember, type MemberKind, type MemberCutting, type OverrideResult } from "./roof-frame.js";
 import { type P2, type Plane, type Cut, type Profile, RAD, dot2, uOf, rafterProfile, heightAbovePlate, hull, overlapDepth } from "./roof-planes.js";
 import { type RoofLine, type RoofEdge, type RoofSkeleton, area, clip, inside, outlineError, eaveOutline, edgeOverhangs, outsideCorner, roofSkeleton, faceRuns, straightCorner } from "./roof-skeleton.js";
+import { hipCover } from "./roof-hip-cover.js";
 
 const E = 1e-6, r1 = (v: number) => Math.round(v * 10) / 10;
 const fail = (tag: string, s: string): never => { throw new RoofError(`${tag}: ${s}.`); };
@@ -127,7 +128,9 @@ export function resolveHipRoof(w: RoofInput, kind: "hip" | "hip-and-valley"): { 
   if (bt && !bt.size) missing.push("the battens' size");
   if (bt && bt.spacing === undefined) missing.push("the batten spacing");
   if (fa && !fa.size) missing.push("the fascia's size");
-  if (fa && tail !== "plumb") fail(tag, "fascia needs plumb tails");
+  if (fa && tail !== "plumb") fail(tag, "a fascia is fixed to plumb-cut tails; make the tails plumb, or leave the fascia out");
+  // (the bottom batten at the end of the tails unless he says how far up, as on a gable)
+  if (bt && bt.first === undefined) assumed.push("the bottom batten sits at the end of the rafter tails");
   const material = w.material ?? "pine";
   if (!w.material) assumed.push("the timber is shown as pine");
   // A hip end finished in a Dutch gable: checked on the roof as it would be without one, then the skeleton made again
@@ -260,7 +263,7 @@ function butt(host: Beam, point: Vec3, toward: P2, end: EndFace["end"]): EndFace
 }
 
 /** A box representing the removed side of n dot x = w, in the part's own frame. */
-function halfSpace(n: Vec3, w: number, centre: Vec3): Solid {
+export function halfSpace(n: Vec3, w: number, centre: Vec3): Solid {
   const l = Math.hypot(...n), N = n.map(v => v / l) as Vec3, W = w / l;
   const rot: Vec3 = [0, -Math.atan2(N[2], Math.hypot(N[0], N[1])) / RAD, Math.atan2(N[1], N[0]) / RAD], R = rotation(rot);
   const Y: Vec3 = [R[1], R[4], R[7]], Z: Vec3 = [R[2], R[5], R[8]];
@@ -469,7 +472,6 @@ function finish(r: Resolved, beam: Beam): Finished {
 
 export function buildHipRoof(r: Resolved): RoofMade {
   const sk = r.skeleton!, tag = r.input.tag, { D, t, S } = r.rafters, p = r.pitch, T = Math.tan(p * RAD), c = Math.cos(p * RAD);
-  if (r.battens || r.fascia) fail(tag, "battens and fascia on hip roofs aren't built yet");
   if (S < t + 20) fail(tag, "the rafters would nearly touch at those centres");
   const top0 = D / c - r.seat * T;
   if (top0 < D / c / 3) fail(tag, "the birdsmouth leaves too little rafter over the plate");
@@ -1225,10 +1227,18 @@ export function buildHipRoof(r: Resolved): RoofMade {
       else throw e;
     }
   }
-  if (finished.length > MAX_ROOF_PARTS) fail(tag, `this roof has ${finished.length} members and the limit is ${MAX_ROOF_PARTS}`);
-  const members = finished.map(f => f.member), parts = finished.map(f => f.part), cutting = members.map(m => m.cutting!);
+  // His fascias and battens on the frame as made (roof-hip-cover.ts): fascias as members, battens as members when the
+  // whole roof stays within the limit, else counted rows.
+  const cover = r.fascia || r.battens ? hipCover({ r, sk, faces, top0, material: r.material, each, made: finished.map(f => ({ part: f.part, member: f.member })),
+    eaveU: pl => { const e = planeEdges.get(pl.id)?.[0]; return e ? e.u - e.o : 0; }, eaveO: pl => planeEdges.get(pl.id)?.[0]?.o ?? 0, edgesOf: pl => (planeEdges.get(pl.id) ?? []).map(e => e.edge).filter(i => i >= 0) }) : undefined;
+  if (cover) leftOut.push(...cover.leftOut);
+  const total = finished.length + (cover?.parts.length ?? 0);
+  if (total > MAX_ROOF_PARTS) fail(tag, `this roof has ${total} members and the limit is ${MAX_ROOF_PARTS}`);
+  // (a batten has no cutting facts of its own: its plane's rows say its lengths and cuts)
+  const members = [...finished.map(f => f.member), ...(cover?.members ?? [])], parts = [...finished.map(f => f.part), ...(cover?.parts ?? [])], cutting = members.filter(m => m.kind !== "batten").map(m => m.cutting!);
   const counts: Record<string, number> = {}, sections = new Map<string, { metres: number; members: number }>();
-  for (const m of members) { counts[m.name] = (counts[m.name] ?? 0) + 1; const key = m.size.join(" x "), old = sections.get(key) ?? { metres: 0, members: 0 }; old.metres += m.length / 1000; old.members++; sections.set(key, old); }
+  for (const m of members) { counts[m.name] = (counts[m.name] ?? 0) + 1; const key = m.kind === "batten" ? `${m.size.join(" x ")} (batten)` : m.size.join(" x "), old = sections.get(key) ?? { metres: 0, members: 0 }; old.metres += m.length / 1000; old.members++; sections.set(key, old); }
+  if (cover?.counted && r.battens) sections.set(`${r.battens.w} x ${r.battens.t} (batten)`, { metres: cover.counted.metres, members: cover.counted.pieces });
   /** What happens where two eaves of different overhang meet, corner by corner. */
   function cornerWords(): string[] {
     const said = (o: number) => (o > E ? `${r1(o)}` : "none");
@@ -1361,6 +1371,8 @@ export function buildHipRoof(r: Resolved): RoofMade {
         ...(oneEave || !cornerWords().length ? {} : { corners: `${cornerWords().join(". ")}.` }),
       },
       bears: ["Birdsmouth bearing_faces_mm gives actual finite plate contacts; a seat cut alone does not establish plate bearing. Ends without plate contact butt the real sides or ends of hips, valleys and ridges; hips are dropped with square tops; valley tops follow their centre line. Roof-plane cuts trim corners and extended caps to the finite roof faces; use the reported roof_plane_cuts for those finished faces."],
+      ...(cover?.fascias ? { fascias: cover.fascias } : {}),
+      ...(cover?.battens ? { battens: cover.battens, batten_planes: cover.battenPlanes } : {}),
       cutting, skeleton: sk, frame: { origin: r.origin, dir: r.dir },
       ...(leftOut.length ? { left_out: leftOut } : {}),
       ...(results.length ? { overrides: results } : {}),

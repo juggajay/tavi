@@ -301,7 +301,21 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
         continue;
       }
       const want = new Map<number, number>();
-      for (const x of R.members) want.set(x.mark, (want.get(x.mark) ?? 0) + 1);
+      // (a hip roof's battens are listed plane by plane, not by mark: each plane's pieces and metres are the model's)
+      const listsBattens = !!R.made.geom.skeleton;
+      for (const x of R.members) if (!listsBattens || x.m.kind !== "batten") want.set(x.mark, (want.get(x.mark) ?? 0) + 1);
+      if (listsBattens) {
+        const said = shs.flatMap((s) => s.meta.frame!.battens ?? []), planes = R.made.facts.batten_planes?.filter((q) => q.pieces > 0) ?? [];
+        const cells = new Set(shs.flatMap((s) => s.prims.flatMap((p) => (p.t === "text" && p.layer === "TABLES" ? [p.s] : []))));
+        if (said.length !== planes.length) why.push(`${R.tag}: its schedule lists the battens on ${said.length} planes, the roof has them on ${planes.length}`);
+        for (const q of planes) {
+          const on = R.members.filter((x) => x.m.kind === "batten" && x.m.plane === q.plane), got = said.find((x) => x.plane === q.plane);
+          // (modelled: counted again from the model's own battens; counted: the roof's own count)
+          const pieces = on.length ? on.length : q.pieces, metres = on.length ? Math.round(on.reduce((t, x) => t + x.m.length, 0) / 10) / 100 : q.metres;
+          if (!got || got.pieces !== pieces || Math.abs(got.metres - metres) > 0.011 || got.rows !== q.rows) why.push(`${R.tag}: the battens on ${q.plane} are listed as ${got ? `${got.rows} rows, ${got.pieces} pieces, ${got.metres} m` : "nothing"}, the model has ${q.rows} rows, ${pieces} pieces, ${metres} m`);
+          else if (!cells.has(String(pieces)) || !cells.has(metres.toFixed(2)) || !cells.has(q.plane)) why.push(`${R.tag}: the battens' line for ${q.plane} isn't written in its schedule`);
+        }
+      }
       const listed = shs.flatMap((s) => s.meta.frame!.table ?? []);
       const got = new Map(listed.map((r) => [r.mark, r.qty]));
       if (listed.length !== want.size || got.size !== want.size || [...want].some(([mk, n]) => got.get(mk) !== n)) why.push(`${R.tag}: its schedule doesn't count what the roof has`);
