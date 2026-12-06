@@ -160,9 +160,13 @@ console.log("review proofs: cross and truncated-end refusals, saved apex contact
 
 // At this compound node the old cap is 22.5 past y=4000; valley cheeks
 // require 45/sqrt(2)=31.819805 before the centre, leaving 9.319805 gap.
-// Explicitly choose a 100 extension: the square cap is y=3900.
+// Explicitly choose a 100 extension: the square cap is y=3900. (Set out from each plane's corner, as P5-r6000 lands
+// in line with the middle wing's ridge and butts its cap; set out from the ridge ends no rafter lands there.)
 const combPoints = [[0, 0], [20000, 0], [20000, 12000], [16000, 12000], [16000, 6000], [12000, 6000], [12000, 12000], [8000, 12000], [8000, 6000], [4000, 6000], [4000, 12000], [0, 12000]];
-const combSpec = { ...teeSpec, title: "Sample compound assembly", outline: { points: combPoints, edges: combPoints.map(() => "eave") }, ridge: { size: [240, 19] } };
+const combSpec = { ...teeSpec, title: "Sample compound assembly", outline: { points: combPoints, edges: combPoints.map(() => "eave") }, rafters: { size: [190, 45], spacing: 600, set_out: "corner" }, ridge: { size: [240, 19] } };
+const combDefault = await call("make_roof_frame", { ...combSpec, title: "Sample compound by ridge ends", rafters: { size: [190, 45], spacing: 600 } });
+assert.equal(combDefault.error, undefined, combDefault.error);
+assert.ok(!combDefault.cutting.some((q: { id: string }) => q.id === "P5-r6000"));
 assert.match((await call("check_roof", combSpec)).refused, /give compound_cap_extension_mm/);
 assert.match((await call("make_roof_frame", { ...combSpec, compound_cap_extension_mm: 1 })).error, /give compound_cap_extension_mm/);
 const compound = await call("make_roof_frame", { ...combSpec, compound_cap_extension_mm: 100 });

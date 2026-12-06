@@ -54,6 +54,10 @@ const roofs: Record<string, Q[]> = {
 const common = { tag: "H1", pitch, plate_height: plate, plate_width: seat, rafters: { size: [D, th], spacing: 600 }, ridge: { size: [190, ridgeTh] }, hip: { size: [190, diagonalTh] }, valley: { size: [190, diagonalTh] }, eave_overhang: eave, tail_cut: "plumb" };
 const input = (points: Q[], more: Record<string, unknown> = {}) => ({ ...common, kind: "hip-and-valley", outline: { points, edges: points.map(() => "eave") }, ...more });
 const make = (o: Record<string, unknown>) => { const m = makeRoofFrame(o); assert.ok(!("error" in m), "error" in m ? m.error : ""); return m as RoofMade; };
+// The rafters are set out from the rafters at the ridge ends and the crowns unless a roof says otherwise. A case
+// below that names a rafter by its place on the older set-out (each plane's centres from its own eave corner:
+// P1-r3600 is 3600 from P1's corner) states that set-out, so it still tests the joint it was written for.
+const fromCorner = <T extends Record<string, unknown>>(spec: T) => ({ ...spec, rafters: { ...(spec.rafters as Record<string, unknown>), set_out: "corner" } });
 const stepped: Q[] = [[0, 0], [2000, 0], [2000, 2000], [4000, 2000], [4000, 4000], [6000, 4000], [6000, 6000], [8000, 6000], [8000, 8000], [10000, 8000], [10000, 10000], [0, 10000]];
 const reviewSections = { rafters: { size: [190, 45], spacing: 600 }, ridge: { size: [240, 45] }, hip: { size: [240, 45] }, valley: { size: [240, 45] } };
 const rigid = (points: Q[], degrees: number, mirror = false): Q[] => {
@@ -156,7 +160,7 @@ const fourthReview: [string, () => void][] = [
     }
     const a = rad, c = Math.cos(a), s = Math.sin(a);
     const turned = [[0, 0], [9000, 0], [9000, 4555], [0, 4555]].map(([x, y]): Q => [x * c - y * s, x * s + y * c - 3000]);
-    const m = make(input(turned, { ...reviewSections, overrides: [{ do: "move", member: "P1-r3600", by: 50 }] }));
+    const m = make(fromCorner(input(turned, { ...reviewSections, overrides: [{ do: "move", member: "P1-r3600", by: 50 }] })));
     assert.deepEqual(m.facts.cutting!.filter(q => q.kind === "crown_rafter").map(q => q.id).sort(), ["P2-crown-2278", "P4-crown-2278"]);
     assert.equal(m.facts.overrides![0].result, "done");
     near(m.facts.rafter_centres_mm["P1-r3600"], 3650, "override stays at its explicit station", 0.001);
@@ -186,8 +190,14 @@ const fourthReview: [string, () => void][] = [
     const points: Q[] = [[4880, 4880], [7320, 4880], [7320, 9760], [0, 9760], [0, 0], [2440, 0], [2440, 7320], [4880, 7320]];
     const a = 40 + 19 / 2 - 70 / Math.SQRT2, handArea = a * a / 2;
     near(handArea, 0.000003188613, "small corner triangle hand sum", 0.000000000001);
-    const m = make(input(points, { pitch: 10, rafters: { size: [140, 19], spacing: 600 }, ridge: { size: [190, 19] }, hip: { size: [190, 70] }, valley: { size: [190, 70] }, seat: 25, plate_width: 35, eave_overhang: 150, tail_cut: "square", compound_cap_extension_mm: 300 }));
-    for (const id of ["P1-r2400", "P5-r2400", "P8-r2400"]) {
+    // These three are creepers only 152.3 mm long, which the maker leaves out (under 300) unless he placed them
+    // himself: a move of 0 makes each his own, so the contact this was written for is still made.
+    const ids = ["P1-r2400", "P5-r2400", "P8-r2400"];
+    const plain = make(input(points, { pitch: 10, rafters: { size: [140, 19], spacing: 600, set_out: "corner" }, ridge: { size: [190, 19] }, hip: { size: [190, 70] }, valley: { size: [190, 70] }, seat: 25, plate_width: 35, eave_overhang: 150, tail_cut: "square", compound_cap_extension_mm: 300 }));
+    for (const id of ids) assert.ok(plain.facts.left_out!.some(s => s.startsWith(`${id}: left out, a creeper only`)), `${id} is left out as too short`);
+    const m = make({ ...plain.payload.made_by!.params, overrides: ids.map(member => ({ do: "move", member, by: 0 })) });
+    assert.deepEqual(m.facts.overrides!.map(o => o.result), ["done", "done", "done"]);
+    for (const id of ids) {
       const bird = m.facts.cutting!.find(q => q.id === id)!.birdsmouth!;
       assert.equal(bird.bearing_faces_mm!.length, 1);
       const face = bird.bearing_faces_mm![0];
@@ -235,13 +245,91 @@ for (const c of crown) {
   near(c.to_each_cut_mm["birdsmouth seat end line"], (450 + 90) / cos, "crown tail to seat end on top edge");
   near(c.birdsmouth!.plumb_mm, 90 * tan, "common bird plumb"); near(c.birdsmouth!.square_mm, 90 * sin, "common bird square");
 }
-// A hip tail has two eave faces meeting at the diagonal corner. Its upper long cheek runs half the hip width
-// beyond the centre-side cut: the ridge deduction is 22.5*sqrt(2), the long cheek adds 22.5 in plan along the hip.
-const hipOverall = (3450 * Math.sqrt(2) - 22.5 * Math.sqrt(2) + 22.5) / Math.cos(hipPitch) + 190 * Math.tan(hipPitch);
-near(hipOverall, 5190.258029, "hip overall by hand");
+// The set-out. The ridge runs from x 3000 to x 6000, so each side plane has a common at each end of it (3000 and
+// 6000 along its eave) and each end plane a crown at 3000. Between the two ridge-end commons the centres run from the
+// one at the start: 3000 + 600, + 1200, + 1800, + 2400 = 3600, 4200, 4800, 5400, and the last space to 6000 is 600.
+// Past each ridge-end common the creepers run out to the corner: 3000 - 600k = 2400, 1800, 1200, 600 (0 is the corner
+// itself, where no run is left on the plate), and the same the other way: 6600, 7200, 7800, 8400. On an end plane the
+// creepers run both ways from the crown: 3000 -+ 600k = 2400, 1800, 1200, 600 and 3600, 4200, 4800, 5400.
+const centresOn = (plane: string, kind: string) => made.rectangle.geom.members.filter(q => q.plane === plane && q.kind === kind).map(q => q.centre!).sort((a, b) => a - b);
+for (const side of ["P1", "P3"]) {
+  assert.deepEqual(centresOn(side, "rafter"), [3000, 3600, 4200, 4800, 5400, 6000], `${side}: commons from the ridge-end common at the start`);
+  assert.deepEqual(centresOn(side, "creeper"), [600, 1200, 1800, 2400, 6600, 7200, 7800, 8400], `${side}: creepers out from each ridge-end common`);
+  for (const at of [3000, 6000]) assert.equal(made.rectangle.facts.rafter_centres_mm[`${side}-r${at}`], at, `${side}: the ridge-end common's place is in the facts`);
+}
+for (const end of ["P2", "P4"]) {
+  assert.deepEqual(centresOn(end, "crown_rafter"), [3000]);
+  assert.deepEqual(centresOn(end, "creeper"), [600, 1200, 1800, 2400, 3600, 4200, 4800, 5400], `${end}: creepers both ways from the crown`);
+}
+// Members: 1 ridge, 2 crowns, 4 hips, 2 x 6 commons, 2 x 8 + 2 x 8 creepers = 51.
+assert.deepEqual(made.rectangle.facts.members, { Ridge: 1, "Crown end rafter": 2, "Common rafter": 12, Hip: 4, "Hip creeper": 32 });
+assert.equal(made.rectangle.facts.left_out, undefined, "nothing lands too near another rafter on this roof");
+// A hip tail has two eave faces meeting at the diagonal corner. At its top it is cut into the corner between the
+// crown's side and the ridge-end common's side, each 22.5 from the node, so the two cheeks meet in a point on its
+// centre line 22.5*sqrt(2) short of the node in plan: that point is its long point. (Before the ridge-end commons
+// were made it had one cheek, against the crown and the ridge, whose long point ran 22.5 further.)
+const hipOverall = (3450 * Math.sqrt(2) - 22.5 * Math.sqrt(2)) / Math.cos(hipPitch) + 190 * Math.tan(hipPitch);
+near(hipOverall, 5166.566464, "hip overall by hand");
 for (const c of made.rectangle.facts.cutting!.filter(c => c.kind === "hip")) {
   near(c.length_mm, hipOverall, c.id); near(c.drop_mm, hipDrop, "hip drop"); near(c.plumb_to_edge_deg, 90 - hipPitch / rad, "hip plumb");
   near(c.ridge_reduction_mm, 22.5 * Math.sqrt(2) / Math.cos(hipPitch), "hip ridge reduction");
+  // both cheeks are there: one against the crown (the ridge's side is in the same line), one against the ridge-end common
+  assert.ok(c.meets.some(id => /-crown-3000$/.test(id)) && c.meets.some(id => /^P[13]-r(3000|6000)$/.test(id)), `${c.id}: cut to the crown and the ridge-end common`);
+}
+// The ridge-end commons are whole commons: the same length as the crown.
+for (const id of ["P1-r3000", "P1-r6000", "P3-r3000", "P3-r6000"]) near(made.rectangle.facts.cutting!.find(c => c.id === id)!.length_mm, commonOverall, id);
+// Where each creeper of a plane meets a hip: the high end of its set-out line, along the hip in plan from its low end.
+const meetsAlong = (m: RoofMade, hip: string, plane: string) => {
+  const l = m.geom.skeleton!.lines.find(q => q.id === hip)!;
+  return m.geom.members.filter(x => x.plane === plane && /creeper$/.test(x.kind) && x.cutting!.meets.includes(hip)).map(x => Math.hypot(x.cutting!.setout_ends[1][0] - l.a[0], x.cutting!.setout_ends[1][1] - l.a[1])).sort((a, b) => a - b);
+};
+{
+  // A plain hip roof whose ridge is not a whole number of centres: 9300 x 6100, half span 3050, ridge x 3050 to
+  // 6250 (3200 long). Sides: ridge-end rafters at 3050 and 6250, commons 3650, 4250, 4850, 5450, 6050 from the start
+  // one (the last space, 6050 to 6250, is 200), creepers 3050 - 600k = 2450 ... 50 and 6250 + 600k = 6850 ... 9250.
+  // Ends: crowns at 3050, creepers 3050 -+ 600k. So every hip has five creepers a side, 50, 650, 1250, 1850 and 2450
+  // from its corner along each eave, meeting it in pairs at (50 + 600k) * sqrt(2) along it.
+  const plain = make({ ...common, kind: "hip", outline: { length: 9300, width: 6100 } });
+  const on = (plane: string, kind: string) => plain.geom.members.filter(q => q.plane === plane && q.kind === kind).map(q => q.centre!).sort((a, b) => a - b);
+  // (P3 runs the other way along its eave, from x 9300: the same commons at 9300 - x, from its rafter at 6250 = x 3050)
+  assert.deepEqual(on("P1", "rafter"), [3050, 3650, 4250, 4850, 5450, 6050, 6250], "P1: commons from the ridge-end rafter at the start");
+  assert.deepEqual(on("P3", "rafter"), [3050, 3250, 3850, 4450, 5050, 5650, 6250], "P3: the same commons, measured from its own corner");
+  for (const side of ["P1", "P3"]) assert.deepEqual(on(side, "creeper"), [50, 650, 1250, 1850, 2450, 6850, 7450, 8050, 8650, 9250], `${side}: creepers out from each ridge-end rafter`);
+  for (const end of ["P2", "P4"]) assert.deepEqual(on(end, "creeper"), [50, 650, 1250, 1850, 2450, 3650, 4250, 4850, 5450, 6050], `${end}: creepers both ways from the crown`);
+  const pairs = [0, 1, 2, 3, 4].map(k => (50 + 600 * k) * Math.SQRT2);
+  near(pairs[4], 3464.823228, "fifth pair along the hip by hand", 0.000001);
+  for (const line of plain.geom.skeleton!.lines.filter(l => l.kind === "hip")) for (const plane of line.planes) {
+    const along = meetsAlong(plain, line.id, plane);
+    assert.equal(along.length, 5, `${line.id} ${plane}: five creepers`);
+    along.forEach((d, k) => near(d, pairs[k], `${line.id}: pair ${k + 1} on ${plane} meets it where the other side's does`, 0.001));
+  }
+  assert.equal(plain.facts.left_out, undefined);
+  assert.deepEqual(plain.facts.set_out_planes!.map(p => [p.plane, p.from, p.at_mm]), [["P1", "its ridge-end rafters", [3050, 6250]], ["P2", "its crown end rafter", [3050]], ["P3", "its ridge-end rafters", [3050, 6250]], ["P4", "its crown end rafter", [3050]]]);
+  // The old way when stated: each plane from its own corner, 0, 600, 1200 ... with the crowns at 3050.
+  const old = make({ ...common, kind: "hip", outline: { length: 9300, width: 6100 }, rafters: { size: [D, th], spacing: 600, set_out: "corner" } });
+  assert.deepEqual(old.geom.members.filter(q => q.plane === "P1" && q.kind !== "crown_rafter").map(q => q.centre!).sort((a, b) => a - b), [600, 1200, 1800, 2400, 3000, 3600, 4200, 4800, 5400, 6000, 6600, 7200, 7800, 8400, 9000]);
+  assert.match(old.facts.set_out, /from each plane's representative directed eave edge's start/);
+  // A last space under two thicknesses: 9060 x 6000, ridge x 3000 to 6060; the common at 3000 + 5 x 600 = 6000 is
+  // 60 from the ridge-end rafter at 6060, 60 - 45 = 15 clear, so it is left out and said; the space from that rafter
+  // back to the common at 5400 is 660. On P3 (from x 9060) the same rafter is at 9060 - 6000 = 3060, beside its
+  // ridge-end rafter at 9060 - 6060 = 3000.
+  const tight = make({ ...common, kind: "hip", outline: { length: 9060, width: 6000 } });
+  assert.deepEqual(tight.facts.left_out, ["P1-r6000: left out, 15 mm clear of ridge-end rafter P1-r6060 (less than one rafter, 45 mm); the space from P1-r6060 to the next rafter that side is 660 mm centre to centre", "P3-r3060: left out, 15 mm clear of ridge-end rafter P3-r3000 (less than one rafter, 45 mm); the space from P3-r3000 to the next rafter that side is 660 mm centre to centre"]);
+  assert.ok(!tight.payload.parts.some(p => p.id === "P1-r6000" || p.id === "P3-r3060"));
+  // A plane with no ridge end or crown of its own: the main hip end beside a shallow 1100 wing. The main ridge's
+  // west end is x 1100 + 12400 / 2 = 7300, past the end wall P6 (x 1100, y 0 to 6000), so P6 has no crown; it takes
+  // its set-out across hip-P1-P6 from P1's ridge-end rafter at 6200 along P1: P1's creepers are 200, 800 ... 5600
+  // from the corner, P6's the same, at 6000 - 200 = 5800, 5200 ... 400 along P6 (its datum 6000 - 6200 = -200).
+  const wingPoints: Q[] = [[1100, 0], [19000, 0], [19000, 12400], [0, 12400], [0, 6000], [1100, 6000]];
+  const wing = make(input(wingPoints));
+  const p6 = wing.facts.set_out_planes!.find(p => p.plane === "P6")!;
+  assert.deepEqual([p6.from, p6.at_mm], ["the rafters on P1 across hip-P1-P6, so the creepers meet it in pairs", [-200]]);
+  // (P6's eleventh, at 6200 from the corner, is level with the ridge: it meets the hip's top beside P1's ridge-end rafter)
+  const a1 = meetsAlong(wing, "hip-P1-P6", "P1"), a6 = meetsAlong(wing, "hip-P1-P6", "P6");
+  assert.equal(a1.length, 10); assert.equal(a6.length, 11);
+  a1.forEach((d, k) => { near(d, (200 + 600 * k) * Math.SQRT2, `wing hip-P1-P6 P1 pair ${k + 1}`, 0.001); near(a6[k], d, `wing hip-P1-P6 pair ${k + 1} on P6`, 0.001); });
+  near(a6[10], 6200 * Math.SQRT2, "wing: P6's rafter level with the ridge", 0.001);
+  assert.deepEqual(checkModel(wing.payload).errors, []);
 }
 const jackDifference = 600 / cos;
 near(jackDifference, 662.026751, "creeper difference by hand");
@@ -426,6 +514,13 @@ function numericRafters(name: string, points: Q[]) {
       }
       if (member.kind === "crown_rafter") {
         const n: V = [...pl.up]; bounds.push({ n, w: dot(n, q) - th / 2 }); return;
+      }
+      // A rafter square to a ridge at its end, on one of that ridge's two planes, is set first: it butts the ridge's
+      // side alone, and the hips are cut to it (as to the crown).
+      const ridgeEnd = ext.find(l => l.kind === "ridge" && l.pair.includes(pindex) && (dist(l.a, q) < 1e-4 || dist(l.b, q) < 1e-4));
+      if (end === "high" && ridgeEnd) {
+        const axis = unit(minus(ridgeEnd.b, ridgeEnd.a)), across = unit(cross(axis, [0, 0, 1])), sign = Math.sign(dot(minus(centre, ridgeEnd.a), across)), n = across.map(v => -sign * v) as V;
+        bounds.push({ n, w: dot(n, ridgeEnd.a) - ridgeTh / 2 }); return;
       }
       const cap = ext.find(l => l.kind === "ridge" && !l.pair.includes(pindex) && (dist(l.a, q) < 1e-4 || dist(l.b, q) < 1e-4) && Math.abs(dot(unit(minus(l.b, l.a)), pl.up)) > 0.999);
       if (cap) {
@@ -653,7 +748,8 @@ for (const [kind, points] of [["hip", roofs.rectangle], ["hip-and-valley", roofs
   assert.ok(checkedBirds > 20);
   assert.deepEqual(checkModel(flush.payload).errors, []);
   if (kind === "hip-and-valley") {
-    const corner = flush.facts.cutting!.find(c => c.id === "P4-r0")!;
+    // (a rafter at the inside corner itself: set out from that corner, as the default set-out has none there)
+    const corner = make(fromCorner(input(points))).facts.cutting!.find(c => c.id === "P4-r0")!;
     assert.equal(corner.kind, "valley_creeper");
     assert.ok(corner.meets.includes("valley-P3-P4"), "the flush corner still butts the valley");
     assert.equal(corner.birdsmouth!.heel_removed, true);
@@ -711,7 +807,7 @@ const regressions: [string, () => void][] = [
     near(3404.5 + 5634 - 35 / Math.SQRT2 - 3229 - 5784, 0.751263, "old eave overrun", 0.000001);
     const points: Q[] = [[0, 0], [11364, 0], [11364, 5634], [7959.5, 5634], [7959.5, 10641], [3404.5, 10641], [3404.5, 5634], [0, 5634]];
     for (const tail of ["plumb", "square"]) {
-      const m = make(input(points, { ...largeSections, pitch: 17.531308410689235, outline: { points, edges: points.map((_, j) => j === 7 ? "gable" : "eave") }, rafters: { size: [190, 70], spacing: 450 }, ridge: { size: [240, 19] }, hip: { size: [240, 35] }, valley: { size: [240, 35] }, eave_overhang: 150, tail_cut: tail, compound_cap_extension_mm: 100 }));
+      const m = make(input(points, { ...largeSections, pitch: 17.531308410689235, outline: { points, edges: points.map((_, j) => j === 7 ? "gable" : "eave") }, rafters: { size: [190, 70], spacing: 450, set_out: "corner" }, ridge: { size: [240, 19] }, hip: { size: [240, 35] }, valley: { size: [240, 35] }, eave_overhang: 150, tail_cut: tail, compound_cap_extension_mm: 100 }));
       const built = buildModel(m.payload);
       near(built.parts.find(p => p.id === "P3-r8100")!.bbox.max[1], 5784, "finished cheek at eave", 0.001);
       assert.equal(m.facts.cutting!.find(c => c.id === "P3-r8100")!.tail, `${tail} tail with a member cheek cut`);
@@ -914,7 +1010,7 @@ const regressions: [string, () => void][] = [
     // y=4000-45/sqrt(2)=3968.180195, a gap of 45/sqrt(2)-22.5=9.319805.
     near(45 / Math.SQRT2 - 22.5, 9.319805, "old compound end gap", 0.000001);
     for (const thick of [35, 45, 70]) {
-      const spec = input(multiRecess.comb, { ...largeSections, rafters: { size: [190, thick], spacing: 600 }, ridge: { size: [240, 19] } });
+      const spec = input(multiRecess.comb, { ...largeSections, rafters: { size: [190, thick], spacing: 600, set_out: "corner" }, ridge: { size: [240, 19] } });
       const question = makeRoofFrame(spec);
       assert.ok("error" in question && /give compound_cap_extension_mm/.test(question.error));
       const tooShort = makeRoofFrame({ ...spec, compound_cap_extension_mm: 1 });
@@ -934,7 +1030,7 @@ const regressions: [string, () => void][] = [
     // Main ridge face is y=3000-70/2=2965; overall=(2965+450)/cos(25)+190*tan(25).
     const x = 1950, wing = 6100;
     const points: Q[] = [[0, 0], [10000, 0], [10000, 6000], [x + wing, 6000], [x + wing, 11000], [x, 11000], [x, 6000], [0, 6000]];
-    const m = make(input([...points].reverse(), { ...largeSections, rafters: { size: [190, 120], spacing: 600, set_out_from: "end" }, ridge: { size: [240, 70] } }));
+    const m = make(input([...points].reverse(), { ...largeSections, rafters: { size: [190, 120], spacing: 600, set_out_from: "end", set_out: "corner" }, ridge: { size: [240, 70] } }));
     const built = buildModel(m.payload), rafter = built.parts.find(p => p.id === "P7-r4800")!, ridge = built.parts.find(p => p.id === "ridge-P1-P7-2")!;
     near(rafter.bbox.max[1], 2965, "real high end", 0.001);
     near(m.facts.cutting!.find(c => c.id === rafter.id)!.length_mm, 3415 / cos + 190 * tan, "common length with finite hosts", 0.001);
@@ -946,7 +1042,7 @@ const regressions: [string, () => void][] = [
     // Opposed end trims consume that contact. Explicit move -50 gives x=2869,
     // near face=2846.5, clearance from the ridge side=2846.5-2808.5=38.
     const points: Q[] = [[0, 0], [12819, 0], [12819, 6140], [5547, 6140], [5547, 11005], [0, 11005]];
-    const spec = input(points, { pitch: 19.838436860591173, outline: { points, edges: ["eave", "eave", "eave", "eave", "gable", "eave"] }, rafters: { size: [190, 45], spacing: 400 }, ridge: { size: [240, 70] }, hip: { size: [240, 35] }, valley: { size: [240, 35] } });
+    const spec = input(points, { pitch: 19.838436860591173, outline: { points, edges: ["eave", "eave", "eave", "eave", "gable", "eave"] }, rafters: { size: [190, 45], spacing: 400, set_out: "corner" }, ridge: { size: [240, 70] }, hip: { size: [240, 35] }, valley: { size: [240, 35] } });
     const question = makeRoofFrame(spec);
     assert.ok("error" in question && /P3-r10000 has no finite member contact at its low end/.test(question.error));
     const m = make({ ...spec, overrides: [{ do: "move", member: "P3-r10000", by: -50 }] });
@@ -958,7 +1054,7 @@ const regressions: [string, () => void][] = [
     // near face=991.5 versus ridge side=1914/2+35=992: just 0.5 overlap.
     // Explicit plane move -50 gives near face 1041.5 and 49.5 clearance.
     const endPoints: Q[] = [[0, 0], [16129, 0], [16129, 7722], [1914, 7722], [1914, 12279], [0, 12279]];
-    const endSpec = input(endPoints, { ...largeSections, pitch: 36.637350376695395, rafters: { size: [190, 45], spacing: 900, set_out_from: "end" }, ridge: { size: [240, 70] } });
+    const endSpec = input(endPoints, { ...largeSections, pitch: 36.637350376695395, rafters: { size: [190, 45], spacing: 900, set_out_from: "end", set_out: "corner" }, ridge: { size: [240, 70] } });
     const endQuestion = makeRoofFrame(endSpec);
     assert.ok("error" in endQuestion && /P3-r-900 has no finite member contact at its low end/.test(endQuestion.error));
     const moved = make({ ...endSpec, overrides: [{ do: "move", member: "P3-r-900", by: -50 }] });
@@ -972,20 +1068,20 @@ const regressions: [string, () => void][] = [
     const p = 5.008833948522806;
     near(0.5 * Math.tan(p * rad), 0.043822014, "old rafter corner protrusion", 0.000001);
     const points: Q[] = [[0, 10000], [3500, 10000], [3500, 0], [0, 0]];
-    const m = make(input(points, { ...largeSections, pitch: p, rafters: { size: [190, 120], spacing: 600, set_out_from: "end" }, ridge: { size: [240, 19] } }));
+    const m = make(input(points, { ...largeSections, pitch: p, rafters: { size: [190, 120], spacing: 600, set_out_from: "end", set_out: "corner" }, ridge: { size: [240, 19] } }));
     assertRoofEnvelope(m, buildModel(m.payload), "wide corner");
     assert.ok(m.facts.cutting!.find(c => c.id === "P2-r1800")!.roof_plane_cuts?.length);
   }],
   ["end set-out covers every merged eave", () => {
     // P3's representative edge ends at v=4000, but its plane covers 0..12000.
     // k=-8: 4000-(-8*600)=8800; world x=12000-8800=3200.
-    const m = make(input(roofs.tee, { rafters: { size: [140, 45], spacing: 600, set_out_from: "end" } }));
+    const m = make(input(roofs.tee, { rafters: { size: [140, 45], spacing: 600, set_out_from: "end", set_out: "corner" } }));
     assert.ok(m.geom.members.some(q => q.plane === "P3" && q.centre === 8800));
     near(m.facts.rafter_centres_mm["P3-r-4800"], -4800, "signed end datum station", 0.001);
     assert.deepEqual(checkModel(m.payload).errors, []);
   }],
   ["short seats are made before the compound trim", () => {
-    const m = make({ ...common, kind: "hip", outline: { length: 9050, width: 6000 } });
+    const m = make(fromCorner({ ...common, kind: "hip", outline: { length: 9050, width: 6000 } }));
     const plateSolid = buildPart({ id: "sample-plate", name: "Sample plate", material: "pine", stock: { type: "box", size: [9050, 90, 45] }, at: [0, 0, 2655] });
     // Corner distance=9050-9000=50. The long cheek reaches 50+22.5-45/sqrt(2).
     // The missing notch used to occupy integral tan(25)*(90*a^2/2-a^3/6)=29493.676 mm3.
@@ -1053,16 +1149,17 @@ const regressions: [string, () => void][] = [
   ["regular grids clear fixed ends on representative and merged eaves", () => {
     // With 70 thickness and length 9100, the fixed centre is 9100-35=9065.
     // A grid centre at 9000 leaves 9065-9000-70=-5 clear: it must be omitted.
-    const rect = make({ ...common, kind: "hip", outline: { length: 9100, width: 6000, edges: ["eave", "gable", "eave", "eave"] }, rafters: { size: [190, 70], spacing: 450 } });
+    const rect = make({ ...common, kind: "hip", outline: { length: 9100, width: 6000, edges: ["eave", "gable", "eave", "eave"] }, rafters: { size: [190, 70], spacing: 450, set_out: "corner" } });
     assert.ok(!rect.payload.parts.some(p => p.id === "P1-r9000"));
+    assert.ok(rect.facts.left_out!.some(s => s.startsWith("P1-r9000: left out, it would sit on end rafter P1-end;")), "and is said");
     assert.deepEqual(checkModel(rect.payload).errors, []);
     const points: Q[] = [[0, 0], [9100, 0], [9100, 6000], [7000, 6000], [7000, 10000], [3000, 10000], [3000, 6000], [0, 6000]];
-    const merged = make(input(points, { outline: { points, edges: points.map((_, i) => i === 7 ? "gable" : "eave") }, rafters: { size: [190, 70], spacing: 450 } }));
+    const merged = make(input(points, { outline: { points, edges: points.map((_, i) => i === 7 ? "gable" : "eave") }, rafters: { size: [190, 70], spacing: 450, set_out: "corner" } }));
     assert.ok(!merged.payload.parts.some(p => p.id === "P3-r9000"));
     assert.deepEqual(checkModel(merged.payload).errors, []);
   }],
   ["coincident valley tails on either wing side", () => {
-    const m = make(input(narrowT, { ...largeSections, overrides: [{ do: "add", plane: "P6", at: 4550 }] }));
+    const m = make(fromCorner(input(narrowT, { ...largeSections, overrides: [{ do: "add", plane: "P6", at: 4550 }] })));
     assert.equal(m.facts.overrides![0].result, "done");
     // y=6450, right tail x=7450. Side x-y=1000-45/sqrt(2)=968.180195.
     // Left tail x=2550. Side x+y=9000+45/sqrt(2)=9031.819805.
@@ -1076,7 +1173,7 @@ const regressions: [string, () => void][] = [
     }
   }],
   ["finite full-width host contacts include adjacent ridges and crowns", () => {
-    const m = make(input(narrowT, { ...largeSections, ridge: { size: [240, 70] } }));
+    const m = make(fromCorner(input(narrowT, { ...largeSections, ridge: { size: [240, 70] } })));
     // Rafter strip=5050+-22.5=5027.5..5072.5; ridge=5000+-35=4965..5035.
     // Width overlap=5035-5027.5=7.5, although their centre lines miss.
     near(5035 - 5027.5, 7.5, "width overlap", 0.001);
@@ -1098,7 +1195,7 @@ const regressions: [string, () => void][] = [
     // At P6 station 5100: y=11000-5100=5900; valley x+y=9000 gives low u=100.
     // Temporary stock low=100-3*45=-35. A square stock end would put its underside at
     // -35+190*sin(25)=45.297470, past the heel at zero, before the valley trims it away.
-    const m = make(input(narrowT, { ...largeSections, tail_cut: "square", overrides: [{ do: "add", plane: "P6", at: 5100 }] }));
+    const m = make(fromCorner(input(narrowT, { ...largeSections, tail_cut: "square", overrides: [{ do: "add", plane: "P6", at: 5100 }] })));
     assert.equal(m.facts.overrides![0].result, "done");
     assert.ok(solidOverlap(m, "P6-a5100", "valley-P3-P6") < 0.1);
     assert.equal(m.facts.cutting!.find(q => q.id === "P6-a5100")!.tail, "no tail: cut against a member");
@@ -1136,11 +1233,20 @@ const regressions: [string, () => void][] = [
     // Reverse keeping corner zero: the old first edge becomes the last edge, with reversed direction.
     // At length 9050 a 600 station from its old start is 8450 from its reversed start.
     const points: Q[] = [[0, 0], [9050, 0], [9050, 6000], [0, 6000]], reverse = [points[0], ...points.slice(1).reverse()];
-    const a = make(input(points)), b = make(input(reverse, { rafters: { size: [140, 45], spacing: 600, set_out_from: "end" } }));
+    const a = make(fromCorner(input(points))), b = make(input(reverse, { rafters: { size: [140, 45], spacing: 600, set_out_from: "end", set_out: "corner" } }));
     const centreXs = (m: RoofMade, plane: string) => m.geom.members.filter(q => q.plane === plane && q.kind !== "crown_rafter").map(q => (q.x[0] + q.x[1]) / 2).sort((a, b) => a - b);
     const xsA = centreXs(a, "P1"), xsB = centreXs(b, "P4");
     assert.equal(xsA.length, xsB.length); xsA.forEach((x, i) => near(x, xsB[i], "same physical grid with reversed datum", 0.001));
     assert.match(a.facts.set_out, /start/); assert.match(b.facts.set_out, /end/);
+    // Set out from the ridge ends, start and end are the roof's own lower and higher x (or y), whichever way the
+    // outline runs: the reversed outline gives the same grid with the same word. Ridge x 3000 to 6050: commons
+    // 3000 + 600k up to 5400 (6000 is 50 from the end's rafter at 6050, so left out), creepers 3000 - 600k and
+    // 6050 + 600k out to the corners.
+    const c = make(input(points)), d = make(input(reverse));
+    const xsC = centreXs(c, "P1"), xsD = centreXs(d, "P4");
+    assert.deepEqual(xsC.map(x => Math.round(x)), [600, 1200, 1800, 2400, 3000, 3600, 4200, 4800, 5400, 6050, 6650, 7250, 7850, 8450]);
+    assert.deepEqual(xsD.map(x => Math.round(x)), xsC.map(x => Math.round(x)), "same grid whichever way the outline runs");
+    assert.ok(c.facts.left_out!.some(s => s.startsWith("P1-r6000: left out, 5 mm clear of ridge-end rafter P1-r6050 (less than one rafter, 45 mm); the space from P1-r6050 to the next rafter that side is 650 mm centre to centre")));
   }],
   ["overhang refuses a closed or reversed recess", () => {
     const points: Q[] = [[0, 0], [10000, 0], [10000, 10000], [6000, 10000], [6000, 4000], [5000, 4000], [5000, 10000], [0, 10000]];
@@ -1177,7 +1283,7 @@ for (let i = 0; i < 300; i++) {
   const eave = squareTail ? Math.max(150, originalEave) : i >= 180 && i % 4 === 1 ? spacing : originalEave;
   const spec = { ...common, kind: shape === 0 ? "hip" : "hip-and-valley", pitch, compound_cap_extension_mm: 100,
     outline: shape === 0 ? { length: l, width: w } : { points, edges: points.map((_, j) => j === gable ? "gable" : "eave") },
-    rafters: { size: [190, thick], spacing, set_out_from: i >= 180 && i % 2 ? "end" : "start" },
+    rafters: { size: [190, thick], spacing, set_out_from: i >= 180 && i % 2 ? "end" : "start", ...(i === 232 ? { set_out: "corner" } : {}) },
     ridge: { size: [240, ridgeWidth] }, hip: { size: [240, diagonalWidth] }, valley: { size: [240, diagonalWidth] }, eave_overhang: eave, tail_cut: squareTail ? "square" : "plumb",
     ...(shape === 2 && wing === w ? { ridge_junctions: [{ through: "ridge-P1-P3", incoming: "ridge-P4-P6" }] } : {}),
     // This fixture chooses its station explicitly after opposed compound trims
@@ -1214,10 +1320,17 @@ for (let i = 0; i < 300; i++) {
       near(q.setout_length_mm, w / 2 * Math.sqrt(2 + tangent ** 2), `audit ${i}: hip length`, 0.001);
       near(q.drop_mm, diagonalWidth / 2 * tangent / Math.SQRT2, `audit ${i}: hip drop`, 0.001);
     }
-    // Independent grid count for a rectangle: end clearance=t/2+20, plan run>t,
-    // with crowns excluding a strip t+20 on the two end slopes.
-    const gridCount = (length: number, crown: boolean) => Array.from({ length: Math.ceil(length / spacing) }, (_, k) => k * spacing).filter(v => v >= thick / 2 + 20 && v <= length - thick / 2 - 20 && Math.min(v, length - v) > thick && (!crown || Math.abs(v - w / 2) >= thick + 20)).length;
-    assert.equal(built.parts.length, 7 + 2 * gridCount(l, false) + 2 * gridCount(w, true), `audit ${i}: rectangle count`);
+    // Independent count for a rectangle set out from the ridge ends (half span h=w/2, ridge R=l-w). Each long side: a
+    // rafter at each end of the ridge; the commons between, from one of them at the centres, while they stay at
+    // least max(2t, t+20) centre to centre (one thickness clear) short of the other; and the creepers out from each
+    // ridge end, h-k*spacing from the corner, while that run along the eave is more than one thickness. Each end:
+    // the crown and the same creepers both ways. A creeper under 300 long is left out and said instead.
+    const h = w / 2, R = l - w, apart = Math.max(2 * thick, thick + 20);
+    const commons = Math.floor((R - apart + 1e-6) / spacing), creepers = Array.from({ length: Math.ceil(h / spacing) }, (_, k) => h - (k + 1) * spacing).filter(v => v > thick).length;
+    const short = (m.facts.left_out ?? []).filter(s => /^P[1-4]-r-?\d+: left out, a creeper only [\d.]+ mm long \(under 300\)$/.test(s));
+    assert.equal(built.parts.length + short.length, 7 + 2 * (2 + commons + 2 * creepers) + 2 * (2 * creepers), `audit ${i}: rectangle count`);
+    for (const s of short) assert.ok(Number(/only ([\d.]+) mm/.exec(s)![1]) < 300, `audit ${i}: ${s}`);
+    assert.ok(m.geom.members.filter(q => /creeper$/.test(q.kind)).every(q => q.length >= 300 - 1e-6), `audit ${i}: no creeper under 300 kept`);
     // This full-width common sum applies away from the hip/ridge transition; all compound cases
     // still have their reported length checked against the finished solid above.
     for (const q of m.geom.members.filter(q => q.kind === "rafter" && Math.min(q.centre!, l - q.centre!) > w / 2 + 200)) {

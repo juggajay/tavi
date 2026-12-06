@@ -5,7 +5,7 @@ import { type P2, type Plane, dot2, uOf, setOutZ } from "./roof-planes.js";
 import type { Vec3 } from "../shared/protocol.js";
 
 const E = 1e-7;
-export type RoofEdge = { kind: "eave" | "gable"; pitch?: number; plate_height?: number; wall?: string };
+export type RoofEdge = { kind: "eave" | "gable"; pitch?: number; plate_height?: number; wall?: string; overhang?: number };
 export type RoofLine = { id: string; kind: "ridge" | "hip" | "valley"; planes: [string, string]; a: Vec3; b: Vec3; length: number };
 export type RoofFace = { plane: string; points: P2[] };
 export type RoofSkeleton = { outline: P2[]; edges: RoofEdge[]; planes: Plane[]; faces: RoofFace[]; lines: RoofLine[] };
@@ -58,19 +58,36 @@ export function outlineError(points: P2[], edges: RoofEdge[]): string | null {
   return null;
 }
 
-/** Outward offset of the eaves; gables stay at their stated line. */
-export function eaveOutline(points: P2[], edges: RoofEdge[], overhang: number): P2[] {
-  const sign = Math.sign(area(points));
+/** Each edge's overhang: one for every eave, or a list with one for each edge. A gable has none. */
+export const edgeOverhangs = (edges: RoofEdge[], overhang: number | number[]): number[] => edges.map((e, i) => e.kind === "gable" ? 0 : typeof overhang === "number" ? overhang : overhang[i] ?? 0);
+/** Is the outline's corner at point i an outside corner (the roof turns round it), not an inside one? */
+export const outsideCorner = (points: P2[], i: number) => {
+  const a = points[(i + points.length - 1) % points.length], b = points[i], c = points[(i + 1) % points.length];
+  return ((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) * area(points) > 0;
+};
+
+/** Outward offset of the eaves, each by its own overhang; gables stay at their stated line. At a corner the eave line
+ *  turns where the two walls' eave lines cross. */
+export function eaveOutline(points: P2[], edges: RoofEdge[], overhang: number | number[]): P2[] {
+  const sign = Math.sign(area(points)), each = edgeOverhangs(edges, overhang);
   return points.map((p, i) => {
     const before = points[(i + points.length - 1) % points.length], after = points[(i + 1) % points.length];
-    const move = (a: P2, b: P2, e: RoofEdge): P2 => { const l = Math.hypot(b[0] - a[0], b[1] - a[1]); return e.kind === "gable" ? [0, 0] : [sign * (b[1] - a[1]) / l * overhang, -sign * (b[0] - a[0]) / l * overhang]; };
-    const a = move(before, p, edges[(i + edges.length - 1) % edges.length]), b = move(p, after, edges[i]);
+    const move = (a: P2, b: P2, o: number): P2 => { const l = Math.hypot(b[0] - a[0], b[1] - a[1]); return [sign * (b[1] - a[1]) / l * o, -sign * (b[0] - a[0]) / l * o]; };
+    const a = move(before, p, each[(i + edges.length - 1) % edges.length]), b = move(p, after, each[i]);
     return [p[0] + a[0] + b[0], p[1] + a[1] + b[1]];
   });
 }
 
-export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, plate: number, overhang = 0): RoofSkeleton {
-  const boundary = eaveOutline(points, edges, overhang), sign = Math.sign(area(points));
+/**
+ * overhang: one for every eave, or one for each edge. With different overhangs the planes over the walls are the
+ * same; outside the walls each eave is its own strip. At an outside corner the two strips meet on the hip's line as
+ * far as the narrower one goes, and the wider one runs on to the narrower eave's line. At an inside corner beside a
+ * wall with no eave the other wall's strip runs up to that wall's outside face.
+ */
+export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, plate: number, overhang: number | number[] = 0): RoofSkeleton {
+  const each = edgeOverhangs(edges, overhang), eaveOnes = each.filter((_, i) => edges[i].kind !== "gable");
+  const even = eaveOnes.every(v => Math.abs(v - eaveOnes[0]) < E), one = even ? eaveOnes[0] ?? 0 : 0;
+  const boundary = eaveOutline(points, edges, each), sign = Math.sign(area(points));
   const planes: Plane[] = points.flatMap((a, i) => {
     if (edges[i].kind === "gable") return [];
     const b = points[(i + 1) % points.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]), dir: P2 = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
@@ -100,18 +117,39 @@ export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, pla
     if (!p.some(q => dot2(n, q) < d - E) || !p.some(q => dot2(n, q) > d + E)) return [p];
     return [clip(p, n, d), clip(p, [-n[0], -n[1]], -d)].filter(q => q.length >= 3 && Math.abs(area(q)) > E);
   });
-  const arrival = (q: P2) => Math.min(...edges.flatMap((e, i) => {
+  const arrivalFrom = (line: P2[], out: number) => (q: P2) => Math.min(...edges.flatMap((e, i) => {
     if (e.kind === "gable") return [];
-    const a = boundary[i], b = boundary[(i + 1) % boundary.length], prev = edges[(i + edges.length - 1) % edges.length], next = edges[(i + 1) % edges.length];
+    const a = line[i], b = line[(i + 1) % line.length], prev = edges[(i + edges.length - 1) % edges.length], next = edges[(i + 1) % edges.length];
     const horizontal = Math.abs(a[1] - b[1]) < E, k = horizontal ? 0 : 1, v = horizontal ? 1 : 0;
     let lo = Math.min(a[k], b[k]), hi = Math.max(a[k], b[k]);
     if (prev.kind === "gable") { if (a[k] < b[k]) lo = -Infinity; else hi = Infinity; }
     if (next.kind === "gable") { if (b[k] < a[k]) lo = -Infinity; else hi = Infinity; }
-    return [Math.max(Math.abs(q[v] - a[v]), lo - q[k], q[k] - hi) - overhang];
+    return [Math.max(Math.abs(q[v] - a[v]), lo - q[k], q[k] - hi) - out];
   }));
+  const byArrival = (arrival: (q: P2) => number) => (q: P2) => { const height = arrival(q); return unique.find(p => Math.abs(uOf(p, q) - height) < 1e-5); };
+  // One overhang all round: the offset outline's own arrival. Different overhangs: over the walls the plate outline's
+  // arrival; in an eave, the edge whose strip the place is in (outside its plate by no more than its overhang, along
+  // it from corner to corner and round an outside corner as far as the next eave goes). Two strips share a corner:
+  // at an outside corner the lower plane has the place, at an inside corner the higher.
+  const planeOfEdge = (i: number) => { const a = points[i], b = points[(i + 1) % points.length]; return unique.find(p => Math.abs(uOf(p, a)) < E && Math.abs(uOf(p, b)) < E && dot2([b[0] - a[0], b[1] - a[1]], p.dir) > 0); };
+  const inEave = (q: P2) => {
+    const found = edges.flatMap((e, i) => {
+      if (e.kind === "gable" || each[i] < E) return [];
+      const a = points[i], b = points[(i + 1) % points.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]), dir: P2 = [(b[0] - a[0]) / l, (b[1] - a[1]) / l];
+      const d = dot2([q[0] - a[0], q[1] - a[1]], [sign * dir[1], -sign * dir[0]]), w = dot2([q[0] - a[0], q[1] - a[1]], dir), next = (i + 1) % points.length;
+      if (d <= E || d > each[i] + E) return [];
+      if (w < (outsideCorner(points, i) ? -each[(i + edges.length - 1) % edges.length] : 0) - E || w > l + (outsideCorner(points, next) ? each[next] : 0) + E) return [];
+      return [{ i, d }];
+    });
+    if (found.length < 2) return found[0] && planeOfEdge(found[0].i);
+    const [p, q2] = found, n = points.length, corner = (p.i + 1) % n === q2.i ? q2.i : (q2.i + 1) % n === p.i ? p.i : -1;
+    const lower = p.d > q2.d ? p : q2, higher = p.d > q2.d ? q2 : p;
+    return planeOfEdge((corner < 0 || outsideCorner(points, corner) ? lower : higher).i);
+  };
+  const overWalls = byArrival(arrivalFrom(points, 0));
+  const ownerOf = even ? byArrival(arrivalFrom(boundary, one)) : (q: P2) => inside(points, q) ? overWalls(q) : inEave(q);
   const faces: RoofFace[] = pieces.filter(points => points.length >= 3 && Math.abs(area(points)) > E).map(points => {
-    const centre = mid(points), height = arrival(centre);
-    const owner = unique.find(p => Math.abs(uOf(p, centre) - height) < 1e-5);
+    const owner = ownerOf(mid(points));
     if (!owner) throw new Error("The roof offset has no plane at a face.");
     return { plane: owner.id, points };
   });
@@ -128,6 +166,8 @@ export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, pla
   for (const pair of map.values()) {
     if (pair.length !== 2 || pair[0].f.plane === pair[1].f.plane) continue;
     const ids = [pair[0].f.plane, pair[1].f.plane].sort() as [string, string], p = unique.find(p => p.id === ids[0])!, q = unique.find(p => p.id === ids[1])!;
+    // (beside a wall with no eave another wall's eave ends against its face: a step between two planes, not a line where they meet)
+    if (!even && [pair[0].a, pair[0].b].some(c => Math.abs(uOf(p, c) - uOf(q, c)) > 1e-4)) continue;
     const inP = mid(pair.find(v => v.f.plane === p.id)!.f.points);
     const kind = dot2(p.up, q.up) < -1 + E ? "ridge" : uOf(p, inP) < uOf(q, inP) ? "hip" : "valley";
     const k = `${kind}-${ids.join("-")}`, g = groups.get(k) ?? { kind, planes: ids, segments: [] };

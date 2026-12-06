@@ -11,7 +11,9 @@ export const RSEC = z.tuple([num(19, 600), num(10, 300)], { error: "must be [dep
 export const FLAT = z.tuple([num(19, 300), num(10, 100)], { error: "must be [width, thickness] in mm, such as [70, 35]" });
 const TAILS = ["plumb", "square"] as const;
 
-export const RAFTERS = z.object({ size: RSEC.optional(), spacing: num(200, 1500).optional(), set_out_from: z.enum(["start", "end"], { error: 'set_out_from is "start" or "end"' }).optional() }, { error: "must be { size, spacing, set_out_from }" });
+/** How a hip roof's rafters are set out: from the rafters the roof's shape places (the default), or each plane from its own eave corner. */
+export const SET_OUTS = ["ridge_ends", "corner"] as const;
+export const RAFTERS = z.object({ size: RSEC.optional(), spacing: num(200, 1500).optional(), set_out_from: z.enum(["start", "end"], { error: 'set_out_from is "start" or "end"' }).optional(), set_out: z.enum(SET_OUTS, { error: 'set_out is "ridge_ends" or "corner"' }).optional() }, { error: "must be { size, spacing, set_out_from, set_out }" });
 export const SIZED = z.object({ size: RSEC }, { error: "must be { size: [depth, thickness] }" });
 /** A member he named whose size may not be known yet (it is asked for, not refused). */
 export const NAMED = z.object({ size: RSEC.optional() }, { error: "must be { size: [depth, thickness] }" });
@@ -49,7 +51,7 @@ const n = z.number();
 const sec = z.array(n).describe("[depth, thickness] in mm, such as [140, 45]");
 const off = <T extends z.ZodTypeAny>(g: T) => z.union([g, z.literal(false)]).optional();
 export const ROOF_MEMBERS_TOOL = {
-  rafters: z.object({ size: sec.optional(), spacing: n.optional().describe("centres along the eaves"), set_out_from: z.enum(["start", "end"]).optional().describe("which end the centres are measured from; else the start, said as assumed") }).optional(),
+  rafters: z.object({ size: sec.optional(), spacing: n.optional().describe("centres along the eaves"), set_out_from: z.enum(["start", "end"]).optional().describe("which end the centres are measured from; else the start, said as assumed"), set_out: z.enum(["ridge_ends", "corner"]).optional().describe('hip kinds: "ridge_ends" (default) sets commons out from the rafters at each ridge end and creepers out from those and each crown, so creepers meet a hip in pairs; "corner" sets each plane out from its own eave corner, the old way') }).optional(),
   ridge: z.object({ size: sec }).optional().describe("the ridge boards"),
   hip: z.object({ size: sec }).optional().describe("hip members, [depth, thickness]"),
   valley: z.object({ size: sec }).optional().describe("valley members, [depth, thickness]"),

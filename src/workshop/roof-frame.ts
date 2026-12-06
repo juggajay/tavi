@@ -29,6 +29,7 @@ import { resolveHipRoof, buildHipRoof } from "./roof-hips.js";
 
 export const MIN_GAP = 20; // a rafter on the set-out closer than this to an end rafter is left out
 export const MIN_STUD = 100; // a gable stud shorter than this is left out
+export const MIN_CREEPER = 300; // a hip roof's creeper whose finished length is under this is left out
 const MATERIALS = ["pine", "hardwood", "oak", "walnut", "ply", "mdf", "steel", "concrete", "plain"] as const;
 const EPS = 1e-6;
 
@@ -64,7 +65,7 @@ export const ROOF = z.object({
   title: z.string().max(120).optional(),
   kind: z.string({ error: 'must be "gable", "skillion", "hip" or "hip-and-valley"' }).trim().min(1).max(40),
   pitch: num(1, 75, "°").optional(),
-  outline: z.object({ length: num(500, 30000).optional(), width: num(500, 20000).optional(), points: z.array(PT).min(4).max(24).optional(), edges: z.array(z.union([z.enum(["eave", "gable"]), z.object({ kind: z.enum(["eave", "gable"]), pitch: n.optional(), plate_height: n.optional(), wall: z.string().max(40).optional() }).strict()])).max(24).optional(), at: z.tuple([num(-50000, 50000), num(-50000, 50000)]).optional() }, { error: "give length and width, or points and an eave or gable value for each edge" }).strict().optional(),
+  outline: z.object({ length: num(500, 30000).optional(), width: num(500, 20000).optional(), points: z.array(PT).min(4).max(24).optional(), edges: z.array(z.union([z.enum(["eave", "gable"]), z.object({ kind: z.enum(["eave", "gable"]), pitch: n.optional(), plate_height: n.optional(), wall: z.string().max(40).optional(), overhang: num(0, 1500).optional() }).strict()])).max(24).optional(), at: z.tuple([num(-50000, 50000), num(-50000, 50000)]).optional() }, { error: "give length and width, or points and an eave or gable value for each edge" }).strict().optional(),
   dormers: z.unknown().optional(),
   pitches: z.array(n).optional(),
   plate_heights: z.array(n).optional(),
@@ -143,9 +144,11 @@ export type Resolved = {
   ends: EndWall[];
   pitch: number;
   pitchFrom: string;
-  rafters: { D: number; t: number; S: number; setOut: "start" | "end" };
+  rafters: { D: number; t: number; S: number; setOut: "start" | "end"; rule?: "ridge_ends" | "corner" };
   ridge?: { D: number; t: number };
   eave: number;
+  /** A hip roof: each outline edge's own overhang, in the outline's order (a gable edge has none). */
+  eaves?: number[];
   high: number;
   tail: "plumb" | "square";
   seat: number;
@@ -373,6 +376,8 @@ export type MemberCutting = {
   birdsmouth?: { heel_mm: number; seat_end_mm: number; seat_mm: number; remaining_seat_mm: number; heel_removed: boolean; plumb_mm: number; square_mm: number; bearing_mm: number; height_above_plate_mm?: number; seat_faces_mm?: Vec3[][]; bearing_faces_mm?: Vec3[][] };
   tail: string; drop_mm: number; convention: string; ridge_reduction_mm: number; ridge_reductions_mm: Record<string, number>;
   neighbour_difference_mm?: number; meets: string[]; setout_ends: [Vec3, Vec3];
+  /** A hip roof: the level overhang its tail runs out to (0: it stops at the outside of the plate); none on a member with no end at an eave. */
+  eave_mm?: number;
   /** Unit plane normal and face vertices in member axes, x from the low top long point. */
   roof_plane_cuts?: { end: "low" | "high"; plane: string; normal: Vec3; offset_mm: number; face_mm: Vec3[] }[];
 };
@@ -384,11 +389,13 @@ export type RoofFacts = {
   geometry: string;
   measured: string;
   outline_mm: { length: number; width: number };
-  planes: { plane: string; bears_on: string; pitch_deg: number; rise_per_1000_run: number; run_mm: number; rise_mm: number }[];
+  planes: { plane: string; bears_on: string; pitch_deg: number; rise_per_1000_run: number; run_mm: number; rise_mm: number; eave_overhang_mm?: number }[];
   heights_mm: Record<string, number>;
   ridge?: string;
   set_out: string;
   rafter_centres_mm: Record<string, number>;
+  /** A hip roof: what each plane's rafters are set out from, and where those are along its eave. */
+  set_out_planes?: { plane: string; from: string; at_mm: number[] }[];
   rafters: RafterKind[];
   members: Record<string, number>;
   metres_by_section: { section: string; metres: number; members: number }[];

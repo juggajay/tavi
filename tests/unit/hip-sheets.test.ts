@@ -67,7 +67,8 @@ function shownCentres(set: DrawingSet, plane: string): number[] {
 {
   const t0 = Date.now(), m = made({ ...common, kind: "hip", outline: { length: 9000, width: 6000 } }), set = drawn(m);
   assert.ok(Date.now() - t0 < 30000);
-  assert.deepEqual(titles(set), ["ROOF H1 PLAN", "ROOF H1 SECTION", "ROOF H1 RAFTERS 1 OF 2", "ROOF H1 RAFTERS 2 OF 2", "ROOF H1 HIP AND CHEEK CUTS 1 OF 2", "ROOF H1 HIP AND CHEEK CUTS 2 OF 2", "ROOF H1 CUTTING LIST", "ROOF H1 SCHEDULE"]);
+  // (set out from the ridge ends: no common stands beside a hip's top to be cut to it, so the cheek cuts fit one sheet)
+  assert.deepEqual(titles(set), ["ROOF H1 PLAN", "ROOF H1 SECTION", "ROOF H1 RAFTERS 1 OF 2", "ROOF H1 RAFTERS 2 OF 2", "ROOF H1 HIP AND CHEEK CUTS", "ROOF H1 CUTTING LIST", "ROOF H1 SCHEDULE"]);
   assert.deepEqual(set.sheets.slice(0, 2).map((s) => s.meta.views.map((v) => v.title)), [["H1 ROOF PLAN"], ["SECTION A", "EAVE DETAIL"]]);
   assert.equal(set.sheets[0].meta.views[0].scale, 50);
   passes(set, "rectangle");
@@ -99,20 +100,21 @@ function shownCentres(set: DrawingSet, plane: string): number[] {
     assert.ok(Math.abs(set.built.parts[mark.parts[0]].size[0] - overall.value) < 0.06, `${v.title}: its solid's own length`);
   }
   const flat = set.sheets.filter((s) => s.meta.frame?.kind === "roof-rafters").flatMap((s) => s.meta.views.filter((v) => v.kind === "part").map((v) => v.title));
-  assert.deepEqual(flat, ["RIDGE, 1 OFF, MARK 2", "HIP, 4 OFF, MARK 1", "COMMON RAFTER, 8 OFF, MARK 3 (THE LONGEST OF 2)", "CROWN END RAFTER, 2 OFF, MARK 4", "HIP CREEPER, 8 OFF, MARK 6 (THE LONGEST OF 4)"]);
+  // (the commons are all one length now: the two at each end of the ridge stand square to it, cut only against it)
+  assert.deepEqual(flat, ["RIDGE, 1 OFF, MARK 2", "HIP, 4 OFF, MARK 1", "COMMON RAFTER, 12 OFF, MARK 4", "CROWN END RAFTER, 2 OFF, MARK 3", "HIP CREEPER, 8 OFF, MARK 5 (THE LONGEST OF 4)"]);
   // the cutting list: a row for every different rafter and creeper, each length the model part's, each angle the maker's
   const list = set.sheets.find((s) => s.meta.title.endsWith("CUTTING LIST"))!.prims.filter((p): p is Text => p.t === "text" && p.layer === "TABLES");
   const rowOf = (mark: number) => { const y = list.find((p) => p.bold && p.s === String(mark) && p.anchor === "middle")!.at[1]; return list.filter((p) => Math.abs(p.at[1] - y) < 0.01).sort((a, b) => a.at[0] - b.at[0]).map((p) => p.s); };
   const hip = m.facts.cutting!.find((c) => c.kind === "hip")!, creeper = m.facts.cutting!.find((c) => c.id === "P1-r2400")!;
   assert.deepEqual(rowOf(1), ["1", "HIP", "–", "4", mm(set.marks[0].first.L), mm(hip.top_edge_mm), "18.2°", "71.8°", `${mm(hip.birdsmouth!.seat_mm)} / ${mm(hip.birdsmouth!.plumb_mm)}`, mm(hip.drop_mm), "–", "46.5° HIGH, 46.5° LOW"]);
-  assert.deepEqual(rowOf(6), ["6", "HIP CREEPER A", "P1 P2 P3 P4", "8", mm(set.marks[5].first.L), mm(creeper.top_edge_mm), "25°", "65°", "90 / 42", "–", mm(creeper.neighbour_difference_mm!), "47.8° HIGH"]);
+  assert.deepEqual(rowOf(5), ["5", "HIP CREEPER A", "P1 P2 P3 P4", "8", mm(set.marks[4].first.L), mm(creeper.top_edge_mm), "25°", "65°", "90 / 42", "–", mm(creeper.neighbour_difference_mm!), "47.8° HIGH"]);
   for (const mk of set.marks.filter((x) => x.label !== "RIDGE")) assert.ok(list.some((p) => p.bold && p.s === String(mk.mark)), `mark ${mk.mark} has a row`);
   // the schedule counts every member at its model length
   const sched = set.sheets.at(-1)!.meta.schedule!;
   assert.equal(sched.reduce((n, r) => n + r.qty, 0), m.payload.parts.length);
   for (const r of sched) near(r.L, set.marks.find((mk) => mk.mark === r.mark)!.first.L, `mark ${r.mark}`);
   const said = texts(set).join(" | ");
-  for (const s of ["P1 25° PITCH", "25° PITCH, 466 IN 1000", "TOP OF PLATES 2700 ABOVE FLOOR", "ALONG COMMON RAFTER P1-r3600, MARK 3", "SEAT CUT 25°", "PLUMB CUT 65°", "TAIL CUT PLUMB", "DROPPED 7.4 (MEASURED PLUMB), ITS TOP SQUARE", "HIGH END: CHEEK CUT 46.5° OFF SQUARE AGAINST RIDGE-P1-P3"]) assert.ok(said.includes(s), `"${s}" is on the sheets`);
+  for (const s of ["P1 25° PITCH", "25° PITCH, 466 IN 1000", "TOP OF PLATES 2700 ABOVE FLOOR", "ALONG COMMON RAFTER P3-r6000, MARK 4", "SEAT CUT 25°", "PLUMB CUT 65°", "TAIL CUT PLUMB", "DROPPED 7.4 (MEASURED PLUMB), ITS TOP SQUARE", "HIGH END: CHEEK CUT 46.5° OFF SQUARE AGAINST P2-CROWN-3000"]) assert.ok(said.includes(s), `"${s}" is on the sheets`);
   // each roof check fails when its sheet is wrong: a centre dropped from a plane, an angle that isn't the roof's
   const wrong = drawn(m);
   const at = wrong.sheets[0].meta.dims.findIndex((d) => d.chain === "H1P.setout-P2~running");
@@ -196,7 +198,7 @@ function landsOn(m: RoofMade, ridge: string): { stations: number[]; L: number } 
   close(running(set, "H1R1.lands"), [...lands.stations, lands.L], "rafters along the ridge");
   assert.deepEqual(running(set, "H1R1.lands").map((v) => Math.round(v * 10) / 10), [22.5, 622.5, 1222.5, 1822.5, 2422.5, 3022.5, 3045]);
   const ridgeSaid = said(set, "H1R1").join(" ");
-  for (const s of ["190 x 45, 3045 LONG, LEVEL, ITS ENDS CUT SQUARE", "12 RAFTERS AT 6 PLACES, ONE EACH SIDE (PLANES P1 AND P3) AT EVERY PLACE", "LEFT END: CROWN END RAFTER MARK 4; HIP MARK 1", "RIGHT END: CROWN END RAFTER MARK 4; HIP MARK 1"]) assert.ok(ridgeSaid.includes(s), `ridge: "${s}"`);
+  for (const s of ["190 x 45, 3045 LONG, LEVEL, ITS ENDS CUT SQUARE", "12 RAFTERS AT 6 PLACES, ONE EACH SIDE (PLANES P1 AND P3) AT EVERY PLACE", "LEFT END: CROWN END RAFTER MARK 3; HIP MARK 1", "RIGHT END: CROWN END RAFTER MARK 3; HIP MARK 1"]) assert.ok(ridgeSaid.includes(s), `ridge: "${s}"`);
   // section A: the ridge cut across, its underside and its top above the top of the plates, its top above the floor
   const ridge = boxOf("ridge-P1-P3");
   close(running(set, "H1S.levels"), [ridge.min[2] - 2700, ridge.max[2] - 2700], "the ridge's levels above the plates");
@@ -219,7 +221,7 @@ function landsOn(m: RoofMade, ridge: string): { stations: number[]; L: number } 
   for (const s of ["BACKING BEVEL 17.4° EACH SIDE", "7 DOWN EACH FACE (DASHED)", "DROPPED 7.4 (MEASURED PLUMB) INSTEAD", "PLANE P1", "PLANE P2"]) assert.ok(topSaid.includes(s), `backing: "${s}"`);
   // each cheek cut seen from above: the long point past the short point is the maker's own, the angle its own
   const cheeks = set.frames!.roofs[0].drawn!.cheeks;
-  assert.deepEqual(viewsOf(set, / (LOW|HIGH) END$/).map((q) => q.v.title), ["HIP MARK 1, LOW END", "HIP MARK 1, HIGH END", "COMMON RAFTER MARK 5, HIGH END", "HIP CREEPER MARK 6, HIGH END"]);
+  assert.deepEqual(viewsOf(set, / (LOW|HIGH) END$/).map((q) => q.v.title), ["HIP MARK 1, LOW END", "HIP MARK 1, HIGH END", "HIP CREEPER MARK 5, HIGH END"]);
   for (const [view, { index, end }] of Object.entries(cheeks)) {
     const c = m.facts.cutting![index], offsets = uniq(c.edge_cuts.filter((e) => e.end === end).map((e) => c.to_each_cut_mm[`${end} ${e.against} long point`] - c.to_each_cut_mm[`${end} ${e.against} short point`]).filter((v) => v > 0.05));
     close(uniq(dimsOf(set, view, true)), offsets, `${c.id} ${end}: long point past short point`);
@@ -227,10 +229,17 @@ function landsOn(m: RoofMade, ridge: string): { stations: number[]; L: number } 
     const written = said(set, view).flatMap((s) => [...s.matchAll(/^(\d+(?:\.\d+)?)° OFF SQUARE/g)].map((x) => Number(x[1])));
     assert.deepEqual([...new Set(written)], [...new Set(c.edge_cuts.filter((e) => e.end === end).map((e) => Math.round(e.off_square_deg * 10) / 10))], `${c.id} ${end}: its angle`);
   }
-  // the hip's point at its low end: 22.5 each side of its centre; the common rafter beside a hip: square for 13.2, then the cheek
+  // the hip's point at its low end: 22.5 each side of its centre, and at its high end the same, cut into the corner
+  // between the crown and the rafter at the ridge's end (each cheek 22.5 * tan(46.5°) = 23.7 long point past short)
   close(dimsOf(set, "H1K1", false), [22.5, 22.5], "the hip's tail point");
-  const k3 = dimsOf(set, "H1K3", false), common5 = m.facts.cutting!.find((c) => c.id === "P1-r3000")!.edge_cuts[0];
-  close(k3, [45 - 35.109 / Math.tan((common5.off_square_deg * Math.PI) / 180), 35.109 / Math.tan((common5.off_square_deg * Math.PI) / 180)].sort((a, b) => a - b), "the common rafter's square part and its cheek", 0.1);
+  close(dimsOf(set, "H1K2", false), [22.5, 22.5], "the hip's point at its top");
+  close(dimsOf(set, "H1K2", true), [22.5 * Math.tan((m.facts.cutting!.find((c) => c.kind === "hip")!.edge_cuts.find((e) => e.end === "high")!.off_square_deg * Math.PI) / 180)], "each cheek at its top");
+  // set out from each plane's corner as before, the common at 3000 stands beside the hip's top and is cut to it:
+  // square for 13.2, then the cheek
+  const old = made({ ...common, kind: "hip", outline: { length: 9000, width: 6000 }, rafters: { size: [140, 45], spacing: 600, set_out: "corner" } }), oldSet = drawn(old);
+  passes(oldSet, "rectangle set out from each plane's corner");
+  const k = viewsOf(oldSet, /^COMMON RAFTER MARK \d+, HIGH END$/)[0].v.id, common5 = old.facts.cutting!.find((c) => c.id === "P1-r3000")!.edge_cuts[0];
+  close(dimsOf(oldSet, k, false), [45 - 35.109 / Math.tan((common5.off_square_deg * Math.PI) / 180), 35.109 / Math.tan((common5.off_square_deg * Math.PI) / 180)].sort((a, b) => a - b), "the common rafter's square part and its cheek", 0.1);
   // F17 fails on a sheet that is wrong, each way: a rafter dropped from the ridge, a cheek sized or angled wrong, a
   // backing bevel that is not the model's, a ridge level that is no ridge's
   const breakIt = (how: (wrong: DrawingSet) => void, re: RegExp) => {
@@ -242,8 +251,8 @@ function landsOn(m: RoofMade, ridge: string): { stations: number[]; L: number } 
   };
   const dimIn = (wrong: DrawingSet, pick: (d: DrawingSet["sheets"][number]["meta"]["dims"][number]) => boolean) => { for (const s of wrong.sheets) { const d = s.meta.dims.find(pick); if (d) return { s, d }; } throw new Error("no such size"); };
   breakIt((w) => { const { s, d } = dimIn(w, (x) => x.chain === "H1R1.lands~running"); s.meta.dims.splice(s.meta.dims.indexOf(d), 1); }, /ridge mark 2's running sizes .* aren't where its rafters land in the model/);
-  breakIt((w) => { dimIn(w, (x) => x.view === "H1K2" && hor(x)).d.value += 5; }, /mark 1's cheek cut at its high end is sized 52.4 along its edge, the model measures 47.4/);
-  breakIt((w) => { for (const s of w.sheets) for (const p of s.prims) if (p.t === "text" && p.view === "H1K2" && p.s === "46.5° OFF SQUARE") p.s = "45° OFF SQUARE"; }, /mark 1's cheek cut at its high end is written 45° off square, the model measures 46.5°/);
+  breakIt((w) => { dimIn(w, (x) => x.view === "H1K2" && hor(x)).d.value += 5; }, /mark 1's cheek cut at its high end is sized 28.7 along its edge, the model measures 23.7/);
+  breakIt((w) => { for (const s of w.sheets) for (const p of s.prims) if (p.t === "text" && p.view === "H1K2" && p.s.startsWith("46.5° OFF SQUARE")) p.s = p.s.replace("46.5°", "45°"); }, /mark 1's cheek cut at its high end is written 45° off square, the model measures 46.5°/);
   breakIt((w) => { for (const s of w.sheets) for (const p of s.prims) if (p.t === "text" && p.view === "H1B1" && p.s === "17.4° TO ITS TOP") p.s = "20° TO ITS TOP"; }, /mark 1's planes are written 20°, 20° to its top, the model measures 17.4°, 17.4°/);
   breakIt((w) => { dimIn(w, (x) => x.view === "H1B1" && !hor(x)).d.value = 9; }, /mark 1's bevel is sized 9 down its face, the model measures 7, 7/);
   breakIt((w) => { for (const s of w.sheets) for (const p of s.prims) if (p.t === "text" && p.s === "ITS TOP 4200.9 ABOVE FLOOR") p.s = "ITS TOP 4300 ABOVE FLOOR"; }, /the ridge's top is written as 4300 above the floor, the model has it at 4200.9/);
@@ -258,19 +267,21 @@ function landsOn(m: RoofMade, ridge: string): { stations: number[]; L: number } 
   assert.equal(viewsOf(sq, /^RIDGE/).length, 0);
   assert.ok(texts(sq, "roof-section").join(" ").includes("THE MEMBER IT MEETS AT THE TOP IS NOT SHOWN"));
   assert.equal(viewsOf(sq, /^SECTION THROUGH HIP/).length, 1);
-  // an L: two ridges (on the wing the rafters of the two sides don't line up), hips and a valley
+  // an L: two ridges, hips and a valley; on the wing the two sides' rafters line up, set out between the ridge's ends
+  // from the same end, and only at the valley's end does one side have a rafter the other has not
   const mL = made(poly(narrowL)), L = drawn(mL), drawnL = L.frames!.roofs[0].drawn!;
   assert.equal(Object.keys(drawnL.ridges).length, 2);
   for (const [view, index] of Object.entries(drawnL.ridges)) {
     const id = mL.geom.members[index].id, want = landsOn(mL, id);
-    assert.ok(want.stations.length >= 10, id);
+    // (the main ridge's rafters land at 11 places, the wing's at 8: 4000 between its ends, its two sides lined up)
+    assert.ok(want.stations.length >= 8, id);
     // (drawn from either end: the same places, or the same counted from the other end)
     const got = running(L, `${view}.lands`), other = uniq([...want.stations.map((s) => want.L - s), want.L]);
     const fits = (xs: number[]) => xs.length === got.length && xs.every((v, i) => Math.abs(v - got[i]) < 0.06);
     assert.ok(fits([...want.stations, want.L]) || fits(other), `${id}: ${got.map(mm).join(", ")} on the sheet, ${want.stations.map(mm).join(", ")} in the model`);
   }
   const wing = said(L, Object.keys(drawnL.ridges)[1]).join(" ");
-  assert.match(wing, /14 RAFTERS AT 14 PLACES: PLANE P\d'S SIDE ONLY AT [\d., ]+; PLANE P\d'S SIDE ONLY AT/);
+  assert.match(wing, /15 RAFTERS AT 8 PLACES: PLANE P6'S SIDE ONLY AT 22.5; ONE EACH SIDE AT THE REST/);
   assert.match(wing, /LEFT END: VALLEY MARK \d+; HIP MARK \d+/);
   const valley = viewsOf(L, /^SECTION THROUGH VALLEY, MARK \d+$/);
   assert.equal(valley.length, 1);

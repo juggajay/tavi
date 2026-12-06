@@ -50,6 +50,16 @@ function note(b: Block, occ: Occupied, tip: P2, s: string, view: string, prefer:
   if (n) addPrims(b, n.prims);
   return !!n;
 }
+/** A plane's own eave overhang: its edge's, else the roof's one for every eave. */
+export const eaveOf = (R: RoofInfo, plane: string) => { const r = R.made.geom.r; return r.eaves?.[Number(plane.slice(1)) - 1] ?? r.eave; };
+/** Each plane's eave in words when they differ ("P1 AND P3 450; P2 NONE"), else null. */
+export function eavesSaid(R: RoofInfo): string | null {
+  const by = new Map<number, string[]>();
+  for (const pl of R.made.geom.planes) { const o = r1(eaveOf(R, pl.id)); by.set(o, [...(by.get(o) ?? []), pl.id]); }
+  if (by.size < 2) return null;
+  const list = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} AND ${xs.at(-1)}` : xs[0]);
+  return [...by].map(([o, xs]) => `${list(xs)} ${o > 0 ? mm(o) : "NONE"}`).join("; ");
+}
 /** A plane's rafter centres: every member on it that is set out along its eave, as a distance from its set-out corner. */
 export const planeCentres = (R: RoofInfo, plane: string) => uniq(R.members.filter((x) => x.m.plane === plane && x.m.centre !== undefined).map((x) => x.m.centre!));
 /** Every angle a hip roof's members are cut to, to one place: its sheets write no other. */
@@ -70,8 +80,11 @@ function reach(eave: P2[], at: number, side: "above" | "left"): number {
   return side === "above" ? Math.max(...vs) : Math.min(...vs);
 }
 
-/** Running sizes along one plane's eave, from its set-out corner: a value at each rafter's centre, outside the eave. */
-function runAlong(b: Block, occ: Occupied, pl: Placement, P: Plane, eave: number, cs: number[], frame: string, chain: string, edge: [P2, P2] | null): DimMeta[] {
+/** Running sizes along one plane's eave, from its set-out corner: a value at each rafter's centre, outside the eave.
+ *  dry: only whether every value has room (null where one has none), nothing drawn. */
+function runAlong(b: Block, occ0: Occupied, pl: Placement, P: Plane, eave: number, cs: number[], frame: string, chain: string, edge: [P2, P2] | null, dry = false): DimMeta[] | null {
+  const occ = dry ? Object.assign(new Occupied(), { texts: [...occ0.texts], lines: [...occ0.lines] }) : occ0;
+  const addPrims = (bb: Block, ps: Prim[]) => { if (!dry) addTo(bb, ps); };
   const view = pl.view, out: P2 = [-P.up[0], -P.up[1]], o: P2 = [P.a[0] + out[0] * eave, P.a[1] + out[1] * eave];
   const on = (c: number): P2 => toPage(pl, [o[0] + P.dir[0] * c, o[1] + P.dir[1] * c]);
   const off = (p: P2, d: number): P2 => [p[0] + out[0] * d, p[1] + out[1] * d];
@@ -100,14 +113,16 @@ function runAlong(b: Block, occ: Occupied, pl: Placement, P: Plane, eave: number
       return hor ? text(at, mm(Math.abs(c)), TH.note, { anchor: out[1] < 0 ? "end" : "start", base: "middle", rot: 90, layer: "DIMS", role: "dim", view }) : text(at, mm(Math.abs(c)), TH.note, { anchor: out[0] < 0 ? "end" : "start", base: "middle", layer: "DIMS", role: "dim", view });
     };
     // (two centres close together: the second value steps aside, a short line back to its tick)
-    let t = make(0);
+    let t = make(0), room = false;
     for (const n of [0, 1, -1, 2, -2, 3, -3]) {
       const tried = make(n * (TH.note + 1.2));
       if (!occ.free(textBox(tried))) continue;
       t = tried;
+      room = true;
       if (n) addPrims(b, [{ t: "line", a: off(on(c), FIRST + PAST), b: [at0[0] + P.dir[0] * n * (TH.note + 1.2) - out[0] * 0.1, at0[1] + P.dir[1] * n * (TH.note + 1.2) - out[1] * 0.1], w: W.thin, layer: "DIMS", view }]);
       break;
     }
+    if (dry && !room) return null;
     addPrims(b, [t]);
     occ.texts.push(textBox(t));
     metas.push({ view, line: [off(on(0), FIRST), off(on(c), FIRST)], text: textBox(t), value: Math.abs(c), key: key(frame, "run", 0, c), chain: `${chain}~running`, feet: [clamp(on(0)), clamp(on(c))] });
@@ -118,8 +133,9 @@ function runAlong(b: Block, occ: Occupied, pl: Placement, P: Plane, eave: number
   if (occ.free(textBox(name))) (addPrims(b, [name]), occ.texts.push(textBox(name)));
   return metas;
 }
+const addTo = (b: Block, ps: Prim[]) => addPrims(b, ps);
 
-export function hipPlan(R: RoofInfo, scale: number, view: string): { b: Block; missing: number[]; inner: { plane: string; centres: number[] }[] } {
+export function hipPlan(R: RoofInfo, scale: number, view: string): { b: Block; missing: number[]; inner: { plane: string; centres: number[] }[]; crowded: string[] } {
   const g = R.made.geom, r = g.r, sk = g.skeleton!, eave = g.faces?.outline ?? sk.outline, k = 1 / scale;
   const vis = R.members.flatMap((x) => ring(x.m.plan));
   const plates = ring(sk.outline).map(([a, c]) => ({ pts: [a, c], kind: "hidden" as const, part: 0 }));
@@ -141,19 +157,22 @@ export function hipPlan(R: RoofInfo, scale: number, view: string): { b: Block; m
   const pl: Placement = { ox: vm.ox, oy: vm.oy, k, view };
   const P = (p: P2) => toPage(pl, p);
   // each plane's rafter centres along its own eave, from its set-out corner
-  const across: number[] = [], up: number[] = [], inner: { plane: string; centres: number[] }[] = [];
+  const across: number[] = [], up: number[] = [], inner: { plane: string; centres: number[] }[] = [], crowded: string[] = [];
   for (const plane of g.planes) {
     const cs = planeCentres(R, plane.id);
     if (!cs.length) continue;
-    const out: P2 = [-plane.up[0], -plane.up[1]], o: P2 = [plane.a[0] + out[0] * r.eave, plane.a[1] + out[1] * r.eave];
+    const own = eaveOf(R, plane.id), out: P2 = [-plane.up[0], -plane.up[1]], o: P2 = [plane.a[0] + out[0] * own, plane.a[1] + out[1] * own];
     // (its eave: the edge of the eave line that lies along it; a recess when it isn't on the outside of the whole roof)
     const edge = ring(eave).find(([a, c]) => Math.abs((a[0] - o[0]) * out[0] + (a[1] - o[1]) * out[1]) < 0.05 && Math.abs((c[0] - o[0]) * out[0] + (c[1] - o[1]) * out[1]) < 0.05 && Math.abs((c[0] - a[0]) * plane.dir[1] - (c[1] - a[1]) * plane.dir[0]) < 0.05) ?? null;
     const outer = out[0] ? Math.abs(o[0] - (out[0] < 0 ? bb[0] : bb[2])) < 0.5 : Math.abs(o[1] - (out[1] < 0 ? bb[1] : bb[3])) < 0.5;
-    if (outer) {
-      b.dims.push(...runAlong(b, occ, pl, plane, r.eave, cs, `${R.tag}-plan-${plane.id}`, `${view}.setout-${plane.id}`, edge));
+    // (an outer plane whose values have no room along it at this scale goes in the table too)
+    const fits = outer && runAlong(b, occ, pl, plane, own, cs, `${R.tag}-plan-${plane.id}`, `${view}.setout-${plane.id}`, edge, true) !== null;
+    if (fits) {
+      b.dims.push(...runAlong(b, occ, pl, plane, own, cs, `${R.tag}-plan-${plane.id}`, `${view}.setout-${plane.id}`, edge)!);
       for (const c of [0, ...cs]) (across.push(plane.a[0] + plane.dir[0] * c), up.push(plane.a[1] + plane.dir[1] * c));
       continue;
     }
+    if (outer) crowded.push(plane.id);
     // an inner plane (its eave is in a recess, where the sizes of two planes would cross): its set-out corner and the
     // way its centres run are marked, and its centres are in the table beside the plan
     inner.push({ plane: plane.id, centres: cs });
@@ -204,7 +223,7 @@ export function hipPlan(R: RoofInfo, scale: number, view: string): { b: Block; m
   }
   titleUnder(b, vm, R.tag, title, scale);
   R.views[view] = stations(lines, { across, up });
-  return { b, missing, inner };
+  return { b, missing, inner, crowded };
 }
 
 /* ---------------- section A along a common rafter, and its eave ---------------- */
@@ -226,7 +245,7 @@ function sectionLines(R: RoofInfo) {
   // the birdsmouth: its plumb cut leaves the underside at the foot, its seat at the seat's end, the heel between them
   // (with no eave the tail is cut plumb at the heel: no underside before the birdsmouth and no plumb cut, so the first
   // point on the underside is the seat's end and the heel is the corner before it)
-  const flush = r.eave < 0.5;
+  const flush = (x.m.cutting!.eave_mm ?? r.eave) < 0.5;
   const foot = flush ? (und[0] ?? 0) : (und[1] ?? 0), seatEnd = flush ? foot : (und[2] ?? foot);
   const heel = fp.filter((q) => q[1] > 0.05 && q[1] < flat.D * 0.8 && (flush || q[0] > foot - 0.05) && q[0] < seatEnd + 0.05).sort((a, c) => c[1] - a[1])[0] ?? ([foot, 0] as P2);
   const rot = (q: P2): P2 => [q[0] * Math.cos(p) - q[1] * Math.sin(p), q[0] * Math.sin(p) + q[1] * Math.cos(p)], H = rot(heel);
@@ -287,8 +306,8 @@ export function hipSection(R: RoofInfo, scale: number, view: string): Block {
 export function hipEave(R: RoofInfo, scale: number, view: string): Block | null {
   const r = R.made.geom.r, k = 1 / scale, { x, z0, w, lines, seat: s, plumb, hap } = sectionLines(R), c = x.m.cutting!;
   if (!c.birdsmouth || s < 0.5) return null;
-  const p = c.pitch_deg, T = Math.tan((p * Math.PI) / 180);
-  const clip: [number, number, number, number] = [-r.eave - 60, z0 - 260, w + 260, z0 + hap + (w + 260) * T + 60];
+  const p = c.pitch_deg, T = Math.tan((p * Math.PI) / 180), own = c.eave_mm ?? r.eave;
+  const clip: [number, number, number, number] = [-own - 60, z0 - 260, w + 260, z0 + hap + (w + 260) * T + 60];
   const dims: DimSpec[] = [
     { side: "below", stations: [0, s], feet: [z0, z0], keys: [], keyFn: (a, q) => key(`${R.tag}-eave`, "u", a, q), partial: true, tier: 0 },
     { side: "left", stations: uniq([z0 - plumb, z0, z0 + hap]), feet: uniq([z0 - plumb, z0, z0 + hap]).map(() => 0), keys: [], keyFn: (a, q) => key(`${R.tag}-eave`, "z", a, q), partial: true, tier: 0 },
@@ -303,8 +322,8 @@ export function hipEave(R: RoofInfo, scale: number, view: string): Block | null 
   const t1 = P(s * 0.5, z0), t2 = P(0, z0 - plumb / 2);
   note(b, occ, t1, `SEAT CUT ${deg(c.seat_to_edge_deg)}\nTO THE EDGE`, view, near(t1, 1, -1));
   if (plumb > 0.5) note(b, occ, t2, `PLUMB CUT ${deg(c.plumb_to_edge_deg)}\nTO THE EDGE`, view, [...near(t2, -1.4, -1), ...near(t2, -1, -1.6)]);
-  if (r.eave > 0) {
-    const t3 = P(-r.eave, z0 + hap - r.eave * T - 20);
+  if (own > 0) {
+    const t3 = P(-own, z0 + hap - own * T - 20);
     note(b, occ, t3, `TAIL CUT ${r.tail === "plumb" ? "PLUMB" : "SQUARE"}`, view, near(t3, 1, 1));
   }
   titleUnder(b, vm, "B", "EAVE DETAIL", scale);
@@ -505,7 +524,7 @@ export function backingView(R: RoofInfo, x: Mem, B: Backing, scale: number, view
 /* ---------------- a cheek cut seen from above ---------------- */
 
 /** Points round the outside of a set, in order (no three in a line). */
-function hullOf(pts: P2[]): P2[] {
+export function hullOf(pts: P2[]): P2[] {
   // (each corner once: a solid's faces repeat it, a hair apart)
   const once = new Map<string, P2>();
   for (const p of pts) once.set(`${Math.round(p[0] * 50)}:${Math.round(p[1] * 50)}`, [Math.round(p[0] * 1e6) / 1e6, Math.round(p[1] * 1e6) / 1e6]);
@@ -612,7 +631,8 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
     ...(ctx.inArrangement ? [`PART MARKS ARE THE 3D MODEL'S PART NUMBERS IN ${ctx.title.toUpperCase()}.`] : ["PART MARKS ARE THE 3D MODEL'S PART NUMBERS."]),
   ];
   // ---- the plan ----
-  const planOwn = (inner: boolean, missing: boolean, next = false) => [...common, `PLAN FROM ABOVE: WALL PLATES DASHED; THE THIN LINE IS THE LINE OF THE EAVES${r.eave > 0 ? `, ${mm(r.eave)} OUT` : ""}. EVERY PLANE AT ${deg(p)} PITCH; ARROWS POINT DOWN THE SLOPE.`, `RAFTER CENTRES ARE RUNNING SIZES ALONG EACH PLANE'S EAVE FROM ITS SET-OUT CORNER (THE CIRCLE WITH ITS NAME).${inner ? ` AN INNER PLANE'S ARE IN THE TABLE${next ? " ON THE NEXT SHEET" : ""}: THE CIRCLE ON ITS PLATE'S CORNER IS ITS SET-OUT CORNER, ITS ARROW THE WAY THEY RUN.` : ""}${missing ? " NOT EVERY CREEPER'S MARK HAS ROOM AT THIS SCALE: FIND IT IN THE CUTTING LIST BY ITS PLANES AND LENGTH." : ""}`];
+  const each = eavesSaid(R);
+  const planOwn = (inner: boolean, missing: boolean, next = false, crowded: string[] = []) => [...common, `PLAN FROM ABOVE: WALL PLATES DASHED; THE THIN LINE IS THE LINE OF THE EAVES${each ? `, EACH OUT FROM ITS WALL BY ITS OWN OVERHANG: ${each}` : r.eave > 0 ? `, ${mm(r.eave)} OUT` : ""}. EVERY PLANE AT ${deg(p)} PITCH; ARROWS POINT DOWN THE SLOPE.`, `RAFTER CENTRES ARE RUNNING SIZES ALONG EACH PLANE'S EAVE FROM ITS SET-OUT CORNER (THE CIRCLE WITH ITS NAME).${inner ? ` AN INNER PLANE'S ARE IN THE TABLE${next ? " ON THE NEXT SHEET" : ""}${crowded.length ? ` (AND ${crowded.join(", ")}'S, WITH NO ROOM ALONG ${crowded.length > 1 ? "THEIR EAVES" : "ITS EAVE"} AT THIS SCALE)` : ""}: THE CIRCLE ON ITS PLATE'S CORNER IS ITS SET-OUT CORNER, ITS ARROW THE WAY THEY RUN.` : ""}${missing ? " NOT EVERY CREEPER'S MARK HAS ROOM AT THIS SCALE: FIND IT IN THE CUTTING LIST BY ITS PLANES AND LENGTH." : ""}`];
   let planPage: Page | null = null, setOutPage: Page | null = null;
   // (first with the inner planes' table on the plan's own sheet, at any scale; only a roof too big for that at every
   // scale has the table on the sheet after its plan)
@@ -620,9 +640,9 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
     if (planPage) break;
     const pv = hipPlan(R, sc, v("P"));
     if (!fitsArea(pv.b)) continue;
-    const { notes, block } = ctx.split(planOwn(pv.inner.length > 0, pv.missing.length > 0), [], `${R.tag} PLAN NOTES`);
+    const { notes, block } = ctx.split(planOwn(pv.inner.length > 0, pv.missing.length > 0, false, pv.crowded), [], `${R.tag} PLAN NOTES`);
     // (the inner planes' centres, in a table: where two eaves meet in a recess their running sizes would cross)
-    const innerTable = (maxW: number) => tableBlock(`${R.tag} SET-OUT OF THE INNER PLANES`, ["PLANE", "RAFTER CENTRES ALONG ITS EAVE FROM ITS SET-OUT CORNER"], pv.inner.map((q) => { const way = q.centres.some((c) => c > 0.5) ? 1 : -1, list = (xs: number[]) => xs.map((c) => mm(Math.abs(c))).sort((a, c) => Number(a) - Number(c)).join(", "); const on = q.centres.filter((c) => c * way > 0.5), back = q.centres.filter((c) => c * way < -0.5); return [q.plane, `THE WAY ITS ARROW POINTS: ${list(on)}${back.length ? `\nBACK THE OTHER WAY: ${list(back)}` : ""}`]; }), [false, true], maxW);
+    const innerTable = (maxW: number) => tableBlock(`${R.tag} SET-OUT OF THE ${pv.crowded.length ? "INNER AND CROWDED" : "INNER"} PLANES`, ["PLANE", "RAFTER CENTRES ALONG ITS EAVE FROM ITS SET-OUT CORNER"], pv.inner.map((q) => { const way = q.centres.some((c) => c > 0.5) ? 1 : -1, list = (xs: number[]) => xs.map((c) => mm(Math.abs(c))).sort((a, c) => Number(a) - Number(c)).join(", "); const on = q.centres.filter((c) => c * way > 0.5), back = q.centres.filter((c) => c * way < -0.5); return [q.plane, `THE WAY ITS ARROW POINTS: ${list(on)}${back.length ? `\nBACK THE OTHER WAY: ${list(back)}` : ""}`]; }), [false, true], maxW);
     const setOut = pv.inner.length ? [innerTable(124)] : [];
     const frame = sheet("roof-plan", { view: v("P"), ...(pv.inner.length ? { setOut: pv.inner.map((q) => ({ plane: q.plane, centres: q.centres.filter((c) => Math.abs(c) > 0.5).map((c) => Math.abs(c)) })) } : {}) });
     const got = firstFit([join([pv.b, join([...setOut, ...block], false)], true), join([pv.b, join([...setOut, ...block], true)], false), join([pv.b, ...setOut, ...block], false)]);
@@ -632,7 +652,7 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
     }
     // (a big roof with many inner planes: the plan goes on the sheet but not with their table, which has the next sheet)
     if (!pv.inner.length) continue;
-    const own = planOwn(true, pv.missing.length > 0, true), alone = ctx.split(own, [], `${R.tag} PLAN NOTES`);
+    const own = planOwn(true, pv.missing.length > 0, true, pv.crowded), alone = ctx.split(own, [], `${R.tag} PLAN NOTES`);
     const plan = firstFit([join([pv.b, ...alone.block], true), join([pv.b, ...alone.block], false)]), table = innerTable(AREA_W - 4);
     if (!plan || !fitsArea(table)) continue;
     planPage = { blocks: [centre(plan)], subtitle: `ROOF ${R.tag} PLAN`, notes: alone.notes, legend: [], scale: sc, frame };
@@ -643,7 +663,7 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
   if (setOutPage) pages.push(setOutPage);
   // ---- section A and the eave detail ----
   const withRidge = !!sectionLines(R).ridge;
-  const secOwn = [...common, withRidge ? "SECTION A IS ALONG ONE RAFTER FROM ITS TAIL TO ITS HIGH END, WITH THE TOP OF THE WALL UNDER IT AND THE RIDGE IT LANDS ON CUT ACROSS. THE LEVELS UP THE RIGHT ARE THE RISE ABOVE THE TOP OF THE PLATES." : "SECTION A IS ALONG ONE RAFTER FROM ITS TAIL TO ITS HIGH END, WITH THE TOP OF THE WALL UNDER IT. THE MEMBER IT MEETS AT THE TOP IS NOT SHOWN.", "HEIGHTS ARE ABOVE THE FLOOR (THE UNDERSIDE OF THE WALL FRAMES)."];
+  const secOwn = [...common, withRidge ? "SECTION A IS ALONG ONE RAFTER FROM ITS TAIL TO ITS HIGH END, WITH THE TOP OF THE WALL UNDER IT AND THE RIDGE IT LANDS ON CUT ACROSS. THE LEVELS UP THE RIGHT ARE THE RISE ABOVE THE TOP OF THE PLATES." : "SECTION A IS ALONG ONE RAFTER FROM ITS TAIL TO ITS HIGH END, WITH THE TOP OF THE WALL UNDER IT. THE MEMBER IT MEETS AT THE TOP IS NOT SHOWN.", "HEIGHTS ARE ABOVE THE FLOOR (THE UNDERSIDE OF THE WALL FRAMES).", ...(each ? [`THE EAVES DIFFER BY WALL: ${each}. SECTION A'S TAIL IS ITS OWN PLANE'S (${sectionLines(R).x.m.plane} ${(() => { const o = eaveOf(R, sectionLines(R).x.m.plane!); return o > 0 ? mm(o) : "NONE"; })()}); EACH OTHER RAFTER'S TAIL IS IN ITS LAID-FLAT VIEW.`] : [])];
   // (the section at the largest scale it goes at, the eave beside or under it; with the ridge's levels beside it the
   // two may not go together: then one scale smaller is tried, and failing that the eave has the next sheet to itself)
   let secPage: Page | null = null, eavePage: Page | null = null;

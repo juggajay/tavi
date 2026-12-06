@@ -53,7 +53,7 @@ import { type Box, type DimMeta, type DxfFile, type P2, type Text, type ViewMeta
 import { ELEVATION_SCALES, type FrameWallInfo, PLAN_SCALES, onSetOut, toPlan } from "./frames.js";
 import { ROOF_DETAIL_SCALES, ROOF_PLAN_SCALES, ROOF_SECTION_SCALES } from "./roof-sheets.js";
 import { STAIR_DETAIL_SCALES, STAIR_SCALES } from "./stair-sheets.js";
-import { HIP_CUT_SCALES, hipAngles, planeCentres } from "./hip-sheets.js";
+import { HIP_CUT_SCALES, hipAngles, hullOf, planeCentres } from "./hip-sheets.js";
 import { PLATFORM_DETAIL_SCALES, PLATFORM_SCALES, type PlatformInfo, isBearer, isJoist, onPlan } from "./platform-sheets.js";
 import { apply, applyDir, invert } from "../model3d/math.js";
 import { buildModel } from "../model3d/build.js";
@@ -417,8 +417,9 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
         const sh = sheetOf(view), m = k(index);
         if (!sh || m < 0) { why.push(`${R.tag}: a cheek cut's view has no sheet`); continue; }
         const vs = inOwn(m, m), e = ext(vs), T = e.hi[1] - e.lo[1];
-        // the top face's corners at that end: from the further of its two sides' corners, to the end
-        const top = vs.filter((v) => e.hi[2] - v[2] < 0.05), hi = end === "high", far = (ps: number[][]) => (hi ? Math.max(...ps.map((p) => p[0])) : Math.min(...ps.map((p) => p[0])));
+        // the top face's corners at that end: from the further of its two sides' corners, to the end (its outline's
+        // corners: a point part way along one straight cut, where the solid's faces were split, is not one)
+        const top = hullOf(vs.filter((v) => e.hi[2] - v[2] < 0.05).map((v): P2 => [v[0], v[1]])), hi = end === "high", far = (ps: number[][]) => (hi ? Math.max(...ps.map((p) => p[0])) : Math.min(...ps.map((p) => p[0])));
         const near = top.filter((v) => v[1] - e.lo[1] < 0.05), other = top.filter((v) => e.hi[1] - v[1] < 0.05);
         if (!near.length || !other.length) { why.push(`${R.tag}: mark ${R.members[m].mark}'s top edge can't be measured at its ${end} end`); continue; }
         const cutoff = hi ? Math.min(far(near), far(other)) - 0.05 : Math.max(far(near), far(other)) + 0.05;
