@@ -148,7 +148,8 @@ function runAlong(b: Block, occ0: Occupied, pl: Placement, P: Plane, eave: numbe
 }
 const addTo = (b: Block, ps: Prim[]) => addPrims(b, ps);
 
-export function hipPlan(R: RoofInfo, scale: number, view: string): { b: Block; missing: number[]; inner: { plane: string; centres: number[] }[]; crowded: string[] } {
+/** free: a Dutch gable's name may go out past the plan as drawn so far (the plan still fitting a sheet). */
+export function hipPlan(R: RoofInfo, scale: number, view: string, free = false): { b: Block; missing: number[]; inner: { plane: string; centres: number[] }[]; crowded: string[] } {
   const g = R.made.geom, r = g.r, sk = g.skeleton!, eave = g.faces?.outline ?? sk.outline, k = 1 / scale;
   const vis = R.members.flatMap((x) => ring(x.m.plan));
   // (with different plate heights, dashed too: each line a higher roof bears on with no wall of the outline under it)
@@ -218,6 +219,33 @@ export function hipPlan(R: RoofInfo, scale: number, view: string): { b: Block; m
       break;
     }
     if (!done && mine.length) note(b, occ, P([plane.a[0] + plane.dir[0] * mine[0].m.centre! + plane.up[0] * 300, plane.a[1] + plane.dir[1] * mine[0].m.centre! + plane.up[1] * 300]), s, view);
+  }
+  // each Dutch gable named on its line, between its feet (its sizes are in the plan's notes)
+  for (const dg of sk.dutch ?? []) {
+    const P0 = g.planes.find((q) => q.id === dg.plane)!, at = (f: number): P2 => [dg.feet[0][0] + (dg.feet[1][0] - dg.feet[0][0]) * f, dg.feet[0][1] + (dg.feet[1][1] - dg.feet[0][1]) * f];
+    // (out past its hip end's eave, square to it or past either corner, where the sizes along the walls leave room)
+    const out: P2 = [-P0.up[0], -P0.up[1]], tries: P2[] = [];
+    for (const d of [16, 26, 36, 48, 60]) for (const [f, side] of [[0.5, 0], [0.15, -1], [0.85, 1]] as const) {
+      const q = at(f), w: P2 = [out[0] + P0.dir[0] * side, out[1] + P0.dir[1] * side], l = Math.hypot(...w);
+      tries.push(P([q[0] + (w[0] / l) * (dg.d * Math.hypot(1, side) + d * scale), q[1] + (w[1] / l) * (dg.d * Math.hypot(1, side) + d * scale)]));
+    }
+    // (out past the plan as drawn so far when it may be (free) and the plan still fits a sheet; else only where it keeps
+    // inside it, so the plan is no bigger for it; failing both, the plan's notes name it)
+    const B = b.box, far = 1e5, outside: Box[] = [[-far, -far, B[0], far], [B[2], -far, far, far], [-far, -far, far, B[1]], [-far, B[3], far, far]];
+    let placed = false;
+    for (const f of free ? [0.5, 0.15, 0.85] : []) {
+      const dry = Object.assign(new Occupied(), { texts: [...occ.texts], lines: [...occ.lines] }), got = leaderNote(P(at(f)), `DUTCH GABLE ON ${dg.plane}`, dry, view, tries);
+      if (!got || Math.max(B[2], got.box[2]) - Math.min(B[0], got.box[0]) > AREA_W || Math.max(B[3], got.box[3]) - Math.min(B[1], got.box[1]) > AREA_H) continue;
+      addPrims(b, got.prims);
+      occ.texts.push(got.box);
+      occ.lines.push(...got.prims.flatMap((q): [P2, P2][] => (q.t === "line" ? [[q.a, q.b]] : [])));
+      placed = true;
+      break;
+    }
+    for (const f of placed ? [] : [0.5, 0.15, 0.85]) {
+      const got = leaderNote(P(at(f)), `DUTCH GABLE ON ${dg.plane}`, occ, view, tries, outside);
+      if (got) { addPrims(b, got.prims); break; }
+    }
   }
   // a mark on each kind of member, beside one of them: the fewest first
   const rects = new Map<number, Box[]>();
@@ -359,8 +387,11 @@ function cutWords(x: Mem): string[] {
   if (!c) return [];
   const end = (e: "low" | "high") => c.edge_cuts.filter((q) => q.end === e).map((q) => `CHEEK CUT ${deg(q.off_square_deg)} OFF SQUARE AGAINST ${q.against.toUpperCase()}`);
   const level = c.pitch_deg < 0.05;
+  // (a Dutch gable's waling plate: its top bevelled across its thickness to the hip end's slope)
+  const bevel = x.m.kind === "beam" && c.roof_plane_cuts?.[0] ? (Math.atan2(Math.abs(c.roof_plane_cuts[0].normal[1]), c.roof_plane_cuts[0].normal[2]) * 180) / Math.PI : 0;
   return [
     level ? "LEVEL: ITS ENDS CUT PLUMB" : `ITS OWN PITCH ${deg(c.pitch_deg)}: PLUMB CUTS ${deg(c.plumb_to_edge_deg)} TO THE EDGE${c.birdsmouth ? `, SEAT CUT ${deg(c.seat_to_edge_deg)} TO THE EDGE` : ""}`,
+    ...(bevel > 0.05 ? [`ITS TOP BEVELLED ${deg(bevel)} ACROSS ITS THICKNESS TO THE HIP END'S SLOPE: ${mm(x.m.size[0])} DEEP ON ITS OUTSIDE FACE (ON THE GABLE'S LINE), ${mm(x.m.size[0] - x.m.size[1] * Math.tan((bevel * Math.PI) / 180))} ON ITS INSIDE FACE`] : []),
     ...(c.birdsmouth ? [`BIRDSMOUTH: SEAT ${mm(c.birdsmouth.seat_mm)}${c.birdsmouth.plumb_mm > 0.05 ? `, PLUMB CUT ${mm(c.birdsmouth.plumb_mm)}` : ""}`] : []),
     ...(end("low").length ? [`LOW END: ${end("low").join("; ")}`] : []),
     ...(end("high").length ? [`HIGH END: ${end("high").join("; ")}`] : []),
@@ -451,7 +482,9 @@ export function ridgeView(R: RoofInfo, parts: PartInfo[], x: Mem, count: number,
   const here = (s: number) => lands.square.filter((q) => Math.abs(at(q.at) - s) < 0.05), planeOf = (q: RidgeLands["square"][number]) => q.who.m.plane ?? "?";
   const lone = places.filter((s) => new Set(here(s).map((q) => q.side)).size < 2), bothSides = [...new Set(lands.square.map(planeOf))].sort();
   const single = [...new Set(lone.flatMap((s) => here(s).map(planeOf)))].sort().map((id) => `PLANE ${id}'S SIDE ONLY AT ${lone.filter((s) => here(s).some((q) => planeOf(q) === id)).map(mm).join(", ")}`);
-  const endWords = (e: 0 | 1) => { const ms = lands.ends[e === 0 ? left : 1 - left]; return ms.length ? `${e === 0 ? "LEFT" : "RIGHT"} END: ${marksOf(ms)}` : `${e === 0 ? "LEFT" : "RIGHT"} END: NOTHING MEETS IT`; };
+  // (a ridge's end on a Dutch gable's line: flush with the outside faces of the gable rafters landing on its sides there)
+  const flush = (e: 0 | 1) => lands.square.filter((q) => q.who.m.name === "Gable rafter" && Math.abs(Math.abs(at(q.at) - (e === 0 ? 0 : L)) - q.who.m.size[1] / 2) < 0.5);
+  const endWords = (e: 0 | 1) => { const ms = lands.ends[e === 0 ? left : 1 - left], g = flush(e); return ms.length ? `${e === 0 ? "LEFT" : "RIGHT"} END: ${marksOf(ms)}` : g.length ? `${e === 0 ? "LEFT" : "RIGHT"} END: ON THE DUTCH GABLE'S LINE, FLUSH WITH THE OUTSIDE FACES OF ${marksOf(g.map((q) => q.who))}` : `${e === 0 ? "LEFT" : "RIGHT"} END: NOTHING MEETS IT`; };
   const sub = [
     `${mm(pi.W)} x ${mm(pi.T)}, ${mm(L)} LONG, LEVEL, ITS ENDS CUT ${x.m.cutting?.edge_cuts.length ? "AS THE CUTTING LIST SAYS" : "SQUARE"}`,
     ...(places.length ? [`BELOW: FROM ITS LEFT END AS DRAWN TO THE CENTRE OF EACH RAFTER THAT LANDS ON ITS SIDE, THEN ITS LENGTH. ${lands.square.length} RAFTERS AT ${places.length} PLACES${single.length ? `: ${single.join("; ")}${lone.length < places.length ? "; ONE EACH SIDE AT THE REST" : ""}` : `, ONE EACH SIDE (PLANES ${bothSides.join(" AND ")}) AT EVERY PLACE`}`] : ["NO RAFTER LANDS SQUARE ON ITS SIDE"]),
@@ -655,13 +688,18 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
   // (with different plate heights: each plane's, and where the higher roof needs a wall or beam the outline hasn't got)
   const beamed = (g.skeleton?.steps ?? []).some((s) => s.wall === null);
   const heightNote = heights ? [`PLATES AT DIFFERENT HEIGHTS: ${heights}.${beamed ? " DASHED PAST THE WALLS: A WALL OR BEAM NEEDED AT THE HIGHER PLATE (NOT DRAWN)." : ""}`] : [];
-  const planOwn = (inner: boolean, missing: boolean, next = false, crowded: string[] = []) => [...common, ...heightNote, `PLAN FROM ABOVE: WALL PLATES DASHED; THE THIN LINE IS THE LINE OF THE EAVES${each ? `, EACH OUT FROM ITS WALL BY ITS OWN OVERHANG: ${each}` : r.eave > 0 ? `, ${mm(r.eave)} OUT` : ""}. EVERY PLANE AT ${deg(p)} PITCH; ARROWS POINT DOWN THE SLOPE.`, `RAFTER CENTRES ARE RUNNING SIZES ALONG EACH PLANE'S EAVE FROM ITS SET-OUT CORNER (THE CIRCLE WITH ITS NAME).${inner ? ` AN INNER PLANE'S ARE IN THE TABLE${next ? " ON THE NEXT SHEET" : ""}${crowded.length ? ` (AND ${crowded.join(", ")}'S, WITH NO ROOM ALONG ${crowded.length > 1 ? "THEIR EAVES" : "ITS EAVE"} AT THIS SCALE)` : ""}: THE CIRCLE ON ITS PLATE'S CORNER IS ITS SET-OUT CORNER, ITS ARROW THE WAY THEY RUN.` : ""}${missing ? " NOT EVERY CREEPER'S MARK HAS ROOM AT THIS SCALE: FIND IT IN THE CUTTING LIST BY ITS PLANES AND LENGTH." : ""}`];
+  // (each Dutch gable: its sizes, and what stands where)
+  // (on the plan's own sheet if it goes there with the plan, else on the cutting list's)
+  const dutchNote = (f.dutch_gables ?? []).map((d) => `DUTCH GABLE ON ${d.plane}: ${mm(d.width_mm)} WIDE, ITS FACE ${mm(d.setback_mm)} IN FROM THAT WALL, ${mm(d.height_mm)} HIGH; BARGES ${mm(d.barge_mm)} FOOT TO RIDGE. GABLE RAFTERS ON ITS LINE; WALING PLATE ALONG ITS FOOT. GABLE STUDS NOT DRAWN; NO BARGE OVERHANG.`);
+  let dutchOnPlan = dutchNote.length > 0;
+  const planOwn = (inner: boolean, missing: boolean, next = false, crowded: string[] = []) => [...common, ...heightNote, ...(dutchOnPlan ? dutchNote : []), `PLAN FROM ABOVE: WALL PLATES DASHED; THE THIN LINE IS THE LINE OF THE EAVES${each ? `, EACH OUT FROM ITS WALL BY ITS OWN OVERHANG: ${each}` : r.eave > 0 ? `, ${mm(r.eave)} OUT` : ""}. EVERY PLANE AT ${deg(p)} PITCH; ARROWS POINT DOWN THE SLOPE.`, `RAFTER CENTRES ARE RUNNING SIZES ALONG EACH PLANE'S EAVE FROM ITS SET-OUT CORNER (THE CIRCLE WITH ITS NAME).${inner ? ` AN INNER PLANE'S ARE IN THE TABLE${next ? " ON THE NEXT SHEET" : ""}${crowded.length ? ` (AND ${crowded.join(", ")}'S, WITH NO ROOM ALONG ${crowded.length > 1 ? "THEIR EAVES" : "ITS EAVE"} AT THIS SCALE)` : ""}: THE CIRCLE ON ITS PLATE'S CORNER IS ITS SET-OUT CORNER, ITS ARROW THE WAY THEY RUN.` : ""}${missing ? " NOT EVERY CREEPER'S MARK HAS ROOM AT THIS SCALE: FIND IT IN THE CUTTING LIST BY ITS PLANES AND LENGTH." : ""}`];
   let planPage: Page | null = null, setOutPage: Page | null = null;
   // (first with the inner planes' table on the plan's own sheet, at any scale; only a roof too big for that at every
   // scale has the table on the sheet after its plan)
-  for (const apart of [false, true]) for (const sc of ROOF_PLAN_SCALES) {
+  for (const withDutch of dutchOnPlan ? [true, false] : [false]) for (const apart of [false, true]) for (const sc of ROOF_PLAN_SCALES) for (const free of dutchNote.length ? [true, false] : [false]) {
     if (planPage) break;
-    const pv = hipPlan(R, sc, v("P"));    if (!fitsArea(pv.b)) continue;
+    dutchOnPlan = withDutch;
+    const pv = hipPlan(R, sc, v("P"), free);    if (!fitsArea(pv.b)) continue;
     const { notes, block } = ctx.split(planOwn(pv.inner.length > 0, pv.missing.length > 0, false, pv.crowded), [], `${R.tag} PLAN NOTES`);
     // (the inner planes' centres, in a table: where two eaves meet in a recess their running sizes would cross)
     const innerTable = (maxW: number) => tableBlock(`${R.tag} SET-OUT OF THE ${pv.crowded.length ? "INNER AND CROWDED" : "INNER"} PLANES`, ["PLANE", "RAFTER CENTRES ALONG ITS EAVE FROM ITS SET-OUT CORNER"], pv.inner.map((q) => { const way = q.centres.some((c) => c > 0.5) ? 1 : -1, list = (xs: number[]) => xs.map((c) => mm(Math.abs(c))).sort((a, c) => Number(a) - Number(c)).join(", "); const on = q.centres.filter((c) => c * way > 0.5), back = q.centres.filter((c) => c * way < -0.5); return [q.plane, `THE WAY ITS ARROW POINTS: ${list(on)}${back.length ? `\nBACK THE OTHER WAY: ${list(back)}` : ""}`]; }), [false, true], maxW);
@@ -801,7 +839,7 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
     return [String(x.mark), pi.label, planes || "–", String(n.length), mm(pi.L), mm(c.top_edge_mm), deg(c.pitch_deg), `${deg(c.plumb_to_edge_deg)}`, c.birdsmouth ? `${mm(c.birdsmouth.seat_mm)}${c.birdsmouth.plumb_mm > 0.05 ? ` / ${mm(c.birdsmouth.plumb_mm)}` : ""}` : "–", c.drop_mm > 0.05 ? mm(c.drop_mm) : "–", c.neighbour_difference_mm && c.neighbour_difference_mm > 0.05 ? mm(c.neighbour_difference_mm) : "–", cheeks || "–"];
   });
   const cutHead = ["MARK", "MEMBER", "PLANES", "QTY", "LENGTH", "TOP EDGE", "PITCH", "PLUMB", "SEAT / PLUMB", "DROP", "STEP", "CHEEK CUTS"], cutWordsCol = [false, true, true, false, false, false, false, false, false, false, false, true];
-  const listOwn = [...common, "THE CUTTING LIST. LENGTH IS LONG POINT TO LONG POINT; TOP EDGE IS ALONG THE TOP EDGE BETWEEN ITS END CUTS' LONG POINTS. PITCH IS THE MEMBER'S OWN SLOPE; PLUMB IS ITS PLUMB CUT'S ANGLE TO ITS EDGE. A CHEEK CUT IS ACROSS ITS THICKNESS, SO MANY DEGREES OFF SQUARE, AT THE END SAID. SEAT / PLUMB ARE ITS BIRDSMOUTH'S SEAT AND PLUMB CUT. DROP IS HOW FAR A HIP SITS DOWN, MEASURED PLUMB.", ...(has("creeper") || has("valley_creeper") || has("cripple_creeper") ? ["STEP IS THE DIFFERENCE IN LENGTH FROM ONE CREEPER TO THE NEXT AT THE RAFTER CENTRES, ALONG THE RAFTER."] : [])];
+  const listOwn = [...common, ...(dutchOnPlan ? [] : dutchNote), "THE CUTTING LIST. LENGTH IS LONG POINT TO LONG POINT; TOP EDGE IS ALONG THE TOP EDGE BETWEEN ITS END CUTS' LONG POINTS. PITCH IS THE MEMBER'S OWN SLOPE; PLUMB IS ITS PLUMB CUT'S ANGLE TO ITS EDGE. A CHEEK CUT IS ACROSS ITS THICKNESS, SO MANY DEGREES OFF SQUARE, AT THE END SAID. SEAT / PLUMB ARE ITS BIRDSMOUTH'S SEAT AND PLUMB CUT. DROP IS HOW FAR A HIP SITS DOWN, MEASURED PLUMB.", ...(has("creeper") || has("valley_creeper") || has("cripple_creeper") ? ["STEP IS THE DIFFERENCE IN LENGTH FROM ONE CREEPER TO THE NEXT AT THE RAFTER CENTRES, ALONG THE RAFTER."] : [])];
   const chunks: string[][][] = [];
   for (let i = 0; i < cutRows.length; ) {
     let j = i + 1;

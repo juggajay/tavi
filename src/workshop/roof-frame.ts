@@ -60,12 +60,15 @@ const OVERRIDE = z.object({
   plane: z.string().max(4).optional(),
 });
 const STYLE_REF = z.object({ name: z.string().max(40), from: z.string().max(80).optional(), roof: ROOF_STYLE.optional() });
+/** A hip end finished in a Dutch gable, on its wall's edge: one of the gable's width, its setback from the end wall's
+ *  outside, or its barge length (foot to ridge along the rafter); the waling plate's size if not the rafters'. */
+const DUTCH = z.object({ width: num(1, 30000).optional(), setback: num(0, 15000).optional(), barge: num(1, 20000).optional(), trimmer: SIZED.optional() }, { error: "must be { width }, { setback } or { barge } in mm, and trimmer: { size } if it isn't the rafters' size" }).strict();
 export const ROOF = z.object({
   tag: TAG,
   title: z.string().max(120).optional(),
   kind: z.string({ error: 'must be "gable", "skillion", "hip" or "hip-and-valley"' }).trim().min(1).max(40),
   pitch: num(1, 75, "°").optional(),
-  outline: z.object({ length: num(500, 30000).optional(), width: num(500, 20000).optional(), points: z.array(PT).min(4).max(24).optional(), edges: z.array(z.union([z.enum(["eave", "gable"]), z.object({ kind: z.enum(["eave", "gable"]), pitch: n.optional(), plate_height: n.optional(), wall: z.string().max(40).optional(), overhang: num(0, 1500).optional() }).strict()])).max(24).optional(), at: z.tuple([num(-50000, 50000), num(-50000, 50000)]).optional() }, { error: "give length and width, or points and an eave or gable value for each edge" }).strict().optional(),
+  outline: z.object({ length: num(500, 30000).optional(), width: num(500, 20000).optional(), points: z.array(PT).min(4).max(24).optional(), edges: z.array(z.union([z.enum(["eave", "gable"]), z.object({ kind: z.enum(["eave", "gable"]), pitch: n.optional(), plate_height: n.optional(), wall: z.string().max(40).optional(), overhang: num(0, 1500).optional(), dutch_gable: DUTCH.optional() }).strict()])).max(24).optional(), at: z.tuple([num(-50000, 50000), num(-50000, 50000)]).optional() }, { error: "give length and width, or points and an eave or gable value for each edge" }).strict().optional(),
   dormers: z.unknown().optional(),
   pitches: z.array(n).optional(),
   plate_heights: z.array(n).optional(),
@@ -151,6 +154,9 @@ export type Resolved = {
   eaves?: number[];
   /** A hip roof whose eaves bear at different heights: each outline edge's plate height, in the outline's order. */
   plates?: number[];
+  /** A hip roof's Dutch gables: each on its hip end's edge, its setback d from that wall's outside, the end's span S
+   *  (between its side walls' outsides), the gable's width, how he gave it, and the waling plate's size if he gave one. */
+  dutch?: { edge: number; d: number; S: number; width: number; given: "width" | "setback" | "barge"; trimmer?: [number, number] }[];
   high: number;
   tail: "plumb" | "square";
   seat: number;
@@ -406,6 +412,8 @@ export type RoofFacts = {
   overhangs: Record<string, string>;
   /** A hip roof with different plate heights: each edge's in words, and what happens where two heights meet, corner by corner. */
   plate_heights?: { by_edge: string; where: string[] };
+  /** A hip roof's Dutch gables, each in words with its sizes. */
+  dutch_gables?: { edge: number; plane: string; width_mm: number; setback_mm: number; height_mm: number; foot_mm: number; barge_mm: number; span_mm: number; gable_rafters: string[]; waling_plate: string; jack_rafters: string[]; said: string }[];
   bears: string[];
   battens?: string;
   left_out?: string[];

@@ -5,7 +5,14 @@ import { type P2, type Plane, RAD, dot2, uOf, setOutZ } from "./roof-planes.js";
 import type { Vec3 } from "../shared/protocol.js";
 
 const E = 1e-7;
-export type RoofEdge = { kind: "eave" | "gable"; pitch?: number; plate_height?: number; wall?: string; overhang?: number };
+/** A hip end finished in a Dutch gable (a gablet), as he gives it on its wall's edge: by the gable's width, its setback
+ *  from the end wall's outside, or its barge length (foot to ridge along the rafter); one of them. */
+export type DutchGableInput = { width?: number; setback?: number; barge?: number; trimmer?: { size: [number, number] } };
+export type RoofEdge = { kind: "eave" | "gable"; pitch?: number; plate_height?: number; wall?: string; overhang?: number; dutch_gable?: DutchGableInput };
+/** A Dutch gable as the skeleton has it: the hip end's plane (on edge) stops at its gable line, d in from that wall's
+ *  outside; its side planes run on to that line, the ridge with them (gable: the ridge's end on it), and the hips stop at
+ *  the gable's feet (d in from both walls, at the gable's foot height). */
+export type DutchGable = { edge: number; plane: string; sides: [string, string]; d: number; width: number; feet: [Vec3, Vec3]; gable: Vec3; ridge: string };
 export type RoofLine = { id: string; kind: "ridge" | "hip" | "valley"; planes: [string, string]; a: Vec3; b: Vec3; length: number };
 export type RoofFace = { plane: string; points: P2[] };
 /** Where two plate heights meet (roofSkeletonHeights): a lower plane's face beside a line where a higher plane is at its
@@ -18,7 +25,34 @@ export type RoofStep = { low: string; high: string; a: P2; b: P2; wall: number |
 export type RoofOver = { plane: string; other: string; above: boolean; points: P2[] };
 /** heights: each edge's plate height, where they differ; corners: a plane made at a step in one wall line (the
  *  outline's corner at), the higher roof's end over it. */
-export type RoofSkeleton = { outline: P2[]; edges: RoofEdge[]; planes: Plane[]; faces: RoofFace[]; lines: RoofLine[]; heights?: number[]; steps?: RoofStep[]; over?: RoofOver[]; corners?: { at: number; plane: string; high: number; low: number }[]; sides?: number[] };
+export type RoofSkeleton = { outline: P2[]; edges: RoofEdge[]; planes: Plane[]; faces: RoofFace[]; lines: RoofLine[]; heights?: number[]; steps?: RoofStep[]; over?: RoofOver[]; corners?: { at: number; plane: string; high: number; low: number }[]; sides?: number[]; dutch?: DutchGable[] };
+/** Where a Dutch gable's hip end stops: edge, and its setback d from that wall's outside. */
+export type DutchAt = { edge: number; d: number };
+/** The gable line of each Dutch gable, as a partition line n . q = d (n made unique the way the plane lines are). */
+function gableLines(planes: Plane[], dutch: DutchAt[]): { n: P2; d: number }[] {
+  return dutch.flatMap((g) => {
+    const p = planes.find((q) => q.id === `P${g.edge + 1}`);
+    if (!p) return [];
+    const sg = p.up[0] < -E || (Math.abs(p.up[0]) < E && p.up[1] < 0) ? -1 : 1;
+    return [{ n: [p.up[0] * sg, p.up[1] * sg] as P2, d: (dot2(p.up, p.a) + g.d) * sg }];
+  });
+}
+/** Each Dutch gable as the made skeleton has it: its hips' tops (the gable's feet) and the ridge's end on its line. */
+function dutchOf(lines: RoofLine[], planes: Plane[], dutch: DutchAt[]): DutchGable[] {
+  return dutch.flatMap((g) => {
+    const p = planes.find((q) => q.id === `P${g.edge + 1}`);
+    if (!p) return [];
+    const hips = lines.filter((l) => l.kind === "hip" && l.planes.includes(p.id) && Math.abs(uOf(p, [l.b[0], l.b[1]]) - g.d) < 1e-4);
+    if (hips.length !== 2) return [];
+    const along = (q: Vec3) => dot2([q[0] - p.a[0], q[1] - p.a[1]], p.dir);
+    hips.sort((a, b) => along(a.b) - along(b.b));
+    const sides = hips.map((h) => h.planes.find((id) => id !== p.id)!) as [string, string];
+    const ridge = lines.find((l) => l.kind === "ridge" && sides.every((id) => l.planes.includes(id)) && [l.a, l.b].some((q) => Math.abs(uOf(p, [q[0], q[1]]) - g.d) < 1e-4));
+    if (!ridge) return [];
+    const gable = [ridge.a, ridge.b].find((q) => Math.abs(uOf(p, [q[0], q[1]]) - g.d) < 1e-4)!;
+    return [{ edge: g.edge, plane: p.id, sides, d: g.d, width: Math.hypot(hips[1].b[0] - hips[0].b[0], hips[1].b[1] - hips[0].b[1]), feet: [hips[0].b, hips[1].b], gable, ridge: ridge.id }];
+  });
+}
 /** Is the outline's corner at point k a straight one (its two edges in one line)? Only a step between two plate heights. */
 export const straightCorner = (points: P2[], k: number) => {
   const n = points.length, a = points[(k + n - 1) % n], b = points[k], c = points[(k + 1) % n];
@@ -106,12 +140,12 @@ export function eaveOutline(points: P2[], edges: RoofEdge[], overhang: number | 
  * far as the narrower one goes, and the wider one runs on to the narrower eave's line. At an inside corner beside a
  * wall with no eave the other wall's strip runs up to that wall's outside face.
  */
-export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, plates: number | number[], overhang: number | number[] = 0): RoofSkeleton {
+export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, plates: number | number[], overhang: number | number[] = 0, dutch: DutchAt[] = []): RoofSkeleton {
   // (each edge's own plate height: where the eaves' differ, roofSkeletonHeights; one height all round, as it always was)
   let plate = typeof plates === "number" ? plates : plates[0];
   if (typeof plates !== "number") {
     const eaveHeights = plates.filter((_, i) => edges[i].kind === "eave");
-    if (eaveHeights.some(h => Math.abs(h - eaveHeights[0]) > E)) return roofSkeletonHeights(points, edges, pitch, plates, overhang);
+    if (eaveHeights.some(h => Math.abs(h - eaveHeights[0]) > E)) return roofSkeletonHeights(points, edges, pitch, plates, overhang, dutch);
     plate = eaveHeights[0] ?? plate;
   }
   const each = edgeOverhangs(edges, overhang), eaveOnes = each.filter((_, i) => edges[i].kind !== "gable");
@@ -132,6 +166,10 @@ export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, pla
     const N: P2 = [n[0] / l * sign, n[1] / l * sign], D = d / l * sign;
     if (!lines.some(v => Math.hypot(v.n[0] - N[0], v.n[1] - N[1]) < E && Math.abs(v.d - D) < E)) lines.push({ n: N, d: D });
   }
+  // (a Dutch gable's line splits the faces there too)
+  for (const g of gableLines(unique, dutch)) if (!lines.some(v => Math.hypot(v.n[0] - g.n[0], v.n[1] - g.n[1]) < E && Math.abs(v.d - g.d) < E)) lines.push(g);
+  // A Dutch gable's hip end reaches no further in from its wall than the gable's line.
+  const reachOf = (i: number) => dutch.find(g => g.edge === i)?.d;
   // A rigid turn and its inverse leave round-off on otherwise identical axes.
   // Those values describe one partition line, never a sliver cell.
   const coordinates = (axis: number) => boundary.map(q => q[axis]).sort((a, b) => a - b).filter((v, i, all) => !i || v - all[i - 1] > E);
@@ -153,6 +191,8 @@ export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, pla
     let lo = Math.min(a[k], b[k]), hi = Math.max(a[k], b[k]);
     if (prev.kind === "gable") { if (a[k] < b[k]) lo = -Infinity; else hi = Infinity; }
     if (next.kind === "gable") { if (b[k] < a[k]) lo = -Infinity; else hi = Infinity; }
+    const reach = dutch.length ? reachOf(i) : undefined;
+    if (reach !== undefined && Math.abs(q[v] - a[v]) - out > reach + E) return [];
     return [Math.max(Math.abs(q[v] - a[v]), lo - q[k], q[k] - hi) - out];
   }));
   const byArrival = (arrival: (q: P2) => number) => (q: P2) => { const height = arrival(q); return unique.find(p => Math.abs(uOf(p, q) - height) < 1e-5); };
@@ -195,8 +235,9 @@ export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, pla
   for (const pair of map.values()) {
     if (pair.length !== 2 || pair[0].f.plane === pair[1].f.plane) continue;
     const ids = [pair[0].f.plane, pair[1].f.plane].sort() as [string, string], p = unique.find(p => p.id === ids[0])!, q = unique.find(p => p.id === ids[1])!;
-    // (beside a wall with no eave another wall's eave ends against its face: a step between two planes, not a line where they meet)
-    if (!even && [pair[0].a, pair[0].b].some(c => Math.abs(uOf(p, c) - uOf(q, c)) > 1e-4)) continue;
+    // (beside a wall with no eave another wall's eave ends against its face: a step between two planes, not a line where
+    // they meet; and a Dutch gable's face, between its hip end and the side planes running on above it)
+    if ((!even || dutch.length) && [pair[0].a, pair[0].b].some(c => Math.abs(uOf(p, c) - uOf(q, c)) > 1e-4)) continue;
     const inP = mid(pair.find(v => v.f.plane === p.id)!.f.points);
     const kind = dot2(p.up, q.up) < -1 + E ? "ridge" : uOf(p, inP) < uOf(q, inP) ? "hip" : "valley";
     const k = `${kind}-${ids.join("-")}`, g = groups.get(k) ?? { kind, planes: ids, segments: [] };
@@ -215,7 +256,8 @@ export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, pla
       result.push({ id: `${id}${merged.length > 1 ? `-${i + 1}` : ""}`, kind: g.kind, planes: g.planes, a: u, b: v, length: Math.hypot(...u.map((x, k) => x - v[k])) });
     });
   }
-  return { outline: boundary, edges, planes: unique, faces, lines: result.sort((a, b) => a.id.localeCompare(b.id)) };
+  const sorted = result.sort((a, b) => a.id.localeCompare(b.id));
+  return { outline: boundary, edges, planes: unique, faces, lines: sorted, ...(dutch.length ? { dutch: dutchOf(sorted, unique, dutch) } : {}) };
 }
 
 /** Merge the pieces of each meeting line between two planes into lines with 3D ends (both roofSkeleton paths). */
@@ -256,7 +298,7 @@ function mergeLines(groups: Map<string, { kind: RoofLine["kind"]; planes: [strin
  * over the lower roof), or a lower plane's own eave lies under a higher one's, over says so: both planes' rafters run
  * there. steps lists where a lower face meets a higher plane at its plate.
  */
-function roofSkeletonHeights(points: P2[], edges: RoofEdge[], pitch: number, plates: number[], overhang: number | number[]): RoofSkeleton {
+function roofSkeletonHeights(points: P2[], edges: RoofEdge[], pitch: number, plates: number[], overhang: number | number[], dutch: DutchAt[] = []): RoofSkeleton {
   const n = points.length, T = Math.tan(pitch * RAD), sign = Math.sign(area(points)), each = edgeOverhangs(edges, overhang);
   const eaves = edges.flatMap((e, i) => (e.kind === "eave" ? [i] : []));
   const lowest = Math.min(...eaves.map(i => plates[i])), tOf = (z: number) => (z - lowest) / T;
@@ -294,16 +336,19 @@ function roofSkeletonHeights(points: P2[], edges: RoofEdge[], pitch: number, pla
     corners.push({ at: k, plane: (found ?? end).id, high, low: high === prev ? k : prev });
   }
   type End = { kind: "gable" } | { kind: "convex" } | { kind: "reflex"; t: number };
-  type Arm = { k: number; v: number; at: number; s: number; lo: number; hi: number; t: number; ends: [End, End] };
+  /** max: a Dutch gable's hip end reaches no further in from its line than this. */
+  type Arm = { k: number; v: number; at: number; s: number; lo: number; hi: number; t: number; ends: [End, End]; max?: number };
   const endAt = (k: number, me: number, nb: number, times: number[]): End =>
     edges[nb].kind === "gable" || sides.includes(nb) ? { kind: "gable" } : straightCorner(points, k) ? (plates[me] < plates[nb] ? { kind: "reflex", t: times[nb] } : { kind: "convex" }) : outsideCorner(points, k) ? { kind: "convex" } : { kind: "reflex", t: times[nb] };
-  const armsOf = (line: P2[], times: number[]): Arm[] => {
+  // (out: how far each line is out from its wall, so a Dutch gable's reach in from the wall is the same on both)
+  const armsOf = (line: P2[], times: number[], out?: number[]): Arm[] => {
     const arms: Arm[] = [];
     for (const i of eaves) {
       if (sides.includes(i)) continue;
       const a = line[i], b = line[(i + 1) % n], k = Math.abs(a[1] - b[1]) < E ? 0 : 1, v = 1 - k;
       const first = endAt(i, i, (i + n - 1) % n, times), last = endAt((i + 1) % n, i, (i + 1) % n, times);
-      arms.push({ k, v, at: a[v], s: Math.sign(own.get(i)!.up[v]), lo: Math.min(a[k], b[k]), hi: Math.max(a[k], b[k]), t: times[i], ends: a[k] < b[k] ? [first, last] : [last, first] });
+      const reach = dutch.find(g => g.edge === i)?.d;
+      arms.push({ k, v, at: a[v], s: Math.sign(own.get(i)!.up[v]), lo: Math.min(a[k], b[k]), hi: Math.max(a[k], b[k]), t: times[i], ends: a[k] < b[k] ? [first, last] : [last, first], ...(reach !== undefined ? { max: reach + (out?.[i] ?? 0) } : {}) });
     }
     // (a step's plane: no length at first, at the step's corner; past the wall outward never, inward once the lower eave is there)
     for (const c of corners) {
@@ -316,7 +361,7 @@ function roofSkeletonHeights(points: P2[], edges: RoofEdge[], pitch: number, pla
   const term = (p: number, e: End) => (e.kind === "gable" ? -Infinity : e.kind === "convex" ? (p > E ? Infinity : -Infinity) : p > 0 ? p + e.t : -Infinity);
   const arrival = (arms: Arm[]) => (q: P2) => Math.min(...arms.map(a => {
     const u = (q[a.v] - a.at) * a.s;
-    return u < -E ? Infinity : Math.max(a.t + u, term(a.lo - q[a.k], a.ends[0]), term(q[a.k] - a.hi, a.ends[1]));
+    return u < -E || (a.max !== undefined && u > a.max + E) ? Infinity : Math.max(a.t + u, term(a.lo - q[a.k], a.ends[0]), term(q[a.k] - a.hi, a.ends[1]));
   }));
   const hAt = (p: Plane, q: P2) => tOf(p.z0) + uOf(p, q);
   const ownerBy = (f: (q: P2) => number) => (q: P2) => { const h = f(q); return Number.isFinite(h) ? unique.find(p => Math.abs(hAt(p, q) - h) < 1e-5) : undefined; };
@@ -324,7 +369,7 @@ function roofSkeletonHeights(points: P2[], edges: RoofEdge[], pitch: number, pla
   const top = boundary.map((q, k): P2 => { const c = corners.find(c => c.at === k); if (!c) return q; const up = unique.find(p => p.id === c.plane)!.up, o = each[c.high]; return [q[0] - up[0] * o, q[1] - up[1] * o]; });
   // (each eave's plate as its plane has it: a wall stepped out under one slope, given to a millimetre, is on that slope)
   const onPlane = plates.map((z, i) => { const pl = planeOf.get(i); return pl ? pl.z0 + T * uOf(pl, points[i]) : z; });
-  const wallOwner = ownerBy(arrival(armsOf(points, onPlane.map(tOf)))), topOwner = ownerBy(arrival(armsOf(top, onPlane.map((z, i) => tOf(z) - each[i]))));
+  const wallOwner = ownerBy(arrival(armsOf(points, onPlane.map(tOf)))), topOwner = ownerBy(arrival(armsOf(top, onPlane.map((z, i) => tOf(z) - each[i]), each)));
   const cutLines: { n: P2; d: number }[] = [];
   for (let i = 0; i < unique.length; i++) for (const q of unique.slice(i + 1)) {
     const p = unique[i], nn: P2 = [p.up[0] - q.up[0], p.up[1] - q.up[1]], l = Math.hypot(...nn);
@@ -333,6 +378,8 @@ function roofSkeletonHeights(points: P2[], edges: RoofEdge[], pitch: number, pla
     const N: P2 = [nn[0] / l * sg, nn[1] / l * sg], D = d / l * sg;
     if (!cutLines.some(v => Math.hypot(v.n[0] - N[0], v.n[1] - N[1]) < E && Math.abs(v.d - D) < E)) cutLines.push({ n: N, d: D });
   }
+  // (a Dutch gable's line splits the faces there too)
+  for (const g of gableLines(unique, dutch)) if (!cutLines.some(v => Math.hypot(v.n[0] - g.n[0], v.n[1] - g.n[1]) < E && Math.abs(v.d - g.d) < E)) cutLines.push(g);
   // (the walls' lines too: the frame over the walls and the eaves outside them are told apart cell by cell)
   const coordinates = (axis: number) => [...top, ...points].map(q => q[axis]).sort((a, b) => a - b).filter((v, i, all) => !i || v - all[i - 1] > E);
   const xs = coordinates(0), ys = coordinates(1);
@@ -400,6 +447,8 @@ function roofSkeletonHeights(points: P2[], edges: RoofEdge[], pitch: number, pla
       if (list[0].f.plane === list[1].f.plane) continue;
       const p = planeById(list[0].f.plane), q = planeById(list[1].f.plane), hp = hAt(p, c), hq = hAt(q, c);
       if (Math.abs(hp - hq) <= 1e-4) continue;
+      // (a Dutch gable's face, its hip end below the side planes running on above it: the gable, not a step)
+      if (dutch.some(g => [p, q].some(pl => pl.id === `P${g.edge + 1}` && [a, b].every(e => Math.abs(uOf(pl, e) - g.d) < 1e-4)))) continue;
       raw.push({ low: (hp < hq ? p : q).id, high: (hp < hq ? q : p).id, a, b, wall: null });
     } else if (list.length === 1) {
       const p = planeById(list[0].f.plane), i = eaves.find(i => !sides.includes(i) && onEdge(c, i));
@@ -418,7 +467,8 @@ function roofSkeletonHeights(points: P2[], edges: RoofEdge[], pitch: number, pla
     const l2 = Math.min(lo, on.a[axis], on.b[axis]), h2 = Math.max(hi, on.a[axis], on.b[axis]);
     on.a = point(l2); on.b = point(h2);
   }
-  return { outline: boundary, edges, planes: unique, faces, lines: mergeLines(groups, unique), heights: plates, steps, over, corners, ...(sides.length ? { sides } : {}) };
+  const lines = mergeLines(groups, unique);
+  return { outline: boundary, edges, planes: unique, faces, lines, heights: plates, steps, over, corners, ...(sides.length ? { sides } : {}), ...(dutch.length ? { dutch: dutchOf(lines, unique, dutch) } : {}) };
 }
 
 /** Intervals along a rafter, merging the internal cell boundaries. v is measured from the eave edge's start. Where

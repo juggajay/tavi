@@ -130,12 +130,19 @@ export function resolveHipRoof(w: RoofInput, kind: "hip" | "hip-and-valley"): { 
   if (fa && tail !== "plumb") fail(tag, "fascia needs plumb tails");
   const material = w.material ?? "pine";
   if (!w.material) assumed.push("the timber is shown as pine");
+  // A hip end finished in a Dutch gable: checked on the roof as it would be without one, then the skeleton made again
+  // with each hip end stopping at its gable's line.
+  for (const [i, e] of edges.entries()) if (e.kind === "gable" && e.dutch_gable) fail(tag, `edge ${i + 1} is a gable end; a Dutch gable goes on a hip end's wall: give dutch_gable on that eave edge, or leave it out`);
+  const dutch = skeleton && edges.some(e => e.dutch_gable) ? dutchGables(tag, skeleton, pitch!, eaves, plates, w.plate_width ?? 0, D?.[1] ?? 0) : undefined;
+  if (dutch && rule === "corner") fail(tag, "a Dutch gable's rafters are set out from the ridge ends; leave rafters.set_out \"corner\" out");
+  const made = dutch ? roofSkeleton(points, edges, pitch!, plates ?? plate!, 0, dutch.map(g => ({ edge: g.edge, d: g.d }))) : skeleton;
+  if (dutch && made && made.dutch?.length !== dutch.length) fail(tag, "a Dutch gable there doesn't leave its hip end a plain end of the ridge; give it a different width");
   const xs = points.map(q => q[0]), ys = points.map(q => q[1]);
   const size = (s: [number, number] | undefined) => s ? { D: s[0], t: s[1] } : undefined;
   return {
     missing: [...new Set(missing)],
     r: {
-      input: w, kind, skeleton,
+      input: w, kind, skeleton: made, ...(dutch ? { dutch } : {}),
       L: points.length ? Math.max(...xs) - Math.min(...xs) : 0,
       B: points.length ? Math.max(...ys) - Math.min(...ys) : 0,
       origin, dir: roofDir, on: null,
@@ -151,6 +158,44 @@ export function resolveHipRoof(w: RoofInput, kind: "hip" | "hip-and-valley"): { 
       ...(fa && fa.size ? { fascia: size(fa.size) } : {}),
     },
   };
+}
+
+/** Each Dutch gable he asked for, checked on the roof as it would be without one: its hip end must be a plain one (its
+ *  wall between two outside corners, its plane a triangle with a hip from each corner to the end of one ridge, no valley),
+ *  its three walls at one plate height and one overhang, and the gable narrower than the end's span and wide enough to
+ *  frame. Its setback d from the end wall's outside: (span - width) / 2. */
+function dutchGables(tag: string, sk: RoofSkeleton, pitch: number, eaves: number[], plates: number[] | undefined, plateWidth: number, rafterThick: number): NonNullable<Resolved["dutch"]> {
+  const n = sk.edges.length, out: NonNullable<Resolved["dutch"]> = [], words = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0] ?? "");
+  sk.edges.forEach((e, i) => {
+    const g = e.dutch_gable;
+    if (!g) return;
+    const name = `edge ${i + 1}`, ways = (["width", "setback", "barge"] as const).filter(k => g[k] !== undefined);
+    if (ways.length !== 1) fail(tag, `give ${name}'s Dutch gable by one of its width, its setback from the end wall's outside or its barge length${ways.length ? `, not ${words([...ways])} together` : ""}`);
+    const before = (i + n - 1) % n, after = (i + 1) % n, a = sk.outline[i], b = sk.outline[after], S = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    // (its three walls alike first: a higher side wall would make it no plain hip end, which would be the wrong reason)
+    const three = `the hip end and its two side walls (edges ${before + 1}, ${i + 1} and ${after + 1})`;
+    if (plates && (Math.abs(plates[before] - plates[i]) > E || Math.abs(plates[after] - plates[i]) > E)) fail(tag, `a Dutch gable on ${name} needs ${three} at one plate height so far: give them the same plate_height`);
+    if (Math.abs(eaves[before] - eaves[i]) > E || Math.abs(eaves[after] - eaves[i]) > E) fail(tag, `a Dutch gable on ${name} needs ${three} at one eave overhang so far: give them the same overhang`);
+    const pl = sk.planes.find(p => p.id === `P${i + 1}`);
+    const lines = pl ? sk.lines.filter(l => l.planes.includes(pl.id)) : [], hips = lines.filter(l => l.kind === "hip"), top = hips[0]?.b;
+    const sides = pl ? hips.map(h => h.planes.find(id => id !== pl.id)!) : [];
+    // (no other wall in line with it under its plane: then it isn't a hip end of its own)
+    const alone = pl && !sk.edges.some((o, j) => j !== i && o.kind === "eave" && Math.abs(uOf(pl, sk.outline[j])) < E && Math.abs(uOf(pl, sk.outline[(j + 1) % n])) < E);
+    const plain = alone && sk.edges[before].kind === "eave" && sk.edges[after].kind === "eave" && outsideCorner(sk.outline, i) && outsideCorner(sk.outline, after)
+      && lines.length === 2 && hips.length === 2 && hips.every(h => distance(h.b, top!) < 1e-3) && new Set(sides).size === 2
+      && [a, b].every(c => hips.some(h => Math.hypot(h.a[0] - c[0], h.a[1] - c[1]) < 1e-3))
+      && sk.lines.some(l => l.kind === "ridge" && sides.every(id => l.planes.includes(id)) && [l.a, l.b].some(q => distance(q, top!) < 1e-3));
+    if (!plain) fail(tag, `${name} isn't a plain hip end, so it can't take a Dutch gable: give dutch_gable on the wall of a hip end, between two outside corners whose hips run up to the end of one ridge with no valley in that end`);
+    const W = g.width ?? (g.setback !== undefined ? S - 2 * g.setback : 2 * g.barge! * Math.cos(pitch * RAD));
+    const as = g.width !== undefined ? "" : g.setback !== undefined ? ` (set back ${r1(g.setback)})` : ` (barges ${r1(g.barge!)})`;
+    if (W >= S - 0.5) fail(tag, `${name}'s Dutch gable would be ${r1(W)} wide${as}, but its hip end spans only ${r1(S)} between the outsides of its side walls: give a width under ${r1(S)}, or a setback over 0`);
+    if (W < 600 - E) fail(tag, `${name}'s Dutch gable would be ${r1(W)} wide${as}, too small to frame: give a width of 600 or more (a setback of ${r1((S - 600) / 2)} or less)`);
+    // (the waling plate stands inside the gable's line: clear of the end wall's plate, and the hips reach past their seats)
+    const least = plateWidth + (g.trimmer?.size[1] ?? rafterThick);
+    if ((S - W) / 2 < least - E) fail(tag, `${name}'s Dutch gable would stand only ${r1((S - W) / 2)} in from that wall's outside${as}, over the wall's own frame: its face must be at least ${r1(least)} in (the plate's ${r1(plateWidth)} and the waling plate's ${r1(least - plateWidth)}), so give a width of ${r1(S - 2 * least)} or less`);
+    out.push({ edge: i, d: (S - W) / 2, S, width: W, given: ways[0], ...(g.trimmer ? { trimmer: g.trimmer.size } : {}) });
+  });
+  return out;
 }
 
 type EndFace = { n: P2; d: number; against: string; end: "low" | "high" };
@@ -453,7 +498,12 @@ export function buildHipRoof(r: Resolved): RoofMade {
     const b = boundary[(i + 1) % boundary.length], oldA = sk.outline[i], oldB = sk.outline[(i + 1) % boundary.length];
     return !gone.includes(i) && dot2([b[0] - a[0], b[1] - a[1]], [oldB[0] - oldA[0], oldB[1] - oldA[1]]) <= 0;
   })) fail(tag, "the eave overhang closes or reverses a recess or makes the outline cross itself; reduce eave_overhang");
-  const faces = roofSkeleton(sk.outline, sk.edges, p, plates ?? r.front.z, oneEave ? eaveOnes[0] ?? 0 : each);
+  const faces = roofSkeleton(sk.outline, sk.edges, p, plates ?? r.front.z, oneEave ? eaveOnes[0] ?? 0 : each, (r.dutch ?? []).map(g => ({ edge: g.edge, d: g.d })));
+  // A Dutch gable: where the ridge ends on its line, and where its hips stop (its feet).
+  const dutch = sk.dutch ?? [], dutchAt = (q: Vec3) => dutch.find(g => distance(q, g.gable) < 1e-4);
+  const dutchFoot = (q: Vec3) => dutch.find(g => g.feet.some(f => distance(q, f) < 1e-4));
+  /** The gable rafter on each Dutch gable's side planes, and its waling plate, by the gable's plane. */
+  const gableRafters = new Map<string, Beam>(), walings = new Map<string, Finished>();
   // A plane's eave edges (collinear eaves share a plane): where each runs along it, and its overhang.
   // (u: where its wall's line is on the plane: 0 but for a wall stepped out or in under that plane's one slope)
   const planeEdges = new Map<string, { edge: number; lo: number; hi: number; o: number; u: number }[]>();
@@ -691,6 +741,8 @@ export function buildHipRoof(r: Resolved): RoofMade {
   for (const line of ordered) {
     const b = makeBeam(line), dir = direction(b);
     for (const [point, end] of [[line.a, "low"], [line.b, "high"]] as const) {
+      // (on a Dutch gable's line: finished flush with the gable rafters' outside faces, on that line)
+      if (dutchAt(point)) { if (end === "low") b.low = 0; else b.high = line.length; continue; }
       if (r.input.compound_cap_extension_mm !== undefined && valleysAt(point).length >= 2) {
         if (end === "low") b.low = -r.input.compound_cap_extension_mm;
         else b.high = line.length + r.input.compound_cap_extension_mm;
@@ -718,6 +770,8 @@ export function buildHipRoof(r: Resolved): RoofMade {
   // Crown ends sit square to an end eave on each ridge node. They also give the hips a real side to butt.
   const crowns = new Map<string, { plane: Plane; v: number; hi: number; ridge: Beam }>();
   for (const ridge of hosts.slice()) for (const node of [ridge.a, ridge.b]) for (const pl of sk.planes) {
+    // (a ridge's end on a Dutch gable's line: its hip end's crown runs up to the waling plate, made with its rafters)
+    if (dutchAt(node)) continue;
     if (Math.abs(dot2(pl.up, direction(ridge))) < 1 - E) continue;
     const v = dot2([node[0] - pl.a[0], node[1] - pl.a[1]], pl.dir), hi = uOf(pl, xy(node));
     if (hi < 1 || !faceRuns(faces, pl, v).some(([lo, h]) => lo < E && Math.abs(h - hi) < 1e-4)) continue;
@@ -740,6 +794,8 @@ export function buildHipRoof(r: Resolved): RoofMade {
   // with the crown they are what the rest is set out from, and a hip is cut into the corner between them. Where two
   // ridges meet at a corner, the crown of one is already the rafter at the end of the other.
   if (r.rafters.rule !== "corner") for (const ridge of hosts.filter(h => h.kind === "ridge")) for (const node of [ridge.a, ridge.b]) for (const id of ridge.line!.planes) {
+    // (a ridge's end on a Dutch gable's line has its gable rafters instead, below)
+    if (dutchAt(node)) continue;
     const pl = sk.planes.find(p => p.id === id)!;
     if (sk.edges.some((edge, i) => edge.kind === "gable" && onLine(xy(node), sk.outline[i], sk.outline[(i + 1) % sk.outline.length]))) continue;
     const v = dot2([node[0] - pl.a[0], node[1] - pl.a[1]], pl.dir), hi = uOf(pl, xy(node));
@@ -761,6 +817,27 @@ export function buildHipRoof(r: Resolved): RoofMade {
     centres[key] = v;
     anchors.push({ pl, v, datum: v, id: key, what: "ridge-end rafter" });
   }
+  // A Dutch gable: a common rafter each side at the gable's line, plate to ridge, its outside face on that line (the
+  // gable rafters: what the side planes are set out from at that end, and what the hips are cut against); and its hip
+  // end's crown, which the rest of that plane is set out from, running up to the waling plate with the hip end's rafters.
+  const dutchCrowns: { id: string; pl: Plane; v: number }[] = [], vOn = (pl: Plane, q: P2) => dot2([q[0] - pl.a[0], q[1] - pl.a[1]], pl.dir);
+  for (const g of dutch) {
+    const P = planeById(g.plane), ridge = hosts.find(h => h.kind === "ridge" && h.line && [h.line.a, h.line.b].some(q => distance(q, g.gable) < 1e-4));
+    if (!ridge) fail(tag, `the ridge doesn't reach edge ${g.edge + 1}'s Dutch gable; give a different width`);
+    for (const id of g.sides) {
+      const pl = planeById(id), into = Math.sign(dot2(pl.dir, P.up)), v = vOn(pl, xy(g.gable)) + into * t / 2;
+      const top: Vec3 = [g.gable[0] + P.up[0] * t / 2, g.gable[1] + P.up[1] * t / 2, g.gable[2]];
+      const wp = wallPlane(pl, v), a: Vec3 = [wp.a[0] + wp.dir[0] * v, wp.a[1] + wp.dir[1] * v, wp.z0], away: P2 = [-pl.up[0], -pl.up[1]], o = eaveAt(pl, v), key = `${pl.id}-r${stationName(v)}`;
+      const beam: Beam = { id: key, kind: "rafter", name: "Gable rafter", a, b: top, setout: [[a[0] - pl.up[0] * o, a[1] - pl.up[1] * o, a[2] - o * T], top], depth: D, thick: t, top0, low: -o, high: uOf(wp, xy(top)) + t * 2, bird: true, drop: 0, faces: [butt(ridge!, top, away, "high")], plane: pl.id, centre: v, tail: o > 0 ? r.tail : "plumb", eave: o, step: 0 };
+      try { add(beam); } catch (e) { if (e instanceof RoofError) fail(tag, `edge ${g.edge + 1}'s Dutch gable: its gable rafter on ${pl.id} can't be made there (${e.message.replace(`${tag}: `, "").replace(/\.$/, "")})`); throw e; }
+      gableRafters.set(`${g.plane}-${id}`, beam);
+      centres[key] = v;
+      anchors.push({ pl, v, datum: v, id: key, what: "gable rafter" });
+    }
+    const v = vOn(P, xy(g.gable)), half = Math.round(v * 2) / 2, key = `${P.id}-crown-${Math.round(Math.abs(v - half) <= 32 * Number.EPSILON * Math.max(1, Math.abs(v)) ? half : v)}`;
+    dutchCrowns.push({ id: key, pl: P, v });
+    anchors.push({ pl: P, v, datum: v, id: key, what: "crown end rafter" });
+  }
   // Valleys first at a broken hip node. At all other nodes the ridge or crown has already claimed the joint.
   const diagonal = sk.lines.filter(l => l.kind !== "ridge").sort((a, b) => (a.kind === "valley" ? 0 : 1) - (b.kind === "valley" ? 0 : 1) || orderNumber(b.b[2], a.b[2]) || a.id.localeCompare(b.id));
   for (const line of diagonal) {
@@ -769,6 +846,13 @@ export function buildHipRoof(r: Resolved): RoofMade {
       // (the member as it stands, made again only after a cut is added)
       let trialSolid: ReturnType<typeof buildPart> | null = null;
       for (const [point, end] of [[line.a, "low"], [line.b, "high"]] as const) {
+        // (a Dutch gable's hip stops at the gable's foot: one cheek cut against its gable rafter's outside face)
+        const foot = end === "high" ? dutchFoot(point) : undefined;
+        if (foot) {
+          const P = planeById(foot.plane), side = line.planes.find(id => id !== foot.plane)!;
+          b.faces.push({ n: [P.up[0], P.up[1]], d: dot2(P.up, P.a) + foot.d, against: gableRafters.get(`${foot.plane}-${side}`)!.id, end: "high" });
+          continue;
+        }
         const toward: P2 = end === "low" ? dir : [-dir[0], -dir[1]];
         // (where rafters at a ridge's end stand, a hip is cut into the corner between them: the crown and those
         // rafters first, then the ridge, whose side is the crown's side there)
@@ -808,6 +892,17 @@ export function buildHipRoof(r: Resolved): RoofMade {
       leftOut.push(`${line.id}: diagonal is inside a fitted ridge joint; no timber remains after its end cuts`);
     }
   }
+  // A Dutch gable's waling plate: level along the gable's foot on its hip end's side, its outside face on the gable's
+  // line, its top bevelled to the underside of the hip end's rafters, which land on it; its ends cut against the hips.
+  for (const g of dutch) {
+    const P = planeById(g.plane), [Dw, tw] = r.dutch!.find(q => q.edge === g.edge)!.trimmer ?? [D, t];
+    // (the underside of the hip end's rafters at the gable's line: the waling plate's top there)
+    const under = P.z0 + g.d * T + top0 - D / c, back = (q: Vec3): Vec3 => [q[0] - P.up[0] * tw / 2, q[1] - P.up[1] * tw / 2, under];
+    const a = back(g.feet[0]), b = back(g.feet[1]), len = distance(a, b), past = 2 * ((r.hip?.t ?? t) + tw);
+    const beam: Beam = { id: `${P.id}-waling`, kind: "beam", name: "Waling plate", a, b, depth: Dw, thick: tw, top0: 0, low: -past, high: len + past, bird: false, drop: 0, faces: [], roofCuts: [{ n: [-T * P.up[0], -T * P.up[1], 1], d: P.z0 + top0 - D / c - T * dot2(P.up, P.a), plane: P.id, end: "high" }], tail: "plumb" };
+    try { add(beam); } catch (e) { if (e instanceof RoofError) fail(tag, `edge ${g.edge + 1}'s Dutch gable: its waling plate can't be made there (${e.message.replace(`${tag}: `, "").replace(/\.$/, "")}); give a different width`); throw e; }
+    walings.set(g.plane, finished.at(-1)!);
+  }
   for (const f of finished.filter(f => f.beam.kind !== "ridge")) {
     const axis = f.beam.b.map((v, i) => v - f.beam.a[i]) as Vec3, length = Math.hypot(...axis);
     const contacts = finished.filter(h => h !== f && !apart(solidOf(f.part), solidOf(h.part))).flatMap(h => contactOf(solidOf(f.part).polys, solidOf(h.part).polys)?.faces ?? []);
@@ -818,14 +913,13 @@ export function buildHipRoof(r: Resolved): RoofMade {
   }
   const hostFinished = finished.slice();
   /** own: placed by one of his own changes, which the set-out's leaving-out rules do not touch. */
-  type Place = { id: string; pl: Plane; v: number; fixed?: boolean; own?: boolean };
+  type Place = { id: string; pl: Plane; v: number; fixed?: boolean; own?: boolean; crown?: boolean };
   const places: Place[] = [];
   const ridgeEnds = r.rafters.rule !== "corner", fromStart = r.rafters.setOut === "start";
   const setOutPlanes: { plane: string; from: string; at_mm: number[] }[] = [];
   // Centres closer than this leave less than one rafter's thickness clear between two rafters (never less than 20).
   // (set out from each plane's corner, as before: 20 clear)
   const tooNear = ridgeEnds ? Math.max(2 * t, t + 20) : t + 20;
-  const vOn = (pl: Plane, q: P2) => dot2([q[0] - pl.a[0], q[1] - pl.a[1]], pl.dir);
   /** With different plate heights: does a rafter at a place along a plane's eave reach in over the walls (not only an
    *  eave past the end of its wall, beside a higher one, where it would have nothing to bear on)? */
   const inSpan = (pl: Plane, v: number) => faceRuns(faces, pl, v).some(([a, b]) => {
@@ -1003,13 +1097,16 @@ export function buildHipRoof(r: Resolved): RoofMade {
       leftOut.push(`${id}: left out, ${gap < 0 ? `it would sit on ${by.what} ${by.id}` : `${r1(gap)} mm clear of ${by.what} ${by.id} (less than one rafter, ${r1(t)} mm)`}${next === undefined ? "" : `; the space from ${by.id} to the next rafter that side is ${r1(Math.abs(next - by.v))} mm centre to centre`}`);
     }
   }
+  // (a Dutch gable's hip end: its crown, made with the rafters that run up to the waling plate)
+  for (const q of dutchCrowns) places.push({ id: q.id, pl: q.pl, v: q.v, crown: true });
   (r.input.overrides ?? []).forEach((o, i) => {
     const say = (result: string) => results.push({ n: i + 1, what: `${o.do} ${o.member ?? o.at ?? "rafter"}`, result });
     const named = o.member?.match(/^(P\d+)-(.+)$/), plane = o.plane ?? named?.[1];
     const targets = places.filter(q => (!plane || q.pl.id === plane) && (o.do === "add" || q.id === o.member || q.id.slice(q.id.indexOf("-") + 1) === o.member));
-    if (o.do !== "add" && !targets.length && anchors.some(q => q.what === "ridge-end rafter" && (!plane || q.pl.id === plane) && (q.id === o.member || q.id.slice(q.id.indexOf("-") + 1) === o.member))) return say("not done: the rafter at the end of a ridge is placed by the roof's shape and stays");
+    if (o.do !== "add" && !targets.length && anchors.some(q => (q.what === "ridge-end rafter" || q.what === "gable rafter") && (!plane || q.pl.id === plane) && (q.id === o.member || q.id.slice(q.id.indexOf("-") + 1) === o.member))) return say("not done: the rafter at the end of a ridge is placed by the roof's shape and stays");
     if (o.do !== "add" && !targets.length) return say(`no longer fits: there's no rafter ${o.member} now`);
     if (o.do !== "add" && targets.some(q => q.fixed) && o.do !== "double") return say("not done: an end rafter stays flush with the gable");
+    if (o.do !== "add" && targets.some(q => q.crown)) return say("not done: the crown end rafter is placed by the roof's shape and stays");
     if (o.do === "remove") { for (const q of targets) places.splice(places.indexOf(q), 1); return say("done"); }
     const newPlaces: Place[] = o.do === "add" ? sk.planes.filter(pl => !plane || pl.id === plane).map(pl => ({ id: `${pl.id}-a${o.at}`, pl, v: o.at ?? NaN })) : targets.map(q => ({ ...q, fixed: false, id: o.do === "double" ? `${q.id}-dbl` : q.id, v: q.v + (o.do === "move" ? o.by ?? 0 : (o.side === "start" ? -t : t)) }));
     if (!newPlaces.length) return say(`not done: there's no plane ${plane}`);
@@ -1033,7 +1130,16 @@ export function buildHipRoof(r: Resolved): RoofMade {
       const point = (u: number): Vec3 => [pl.a[0] + pl.dir[0] * v + pl.up[0] * u, pl.a[1] + pl.dir[1] * v + pl.up[1] * u, pl.z0 + u * T];
       const a = point(lo), b = point(hi), middle = xy(point((lo + hi) / 2));
       const bound: EndFace[] = [], meets: Beam[] = [], onStep: ("low" | "high")[] = [];
+      // (a Dutch gable's hip end: a rafter running up to its gable's line lands on the waling plate, its end flush with it)
+      let onWaling: Finished | undefined;
       for (const [q, end] of [[a, "low"], [b, "high"]] as const) {
+        const dg = end === "high" ? dutch.find(g => g.plane === place.pl.id && Math.abs(hi - g.d) < 1e-4) : undefined;
+        if (dg) {
+          const P = planeById(dg.plane);
+          onWaling = walings.get(dg.plane)!;
+          bound.push({ n: [P.up[0], P.up[1]], d: dot2(P.up, P.a) + dg.d, against: onWaling.beam.id, end });
+          continue;
+        }
         // (with different plate heights: a lower roof's rafter running square into a higher wall's line, or the line a
         // higher roof bears on, is cut square to it there; the wall or beam it butts isn't a member)
         const st = uneven ? stepAt(xy(q), [pl.id]) : undefined;
@@ -1067,8 +1173,8 @@ export function buildHipRoof(r: Resolved): RoofMade {
         }
       }
       const hip = meets.some(h => h.kind === "hip") && !bound.some(f => f.end === "high" && f.against.startsWith("ridge-")), valley = meets.some(h => h.kind === "valley");
-      const kind: MemberKind = place.fixed ? "end_rafter" : hip && valley ? "cripple_creeper" : valley ? "valley_creeper" : hip ? "creeper" : "rafter";
-      const name = kind === "end_rafter" ? "End rafter" : kind === "cripple_creeper" ? "Cripple creeper" : kind === "valley_creeper" ? "Valley creeper" : kind === "creeper" ? "Hip creeper" : "Common rafter";
+      const kind: MemberKind = place.fixed ? "end_rafter" : place.crown ? "crown_rafter" : hip && valley ? "cripple_creeper" : valley ? "valley_creeper" : hip ? "creeper" : "rafter";
+      const name = kind === "end_rafter" ? "End rafter" : kind === "crown_rafter" ? "Crown end rafter" : kind === "cripple_creeper" ? "Cripple creeper" : kind === "valley_creeper" ? "Valley creeper" : kind === "creeper" ? "Hip creeper" : onWaling ? "Jack rafter" : "Common rafter";
       // Make the complete seat before compound cuts trim it, including a partial seat on a short creeper.
       // A cheek can reach the eave even when its centre starts at a valley.
       // Temporary stock must not become a finished tail beyond that boundary.
@@ -1088,6 +1194,12 @@ export function buildHipRoof(r: Resolved): RoofMade {
       const contacts = hostFinished.flatMap(host => { const h = solidOf(host.part); return apart(solid, h) ? [] : contactOf(solid.polys, h.polys)?.faces ?? []; });
       for (const end of ["low", "high"] as const) {
         if ((end === "low" && result.plateBearing) || onStep.includes(end)) continue;
+        // (landing on a Dutch gable's waling plate: it bears on its top)
+        if (end === "high" && onWaling) {
+          const w = solidOf(onWaling.part);
+          if (apart(solid, w) || !contactOf(solid.polys, w.polys)?.faces.some(f => f.n[2] < -E)) fail(tag, `${id} doesn't land on the waling plate; give a different rafter station`);
+          continue;
+        }
         if (!contacts.some(f => dot(axis, f.n) * (end === "low" ? -1 : 1) > E)) fail(tag, `${id} has no finite member contact at its ${end} end; give a different rafter station or an explicit end assembly`);
       }
       made.push(result);
@@ -1109,7 +1221,7 @@ export function buildHipRoof(r: Resolved): RoofMade {
       // Set out from the ridge ends, the roof's shape decides where a rafter lands: one that cannot be made there
       // (no bearing left on its plate beside a corner, nothing to land on) is left out and said, not a refusal of
       // the whole roof. One he placed himself, and a gable's end rafter, still stop it.
-      else if (e instanceof RoofError && ridgeEnds && !place.own && !place.fixed) leftOut.push(`${place.id}: left out, ${e.message.replace(`${tag}: `, "").replace(/^\S+ (has|overlaps) /, "it $1 ").replace(/; give a different rafter station.*$/, "").replace(/\.$/, "")}`);
+      else if (e instanceof RoofError && ridgeEnds && !place.own && !place.fixed && !place.crown) leftOut.push(`${place.id}: left out, ${e.message.replace(`${tag}: `, "").replace(/^\S+ (has|overlaps) /, "it $1 ").replace(/; give a different rafter station.*$/, "").replace(/\.$/, "")}`);
       else throw e;
     }
   }
@@ -1186,6 +1298,19 @@ export function buildHipRoof(r: Resolved): RoofMade {
     for (const f of finished) if (f.beam.onStep?.length) said.push(`${f.member.id} ends square against ${f.beam.faces.filter(g => f.beam.onStep!.includes(g.end) && / (wall|bearing line)$/.test(g.against)).map(g => g.against.replace(/^edge (\d+) wall$/, "edge $1's wall").replace(/^(\S+) bearing line$/, "the line $1 bears on")).join(" and ")}, with nothing modelled there for it to meet: the wall or beam carries it`);
     return said;
   }
+  /** Each Dutch gable: its sizes, and what stands where, in words. */
+  function dutchWords(): NonNullable<RoofMade["facts"]["dutch_gables"]> {
+    const sec = (f: Finished) => `${r1(f.member.size[0])} x ${r1(f.member.size[1])}`;
+    return dutch.map(g => {
+      const P = planeById(g.plane), S = r.dutch!.find(q => q.edge === g.edge)!.S, w = walings.get(g.plane)!, height = g.width / 2 * T, foot = P.z0 + g.d * T, barge = g.width / 2 / c;
+      const sides = g.sides.map(id => finished.find(f => f.beam === gableRafters.get(`${g.plane}-${id}`))!);
+      const jacks = finished.filter(f => f.beam.plane === g.plane && f.beam.faces.some(x => x.against === w.beam.id)).sort((p, q) => (p.member.centre ?? 0) - (q.member.centre ?? 0));
+      const lengths = [...new Set(jacks.map(f => r1(f.member.length)))], words = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : xs[0] ?? "");
+      const top = P.z0 + g.d * T + top0 - D / c;
+      const said = `Edge ${g.edge + 1}'s hip end (${P.id}) finishes in a Dutch gable ${r1(g.width)} wide, its face set back ${r1(g.d)} from the outside of that wall (the hip end spans ${r1(S)}). The two hips stop at the gable's feet, ${r1(g.d)} in from both walls at ${r1(foot)} on the set-out line, each with one cheek cut against the outside face of its gable rafter (${words(sides.map(f => f.member.id))}): common rafters, plate to ridge, with their outside faces on the gable's line; the ridge runs on to that line, flush with them. The gable is ${r1(height)} high from its foot to the ridge's set-out line, and each barge is ${r1(barge)} from foot to ridge along the rafter. The waling plate (${w.member.id}, ${sec(w)}, ${r1(w.member.length)} long point to long point) runs level along the gable's foot on the hip end's side, its outside face on the gable's line and its top bevelled to the hip end's slope (${r1(top)} above the floor at the gable's line); its ends are cut against the hips. The crown and the jack rafters (${words(jacks.map(f => f.member.id))}) run from edge ${g.edge + 1}'s plate up onto the waling plate, ${lengths.length === 1 ? `each ${lengths[0]} long` : `${words(lengths.map(String))} long`}. Not modelled: the gable studs from the waling plate up to the gable rafters, and the gable's cladding; there is no barge overhang past the gable's face.`;
+      return { edge: g.edge + 1, plane: P.id, width_mm: g.width, setback_mm: g.d, height_mm: height, foot_mm: foot, barge_mm: barge, span_mm: S, gable_rafters: sides.map(f => f.member.id), waling_plate: w.member.id, jack_rafters: jacks.map(f => f.member.id), said };
+    });
+  }
   const angle = Math.atan2(r.dir[1], r.dir[0]) / RAD;
   for (const part of parts) { const at = part.at!; part.at = [at[0] * r.dir[0] - at[1] * r.dir[1] + r.origin[0], at[0] * r.dir[1] + at[1] * r.dir[0] + r.origin[1], at[2]]; part.rot![2] += angle; }
   const payload: RoofMade["payload"] = {
@@ -1225,6 +1350,7 @@ export function buildHipRoof(r: Resolved): RoofMade {
         ? { "top of the lowest plates": Math.min(...plates!.filter((_, i) => sk.edges[i].kind === "eave" && !sides.includes(i))), "top of the highest plates": Math.max(...plates!.filter((_, i) => sk.edges[i].kind === "eave" && !sides.includes(i))), "highest set-out ridge": Math.max(...sk.lines.flatMap(l => [l.a[2], l.b[2]])) }
         : { "top of plates": r.front.z, "highest set-out ridge": Math.max(...sk.lines.flatMap(l => [l.a[2], l.b[2]])) },
       ...(plates ? { plate_heights: { by_edge: `each edge its own, the top of its wall's plate: ${heightWords(sk.edges, plates)}; each plane rises at the pitch from its own wall's plate`, where: heightWhere() } } : {}),
+      ...(dutch.length ? { dutch_gables: dutchWords() } : {}),
       set_out: ridgeEnds
         ? `${D} x ${t} rafters at ${S} centres, set out from the rafters the roof's shape places: a common each side at each end of a ridge, square to it, a crown end rafter from a ridge's end to the middle of a hip end, a gable's end rafters flush with it. Between a ridge's two ends the commons run from the one at the roof's ${r.rafters.setOut} (${fromStart ? "toward" : "away from"} the outline's first corner along its first edge, ${fromStart ? "toward" : "away from"} that edge across it), on both sides alike, and the last space is what is left; past each end the creepers run out to the corner; from a crown they run both ways, so the creepers each side of a hip meet it in pairs. Valley creepers stay on their plane's commons. A plane with no ridge end or crown of its own takes its set-out across a hip at one of its corners from the plane there, so the pairs still match; with no such hip, from its eave's corner. No rafter is kept less than one thickness clear of another: it is left out and said; so is a creeper under ${MIN_CREEPER} long. set_out_planes says what each plane is set out from; rafter_centres_mm is where each rafter is along its plane's eave, from the plane's first corner`
         : `${D} x ${t} rafters at ${S} centres from each plane's representative directed eave edge's ${r.rafters.setOut}; merged eaves share that datum, including signed stations beyond it; crown ends at ridge nodes; gable end rafters flush with the gable`,
