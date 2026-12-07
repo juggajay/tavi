@@ -28,6 +28,11 @@ import { loginTools } from "./logins.js";
 import { travelTools } from "../../brain/travelTools.js";
 import { xTools } from "./x.js";
 import { bringInTools } from "./bringIn.js";
+import { bodyTools } from "./body.js";
+import { trainingTools } from "./training.js";
+import { progressTools } from "./progress.js";
+import { bodyWatchTools } from "./body-watch.js";
+import { eatingTools } from "./eating.js";
 
 const factories = {
   site: siteTools,
@@ -47,6 +52,7 @@ const factories = {
   web: (ctx: TurnCtx) => [...webTools(ctx), ...travelTools(ctx), ...xTools(ctx)],
   home: homeTools,
   connections: connectionTools,
+  body: (ctx: TurnCtx) => [...bodyTools(ctx), ...trainingTools(ctx), ...progressTools(ctx), ...bodyWatchTools(ctx), ...eatingTools(ctx)],
 };
 
 export const ALL_SERVERS = Object.freeze(Object.keys(factories));

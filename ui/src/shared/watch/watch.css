@@ -1,0 +1,19 @@
+/* The phone's Watch row and its small page (row.ts), in the Health home's own look. */
+.body-card.health .watch-row b { font-variant-numeric: tabular-nums; }
+.watch-page { display: flex; flex-direction: column; gap: 10px; }
+.watch-page h1 { margin: 0 0 4px; }
+.watch-h2 { margin: 6px 0 0; font-size: 17px; font-weight: 650; }
+.watch-words { margin: 0; font-size: 16px; line-height: 1.45; max-width: 46ch; }
+.watch-quiet { margin: 0; font-size: 14px; color: var(--ink-2, #514C49); max-width: 46ch; }
+.watch-stages { display: flex; height: 16px; border-radius: 8px; overflow: hidden; background: var(--sunk, #EDE4D9); box-shadow: inset 0 0 0 1px var(--line, #C9BBB0); }
+.watch-stage { display: block; min-width: 2px; }
+.watch-stage--deep, .watch-key-item--deep::before { background: var(--accent, #A63B10); }
+.watch-stage--core, .watch-key-item--core::before { background: color-mix(in srgb, var(--accent, #A63B10) 55%, var(--raised, #FFFAF4)); }
+.watch-stage--rem, .watch-key-item--rem::before { background: color-mix(in srgb, var(--accent, #A63B10) 28%, var(--raised, #FFFAF4)); }
+.watch-stage--awake, .watch-key-item--awake::before { background: var(--line, #C9BBB0); }
+.watch-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; font-size: 13.5px; color: var(--ink-2, #514C49); }
+.watch-key-item::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+.watch-usual { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; margin: 4px 0; }
+.watch-usual div { display: flex; flex-direction: column; }
+.watch-usual dt { font-size: 13px; color: var(--ink-2, #514C49); }
+.watch-usual dd { margin: 0; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }

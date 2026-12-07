@@ -19,6 +19,8 @@ export function entryPage(pathname: string, team = process.env.LH_V3 === "1"): {
  * Security headers for every page. The new apps load nothing from anywhere else: scripts and fonts are bundled, voice
  * is WebRTC set up through this gateway (not covered by connect-src), so 'self' and this host's WebSocket are enough.
  * Inline style attributes are allowed (the apps build some markup with them); inline scripts are not.
+ * 'wasm-unsafe-eval' lets the phone's eye check start the face tracker's WebAssembly (the app's own file, see
+ * ui/src/shared/checks/face.ts); it allows no JavaScript eval and no other source.
  * legacy: the original phone and Setup pages, which load GSAP, three.js and fonts from CDNs, until they're retired.
  */
 export function pageHeaders(host: string | undefined, legacy = false): Record<string, string> {
@@ -36,7 +38,7 @@ export function pageHeaders(host: string | undefined, legacy = false): Record<st
       ]
     : [
         "default-src 'self'",
-        "script-src 'self'",
+        "script-src 'self' 'wasm-unsafe-eval'",
         "style-src 'self' 'unsafe-inline'",
         "font-src 'self' data:",
         "img-src 'self' data: blob:",
@@ -60,6 +62,9 @@ const TYPES: Record<string, string> = {
   ".webp": "image/webp",
   ".json": "application/json",
   ".webmanifest": "application/manifest+json",
+  // WebAssembly (the eye check's face tracker, the food log's barcode reader) and the face tracker's model.
+  ".wasm": "application/wasm",
+  ".task": "application/octet-stream",
 };
 
 /**
@@ -97,6 +102,8 @@ export async function serveApp(res: ServerResponse, file: string | null, host?: 
     return res.end(JSON.stringify({ error: "not found" }));
   }
   const page = file.endsWith(".html") ? pageHeaders(host) : {};
-  res.writeHead(200, { "Content-Type": TYPES[path.extname(file).toLowerCase()], "Cache-Control": cacheControl(file), "X-Content-Type-Options": "nosniff", ...page });
-  res.end(await readFile(file));
+  const data = await readFile(file);
+  // The size, so a page fetching a large file (the eye check's tracker, about 19 MB the first time) can say how far along it is.
+  res.writeHead(200, { "Content-Type": TYPES[path.extname(file).toLowerCase()], "Content-Length": data.length, "Cache-Control": cacheControl(file), "X-Content-Type-Options": "nosniff", ...page });
+  res.end(data);
 }

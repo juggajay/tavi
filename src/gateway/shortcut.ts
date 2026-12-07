@@ -67,16 +67,21 @@ export function checkShortcutKey(key: string | undefined): string | null {
 
 /* ---------------- rate limits ---------------- */
 
+export type Limits = { perMinute: number; perHour?: number; perDay: number };
 /** Per device: this many in a minute, and this many in a day. */
-export const LIMITS = { perMinute: 6, perDay: 200 };
+export const LIMITS: Limits = { perMinute: 6, perDay: 200 };
+/** The Watch's daily packet (src/body/packet-door.ts) counts apart from Siri's, so a morning of app openings (or a
+ * busy Health Auto Export) can never use up his Siri shortcuts: this many a minute, an hour and a day of its own. */
+export const PACKET_LIMITS: Limits = { perMinute: 6, perHour: 30, perDay: 200 };
 const used = new Map<string, number[]>();
 let badKeys: number[] = [];
 
-/** True when this device may ask now (and it's counted). */
-export function allow(device: string, now = Date.now()) {
+/** True when this device may ask now (and it's counted). device: the device, or a door's own count for it. */
+export function allow(device: string, now = Date.now(), limits: Limits = LIMITS) {
   const times = (used.get(device) ?? []).filter((t) => now - t < 86_400_000);
   const lastMinute = times.filter((t) => now - t < 60_000).length;
-  if (lastMinute >= LIMITS.perMinute || times.length >= LIMITS.perDay) {
+  const lastHour = limits.perHour === undefined ? 0 : times.filter((t) => now - t < 3_600_000).length;
+  if (lastMinute >= limits.perMinute || (limits.perHour !== undefined && lastHour >= limits.perHour) || times.length >= limits.perDay) {
     used.set(device, times);
     return false;
   }
@@ -103,12 +108,13 @@ export type ShortcutMessage = { text: string; location?: string; shared?: string
 
 const MAX_BODY = 50 * 1024 * 1024;
 
-async function readAll(req: IncomingMessage): Promise<Buffer> {
+/** What was sent, up to max bytes (50 MB here; the Watch's daily packet, src/body/packet-door.ts, asks for less). */
+export async function readAll(req: IncomingMessage, max = MAX_BODY): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
     size += (c as Buffer).length;
-    if (size > MAX_BODY) throw new Error("That's over 50 MB.");
+    if (size > max) throw new Error(`That's over ${Math.round(max / 1048576)} MB.`);
     chunks.push(c as Buffer);
   }
   return Buffer.concat(chunks);
@@ -264,7 +270,7 @@ async function finish(jobId: string, res: { spoken: string } | undefined, deps: 
   return reply;
 }
 
-const plain = (res: ServerResponse, status: number, text: string, json: boolean, extra: Record<string, unknown> = {}) => {
+export const plain = (res: ServerResponse, status: number, text: string, json: boolean, extra: Record<string, unknown> = {}) => {
   res.writeHead(status, { "Content-Type": json ? "application/json; charset=utf-8" : "text/plain; charset=utf-8", "Cache-Control": "no-store" });
   res.end(json ? JSON.stringify({ reply: text, ...extra }) : text);
 };
@@ -274,21 +280,38 @@ const plain = (res: ServerResponse, status: number, text: string, json: boolean,
  * JSON ({ reply, waiting_for_ok, later }) with ?format=json. ?probe=<seconds> (with a good key, nothing else) waits that
  * long and answers "Still here after N seconds": for finding how long a Shortcut will wait, on the real phone.
  */
-export async function handleShortcut(req: IncomingMessage, res: ServerResponse, url: URL, deps: ShortcutTurn) {
-  const json = url.searchParams.get("format") === "json" || /application\/json/i.test(String(req.headers.accept ?? ""));
+/** The answer as JSON (?format=json, or asked for in Accept) rather than plain text. */
+export const wantsJson = (req: IncomingMessage, url: URL) => url.searchParams.get("format") === "json" || /application\/json/i.test(String(req.headers.accept ?? ""));
+
+/**
+ * The door's checks, shared with the Watch's daily packet (src/body/packet-door.ts) so both are kept the same way: the
+ * key in X-Tavi-Key (or Authorization: Bearer), one plain refusal whatever was wrong, the rate limit, and when the key
+ * was last used. Returns the device's name, or null once it has answered. count: a door's own allowance (its name and
+ * limits), kept apart from the Siri door's; the key checks are the same either way.
+ */
+export function admitShortcut(req: IncomingMessage, res: ServerResponse, json: boolean, count?: { name: string; limits: Limits }): string | null {
   const auth = String(req.headers["x-tavi-key"] ?? req.headers[earlier.shortcutHeader] ?? "") || /^Bearer\s+(.+)$/i.exec(String(req.headers.authorization ?? ""))?.[1] || "";
   const device = checkShortcutKey(auth);
   if (!device) {
     noteBadKey();
     req.resume(); // don't read what an unknown sender sent
-    return plain(res, 401, REFUSED, json);
+    plain(res, 401, REFUSED, json);
+    return null;
   }
-  if (!allow(device)) {
+  if (!allow(count ? `${count.name}:${device}` : device, Date.now(), count?.limits ?? LIMITS)) {
     req.resume();
-    audit("system", "shortcut.rate_limited", device, {});
-    return plain(res, 429, TOO_MANY, json);
+    audit("system", "shortcut.rate_limited", device, count ? { door: count.name } : {});
+    plain(res, 429, TOO_MANY, json);
+    return null;
   }
   db.prepare("UPDATE shortcut_keys SET last_used = ? WHERE name = ?").run(nowIso(), device);
+  return device;
+}
+
+export async function handleShortcut(req: IncomingMessage, res: ServerResponse, url: URL, deps: ShortcutTurn) {
+  const json = wantsJson(req, url);
+  const device = admitShortcut(req, res, json);
+  if (!device) return;
   const probe = Number(url.searchParams.get("probe"));
   if (Number.isFinite(probe) && probe > 0) {
     req.resume();

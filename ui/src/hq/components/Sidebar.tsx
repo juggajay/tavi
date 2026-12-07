@@ -1,7 +1,7 @@
 // Adapted from Bot HQ (MIT), github.com/nickvasilescu/bot-hq
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BotAvatarFor } from "../avatar/BotAvatarFor";
-import { useStore, set, selectBot, startBotSetup } from "../store";
+import { useStore, set, selectBot, startBotSetup, openHealth } from "../store";
 import { fixtureMode, fixtureItems } from "../dev/fixtures";
 import { Icon } from "./Icon";
 import { SafetySwitch } from "./SafetySwitch";
@@ -62,7 +62,7 @@ export function Sidebar() {
     <div className="sidebar__footer"><span className="account__name">{!collapsed && "Tavi"}</span><button className="more-trigger" aria-label="More" aria-expanded={menu === "more"} aria-controls="team-more-menu" onClick={e => toggle("more", e.currentTarget)}><Icon name="more" />{!collapsed && "More"}</button></div>
     {menu && <div ref={menuBox} className="team-menu" id={menu === "add" ? "team-add-menu" : "team-more-menu"} style={{ left: position.left, ...(menu === "more" ? { bottom: innerHeight - position.top, maxHeight: Math.max(0, position.top - 8) } : { top: position.top, maxHeight: "calc(100dvh - 16px)" }) }}>
       {menu === "add" ? <><button onClick={() => { showMenu(null); void startBotSetup(); }}><Icon name="plus" />New bot</button><button disabled={bots.length < 2} onClick={() => { trigger.current?.focus(); showMenu(null); set({ modal: "room" }); }}><Icon name="users" />Ask several bots</button></> : <>
-        <nav aria-label="Your pages">{([ ["connections", "Connections", "users"], ["files", "Files", "folder"], ["brain", "The Brain", "brain"], ["pins", "Pins", "pin"], ["new", "What's new", "bell"], ["subscriptions", "Subscriptions", "users"], ["settings", "Settings", "settings"], ["welcome-options", "Make Tavi yours", "users"] ] as const).map(([key, label, icon]) => <button key={key} aria-current={page === key ? "page" : undefined} onClick={() => { trigger.current?.focus(); showMenu(null); set({ page: key, viewer: null }); }}><Icon name={icon} />{label}</button>)}</nav>
+        <nav aria-label="Your pages"><button onClick={() => { showMenu(null); openHealth(); }}><Icon name="health" />Health</button>{([ ["connections", "Connections", "users"], ["files", "Files", "folder"], ["brain", "The Brain", "brain"], ["pins", "Pins", "pin"], ["new", "What's new", "bell"], ["subscriptions", "Subscriptions", "users"], ["settings", "Settings", "settings"], ["welcome-options", "Make Tavi yours", "users"] ] as const).map(([key, label, icon]) => <button key={key} aria-current={page === key ? "page" : undefined} onClick={() => { trigger.current?.focus(); showMenu(null); set({ page: key, viewer: null }); }}><Icon name={icon} />{label}</button>)}</nav>
         {fixtureMode && <details className="fixture-shelf"><summary>Preview items</summary>{fixtureItems.map(item => <button key={item.id} onClick={() => { set({ viewer: item }); showMenu(null); }}>{item.id === "preview-calendar" ? "calendar" : item.kind}</button>)}</details>}
       </>}
     </div>}

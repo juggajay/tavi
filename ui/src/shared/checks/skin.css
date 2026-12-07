@@ -1,0 +1,89 @@
+/* The skin spot diary: the full-screen steps on the phone (dark, like the other checks), and its history on the
+   Checks page (light, like the page). Crops, the chart and the pair work on either. */
+.check-skin { justify-content:flex-start; }
+.check-skin .check-steps { font-size:18px; max-width:34ch; }
+.skin-stage { width:100%; max-width:520px; display:flex; flex-direction:column; align-items:stretch; gap:12px; }
+.skin-choices, .skin-scale, .skin-questions { display:flex; flex-direction:column; gap:10px; }
+.check-skin .skin-choice, .check-skin .skin-coin { display:flex; flex-direction:column; align-items:flex-start; gap:2px; text-align:left; border-radius:14px; padding:12px 16px; min-height:56px; }
+.skin-choice span, .skin-coin span { font-weight:450; font-size:14px; color:#b6aba2; }
+.check-skin .skin-add { border-style:dashed; }
+.check-skin .skin-coin[aria-pressed="true"] { border-color:#f4e7d9; background:#26262d; box-shadow:inset 0 0 0 1px #f4e7d9; }
+.skin-scale input, .skin-form input, .skin-form select { font:16px var(--f-ui,system-ui),sans-serif; min-height:48px; border-radius:12px; padding:10px 12px; border:1px solid #5d5a60; background:transparent; color:inherit; width:100%; }
+.check-skin .skin-form select option { color:#17181d; }
+.skin-form { display:flex; flex-direction:column; gap:10px; width:100%; }
+.skin-field { display:flex; flex-direction:column; gap:4px; font-size:14px; }
+.skin-row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+.check-skin .skin-main, .skin-history .skin-main { font-weight:650; }
+.check-skin .skin-main { background:#f4e7d9; color:#17181d; border-color:#f4e7d9; }
+.skin-video { width:100%; max-height:62vh; border-radius:14px; background:#000; object-fit:contain; }
+.skin-file { position:relative; display:inline-flex; align-items:center; justify-content:center; font:600 16px var(--f-ui,system-ui),sans-serif; min-height:48px; border-radius:24px; padding:10px 22px; border:1px solid #5d5a60; cursor:pointer; }
+.skin-file-input { position:absolute; inset:0; opacity:0; cursor:pointer; width:100%; }
+.skin-frame { width:100%; height:min(54vh,540px); border-radius:14px; overflow:hidden; background:#0b0c10; }
+.skin-view { display:block; width:100%; height:100%; touch-action:none; cursor:crosshair; }
+.skin-tools { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+.skin-slider { flex:1 1 220px; display:flex; align-items:center; gap:10px; font-size:14px; color:#b6aba2; }
+.skin-slider input { flex:1; min-height:44px; accent-color:#83d3a2; }
+.check-skin .skin-mode { min-height:44px; padding:8px 16px; font-size:15px; }
+.skin-question-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:10px 0; border-top:1px solid #2c2b32; }
+.skin-question-row p { margin:0; flex:1 1 200px; font-size:17px; }
+.skin-yes-no { display:flex; gap:8px; }
+.check-skin .skin-yes-no button { min-width:72px; }
+.check-skin .skin-yes-no button[aria-pressed="true"] { background:#f4e7d9; color:#17181d; border-color:#f4e7d9; }
+.skin-result-words { text-align:center; }
+
+/* Crops at one scale, side by side; a row of them; the chart. */
+.skin-pair { display:flex; flex-direction:column; align-items:center; gap:8px; }
+.skin-pair-row { display:flex; justify-content:center; gap:12px; flex-wrap:wrap; }
+.skin-pair-nav { display:flex; align-items:center; gap:12px; font-size:14px; }
+.skin-arrow { min-width:44px; min-height:44px; font-size:20px !important; }
+.skin-figure { margin:0; display:flex; flex-direction:column; align-items:center; gap:6px; }
+.skin-figure figcaption { font-size:13px; font-variant-numeric:tabular-nums; text-align:center; display:flex; flex-direction:column; }
+.skin-figure figcaption b { font-size:15px; }
+.skin-crop { display:block; border-radius:10px; background:#1b1c21; }
+.skin-strip { display:flex; gap:10px; overflow-x:auto; padding:4px 2px 8px; scroll-snap-type:x proximity; }
+.skin-strip .skin-figure { flex:none; scroll-snap-align:start; }
+.skin-small { margin:0; font-size:12.5px; opacity:.8; text-align:center; }
+.skin-chart { display:block; width:100%; max-width:360px; height:auto; margin:6px 0 0; }
+.skin-chart-line { fill:none; stroke:var(--accent,#b74717); stroke-width:2; stroke-linejoin:round; }
+.skin-chart-dot { fill:var(--accent,#b74717); }
+.skin-chart-axis { stroke:currentColor; opacity:.25; }
+.skin-chart-label { font:11px var(--f-ui,system-ui),sans-serif; fill:currentColor; opacity:.7; }
+
+/* The Checks page: the spots, a spot's page. */
+.skin-spots { list-style:none; margin:14px 0 0; padding:0; display:flex; flex-direction:column; gap:8px; }
+.body-card .skin-card button.skin-spot-row { width:100%; display:grid; grid-template-columns:56px minmax(0,1fr) auto; align-items:center; gap:12px; text-align:left; padding:8px 10px; min-height:64px; border-radius:12px; border:1px solid var(--line,#d9d2c4); background:transparent; font-size:14px; }
+.skin-thumb { width:56px; height:56px; border-radius:8px; object-fit:cover; background:var(--sunk,#ede4da); display:block; }
+.skin-spot-text { display:flex; flex-direction:column; gap:1px; min-width:0; }
+.skin-spot-text b { font-size:15px; }
+.skin-place, .skin-last { color:var(--ink-2,#514c49); font-size:13px; }
+.skin-due { font-size:12px; font-weight:650; padding:4px 10px; border-radius:999px; background:var(--accent-soft,#f6dccb); color:var(--ink,#27252b); white-space:nowrap; }
+.skin-archived { margin-top:12px; font-size:14px; }
+.skin-archived summary { cursor:pointer; min-height:32px; }
+.skin-history { display:flex; flex-direction:column; gap:12px; padding-top:4px; }
+.skin-history h3 { margin:0; font-size:21px; line-height:1.2; }
+.skin-spot-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+.skin-place { margin:4px 0 0; }
+.body-card .skin-card button.skin-back { align-self:flex-start; }
+.skin-note { font-size:14px; background:var(--sunk,#ede4da); border-radius:10px; padding:10px 12px; margin:0; }
+.skin-sessions { list-style:none; margin:4px 0 0; padding:0; }
+.skin-sessions li { padding:12px 0; border-top:1px solid var(--line,#d9d2c4); display:flex; flex-direction:column; gap:6px; }
+.skin-session-top { display:flex; justify-content:space-between; gap:10px; font-size:14px; }
+.skin-session-day { color:var(--ink-2,#514c49); }
+.skin-session-figures { font-variant-numeric:tabular-nums; }
+.skin-words { margin:0; font-size:16px; line-height:1.45; }
+.skin-answer { margin:0; font-size:13px; color:var(--ink-2,#514c49); }
+.skin-question { display:flex; flex-wrap:wrap; align-items:center; gap:10px; background:var(--sunk,#ede4da); border-radius:8px; padding:10px 12px; width:100%; }
+.skin-question span { flex:1 1 100%; }
+.skin-error { color:var(--bad,#b02c43); margin:0; }
+.skin-error:empty { display:none; }
+.body-card .skin-card button.skin-danger { border-color:var(--bad,#b02c43); color:var(--bad,#b02c43); }
+.body-card .skin-card button.skin-main { background:var(--ink,#27252b); color:var(--raised,#fffaf4); border-color:var(--ink,#27252b); font-weight:650; }
+.skin-history .skin-form input, .skin-history .skin-form select { border-color:var(--line-2,#85766d); }
+
+/* The full photo, over everything. */
+.skin-full { position:fixed; inset:0; z-index:80; background:#0b0c10; color:#f4e7d9; display:flex; flex-direction:column; align-items:center; gap:10px; padding:calc(env(safe-area-inset-top,0px) + 12px) 12px 16px; overflow:auto; }
+.skin-full img { max-width:100%; max-height:calc(100vh - 120px); object-fit:contain; cursor:zoom-in; }
+.skin-full.actual img { max-width:none; max-height:none; cursor:zoom-out; }
+.skin-full-close { align-self:flex-end; min-height:44px; padding:8px 16px; border-radius:22px; border:1px solid #5d5a60; background:transparent; color:inherit; font:600 15px var(--f-ui,system-ui),sans-serif; }
+.skin-full-words { margin:0; font-size:14px; }
+@media (max-width:480px) { .body-card .skin-card button.skin-spot-row { grid-template-columns:48px minmax(0,1fr); } .body-card .skin-card .skin-spot-row .skin-due { grid-column:2; justify-self:start; } .skin-thumb { width:48px; height:48px; } }

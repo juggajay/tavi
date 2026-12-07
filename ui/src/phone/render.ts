@@ -131,6 +131,11 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
       void import("../shared/items/home").then(m => m.phoneView(sc, item.payload, ctx, item.id), () => sc.textContent = "Connect once to open this page.");
       break;
     }
+    case "body": {
+      const sc = scrollPage(page, "", ctx);
+      void import("../shared/items/body").then(m => m.phoneView(sc, item.payload, item.created_at), () => sc.textContent = "Connect to open Checks.");
+      break;
+    }
     case "sheet":
       viewerPage(item.payload);
       break;

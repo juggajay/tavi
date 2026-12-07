@@ -8,7 +8,7 @@ import type { WebSocket } from "ws";
 import type { Bot, Engine, EngineEvent, TurnInput } from "./contract.js";
 import type { Origin, HqSafety, HqEngine } from "../shared/protocol.js";
 import { GuardClient, type GuardState } from "./guardClient.js";
-import { listBots, getBot, leadBot, seedTeam, toolboxToken, newConversation, createBot, updateBot, removeBot, teamGatewayKey } from "./bots.js";
+import { listBots, getBot, leadBot, botGroups, seedTeam, toolboxToken, newConversation, createBot, updateBot, removeBot, teamGatewayKey } from "./bots.js";
 import { currentCard, saveCard, dangerousThree, type JobCard } from "./cards/index.js";
 import { installTeam, teamService, type HandOverRun, type TrialResult } from "./team/index.js";
 import { isActive, trialOnly } from "./team/state.js";
@@ -375,7 +375,8 @@ export class Hq extends EventEmitter {
           serversFor: (id) => {
             const target = this.toolboxTarget(id);
             if (!target) return [];
-            return target.lane === "work" ? (target.bot.servers === "all" ? [...ALL_SERVERS] : target.bot.servers).filter((s) => s !== "computers") : target.bot.servers;
+            const groups = botGroups(target.bot);
+            return target.lane === "work" ? (groups === "all" ? [...ALL_SERVERS] : groups).filter((s) => s !== "computers") : groups;
           }, level: () => this.stopped ? "killed" : this.guard.level() });
         // The address is chosen only after the listener has opened, including a random port in tests.
         this.hermesAddress = this.toolbox.baseUrl;

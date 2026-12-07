@@ -9,6 +9,13 @@ import { HOME_SCHEMA } from "../home/schema.js";
 import { WAYS_SCHEMA } from "../ways/schema.js";
 import { WATCHES_SCHEMA } from "../watches/schema.js";
 import { READ_SCHEMA } from "../files/read-schema.js";
+import { BODY_SCHEMA } from "../body/schema.js";
+import { BODY_FACTS_SCHEMA } from "../body/facts-schema.js";
+import { TRAINING_SCHEMA } from "../training/schema.js";
+import { SKIN_SCHEMA } from "../body/skin-schema.js";
+import { EATING_SCHEMA } from "../eating/schema.js";
+import { ROUTINE_SCHEMA } from "../training/routine-schema.js";
+import { STATS_SCHEMA } from "../training/stats-schema.js";
 
 // LH_DATA_DIR lets tests run on a private copy (data/isolate.ts), never the data the live gateway is using.
 export const DATA_DIR = process.env.LH_DATA_DIR ? path.resolve(process.env.LH_DATA_DIR) : path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../data");
@@ -661,6 +668,13 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX drawing_files_content ON drawing_files(content_hash);
   ALTER TABLE sheets ADD COLUMN metadata_conflict INTEGER NOT NULL DEFAULT 0;
   `,
+  BODY_SCHEMA,
+  BODY_FACTS_SCHEMA,
+  TRAINING_SCHEMA,
+  SKIN_SCHEMA,
+  EATING_SCHEMA,
+  ROUTINE_SCHEMA,
+  STATS_SCHEMA,
 ];
 
 function migrate() {

@@ -40,8 +40,20 @@ type State = {
   previewGone: string | null;
   /** What the space draws in place of the open model's own parts: a preview over it, or an earlier step of it. */
   spaceShow: { item: string; key: string; payload: ModelPayload } | null;
+  /** The Health space (ui/src/hq/body): the part open in it, filling the window with the conversation as a strip
+   * beside it, as the project space does; null when it is not open. */
+  health: string | null;
 };
-export const useStore = create<State>(() => ({ unread: {}, computers: {}, subscriptions: [], composeDraft: null, bots: [], selected: null, transcripts: {}, live: {}, safety: { level: "walled", until: null, pinSet: false }, guard: "down", engines: {}, items: {}, approvals: {}, connected: false, loaded: false, error: null, page: "chat", viewer: null, modal: null, collapsed: false, detailsOpen: false, setupBot: null, call: null, room: null, update: null, space: false, stripFolded: false, spaceChip: null, replaced: {}, preview: null, previewGone: null, spaceShow: null }));
+export const useStore = create<State>(() => ({ unread: {}, computers: {}, subscriptions: [], composeDraft: null, bots: [], selected: null, transcripts: {}, live: {}, safety: { level: "walled", until: null, pinSet: false }, guard: "down", engines: {}, items: {}, approvals: {}, connected: false, loaded: false, error: null, page: "chat", viewer: null, modal: null, collapsed: false, detailsOpen: false, setupBot: null, call: null, room: null, update: null, space: false, stripFolded: false, spaceChip: null, replaced: {}, preview: null, previewGone: null, spaceShow: null, health: null }));
+/** A Health item (a bot's open_health or log_sets) opens the Health space at its part instead of beside the conversation.
+ * While the space is open any Health item stays in it: a check's card goes to Body, the day's card to Today. Any other
+ * item closes the space and opens beside the conversation, as it does from the project space. */
+const healthPart = (item: Item) => {
+  if (item.kind !== "body") return null;
+  if (item.payload.part) return item.payload.part;
+  return useStore.getState().health !== null ? (item.payload.view === "today" ? "today" : "body") : null;
+};
+export const openHealth = (part = "today") => set({ health: part, viewer: null, page: "chat", space: false, spaceChip: null });
 export const set = useStore.setState;
 // Leave the request in the composer's draft; only the owner sends it.
 export function startBotSetup(bot?: TeamBot) {
@@ -138,7 +150,8 @@ export function handleEvent(message: unknown) {
     case "hello": void checkScreens(); if (Array.isArray(m.approvals)) set({ approvals: Object.fromEntries(m.approvals.map((a: Approval) => [a.id, a])) }); break;
     case "approval": if (m.approval?.nonce) set(s => ({ approvals: { ...s.approvals, [m.approval.id]: m.approval } })); break;
     case "approval_gone": set(s => { const approvals = { ...s.approvals }; delete approvals[m.id]; return { approvals }; }); break;
-    case "item": if (m.item?.id) set(s => ({ items: { ...s.items, [m.item.id]: m.item }, ...(m.open ? { viewer: m.item } : {}), ...(typeof m.replaces === "string" ? { replaced: { ...s.replaced, [m.item.id]: m.replaces },
+    case "item": if (m.item?.id && m.open && healthPart(m.item)) { set(s => ({ items: { ...s.items, [m.item.id]: m.item } })); openHealth(healthPart(m.item)!); break; }
+      if (m.item?.id) set(s => ({ items: { ...s.items, [m.item.id]: m.item }, ...(m.open ? { viewer: m.item } : {}), ...(typeof m.replaces === "string" ? { replaced: { ...s.replaced, [m.item.id]: m.replaces },
       // the model a preview or an earlier step was drawn over has been made again: the newer version is what shows
       ...(s.preview?.item === m.replaces ? { preview: null } : {}), ...(s.spaceShow?.item === m.replaces ? { spaceShow: null } : {}) } : {}) })); break;
     // a change a bot has checked, for the project space (only the desktop with that model open there is sent it)
@@ -153,6 +166,8 @@ export function handleEvent(message: unknown) {
     } break;
     case "item_update": set(s => { const before = s.items[m.id]; if (!before) return {}; const item = { ...before, ...m.patch } as Item; return { items: { ...s.items, [m.id]: item }, ...(s.viewer?.id === m.id ? { viewer: item } : {}) }; }); break;
     case "outcome": void refresh(); break;
+    // Health changed (a set ticked on the phone): the Health space's parts read again
+    case "body": dispatchEvent(new CustomEvent("tavi:body", { detail: Array.isArray(m.parts) ? m.parts : [] })); break;
   }
 }
 export function startConnection() {
@@ -180,6 +195,7 @@ export async function openItem(ref: string, o: { space?: boolean } = {}) {
   try {
     const known = useStore.getState().items[ref];
     const item = known ?? (await oldRequest<{ item: Item }>(`/api/items/${encodeURIComponent(ref)}`)).item;
+    if (healthPart(item)) { set(s => ({ items: { ...s.items, [item.id]: item } })); openHealth(healthPart(item)!); return; }
     set(s => ({ viewer: item, pinnedPlace: null, items: { ...s.items, [item.id]: item }, ...(o.space && item.kind === "model" ? { space: true } : {}) }));
   } catch { set({ error: "Couldn't open that item. Please try again." }); }
 }

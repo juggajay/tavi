@@ -288,7 +288,7 @@ export type ShopDrawingPayload = {
   open_at?: number;
 };
 
-export type ItemKind = "engine_approval" | "code_ask" | "layout" | "connections" | "file_setup" | "answer" | "watches" | "ways" | "logins" | "home" | "page" | "newsletter" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
+export type ItemKind = "engine_approval" | "code_ask" | "layout" | "connections" | "file_setup" | "answer" | "watches" | "ways" | "logins" | "home" | "body" | "page" | "newsletter" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
 type ItemOf<K extends ItemKind, P> = {
   id: string;
   kind: K;
@@ -317,6 +317,7 @@ export type Item =
   | ItemOf<"sheet", SheetPayload>
   | ItemOf<"list", ListPayload>
   | ItemOf<"home", import("../home/shape.js").HomePayload>
+  | ItemOf<"body", import("../body/shape.js").BodyPayload>
   | ItemOf<"table", TablePayload>
   | ItemOf<"draft", DraftPayload>
   | ItemOf<"note", NotePayload>
@@ -419,6 +420,8 @@ export type ServerCallVoice = { type: "call_voice"; muted: boolean };
 
 /** Desktop pings: something on that page changed, refetch it. */
 export type ServerRefresh = { type: "activity" | "memory" | "files" };
+/** Something in Health changed (a set saved, a weight, a session finished): apps showing those parts read them again. */
+export type ServerBody = { type: "body"; parts: string[] };
 /** The original phone page's card (v1). v2 apps ignore it; it goes when that page is retired. */
 export type ServerShow = { type: "show"; card: unknown };
 
@@ -449,6 +452,7 @@ export type ServerMessage =
   | ServerTableSay
   | ServerCallVoice
   | ServerRefresh
+  | ServerBody
   | ServerBrowser
   | ServerShow;
 

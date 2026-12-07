@@ -1031,6 +1031,8 @@ const server = createServer(async (req, res) => {
     }
     // Siri and the Action Button (Stage 14.3): reached from the phone like the app; its own key in a header.
     if (req.method === "POST" && url.pathname === "/api/shortcut") return await handleShortcut(req, res, url, shortcutTurns);
+    // The Watch's daily packet (src/body/packet-door.ts): the same key and checks as the Shortcut door, into the daily record.
+    if (req.method === "POST" && url.pathname === "/api/shortcut/watch") return await (await import("../body/packet-door.js")).handleWatchPacket(req, res, url);
     if (req.method === "POST" && url.pathname === "/api/session") {
       if (!sameOrigin(req)) return send(res, 403, { error: "origin not allowed" });
       if (!openaiKey()) return send(res, 503, { error: "No OpenAI key yet. Add OPENAI_API_KEY to .env and restart." });
@@ -1628,6 +1630,9 @@ server.listen(PORT, HOST, () => {
     if (v1 !== false && [...clients.values()].some((c) => c.v === 1)) void legacyCard(item, turn?.background ?? false).then((card) => card && toAll({ type: "show", card }, { type: "show", card }));
   });
   bus.on("item_update", (u) => toEach((c) => (c.v === 2 ? { type: "item_update", ...u } : null)));
+  // Health changed (a set saved on the phone shows on the desktop as it happens): which parts, at most every 300 ms.
+  let bodyTimer: ReturnType<typeof setTimeout> | null = null; const bodyParts = new Set<string>();
+  bus.on("body", ({ part }) => { bodyParts.add(part); bodyTimer ??= setTimeout(() => { bodyTimer = null; const parts = [...bodyParts]; bodyParts.clear(); toEach((c) => (c.v === 2 ? { type: "body", parts } : null)); }, 300); });
   // a checked change for the one desktop that has that model open in its project space, or word that it has gone
   bus.on("preview", ({ client_id, ...p }) => toClient(client_id, { type: "preview", ...p }));
   bus.on("pins", (pins) => toEach((c) => (c.v === 2 ? { type: "pins", pins } : null)));

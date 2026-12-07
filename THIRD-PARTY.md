@@ -90,16 +90,90 @@ The package lock files record the exact versions and licence labels. Packages ar
 | web-push and noVNC | MPL-2.0; preserve file notices and make covered source available when distributing built copies. |
 | ws, Zod and tsx | MIT |
 | React, React DOM, React Markdown, remark-gfm, Zustand and three.js | MIT |
+| barcode-detector 3.2.4 and zxing-wasm 3.1.7 (the phone's barcode reading) | MIT, Copyright (c) 2023 Ze-Zheng Wu; the reader's .wasm is built from ZXing-C++ and its bindings under Apache-2.0. See Barcode reading below. |
+| type-fest 5.10.0, tagged-tag 1.0.0 and @types/emscripten 1.41.6 | MIT (type-fest: MIT OR CC0-1.0); TypeScript types only, not part of the built app. |
 | Vite and its React plugin | MIT |
 | Electron and electron-builder | MIT; Electron also includes Chromium and other component notices. |
 | Geist and Geist Mono | SIL Open Font License 1.1; see ui/src/shared/fonts/LICENSES.md and retain the font packages’ licence files when bundling. |
 | Lucide React | ISC, with some Feather-derived icons under MIT, reproduced above. |
+| MediaPipe Tasks Vision (@mediapipe/tasks-vision 1.2.3) | Apache-2.0. Its WebAssembly is copied into the built phone app by the build, from the installed package. |
 
 Python requirements include PyMuPDF, python-docx, openpyxl, Pillow, pillow-heif, lxml, et_xmlfile and typing_extensions. PyMuPDF is available under AGPL or commercial terms; installing or distributing it requires reviewing those terms for the intended use. These separately installed programs are not covered by the Tavi licence. Blender, Ubuntu, Chrome for Testing, Xvnc, Openbox and optional desktop applications retain their own licences; installers must keep their original notices. No browser binaries, Python packages, Linux image, books or model-provider credentials are copied by this source exporter.
+
+## Health at a glance
+
+Every outside piece the Health area uses, its licence, and whether it is in this copy or fetched onto the user's PC.
+Each has its own notice below. The joined-up lines, the export's zip writer and every figure are Tavi's own code.
+
+| Piece | Licence | In this copy, or fetched |
+|---|---|---|
+| Exercise list (free-exercise-db: names, muscles, equipment, instructions), in src/training/library.json | Unlicense (public domain) | In this copy; its own pictures are not used |
+| Exercise pictures (Open Exercise Illustrations), 137 exercises in ui/public/training/ | CC0 1.0 | In this copy, unchanged |
+| MediaPipe Tasks Vision 1.2.3 (the face tracker's code and WebAssembly) | Apache-2.0 | Installed with the app's packages; served from the app's own files |
+| MediaPipe Face Landmarker model, ui/src/shared/checks/face_landmarker.task | Apache-2.0 | In this copy, with the licence beside it |
+| barcode-detector 3.2.4 and zxing-wasm 3.1.7 (Scan) | MIT; the reader's WebAssembly Apache-2.0 | Installed with the app's packages; served from the app's own files |
+| OpenWeight 0.13.0 converters (ported) and schema files in tests/fixtures/openweight/ | Apache-2.0 | Ported code in src/training/transfer.ts; schema files and licence in this copy |
+| ppg-js (ideas, parameters, two recordings in tests/fixtures/body/) | MIT | Two recordings (frame times and mean colours only) in this copy |
+| Australian food data (AFCD Release 3, AUSNUT 2023, FSANZ) | FSANZ data user licence (CC BY-SA 3.0 AU based) | Never included: fetched onto the PC by scripts/eating/fetch-food-data.mjs |
+| Open Food Facts product figures | Open Database Licence | Never included: looked up one barcode at a time and kept on the PC |
+
+## The exercise library
+
+The gym's exercise library (src/training/library.json, built by scripts/training/make-library.mjs) takes its names, muscles, equipment, levels and instructions from free-exercise-db, released into the public domain under the Unlicense: "This is free and unencumbered software released into the public domain. Anyone is free to copy, modify, publish, use, compile, sell, or distribute this software, either in source code form or as a compiled binary, for any purpose, commercial or non-commercial, and by any means." Its own pictures are not used. The spoken short names (aliases) and the matching of pictures are Tavi's.
+
+The exercise pictures in ui/public/training/ are from Open Exercise Illustrations, dedicated to the public domain under CC0 1.0 Universal. Its makers say they were drawn with AI image models and checked by eye, not by a coach; only pictures that clearly match an exercise are included, unchanged.
+
+## Barcode reading
+
+The phone's Scan page reads barcodes with barcode-detector (https://github.com/Sec-ant/barcode-detector) and its engine zxing-wasm (https://github.com/Sec-ant/zxing-wasm), both Copyright (c) 2023 Ze-Zheng Wu, MIT. The engine's zxing_reader.wasm is served from the app's own files; it is built from ZXing-C++ (https://github.com/zxing-cpp/zxing-cpp) and zxing-wasm's C++ bindings, both under the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0). The packages' type definitions depend on type-fest and tagged-tag, Copyright (c) Sindre Sorhus, MIT (type-fest also CC0-1.0), and @types/emscripten, Copyright (c) Microsoft Corporation, MIT. The MIT licence of each:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## Food data (fetched, not included)
+
+The food log's figures come from the Australian Food Composition Database (AFCD) Release 3 and AUSNUT 2023, © Food Standards Australia New Zealand, under FSANZ's data user licence (https://www.foodstandards.gov.au/science-data/monitoringnutrients/afcd/datauserlicenceagreement), a licence based on Creative Commons Attribution-ShareAlike 3.0 Australia. They are not distributed with Tavi: scripts/eating/fetch-food-data.mjs fetches them onto the user's PC and converts them there. The app shows "Based on Australian food composition data, FSANZ", the titles, the licence address, that the data was converted and portions worked out by the app, FSANZ's limitation of data statement and that the data is Australian; FSANZ does not endorse Tavi. Product figures come from Open Food Facts (https://world.openfoodfacts.org), under the Open Database Licence: looked up one barcode at a time and kept on the user's PC, never included.
+
+## OpenWeight
+
+The gym's import and export (src/training/transfer.ts) port parts of the OpenWeight converters (openweight 0.13.0, github.com/radupana/openweight, tools/converters): Strong's and Hevy's CSV column names and aliases, how the two are told apart, their set-type markers, the date and duration formats they read, Hevy's kg and lb columns, how rows are grouped into workouts, and the table of common app exercise names (exercise-mappings.json). Tavi changed them: a time with no zone is read as the owner's local time, decimal commas and semicolon-separated files are read, Strong's W, D and F set markers are read, and each common name points at an exercise in Tavi's library. The OpenWeight schema files (workout-log, workout-template and program) are copied unchanged into tests/fixtures/openweight/ to check Tavi's exports, with a full copy of the licence beside them in tests/fixtures/openweight/LICENSE. OpenWeight is under the Apache License, Version 2.0: you may not use those files except in compliance with the License; a copy is at http://www.apache.org/licenses/LICENSE-2.0 and in that folder. They are distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 
 ## Published numerical sources
 
 The calculators retain source addresses and the attribution required by the data they use. In src/shared/calc/ncc.ts the retained line is: © Commonwealth of Australia and the States and Territories 2022, published by the Australian Building Codes Board (CC BY-ND 4.0). Only numerical facts and clause identifiers are used there. No Standards Australia document is supplied. User-supplied books and documents remain the user’s responsibility and are excluded from this edition.
+
+## ppg-js
+
+The morning check's working-out (src/body/pulse.ts) adapts ideas and parameters from ppg-js: the filter band, the beat-shape check (each beat correlated with the mean of the others, after Orphanidou et al. 2015, with its 0.6 threshold) and the 5% clipped-pixel rule. Two of its real iPhone recordings are kept, as frame times and mean colours only, in tests/fixtures/body/ppg-js-iphone-200s.json and tests/fixtures/body/ppg-js-iphone-195s-slow-breathing.json, for the tests. ppg-js uses the MIT licence below.
+
+MIT License
+
+Copyright (c) 2021 Marko Lalovic
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## MediaPipe Face Landmarker model
+
+The eye check and the vision test run Google's MediaPipe Face Landmarker in the phone's browser. Its model file, ui/src/shared/checks/face_landmarker.task (float16, version 1: a face detector, the face mesh with irises and the blendshapes model; 3,758,596 bytes, sha256 64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff), is copied unchanged into this source release. Google publishes it under the Apache License 2.0 (on the model's card; the file itself carries no licence words). A copy of that licence is kept beside it in ui/src/shared/checks/face_landmarker.LICENSE.txt. Copyright Google LLC and the MediaPipe Authors. The app serves the model and the package's WebAssembly from its own files; the package's own usage counts are refused inside the page and never sent.
 
 ## Release review
 

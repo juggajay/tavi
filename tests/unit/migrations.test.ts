@@ -47,7 +47,14 @@ assert.ok(MIGRATIONS[16].includes("CREATE TABLE guide_updates") && MIGRATIONS[16
 assert.ok(MIGRATIONS[17].includes("CREATE TABLE shortcut_keys"), "Shortcut keys are the 18th (version 18)");
 assert.ok(MIGRATIONS[18].includes("CREATE TABLE bots"), "The bot team is the 19th (version 19)");
 assert.ok(MIGRATIONS[19].includes("CREATE TABLE bot_rows"), "The bots' conversations are the 20th (version 20)");
-assert.equal(MIGRATIONS.length, 29);
+assert.equal(MIGRATIONS.length, 36);
+assert.match(MIGRATIONS[33], /CREATE TABLE eating_log/); // the food log
+assert.match(MIGRATIONS[34], /CREATE TABLE training_routines/); // gym routines and progression
+assert.match(MIGRATIONS[35], /CREATE TABLE training_imports/); // gym progress pins and imports
+assert.match(MIGRATIONS[29], /CREATE TABLE body_checks/);
+assert.match(MIGRATIONS[30], /CREATE TABLE body_facts/); // the daily record
+assert.match(MIGRATIONS[31], /CREATE TABLE training_sessions/); // the gym
+assert.match(MIGRATIONS[32], /CREATE TABLE body_spots/); // the skin spot diary
 assert.match(MIGRATIONS[27], /CREATE TABLE turn_requests/);
 assert.match(MIGRATIONS[27], /ALTER TABLE approvals ADD COLUMN outcome_json/);
 assert.match(MIGRATIONS[28], /ALTER TABLE drawing_files ADD COLUMN content_hash/);
@@ -75,6 +82,34 @@ interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[28]); interrupted.exec("P
 assert.equal(version(interrupted), 29);
 assert.equal(interrupted.prepare("SELECT content_hash FROM drawing_files WHERE hash='example-hash'").get()?.content_hash, "example-hash");
 assert.equal(interrupted.prepare("SELECT metadata_conflict FROM sheets WHERE id='example-sheet'").get()?.metadata_conflict, 0);
+// Step 30 (body checks) the same way: a stop part way leaves no table and the version at 29; run again, it is there.
+interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[29]); interrupted.exec("ROLLBACK");
+assert.equal(version(interrupted), 29);
+assert.ok(!interrupted.prepare("SELECT name FROM sqlite_master WHERE name='body_checks'").get());
+interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[29]); interrupted.exec("PRAGMA user_version = 30"); interrupted.exec("COMMIT");
+assert.equal(version(interrupted), 30);
+assert.ok(interrupted.prepare("PRAGMA table_info(body_checks)").all().some(c => c.name === "local_day"));
+// The Health steps after it (the daily record, the gym) each stand alone: run on, they give the app's own tables.
+for (let v = 30; v < 32; v++) { interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[v]); interrupted.exec(`PRAGMA user_version = ${v + 1}`); interrupted.exec("COMMIT"); }
+assert.equal(version(interrupted), 32);
+// Step 33 (skin spots) the same way as step 30: a stop part way leaves no table and the version at 32; run again, it is there.
+interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[32]); interrupted.exec("ROLLBACK");
+assert.equal(version(interrupted), 32);
+assert.ok(!interrupted.prepare("SELECT name FROM sqlite_master WHERE name='body_spots'").get());
+interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[32]); interrupted.exec("PRAGMA user_version = 33"); interrupted.exec("COMMIT");
+assert.equal(version(interrupted), 33);
+assert.ok(interrupted.prepare("PRAGMA table_info(body_spots)").all().some(c => c.name === "archived_at"));
+// Step 34 (the food log) stands alone too.
+interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[33]); interrupted.exec("PRAGMA user_version = 34"); interrupted.exec("COMMIT");
+// Step 35 (routines) the same way: a stop part way leaves no table; run again, it is there.
+interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[34]); interrupted.exec("ROLLBACK");
+assert.ok(!interrupted.prepare("SELECT name FROM sqlite_master WHERE name='training_routines'").get());
+interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[34]); interrupted.exec("PRAGMA user_version = 35"); interrupted.exec("COMMIT");
+// Step 36 (progress pins and imports) the same way.
+interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[35]); interrupted.exec("ROLLBACK");
+assert.ok(!interrupted.prepare("SELECT name FROM sqlite_master WHERE name='training_imports'").get());
+interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[35]); interrupted.exec("PRAGMA user_version = 36"); interrupted.exec("COMMIT");
+assert.equal(version(interrupted), 36);
 assert.deepEqual(schema(interrupted), schema(db));
 interrupted.close();
 assert.ok(MIGRATIONS[25].includes("CREATE TABLE workshop_stock") && MIGRATIONS[25].includes("CREATE TABLE workshop_layouts"), "Stock and cutting receipts are the 26th migration");

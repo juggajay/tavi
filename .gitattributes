@@ -6,5 +6,7 @@
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
 *.bat text eol=crlf
+# The eye check's face model is a binary file.
+*.task binary
 # Recorded engine replies are kept exactly as they arrived.
 tests/fixtures/hermes/* -text

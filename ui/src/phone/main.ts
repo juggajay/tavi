@@ -1044,6 +1044,8 @@ gw.on("table", tableMessage);
 gw.on("table_say", tableMessage);
 gw.on("table_hush", tableMessage);
 gw.on("call_voice", (m) => voice.muteVoice(m.muted));
+// Health changed on the PC (a set logged by voice, a weight): the Health pages on screen read it again.
+gw.on("body", (m) => dispatchEvent(new CustomEvent("tavi:body", { detail: m.parts })));
 let pressTimer: ReturnType<typeof setTimeout> | 0 = 0;
 let longPressed = false;
 for (const id of ["charBtn", "stripTalk"]) {
@@ -1192,6 +1194,13 @@ async function openSketchPad(o: { prompt?: string; over?: { file: string; src: s
   padRoot?.addEventListener("pointerup", e => { padPointers.delete(e.pointerId); repeatTap = !padPointers.size && !!tap?.selected && !tap.many && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 8; if (!padPointers.size) tap = undefined; }, true);
   padRoot?.addEventListener("pointercancel", e => { padPointers.delete(e.pointerId); tap = undefined; repeatTap = false; }, true);
 }
+// A Health page sending a photo to the bot with fixed words (the food Scan page's nutrition panel): one message.
+addEventListener("tavi:ask-bot", (e) => {
+  const d = (e as CustomEvent<{ text: string; files: string[] }>).detail, bot = teamBot();
+  if (!d?.text || !Array.isArray(d.files)) return;
+  ++token; anim.set("thinking");
+  teamSend(gw, { type: "typed", text: d.text, request_id: `r-${Date.now().toString(36)}`, ...(bot ? { bot } : {}), files: d.files });
+});
 camIn.addEventListener("change", () => {
   if (camIn.files?.length) void shots.add(camIn.files);
   camIn.value = "";

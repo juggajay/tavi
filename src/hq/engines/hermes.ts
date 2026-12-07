@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { db } from "../../store/db.js";
-import { gatewayKey, teamGatewayKey, toolboxToken, getBot } from "../bots.js";
+import { gatewayKey, teamGatewayKey, toolboxToken, getBot, botGroups } from "../bots.js";
 import { guardClient, type GuardClient } from "../guardClient.js";
 import { soulFor, standingFor } from "./standing.js";
 import { BOT_ID, PORTS, type Bot, type Engine, type EngineChoice, type EngineEvent, type TurnInput } from "../contract.js";
@@ -166,7 +166,8 @@ export class HermesEngine implements Engine {
       const { hermesMcpServers, toolboxBaseUrl, allServers } = this.options;
       if (!hermesMcpServers || !toolboxBaseUrl || bot.servers === "all" && !allServers)
         return { ok: false, reason: "engine_down", why: "The bot's toolbox address and tool list have not been set up yet." };
-      const servers = hermesMcpServers(bot.id, { baseUrl: toolboxBaseUrl, token: toolboxToken(bot.id), servers: bot.servers === "all" ? [...allServers!] : bot.servers });
+      const groups = botGroups(bot);
+      const servers = hermesMcpServers(bot.id, { baseUrl: toolboxBaseUrl, token: toolboxToken(bot.id), servers: groups === "all" ? [...allServers!] : groups });
       await this.teamFiles();
       if (!canStart()) return this.blocked();
       await this.guard.makeBot(bot.id);
@@ -186,7 +187,7 @@ export class HermesEngine implements Engine {
       if (!canStart()) return this.blocked();
       const twin = twinName(bot.id);
       const twinServers = hermesMcpServers(twin, { baseUrl: toolboxBaseUrl, token: twinSecret(bot.id, "toolbox-token", true)!,
-        servers: (bot.servers === "all" ? [...allServers!] : bot.servers).filter((s) => s !== "computers") });
+        servers: (groups === "all" ? [...allServers!] : groups).filter((s) => s !== "computers") });
       await this.guard.makeBot(twin);
       await this.writeFiles(twin, {
         "config.yaml": configYaml({ ...bot, computer: false }, twinServers),

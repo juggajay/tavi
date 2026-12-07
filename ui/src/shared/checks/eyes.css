@@ -1,0 +1,33 @@
+/* The eye check and the vision test: the same dark, calm screen as the other checks (checks.css). */
+.eye-dot { position:fixed; z-index:71; top:calc(env(safe-area-inset-top,0px) + 6px); left:50%; width:12px; height:12px; margin-left:-6px; border-radius:50%; background:#ffb15a; box-shadow:0 0 0 4px rgba(255,177,90,.18); }
+.check-eyes[data-phase="record"] .eye-dot, .check-eyes[data-phase="guide"] .eye-dot { animation:eye-dot 2.4s ease-in-out infinite; }
+@keyframes eye-dot { 50% { box-shadow:0 0 0 7px rgba(255,177,90,.1); } }
+.eye-ring { width:min(58vw,220px); }
+.eye-preview { position:absolute; inset:14%; width:72%; height:72%; border-radius:50%; object-fit:cover; transform:scaleX(-1); background:#1c1d23; }
+.check-eyes[data-phase="loading"] .eye-preview, .check-eyes[data-phase="idle"] .eye-preview, .check-eyes[data-phase="done"] .eye-preview { visibility:hidden; }
+.eye-count { margin:0; min-height:1.2em; font:650 34px/1.2 var(--f-ui,system-ui),sans-serif; font-variant-numeric:tabular-nums; }
+.eye-count:empty { display:none; }
+.check-fold { width:100%; max-width:34ch; margin-top:6px; font-size:14px; color:#b6aba2; }
+.check-fold summary { min-height:44px; display:flex; align-items:center; justify-content:center; cursor:pointer; color:#f4e7d9; }
+.check-fold p { margin:4px 0 0; line-height:1.45; }
+.check-limits { margin:0; max-width:34ch; text-align:center; font-size:14px; color:#f0ce7d; }
+
+/* The vision test: the E alone on the screen, the arrows in reach of a thumb. */
+.check-sight { justify-content:flex-start; }
+.sight-stage { flex:1; width:100%; max-width:520px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; touch-action:none; }
+.check-sight[data-phase="letters"] { background:#fbfaf7; color:#17181d; }
+.check-sight[data-phase="letters"] .check-top button, .check-sight[data-phase="letters"] .sight-ways button { border-color:#b9b4ad; }
+.sight-pad { gap:22px; }
+.sight-letter { display:block; image-rendering:pixelated; image-rendering:crisp-edges; }
+.sight-where { margin:0; font-size:14px; color:inherit; opacity:.7; font-variant-numeric:tabular-nums; }
+.sight-ways { display:grid; grid-template-columns:repeat(3,64px); grid-template-rows:repeat(3,64px); gap:6px; }
+.sight-ways button { min-width:64px; min-height:64px; padding:0; border-radius:16px; font-size:24px; }
+.sight-ways [data-way="up"] { grid-column:2; grid-row:1; } .sight-ways [data-way="left"] { grid-column:1; grid-row:2; }
+.sight-ways [data-way="right"] { grid-column:3; grid-row:2; } .sight-ways [data-way="down"] { grid-column:2; grid-row:3; }
+.sight-card { position:relative; flex:none; box-sizing:border-box; border:2px solid #f78a4f; border-radius:10px; background:rgba(247,138,79,.08); touch-action:none; }
+.sight-card-edge { position:absolute; left:50%; bottom:-22px; width:72px; height:44px; margin-left:-36px; border:0; border-radius:12px; background:#f78a4f; cursor:ns-resize; touch-action:none; }
+.sight-adjust { display:flex; gap:12px; }
+.sight-grid { display:block; background:#fbfaf7; }
+.sight-grid line { stroke:#17181d; stroke-width:1; shape-rendering:crispEdges; }
+.sight-grid circle { fill:#17181d; }
+@media (prefers-reduced-motion:reduce) { .check-eyes .eye-dot { animation:none !important; } }

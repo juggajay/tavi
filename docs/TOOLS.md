@@ -343,3 +343,42 @@ Outside services the owner switched on; every change waits for a tap.
 | `connection_look` | [src/connections/tools.ts](../src/connections/tools.ts) |
 | `connection_change` | [src/connections/tools.ts](../src/connections/tools.ts) |
 | `show_connections` | [src/connections/tools.ts](../src/connections/tools.ts) |
+
+## body
+
+Health: body checks taken on the phone (the morning check, the alertness test, the eye check, the vision test and the skin spot photos, read as trends against his own normal; the eye check as numbers only, never a picture; skin spots as widths in mm and fixed words, never a photo), the daily record, body weight, the Apple Watch’s daily figures (read only, with the set-up steps; never the key), the gym (sessions, sets, the exercise library and bests; routines, today’s plan and the progression rules; progress figures and export) and the food log (each entry labelled exact, close or rough, Calories with kilojoules, his own targets only if he sets them), opened or saved only when the owner asks, every figure worked out in code. The lead always has them.
+
+| Tool | Definition |
+|---|---|
+| `open_body_check` | [src/hq/toolbox/body.ts](../src/hq/toolbox/body.ts) |
+| `read_body_checks` | [src/hq/toolbox/body.ts](../src/hq/toolbox/body.ts) |
+| `open_health` | [src/hq/toolbox/body.ts](../src/hq/toolbox/body.ts) |
+| `log_body_weight` | [src/hq/toolbox/body.ts](../src/hq/toolbox/body.ts) |
+| `read_day` | [src/hq/toolbox/body.ts](../src/hq/toolbox/body.ts) |
+| `log_sets` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `start_workout` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `finish_workout` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `undo_last_sets` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `find_exercise` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `read_training` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `add_exercise` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `read_routines` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `read_today_plan` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `set_active_routine` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `make_routine` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `change_routine_slot` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `skip_today` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `pick_day` | [src/hq/toolbox/training.ts](../src/hq/toolbox/training.ts) |
+| `read_progress` | [src/hq/toolbox/progress.ts](../src/hq/toolbox/progress.ts) |
+| `export_training` | [src/hq/toolbox/progress.ts](../src/hq/toolbox/progress.ts) |
+| `export_health` | [src/hq/toolbox/progress.ts](../src/hq/toolbox/progress.ts) |
+| `read_watch` | [src/hq/toolbox/body-watch.ts](../src/hq/toolbox/body-watch.ts) |
+| `watch_setup` | [src/hq/toolbox/body-watch.ts](../src/hq/toolbox/body-watch.ts) |
+| `log_food` | [src/hq/toolbox/eating.ts](../src/hq/toolbox/eating.ts) |
+| `log_meal_estimate` | [src/hq/toolbox/eating.ts](../src/hq/toolbox/eating.ts) |
+| `save_food_label` | [src/hq/toolbox/eating.ts](../src/hq/toolbox/eating.ts) |
+| `save_meal` | [src/hq/toolbox/eating.ts](../src/hq/toolbox/eating.ts) |
+| `undo_food` | [src/hq/toolbox/eating.ts](../src/hq/toolbox/eating.ts) |
+| `set_food_targets` | [src/hq/toolbox/eating.ts](../src/hq/toolbox/eating.ts) |
+| `find_food` | [src/hq/toolbox/eating.ts](../src/hq/toolbox/eating.ts) |
+| `read_food` | [src/hq/toolbox/eating.ts](../src/hq/toolbox/eating.ts) |

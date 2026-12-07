@@ -1,0 +1,34 @@
+/* The phone's Health home: a few big rows, today's line above them. */
+.health-today { margin:0 0 14px; font-size:16px; color:var(--ink-2,#514C49); max-width:46ch; }
+.health-rows { display:flex; flex-direction:column; gap:10px; }
+.body-card.health .health-row { display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:2px; width:100%; min-height:72px; padding:14px 18px; text-align:left; border:1px solid var(--line,#C9BBB0); border-radius:18px; background:var(--raised,#FFFAF4); color:inherit; font:inherit; cursor:pointer; }
+.body-card.health .health-row b { font-size:19px; font-weight:650; }
+.body-card.health .health-row small { font-size:14px; color:var(--ink-2,#514C49); }
+.body-card.health .health-main { min-height:88px; background:var(--ink,#27252B); color:var(--raised,#FFFAF4); border-color:var(--ink,#27252B); }
+.body-card.health .health-main small { color:inherit; opacity:.8; }
+.body-card.health .health-row:disabled { opacity:.45; cursor:default; }
+/* A row's tiny status at its right, on the title's line: "Push today", "1,240 Cal", "6 h 40", "due". The line under
+   the title keeps the row's full width. */
+.body-card.health .health-row { position:relative; }
+.body-card.health .health-row.has-status > b { max-width:calc(100% - 104px); }
+.health-status { position:absolute; right:18px; top:15px; max-width:96px; font-size:14px; line-height:24px; font-weight:650; font-variant-numeric:tabular-nums; text-align:right; color:var(--ink-2,#514C49); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.body-card.health .health-main .health-status { color:inherit; opacity:.85; }
+.body-card.health .health-weight { display:grid; grid-template-columns:1fr auto; align-items:center; gap:8px 12px; cursor:default; }
+.health-weight-label { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; min-width:0; }
+.health-weight-label b { flex-basis:100%; }
+.health-weight-label b, .health-unit { flex:none; white-space:nowrap; overflow-wrap:normal; }
+.health-weight-label input { flex:none; width:5.5em; min-height:48px; font:650 20px var(--f-ui,system-ui),sans-serif; color:inherit; text-align:center; border:1px solid var(--line,#C9BBB0); border-radius:12px; background:var(--bg,#F5EEE5); }
+.health-unit { font-size:15px; color:var(--ink-2,#514C49); }
+.body-card.health .health-save { min-height:48px !important; min-width:88px; border-radius:24px !important; background:var(--ink,#27252B) !important; color:var(--raised,#FFFAF4) !important; border:0 !important; font-weight:650 !important; font-size:16px !important; }
+.health-words { grid-column:1 / -1; }
+.body-card.health .health-back { margin-bottom:8px; }
+.body-card.health :focus-visible { outline:3px solid var(--ring,#A63B10); outline-offset:3px; }
+/* The day's card in the conversation (read_day with show): compact, the joined-up lines first. */
+.today-card h1 { margin:0 0 10px; }
+.today-joined { list-style:none; margin:0 0 12px; padding:0; display:flex; flex-direction:column; gap:6px; }
+.today-joined li { padding:10px 14px; border-radius:14px; background:var(--accent-soft,#F3E3D6); font-size:15px; line-height:1.4; }
+.today-rows { margin:0; display:flex; flex-direction:column; gap:8px; }
+.today-rows > div { display:grid; grid-template-columns:minmax(0,7.5em) minmax(0,1fr); gap:10px; font-size:14.5px; line-height:1.4; }
+.today-rows dt { color:var(--ink-3,#7A716C); }
+.today-rows dd { margin:0; min-width:0; overflow-wrap:anywhere; }
+.body-card.health .today-open { margin:12px 0 0; }

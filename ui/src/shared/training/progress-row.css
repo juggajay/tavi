@@ -1,0 +1,11 @@
+/* The phone's Progress row and its compact view (ui/src/shared/training/progress-row.ts). */
+.hpr-panel { padding: 4px 4px 6px; }
+.hpr-panel[hidden] { display: none; }
+.hpr-lifts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.hpr-head { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.hpr-head b { font-size: 15px; font-weight: 650; line-height: 1.25; }
+.hpr-spark { flex: none; width: 96px; height: 30px; overflow: visible; }
+.hpr-spark polyline { fill: none; stroke: var(--accent, #B74717); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.hpr-spark circle { fill: var(--accent, #B74717); }
+.hpr-words { margin: 2px 0 0; font-size: 14px; color: var(--ink-2, #514C49); }
+.hpr-quiet { margin: 10px 0 0; font-size: 13.5px; color: var(--ink-3, #62564F); }

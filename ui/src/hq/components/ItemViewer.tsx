@@ -3,6 +3,7 @@ import { waysView } from "../../shared/items/ways-load";
 import { watchesView } from "../../shared/items/watches-load";
 import { pageView, updatePageView } from "../../shared/items/page";
 import { homeView } from "../../shared/items/home-load";
+import { checksView } from "../../shared/items/body-load";
 import { loginsView } from "../../shared/items/logins-load";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createPicks, pickWords, type PickChange } from "../../phone/picks";
@@ -14,7 +15,7 @@ import type { Viewer3D } from "../../shared/model3d-viewer/viewer";
 import { keep, keptFor, keptOf } from "../space/lineage";
 import { refViewer } from "../../shared/items/describe";
 import { fixtureMode, drawingUrl, fixtureItems } from "../dev/fixtures";
-import { set, sendSocket, reportError, useStore } from "../store";
+import { set, sendSocket, reportError, useStore, openHealth } from "../store";
 import { oldRequest } from "../lib/api";
 import { desktopMake } from "../lib/make";
 import { safeLink } from "./Markdown";
@@ -198,6 +199,7 @@ function ItemContent({ item, onPick }: { item: Item; onPick: PickChange }) {
     case "answer": return <AnswerContent item={item} />;
     case "watches": return <WatchesContent item={item} />;
     case "home": return <HomeContent item={item} />;
+    case "body": return <ChecksContent item={item} />;
     case "ways": return <WaysContent item={item} />;
     case "logins": return <LoginsContent item={item} />;
     case "page": return <PageContent item={item} />;
@@ -257,6 +259,18 @@ function LoginsContent({ item }: { item: Extract<Item, { kind: "logins" }> }) {
 function HomeContent({ item }: { item: Extract<Item, { kind: "home" }> }) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => { if (host.current) return homeView(host.current, item.payload, (id, nonce) => sendSocket({ type: "decide", id, nonce, decision: "approve" }), item.id); }, [item.id]);
+  return <div ref={host} />;
+}
+function ChecksContent({ item }: { item: Extract<Item, { kind: "body" }> }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!host.current) return;
+    if (item.payload.view !== "today") return checksView(host.current, item.payload);
+    // The day's card from read_day with show: Open Health opens the space at Today.
+    let closed = false, remove: (() => void) | undefined;
+    void import("../../shared/items/today").then(m => { if (!closed && host.current) remove = m.todayCard(host.current, item.payload, { open: item.payload.practice ? undefined : () => openHealth("today") }); });
+    return () => { closed = true; remove?.(); };
+  }, [item.id]);
   return <div ref={host} />;
 }
 

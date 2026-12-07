@@ -39,8 +39,14 @@ export function createLayers(h: Hooks) {
   function more() {
     show("More", "more");
     // Where the app says things about itself: one quiet line, only when there is a newer version to get.
-    body.innerHTML = (h.newer() ? `<p class="team-muted">${esc(UPDATE_LEAD)} <code>${esc(UPDATE_COMMAND)}</code></p>` : "") + [["team", "The team"], ["room", "Ask the team"], ["watch", "Watch a computer"], ["things", "Things and pins"], ["subscriptions", "Subscriptions"], ["safety", "Safety"], ["new", "What's new"], ["settings", "Settings"]].map(([key, title]) => button(key, title)).join("");
-    bind({ team, room: h.roomPanel, watch, things: () => void things(), subscriptions: () => void subscriptions(), safety: h.safetyPanel, new: whatsNew, settings: h.settings });
+    body.innerHTML = (h.newer() ? `<p class="team-muted">${esc(UPDATE_LEAD)} <code>${esc(UPDATE_COMMAND)}</code></p>` : "") + [["team", "The team"], ["room", "Ask the team"], ["watch", "Watch a computer"], ["things", "Things and pins"], ["health", "Health"], ["subscriptions", "Subscriptions"], ["safety", "Safety"], ["new", "What's new"], ["settings", "Settings"]].map(([key, title]) => button(key, title)).join("");
+    bind({ team, room: h.roomPanel, watch, things: () => void things(), health, subscriptions: () => void subscriptions(), safety: h.safetyPanel, new: whatsNew, settings: h.settings });
+  }
+  /** Health: the workout, weight and the body checks, opened as a page of its own (Checks is a row inside it). */
+  function health() {
+    const now = new Date().toISOString();
+    h.close();
+    h.open({ id: "body-health", kind: "body", title: "Health", source: "Health", payload: { view: "home" }, origin: "answer", job_id: null, seq: 0, created_at: now, shown_at: now, pinned: false });
   }
   function team() {
     if (h.bots().length === 1) { void botCard(h.bots()[0].id); return; }

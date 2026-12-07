@@ -48,6 +48,15 @@ export function getBot(id: string): BotWithCard | undefined {
   return row && unpack(row);
 }
 export const leadBot = () => listBots().find((b) => b.lead);
+/**
+ * The tool groups a bot has. The lead always has the body checks as well, the way every bot always has the team
+ * group (where watches are): his own readings are the main bot's to open and read without a card change. Any other
+ * bot has them only when its job card lists them.
+ */
+export function botGroups(bot: Pick<Bot, "servers" | "lead">): string[] | "all" {
+  if (bot.servers === "all") return "all";
+  return bot.lead && !bot.servers.includes("body") ? [...bot.servers, "body"] : bot.servers;
+}
 function transaction<T>(fn: () => T): T {
   db.exec("SAVEPOINT bot_change");
   try { const out = fn(); db.exec("RELEASE bot_change"); return out; }

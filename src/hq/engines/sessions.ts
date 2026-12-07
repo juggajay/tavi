@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { db } from "../../store/db.js";
 import { botTurn } from "../toolbox/turns.js";
 import { ALL_SERVERS, toolsMark } from "../toolbox/tools.js";
+import { botGroups } from "../bots.js";
 import type { Bot, TurnInput } from "../contract.js";
 
 type Record = { session: string; carried: number; model: string };
 const temporary = new Map<string, Record>();
 /** What a conversation is tied to besides its model. Tests change it to stand for changed tools. */
-export const sessionMarks = { tools: (bot: Bot): string => { try { return toolsMark(bot.servers === "all" ? ALL_SERVERS : bot.servers); } catch { return ""; } } };
+export const sessionMarks = { tools: (bot: Bot): string => { try { const groups = botGroups(bot); return toolsMark(groups === "all" ? ALL_SERVERS : groups); } catch { return ""; } } };
 export class Sessions {
   private lane: "chat" | "work";
   private test: boolean;

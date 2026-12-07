@@ -1,0 +1,40 @@
+/* The two full-screen checks: dark, calm, big type, the controls in reach of a thumb. */
+.check-screen { position:fixed; inset:0; z-index:70; display:flex; flex-direction:column; align-items:center; gap:14px; padding:calc(env(safe-area-inset-top,0px) + 12px) 20px calc(env(safe-area-inset-bottom,0px) + 20px); background:#121318; color:#f4e7d9; font:16px/1.45 var(--f-ui,system-ui),sans-serif; overflow-y:auto; overscroll-behavior:contain; -webkit-user-select:none; user-select:none; }
+.check-screen * { box-sizing:border-box; }
+.check-top { width:100%; max-width:520px; display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.check-top h2 { margin:0; font-size:19px; font-weight:650; letter-spacing:-.01em; }
+.check-screen button { font:600 16px var(--f-ui,system-ui),sans-serif; min-height:48px; min-width:48px; border-radius:24px; padding:10px 22px; cursor:pointer; color:inherit; background:transparent; border:1px solid #5d5a60; }
+.check-screen .check-cancel { min-height:44px; padding:8px 16px; font-size:15px; }
+.check-screen .check-main { background:#f4e7d9; color:#17181d; border-color:#f4e7d9; min-width:160px; }
+.check-screen :focus-visible { outline:3px solid #ffa16e; outline-offset:3px; }
+.check-steps { margin:4px 0 0; max-width:30ch; text-align:center; font-size:20px; line-height:1.35; font-weight:550; }
+.check-small { margin:0; max-width:40ch; text-align:center; font-size:13px; color:#b6aba2; }
+.check-hint { margin:0; max-width:36ch; text-align:center; font-size:14px; color:#f0ce7d; }
+.check-hint:empty, .check-status:empty { display:none; }
+.check-status { margin:0; min-height:1.4em; text-align:center; font-size:18px; color:#f4e7d9; }
+.check-actions { display:flex; flex-wrap:wrap; justify-content:center; gap:12px; margin-top:4px; }
+.check-result { max-width:34ch; text-align:center; }
+.check-words { margin:0; font-size:21px; line-height:1.4; }
+.check-video { position:absolute; left:0; top:0; width:2px; height:2px; opacity:.01; pointer-events:none; }
+
+/* The morning check: a ring that counts the minute down, and the signal moving underneath. */
+.check-ring { position:relative; width:min(62vw,240px); aspect-ratio:1; flex:none; }
+.check-ring svg { width:100%; height:100%; transform:rotate(-90deg); }
+.check-ring circle { fill:none; stroke-width:10; }
+.check-ring-back { stroke:#2c2b32; }
+.check-ring-done { stroke:#f78a4f; stroke-linecap:round; transition:stroke-dashoffset .25s linear; }
+.check-ring-text { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+.check-ring-text b { font-size:56px; font-weight:650; font-variant-numeric:tabular-nums; line-height:1; }
+.check-ring-text span { margin-top:6px; font-size:14px; color:#b6aba2; }
+.check-trace { width:min(100%,520px); height:84px; color:#83d3a2; }
+
+/* The alertness test: nothing on the screen but the counter while it runs. */
+.check-alert { justify-content:flex-start; }
+.check-bar { width:100%; max-width:520px; height:3px; background:#2c2b32; border-radius:2px; overflow:hidden; visibility:hidden; }
+.check-bar i { display:block; height:100%; background:#5d5a60; transform-origin:left; transform:scaleX(0); }
+.check-alert.running .check-bar { visibility:visible; }
+.check-stage { flex:1; width:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; touch-action:none; }
+.check-alert.running .check-steps, .check-alert.running .check-small { display:none; }
+.check-counter { display:block; min-height:1.1em; font:700 clamp(72px,24vw,132px)/1 var(--f-mono,ui-monospace),monospace; font-variant-numeric:tabular-nums; color:#ffb15a; }
+.check-stage.frozen .check-counter { color:#f4e7d9; }
+@media (prefers-reduced-motion:reduce) { .check-ring-done { transition:none; } }

@@ -36,6 +36,8 @@ type Events = {
   picture: [{ kind: "photo" | "sketch"; file: string; over?: string } | { kind: "pad" }];
   /** The assistant's browser changed (Stage 15.2, browser/host.ts): open or closed, where it is, taken over or not. */
   browser: [import("./shared/protocol.js").BrowserView];
+  /** Something in Health changed (a set saved on the phone, a weight): open apps showing that part read it again. */
+  body: [{ part: string }];
   /** The getting-to-know-you sit-down started or ended (memory/sitdown.ts): the voice is told mid-call. */
   sitdown: [{ status: string; was: string }];
 };

@@ -45,11 +45,11 @@ function send(res: ServerResponse, status: number, value: unknown) {
   res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
   res.end(JSON.stringify(value));
 }
-async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function body(req: IncomingMessage, max = 4 * 1024 * 1024): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []; let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 4 * 1024 * 1024) throw new Error("That request is too large. Send fewer pictures or words.");
+    if (size > max) throw new Error("That request is too large. Send fewer pictures or words.");
     chunks.push(Buffer.from(chunk));
   }
   let value: unknown;
@@ -130,6 +130,32 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
         send(res, 200, { stopped: (await import("../brain/tasks.js")).cancelJob(recording[1], "user") });
       }
       return true;
+    }
+    // Body checks need no team: they are worked out here, in code, and kept in this PC's database.
+    if (route === "/body" && method === "GET") { send(res, 200, (await import("../body/service.js")).checksScreen()); return true; }
+    if (route === "/body/checks" && (method === "GET" || method === "POST")) {
+      const checks = await import("../body/service.js");
+      if (method === "POST") { send(res, 200, checks.takeCheck(await body(req))); return true; }
+      const kind = url.searchParams.get("kind"), limit = url.searchParams.get("limit");
+      const { KINDS } = await import("../body/shape.js");
+      if (kind !== null && !(KINDS as readonly string[]).includes(kind)) throw new Error("Choose the morning check, the alertness test, the eye check, the vision test or the skin spot photos.");
+      if (limit !== null && !/^\d{1,3}$/.test(limit)) throw new Error("Choose how many checks to list, up to 200.");
+      send(res, 200, { checks: checks.listFor((kind ?? undefined) as (typeof KINDS)[number] | undefined, limit === null ? undefined : Number(limit)) }); return true;
+    }
+    const bodyCheck = /^\/body\/checks\/(body_[a-f0-9]{16})$/.exec(route);
+    if (bodyCheck && (method === "GET" || method === "DELETE")) {
+      const checks = await import("../body/service.js");
+      send(res, 200, method === "GET" ? checks.oneCheck(bodyCheck[1]) : checks.removeCheck(bodyCheck[1])); return true;
+    }
+    // The rest of Health (the day, weight, the vision test's phone set-up, the gym, the skin spot diary): the same, in
+    // body/routes.ts. A skin spot session's photo and thumbnail go out only from there, as a picture only his own apps
+    // may show.
+    if (route.startsWith("/body/")) {
+      const photo = (bytes: Buffer) => {
+        res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": bytes.length, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin", "Content-Security-Policy": "default-src 'none'" });
+        res.end(bytes);
+      };
+      if (await (await import("../body/routes.js")).bodyRoute(route, method, url, (max) => body(req, max), (status, value) => send(res, status, value), photo, { stream: req, onPc: local })) return true;
     }
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
     if (await (await import("./screens/code-asks.js")).codeRoute(req, res, route)) return true;

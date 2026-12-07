@@ -17,6 +17,7 @@ import { formatLocal, partsIn } from "../time.js";
 import { runProactive, writeTeamOpener, type TeamRoutine } from "./runner.js";
 import { tickWatches } from "../watches/service.js";
 import { devAllows } from "../dev.js";
+import { morningTick } from "../body/morning.js";
 
 // Public page watches also run in practice. Their clock is separate from routines.
 export function startWatchScheduler(check = tickWatches) {
@@ -67,6 +68,7 @@ async function tick() {
       else aiChecks.push(c);
     }
     for (const c of aiChecks.slice(0, 3)) await runCommitmentCheck(c);
+    morningTick(now); // the morning Health line, when he has switched it on: made in code, no model (body/morning.ts)
     await deliverDue(new Date());
     await morningOpener(now);
     await nightlyFreshStart(now);

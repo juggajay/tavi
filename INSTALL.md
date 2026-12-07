@@ -233,6 +233,16 @@ and chosen data folder. Bot files, downloads, subscription sign-ins,
 conversations, memory and settings are lost. Back them up first. A plain
 uninstall never does this. Source files and other Linux spaces stay in place.
 
+## Food data for Health
+
+The food log uses the Australian food data from Food Standards Australia New Zealand (AFCD Release 3 and AUSNUT 2023). Its licence is share-alike, so it is not part of this copy: fetch it once onto the PC after setup, and again whenever FSANZ updates the files:
+
+```
+node scripts/eating/fetch-food-data.mjs
+```
+
+It reads FSANZ's two download pages, downloads three workbooks (about 5 MB) into the data folder's `food-data` folder, converts them with the Python tools setup installed, and says which sheets and columns it used. It stops with a plain message if a page or a file's layout has changed. `--from <folder>` converts workbooks you downloaded yourself; `--data <folder>` chooses the data folder. Tavi picks the new data up without a restart. Until it is fetched, your own foods, labels and scanned barcodes still work, and every food page (and your bot) says so with this command. Packet barcodes are looked up one at a time on Open Food Facts and kept on the PC.
+
 ## Optional pictures for pages
 
 To have pictures made for recipes and other generic things, install the Codex program on this PC and sign in yourself. Keep it on the command path, or set `TAVI_CODEX_BIN` to its program file. Everything else works without it. The installer reports this as advice, never a failed check.

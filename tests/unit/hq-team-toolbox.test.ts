@@ -13,7 +13,7 @@ const brain = readFileSync(new URL("../../src/brain/brain.ts", import.meta.url),
 const table = brain.match(/const MCP = \(ctx: TurnCtx\) => \(\{([\s\S]*?)\n\}\);/)![1];
 const original = [...table.matchAll(/^\s+(\w+): (\w+)\(ctx\)/gm)].map((m) => m[1]);
 assert.equal(original.length, 13);
-assert.deepEqual(ALL_SERVERS, [...original, "team", "web", "home", "connections"]);
+assert.deepEqual(ALL_SERVERS, [...original, "team", "web", "home", "connections", "body"]);
 assert.ok(table.includes('process.env.LH_V3 === "1" ? { team: makeLookServer(ctx) }'));
 const tools = toolsFor(newTurnCtx(), "team");
 assert.deepEqual(tools.map((t) => t.name), ["list_team", "ask_bot", "draft_job_card", "propose_bot", "change_job_card", "hand_over", "job_status", "stop_job", "hand_back", "propose_shared_note", "ask_owner", "list_engines", "set_engine", "look_now", "finds_settings", "find_reaction", "sent_finds", "show_looks", "set_look", "saved_logins", "ask_for_code", "ways_of_working", "propose_lesson", "search_history", "watch_page", "list_watches", "stop_watch"]);

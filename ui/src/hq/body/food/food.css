@@ -1,0 +1,24 @@
+/* The Food part of the Health space: tables of entries and foods, a search to type a day in, quiet confidence words. */
+.hs-food .fd-conf { font-size:13px; font-weight:600; padding:2px 8px; border-radius:999px; background:var(--sunk,#EDE4DA); color:var(--ink-2,#514C49); white-space:nowrap; }
+.hs-food .fd-conf[data-c="rough"] { background:var(--warn-soft,#F4E6BC); color:var(--warn,#755409); }
+.hs-food .hs-table input.hs-amount { width:5.5em; text-align:right; }
+.hs-food .hs-table td label { white-space:nowrap; }
+.hs-food .hs-food-day { table-layout:fixed; width:100%; max-width:1100px; min-width:800px; }
+/* A narrow window (the conversation beside it): the meal's table scrolls inside its own box rather than squeezing. */
+.hs-food .hs-scroll { overflow-x:auto; max-width:100%; }
+.hs-food .hs-food-day th:nth-child(1) { width:24%; }
+.hs-food .hs-food-day th:nth-child(2) { width:12%; }
+.hs-food .hs-food-day th:nth-child(3) { width:13%; }
+.hs-food .hs-food-day th:nth-child(9) { width:9%; }
+.hs-food .hs-food-day th:nth-child(10) { width:15%; }
+.hs-food input[type="search"] { width:min(28em, 100%); }
+.hs-food .hs-table td.hs-what { max-width:28ch; }
+.hs-food .hs-table td.hs-what small { display:block; color:var(--ink-2,#514C49); font-size:13px; }
+.hs-food .hs-results { list-style:none; margin:8px 0; padding:0; display:flex; flex-direction:column; gap:4px; max-width:640px; }
+.hs-food .hs-results button { width:100%; text-align:left; display:flex; justify-content:space-between; gap:12px; }
+.hs-food .hs-choose { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:8px 0 4px; padding:12px; border:1px solid var(--line,#C9BBB0); border-radius:14px; max-width:820px; }
+.hs-food .hs-choose b { flex-basis:100%; }
+.hs-food .hs-totals { display:flex; flex-wrap:wrap; gap:6px 18px; margin:6px 0 12px; font-variant-numeric:tabular-nums; }
+.hs-food .hs-merge { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.hs-food .hs-credit-block { max-width:72ch; }
+.hs-food .hs-credit-block p { margin:0 0 10px; }

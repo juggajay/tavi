@@ -1,0 +1,27 @@
+/* Import and export (ui/src/hq/body/training/Transfer.tsx). */
+.hx .hs-section { padding-top: 6px; }
+.hx-how { font-size: 13.5px; color: var(--ink-2); max-width: 70ch; }
+.hx-how summary { cursor: pointer; color: var(--ink); }
+.hx-how p { margin: 6px 0; }
+.hx-file { display: inline-flex !important; flex-direction: row !important; align-items: center; cursor: pointer; }
+.hx-file:focus-within { outline: 2px solid var(--ring); outline-offset: 2px; }
+.hx input[type=radio] { min-height: 0; padding: 0; width: auto; margin: 3px 0 0; flex: none; }
+.hx-unit label { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+.hx-busy { padding: 0; }
+.hx-done { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-radius: 12px; background: var(--ok-soft); }
+.hx-preview { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 14px; background: var(--sunk); }
+.hx-unit { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.hx-unit legend { font-size: 14px; padding-bottom: 6px; }
+.hx-names { width: 100%; }
+.hx-names th[scope=row] { font-weight: 500; padding-right: 14px; }
+.hx-names tr.hx-open th[scope=row] { color: var(--accent-ink, var(--accent)); }
+.hx-choice { display: flex; flex-wrap: wrap; gap: 6px; }
+.hx-choice select { max-width: 340px; }
+.hx-file-name { color: var(--ink-3); font-size: 12px; }
+.hx-export { display: flex; flex-direction: column; gap: 12px; max-width: 720px; }
+.hx-formats { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.hx-format { display: flex !important; flex-direction: row !important; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 10px; cursor: pointer; }
+.hx-format:hover { background: var(--hover); }
+.hx-format span { display: flex; flex-direction: column; gap: 1px; }
+.hx-format b { font-size: 14px; font-weight: 600; }
+.hx-format small { font-size: 12.5px; color: var(--ink-3); }
