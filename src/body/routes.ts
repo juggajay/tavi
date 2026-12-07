@@ -12,14 +12,17 @@ import { TRAINING_ROUTES } from "../training/routes.js";
 import { SKIN_ROUTES } from "./skin-routes.js";
 import { WATCH_ROUTES } from "./watch-routes.js";
 import { EATING_ROUTES } from "../eating/routes.js";
+import { MEASURE_ROUTES } from "./measure-routes.js";
+import { SCAN_ROUTES } from "./scan/routes.js";
 
 export type Reply = (status: number, value: unknown) => void;
 /** The request's JSON object; max: a larger size limit in bytes, for the one route that is sent a photo. */
 export type Read = (max?: number) => Promise<Record<string, unknown>>;
 /** Sends a JPEG as a picture only his own apps may show (api.ts sets how). */
 export type Photo = (bytes: Buffer) => void;
-/** stream: the request's own bytes (the history file, read as it comes); onPc: the request came from this PC. */
-export type More = { stream?: AsyncIterable<Buffer>; onPc?: boolean };
+/** stream: the request's own bytes (the history file, read as it comes); onPc: the request came from this PC; host:
+ * the address the app reached Tavi by (the phone's, through Tailscale Serve). */
+export type More = { stream?: AsyncIterable<Buffer>; onPc?: boolean; host?: string };
 type Route = (match: RegExpExecArray, ctx: { method: string; url: URL; read: Read; send: Reply; photo: Photo } & More) => Promise<boolean | void> | boolean | void;
 
 export function only(data: Record<string, unknown>, keys: string[]) {
@@ -70,7 +73,7 @@ const routes: BodyRoutes = [
 export async function bodyRoute(route: string, method: string, url: URL, read: Read, send: Reply, photo: Photo, more: More = {}): Promise<boolean> {
   if (!route.startsWith("/body/")) return false;
   const tail = route.slice(5);
-  for (const [pattern, methods, run] of [...routes, ...TRAINING_ROUTES, ...SKIN_ROUTES, ...WATCH_ROUTES, ...EATING_ROUTES]) {
+  for (const [pattern, methods, run] of [...routes, ...TRAINING_ROUTES, ...SKIN_ROUTES, ...WATCH_ROUTES, ...EATING_ROUTES, ...MEASURE_ROUTES, ...SCAN_ROUTES]) {
     const match = pattern.exec(tail);
     if (!match) continue;
     if (!methods.includes(method)) { send(405, { error: "That can't be done here." }); return true; }

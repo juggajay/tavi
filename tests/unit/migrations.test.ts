@@ -47,7 +47,8 @@ assert.ok(MIGRATIONS[16].includes("CREATE TABLE guide_updates") && MIGRATIONS[16
 assert.ok(MIGRATIONS[17].includes("CREATE TABLE shortcut_keys"), "Shortcut keys are the 18th (version 18)");
 assert.ok(MIGRATIONS[18].includes("CREATE TABLE bots"), "The bot team is the 19th (version 19)");
 assert.ok(MIGRATIONS[19].includes("CREATE TABLE bot_rows"), "The bots' conversations are the 20th (version 20)");
-assert.equal(MIGRATIONS.length, 36);
+assert.equal(MIGRATIONS.length, 37);
+assert.match(MIGRATIONS[36], /CREATE TABLE body_scans/); // body scans
 assert.match(MIGRATIONS[33], /CREATE TABLE eating_log/); // the food log
 assert.match(MIGRATIONS[34], /CREATE TABLE training_routines/); // gym routines and progression
 assert.match(MIGRATIONS[35], /CREATE TABLE training_imports/); // gym progress pins and imports
@@ -110,6 +111,8 @@ interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[35]); interrupted.exec("R
 assert.ok(!interrupted.prepare("SELECT name FROM sqlite_master WHERE name='training_imports'").get());
 interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[35]); interrupted.exec("PRAGMA user_version = 36"); interrupted.exec("COMMIT");
 assert.equal(version(interrupted), 36);
+// Step 37 (body scans) stands alone too.
+interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[36]); interrupted.exec("PRAGMA user_version = 37"); interrupted.exec("COMMIT");
 assert.deepEqual(schema(interrupted), schema(db));
 interrupted.close();
 assert.ok(MIGRATIONS[25].includes("CREATE TABLE workshop_stock") && MIGRATIONS[25].includes("CREATE TABLE workshop_layouts"), "Stock and cutting receipts are the 26th migration");

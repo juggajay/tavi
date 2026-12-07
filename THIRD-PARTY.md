@@ -116,6 +116,7 @@ Each has its own notice below. The joined-up lines, the export's zip writer and 
 | ppg-js (ideas, parameters, two recordings in tests/fixtures/body/) | MIT | Two recordings (frame times and mean colours only) in this copy |
 | Australian food data (AFCD Release 3, AUSNUT 2023, FSANZ) | FSANZ data user licence (CC BY-SA 3.0 AU based) | Never included: fetched onto the PC by scripts/eating/fetch-food-data.mjs |
 | Open Food Facts product figures | Open Database Licence | Never included: looked up one barcode at a time and kept on the PC |
+| LZFSE reference decoder (ported, for Record3D recordings' depth frames), src/body/scan/lzfse.ts; its block writer ported for the tests, tests/unit/lzfse-encode.ts | BSD-3-Clause (Apple Inc.) | Ported code in this copy, the notice at the top of each file |
 
 ## The exercise library
 
@@ -140,6 +141,22 @@ The food log's figures come from the Australian Food Composition Database (AFCD)
 ## OpenWeight
 
 The gym's import and export (src/training/transfer.ts) port parts of the OpenWeight converters (openweight 0.13.0, github.com/radupana/openweight, tools/converters): Strong's and Hevy's CSV column names and aliases, how the two are told apart, their set-type markers, the date and duration formats they read, Hevy's kg and lb columns, how rows are grouped into workouts, and the table of common app exercise names (exercise-mappings.json). Tavi changed them: a time with no zone is read as the owner's local time, decimal commas and semicolon-separated files are read, Strong's W, D and F set markers are read, and each common name points at an exercise in Tavi's library. The OpenWeight schema files (workout-log, workout-template and program) are copied unchanged into tests/fixtures/openweight/ to check Tavi's exports, with a full copy of the licence beside them in tests/fixtures/openweight/LICENSE. OpenWeight is under the Apache License, Version 2.0: you may not use those files except in compliance with the License; a copy is at http://www.apache.org/licenses/LICENSE-2.0 and in that folder. They are distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+
+## LZFSE
+
+The body scan reads a Record3D recording's depth frames, which are LZFSE-compressed. src/body/scan/lzfse.ts is a TypeScript port of the decoder in Apple's reference implementation (https://github.com/lzfse/lzfse: lzfse_decode_base.c, lzfse_fse.c and .h, lzvn_decode_base.c, lzfse_internal.h), decoder only; tests/unit/lzfse-encode.ts ports the reference encoder's block writer, for the tests only. Record3D's own reader was read to learn the recording's layout (it is LGPL); none of its code is used. The LZFSE licence:
+
+Copyright (c) 2015-2016, Apple Inc. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder(s) nor the names of any contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## Published numerical sources
 

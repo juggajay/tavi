@@ -11,20 +11,23 @@ import { slotLog } from "../../src/training/plan.js";
 import { rig } from "./hq-api-fixture.test.js";
 
 setSetting("time.zone", "Australia/Sydney");
-const MON = new Date("2026-12-07T07:00:00Z");
-const day = (n: number, minutes = 0) => new Date(MON.getTime() + n * 86400_000 + minutes * 60_000);
+// The first workout was yesterday and the next one is tomorrow, by the real clock. The changes below go through the
+// routes, which work at the real time, so they must fall between the two: with fixed days (7 and 9 December 2026) the
+// test only held until the second one's day had come.
+const FIRST = new Date(Date.now() - 86400_000);
+const day = (n: number, minutes = 0) => new Date(FIRST.getTime() + n * 86400_000 + minutes * 60_000);
 const SQUAT = "barbell-squat";
-const routine = makeRoutine({ name: "Squat days", schedule: "rotation", days: [{ name: "A", slots: [{ exercise: SQUAT, sets: 3, reps: 5, rule: "linear", start_kg: 100, warmups: false }] }] }, MON);
+const routine = makeRoutine({ name: "Squat days", schedule: "rotation", days: [{ name: "A", slots: [{ exercise: SQUAT, sets: 3, reps: 5, rule: "linear", start_kg: 100, warmups: false }] }] }, FIRST);
 const slotState = () => routineView(routine.routine.id).days[0].slots[0].state;
 const work = (session: string) => sessionView(session).exercises[0].sets.filter(s => s.kind === "work");
 const tickAll = (session: string, reps: number[], at: Date) => work(session).forEach((s, i) => editSet(s.id, { kg: 100, reps: reps[i], done: true }, at));
 
-// Monday: all three sets at 5: up a step to 105 kg.
+// The first workout: all three sets at 5: up a step to 105 kg.
 const a = startDay({}, day(0)).view.session.id;
 tickAll(a, [5, 5, 5], day(0, 5));
 assert.match(finishSession(a, day(0, 40)).next?.[0] ?? "", /105 kg/);
 assert.equal(slotState().kg, 105);
-// He corrects Monday's last set on the desktop: it was 3, not 5. Monday is still the latest decision: worked out again.
+// He corrects its last set on the desktop: it was 3, not 5. It is still the latest decision: worked out again.
 const r = await rig();
 try {
   const last = work(a)[2];
@@ -33,7 +36,7 @@ try {
   assert.equal(edit.data.replanned.length, 1);
   assert.match(edit.data.replanned[0], /^Worked out again: Barbell Squat: /);
   assert.equal(slotState().kg, 100, "a missed set: the same weight again, not 105");
-  assert.equal(slotLog(routineView(routine.routine.id).days[0].slots[0].id).filter(l => l.from_workout).length, 1, "one decision for Monday, replaced, never two");
+  assert.equal(slotLog(routineView(routine.routine.id).days[0].slots[0].id).filter(l => l.from_workout).length, 1, "one decision for that workout, replaced, never two");
   // Back to 5: up again.
   const back = await r.request(`/body/training/sets/${last.id}`, "PATCH", { reps: 5 }, true);
   assert.match(back.data.replanned[0], /105 kg/); assert.equal(slotState().kg, 105);
@@ -44,7 +47,7 @@ try {
   const added = await r.request(`/body/training/sessions/${a}/sets`, "POST", { exercise: SQUAT, kg: 100, reps: 5, done: true }, true);
   assert.equal(added.status, 200, added.text); assert.match(added.data.replanned[0], /105 kg/); assert.equal(slotState().kg, 105);
 
-  // Wednesday's workout moves it on again (110 kg). Now Monday's sets changed are history: never rewritten.
+  // The next workout, two days on, moves it on again (110 kg). Now the first one's sets changed are history: never rewritten.
   const b = startDay({}, day(2)).view.session.id;
   work(b).forEach(s => editSet(s.id, { kg: 105, reps: 5, done: true }, day(2, 5)));
   finishSession(b, day(2, 40));

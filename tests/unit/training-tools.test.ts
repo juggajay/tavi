@@ -22,7 +22,8 @@ assert.deepEqual(listedTools("body").map(t => t.name), ["open_body_check", "read
   "log_sets", "start_workout", "finish_workout", "undo_last_sets", "find_exercise", "read_training", "add_exercise",
   "read_routines", "read_today_plan", "set_active_routine", "make_routine", "change_routine_slot", "skip_today", "pick_day",
   "read_progress", "export_training", "export_health", "read_watch", "watch_setup",
-  "log_food", "log_meal_estimate", "save_food_label", "save_meal", "undo_food", "set_food_targets", "find_food", "read_food"]);
+  "log_food", "log_meal_estimate", "save_food_label", "save_meal", "undo_food", "set_food_targets", "find_food", "read_food",
+  "log_measurements", "read_measurements", "read_scans"]);
 const lead = createBot({ id: "main", name: "Main", servers: ["calc"] });
 const other = createBot({ id: "fern", name: "Fern", servers: ["calc"] });
 const shown: Item[] = [];

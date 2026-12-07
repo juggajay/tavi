@@ -66,7 +66,7 @@ assert.deepEqual(regularity(watchDays(addDays(A, -27), addDays(A, -7)), addDays(
 // the first day: building
 assert.equal(words(addDays(A, -13)), "Slept 7 h 10. Resting pulse 53. Recovery measure 45 ms. Building your normal: 1 of 7 days.");
 // in the day summary, after checks, training and weight (food's part follows it)
-assert.deepEqual(dayPartNames(), ["checks", "training", "weight", "watch", "food"]);
+assert.deepEqual(dayPartNames(), ["checks", "training", "weight", "watch", "food", "measure"]);
 assert.equal(daySummary(A).parts.watch.title, "Watch");
 
 /* ---------- short nights, in bed only, a little and well above ---------- */

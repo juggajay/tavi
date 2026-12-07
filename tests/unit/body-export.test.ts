@@ -76,7 +76,7 @@ const hash = (db.prepare("SELECT key_hash FROM shortcut_keys WHERE name = 'iphon
 /* ---------- everything ---------- */
 const all = healthExport({}, NOW), files = unzip(all.data), names = files.map(f => f.name);
 assert.match(all.name, /^tavi-health-2026-12-08\.zip$/);
-assert.deepEqual(names.filter(n => !n.endsWith(".jpg")), ["README.txt", "daily-record.csv", "checks.csv", "skin/index.csv", "training/workouts-openweight.json", "training/routines-openweight.json", "training/sets.csv", "food/log.csv", "food/my-foods.csv", "food/targets.csv", "body-weight.csv"]);
+assert.deepEqual(names.filter(n => !n.endsWith(".jpg")), ["README.txt", "daily-record.csv", "checks.csv", "skin/index.csv", "training/workouts-openweight.json", "training/routines-openweight.json", "training/sets.csv", "food/log.csv", "food/my-foods.csv", "food/targets.csv", "body-weight.csv", "body-scans.csv"]);
 const text = (n: string) => files.find(f => f.name === n)!.data.toString("utf8");
 assert.match(text("README.txt"), /^Your Health data from Tavi\nEverything, made 2026-12-08T20:00:00\+11:00\./);
 assert.match(text("README.txt"), /Not in here: any key, password or sign-in, and none of Tavi's settings\./);

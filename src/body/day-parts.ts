@@ -5,6 +5,7 @@ import "../training/day.js";
 import "./weight.js";
 import "./watch.js";
 import "../eating/day.js";
+import "./measure.js";
 export { dayLine, dayPartNames, type DayPart } from "./day.js";
 import { addDays, localDay } from "../time.js";
 import { daySummary as partsOf, dayLine, isDay, type DaySummary as Parts } from "./day.js";

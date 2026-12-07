@@ -12,7 +12,8 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = "", cls = "") 
 const button = (text: string, cls = "") => { const b = el("button", text, cls); b.type = "button"; return b; };
 
 /** A row a later part of Health adds to the home (order: where it goes; lower first; the built-in rows are 10, 20, 30). */
-export type HealthRow = { key: string; order: number; draw: (host: HTMLElement, ctx: { refresh: () => void; today: TodaySummary }) => void };
+/** open: the page a bot asked for a moment ago (open_health's section: "scans" or "measure"), for that row to open. */
+export type HealthRow = { key: string; order: number; draw: (host: HTMLElement, ctx: { refresh: () => void; today: TodaySummary; open?: string }) => void };
 const extra: HealthRow[] = [];
 export function addHealthRow(row: HealthRow) { if (!extra.some(r => r.key === row.key)) extra.push(row); }
 /** A row's tiny status at its right (nothing when there is nothing to say). */
@@ -78,8 +79,11 @@ export function healthView(host: HTMLElement, payload: BodyPayload, created?: st
         rowStatus(b, today.due?.length ? "due" : null);
         return b;
       } },
-      ...extra.map(r => ({ order: r.order, node: () => { const h = el("div", "", "health-extra"); r.draw(h, { refresh: () => void render(), today }); return h; } })),
+      ...extra.map(r => ({ order: r.order, node: () => { const h = el("div", "", "health-extra"); r.draw(h, { refresh: () => void render(), today, ...(openPage ? { open: openPage } : {}) }); return h; } })),
     ];
+    // a bot's open_health for the body scan or the measurements a moment ago: that row opens its page (once)
+    const openPage = !opened && !payload.practice && created && Date.now() - Date.parse(created) < 10 * 60_000 && (payload.view === "scans" || payload.view === "measure") ? payload.view : undefined;
+    if (openPage) opened = true;
     for (const p of parts.sort((a, b) => a.order - b.order)) { const n = p.node(); if (n) rows.append(n); }
     // Opened by a bot a moment ago for the workout: the page comes straight up.
     const fresh = created ? Date.now() - Date.parse(created) < 10 * 60_000 : false;

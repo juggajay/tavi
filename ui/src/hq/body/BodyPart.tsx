@@ -9,10 +9,15 @@ import { body, dayName, fault, useBody } from "./helpers";
 import { LineChart } from "./chart";
 import type { WeightScreen } from "../../shared/training/types";
 import WatchSection from "./WatchSection";
+import MeasureSection from "./MeasureSection";
+import ScanSection from "./ScanSection";
+import "./measure.css";
 
 export default function BodyPart() {
   return <div className="hs-page hs-body">
     <Weight />
+    <MeasureSection />
+    <ScanSection />
     <WatchSection />
     <section className="hs-section" aria-labelledby="hs-checks-title">
       <h2 className="hs-h2" id="hs-checks-title">Body checks</h2>

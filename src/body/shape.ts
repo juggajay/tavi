@@ -128,7 +128,7 @@ export type HealthPart = z.infer<typeof HEALTH_PART>;
  * compact card of one day (day; today when left out) in the conversation, from read_day's show. */
 export const BODY_PAYLOAD = z.object({
   open: KIND.optional(), practice: z.boolean().optional(),
-  view: z.enum(["checks", "home", "workout", "food", "today"]).optional(), part: HEALTH_PART.optional(),
+  view: z.enum(["checks", "home", "workout", "food", "today", "scans", "measure"]).optional(), part: HEALTH_PART.optional(),
   day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   session: z.string().regex(/^trs_[a-f0-9]{16}$/).optional(), added: z.array(z.string().regex(/^tset_[a-f0-9]{16}$/)).max(20).optional(),
 }).strict();

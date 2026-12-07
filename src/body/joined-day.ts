@@ -70,7 +70,9 @@ const safeHouse = () => { try { return houseProtein(3); } catch { return []; } }
 
 /** Checks coming due as of a day: spots whose photos are due, days since the vision test, a gap in the morning checks. */
 function checksAsOf(day: string): JoinDay["checks"] {
-  const spots = listSpots().filter(s => s.created_at.slice(0, 10) <= day && (!s.archived_at || s.archived_at.slice(0, 10) > day));
+  // A spot counts from the day it was made to the day before it was put away, both by his local day (the times are kept
+  // in UTC: before 11 am in Sydney the UTC date is still the day before).
+  const spots = listSpots().filter(s => localDay(new Date(s.created_at)) <= day && (!s.archived_at || localDay(new Date(s.archived_at)) > day));
   const skin_due = spots.filter(s => isDue(spotSessions(s.id).filter(c => c.local_day <= day).at(-1)?.local_day ?? null, day)).length;
   const sight = listChecks({ kind: "sight" }).find(c => c.local_day <= day && c.quality !== "poor");
   // Morning checks: the days he took one (any reading), the newest on or before the day, and the run of days ending there.

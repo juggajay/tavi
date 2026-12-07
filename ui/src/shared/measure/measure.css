@@ -1,0 +1,21 @@
+/* The phone's Measurements page (row.ts) and Body scan page (scan.ts), in the Health home's own look. */
+.measure-page { display:flex; flex-direction:column; gap:12px; }
+.measure-page h1 { margin:0 0 2px; }
+.measure-form { display:flex; flex-direction:column; gap:10px; }
+.measure-field { display:grid; grid-template-columns:minmax(0,1fr) 6em 2em; align-items:center; gap:10px; font-size:16px; }
+.measure-field input { min-height:48px; font:650 19px var(--f-ui,system-ui),sans-serif; color:inherit; text-align:center; border:1px solid var(--line,#C9BBB0); border-radius:12px; background:var(--bg,#F5EEE5); width:100%; }
+.measure-field small { font-size:14px; color:var(--ink-2,#514C49); }
+.measure-more summary { min-height:44px; display:flex; align-items:center; font-size:15px; color:var(--ink-2,#514C49); cursor:pointer; }
+.measure-more { display:flex; flex-direction:column; gap:10px; }
+.measure-more[open] > .measure-field { margin-top:10px; }
+.body-card.health .measure-save { min-height:52px; border-radius:26px; background:var(--ink,#27252B); color:var(--raised,#FFFAF4); border:0; font:650 17px var(--f-ui,system-ui),sans-serif; cursor:pointer; }
+.body-card.health .measure-save:disabled { opacity:.5; }
+.measure-said { margin:0; font-size:15px; min-height:1em; }
+.measure-said:empty { display:none; }
+.measure-lines { display:flex; flex-direction:column; gap:6px; }
+.measure-line { margin:0; font-size:15px; line-height:1.4; }
+.measure-note { margin:0; font-size:13.5px; color:var(--ink-2,#514C49); max-width:46ch; }
+.body-card.health .measure-button { min-height:52px; padding:0 18px; border-radius:26px; border:1px solid var(--line,#C9BBB0); background:var(--raised,#FFFAF4); color:inherit; font:600 16px var(--f-ui,system-ui),sans-serif; cursor:pointer; text-align:center; }
+.body-card.health .measure-button.is-main { background:var(--ink,#27252B); color:var(--raised,#FFFAF4); border-color:var(--ink,#27252B); }
+.measure-progress { width:100%; height:10px; border-radius:999px; background:var(--sunk,#EDE4D9); overflow:hidden; }
+.measure-progress span { display:block; height:100%; width:0; background:var(--accent,#A63B10); transition:width 200ms; }

@@ -155,7 +155,7 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
         res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": bytes.length, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin", "Content-Security-Policy": "default-src 'none'" });
         res.end(bytes);
       };
-      if (await (await import("../body/routes.js")).bodyRoute(route, method, url, (max) => body(req, max), (status, value) => send(res, status, value), photo, { stream: req, onPc: local })) return true;
+      if (await (await import("../body/routes.js")).bodyRoute(route, method, url, (max) => body(req, max), (status, value) => send(res, status, value), photo, { stream: req, onPc: local, host: String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "") })) return true;
     }
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
     if (await (await import("./screens/code-asks.js")).codeRoute(req, res, route)) return true;

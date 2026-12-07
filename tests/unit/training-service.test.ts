@@ -174,12 +174,16 @@ assert.throws(() => sessionView(past.session.id), /no longer here/);
 /* ---------- the owner's routes ---------- */
 const r = await rig();
 try {
-  const overview = await r.request("/body/training", "GET", undefined, true);
-  assert.equal(overview.status, 200, overview.text); assert.equal(overview.data.settings.bar_kg, 20); assert.ok(overview.data.recent.length >= 1);
-  assert.ok(overview.data.muscles.includes("chest")); assert.match(overview.data.credit, /Unlicense/);
   const start = await r.request("/body/training/sessions", "POST", {}, true);
   assert.equal(start.status, 200, start.text); assert.equal(start.data.started, true);
   const sid = start.data.session.id;
+  // The overview lists the past year's workouts by the real clock, so it is read once the route has started one now:
+  // the fixed-day workouts above fall out of that year from December 2027.
+  const overview = await r.request("/body/training", "GET", undefined, true);
+  assert.equal(overview.status, 200, overview.text); assert.equal(overview.data.settings.bar_kg, 20);
+  assert.ok(overview.data.recent.some((s: { id: string }) => s.id === sid), "the workout going now is in the recent list");
+  assert.equal(overview.data.open?.session.id, sid);
+  assert.ok(overview.data.muscles.includes("chest")); assert.match(overview.data.credit, /Unlicense/);
   const set = await r.request(`/body/training/sessions/${sid}/sets`, "POST", { exercise: SQUAT, kg: 102.5, reps: 5 }, true);
   assert.equal(set.status, 200, set.text); assert.equal(set.data.set.done_at, null); assert.equal(set.data.view.exercises[0].exercise.id, SQUAT);
   const tick = await r.request(`/body/training/sets/${set.data.set.id}`, "PATCH", { done: true }, true);

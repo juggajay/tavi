@@ -64,6 +64,9 @@ food/log.csv         Everything you logged eating or drinking (${counts.food}): 
 food/my-foods.csv    Your own foods: packets you scanned, labels you photographed and meals you saved, per 100 g or mL.
 food/targets.csv     Your own targets, if you set any.
 body-weight.csv      Your weighings with the app's smoothed trend.
+body-scans.csv       Your body scans' figures (height, girths, widths, depths, volumes), or why a scan or a girth
+                     wasn't measured. The recordings themselves stay on the PC. Tape measurements are in
+                     daily-record.csv (source manual, kinds girth_...).
 
 Not in here: any key, password or sign-in, and none of Tavi's settings.
 `;
@@ -110,6 +113,19 @@ export function healthExport(o: Span = {}, now = new Date()): { name: string; da
   files.push({ name: "food/targets.csv", data: csv([["target", "value", "low_end"], ...targets.map(t => [t.key, t.value, t.low])]) });
   // Body weight with its trend.
   files.push({ name: "body-weight.csv", data: exportFile("weight_csv", { from: o.from, to: o.to }, now).text });
+  // Body scans: the figures only (never a frame or a picture of him).
+  const scans = db.prepare("SELECT local_day, taken_at, source, state, why, quality, figures_json FROM body_scans WHERE local_day >= ? AND local_day <= ? ORDER BY taken_at").all(from, to) as { local_day: string; taken_at: string; source: string; state: string; why: string; quality: string; figures_json: string }[];
+  const scanRows: Cell[][] = [];
+  for (const s of scans) {
+    const f = JSON.parse(s.figures_json) as { ok?: boolean; height?: { cm: number }; girths?: Record<string, { cm: number | null; withheld?: string }>; widths?: Record<string, { cm: number }>; depths?: Record<string, { cm: number }>; volumes?: Record<string, number> };
+    if (!f.ok) { scanRows.push([s.local_day, isoLocal(s.taken_at), s.source, s.state, "", "", "", s.why]); continue; }
+    scanRows.push([s.local_day, isoLocal(s.taken_at), s.source, s.state, s.quality, "height", f.height?.cm ?? "", ""]);
+    for (const [k, g] of Object.entries(f.girths ?? {})) scanRows.push([s.local_day, isoLocal(s.taken_at), s.source, s.state, s.quality, `girth_${k}_cm`, g.cm ?? "", g.withheld ?? ""]);
+    for (const [k, w] of Object.entries(f.widths ?? {})) scanRows.push([s.local_day, isoLocal(s.taken_at), s.source, s.state, s.quality, `width_${k}_cm`, w.cm, ""]);
+    for (const [k, d] of Object.entries(f.depths ?? {})) scanRows.push([s.local_day, isoLocal(s.taken_at), s.source, s.state, s.quality, `depth_${k}_cm`, d.cm, ""]);
+    for (const [k, v] of Object.entries(f.volumes ?? {})) scanRows.push([s.local_day, isoLocal(s.taken_at), s.source, s.state, s.quality, `volume_${k}_litres`, v, ""]);
+  }
+  files.push({ name: "body-scans.csv", data: csv([["day", "time", "source", "state", "quality", "figure", "value", "note"], ...scanRows]) });
   const counts = { facts: facts.length, checks: checks.length, photos: photos.length - 1, food: log.length, workouts: ow.count, sets: sets.count };
   files.unshift({ name: "README.txt", data: README(o, made, counts) });
   const stamp = localDay(now);

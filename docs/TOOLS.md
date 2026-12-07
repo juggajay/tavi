@@ -382,3 +382,6 @@ Health: body checks taken on the phone (the morning check, the alertness test, t
 | `set_food_targets` | [src/hq/toolbox/eating.ts](../src/hq/toolbox/eating.ts) |
 | `find_food` | [src/hq/toolbox/eating.ts](../src/hq/toolbox/eating.ts) |
 | `read_food` | [src/hq/toolbox/eating.ts](../src/hq/toolbox/eating.ts) |
+| `log_measurements` | [src/hq/toolbox/body-measure.ts](../src/hq/toolbox/body-measure.ts) |
+| `read_measurements` | [src/hq/toolbox/body-measure.ts](../src/hq/toolbox/body-measure.ts) |
+| `read_scans` | [src/hq/toolbox/body-measure.ts](../src/hq/toolbox/body-measure.ts) |

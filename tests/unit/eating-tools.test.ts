@@ -13,7 +13,6 @@ import { listedTools } from "../../src/hq/toolbox/tools.js";
 import { db } from "../../src/store/db.js";
 import { setSetting } from "../../src/store/proactive.js";
 import { changePantry, pantry } from "../../src/home/store.js";
-import { localDay } from "../../src/time.js";
 import { madeUpReference } from "./eating-fixture.js";
 import { bodyTools } from "../../src/hq/toolbox/body.js";
 import { oneCoffee } from "../../src/eating/log.js";
@@ -68,7 +67,9 @@ assert.equal(unmatched.value.saved.length, 0); assert.equal(entries(), 2, "an un
 assert.match(unmatched.value.not_saved[0].question, /^Which did he mean: Tuna, canned in (springwater|oil), or Tuna, canned in (springwater|oil)\?$/);
 const choice = unmatched.value.not_saved[0].choices.find((c: { name: string }) => /springwater/.test(c.name));
 assert.ok(choice.food_ref.startsWith("ref:")); assert.match(unmatched.value.message, /call again with only those/);
-const chosen = await call(turn(keeper.id, { asked: true }), "log_food", { items: [{ words: "a tin of tuna", food_ref: choice.food_ref }] });
+// The meals after breakfast are given, so "my usual breakfast" below is the two breakfast items at any hour (a meal left
+// out is guessed from the time, and from 4 to 10:30 am that is breakfast).
+const chosen = await call(turn(keeper.id, { asked: true }), "log_food", { items: [{ words: "a tin of tuna", food_ref: choice.food_ref }], meal: "lunch" });
 assert.equal(chosen.value.saved[0].amount, "95 g", "the chosen food and its can");
 const nothing = await call(turn(keeper.id, { asked: true }), "log_food", { items: [{ words: "a slice of nana's slice" }] });
 assert.equal(nothing.value.saved.length, 0); assert.match(nothing.value.not_saved[0].question, /pass your own estimate/);
@@ -79,7 +80,7 @@ assert.ok(day.value.entries.some((e: { estimated_by_bot?: boolean }) => e.estima
 assert.ok(day.value.totals.rough_share > 0); assert.match(day.value.words, /rough estimates/);
 
 /* ---------- a meal from a photo ---------- */
-const snap = await call(turn(keeper.id, { asked: true }), "log_meal_estimate", { description: "Chicken, rice and a banana on a plate", items: [{ words: "chicken breast grilled about 150 g" }, { words: "1 cup rice", amount_said: true }, { words: "half a medium banana" }] });
+const snap = await call(turn(keeper.id, { asked: true }), "log_meal_estimate", { description: "Chicken, rice and a banana on a plate", meal: "dinner", items: [{ words: "chicken breast grilled about 150 g" }, { words: "1 cup rice", amount_said: true }, { words: "half a medium banana" }] });
 assert.deepEqual(snap.value.saved.map((s: { confidence: string }) => s.confidence), ["rough", "close", "rough"], "photo amounts are rough unless he said them");
 
 /* ---------- labels ---------- */
@@ -87,12 +88,12 @@ const bad = await call(turn(keeper.id, { asked: true }), "save_food_label", { na
 assert.equal(bad.value.saved, false); assert.match(bad.value.problems[0], /doesn't fit the rest/);
 const good = await call(turn(keeper.id, { asked: true }), "save_food_label", { name: "Crunch Bites", brand: "Made-up Snacks", serve_g: 30, serve_name: "bag", per_100g: { kj: 1900, protein_g: 10, fat_g: 18, carb_g: 60 }, per_serve: { kj: 570, protein_g: 3, fat_g: 5.4, carb_g: 18 } });
 assert.equal(good.value.saved, true);
-const bag = await call(turn(keeper.id, { asked: true }), "log_food", { items: [{ words: "a bag of crunch bites", food_ref: good.value.food_ref }] });
+const bag = await call(turn(keeper.id, { asked: true }), "log_food", { items: [{ words: "a bag of crunch bites", food_ref: good.value.food_ref }], meal: "snack" });
 assert.equal(bag.value.saved[0].confidence, "exact"); assert.equal(bag.value.saved[0].amount, "30 g");
 assert.match((await call(turn(lead.id), "save_food_label", { name: "X", per_100g: { kj: 1 } })).value.error, /only when the owner asks/);
 
 /* ---------- meals, repeats, undo, targets ---------- */
-const saved = await call(turn(keeper.id, { asked: true }), "save_meal", { name: "my usual breakfast", day: localDay(), meal: "breakfast" });
+const saved = await call(turn(keeper.id, { asked: true }), "save_meal", { name: "my usual breakfast", day: said.value.saved[0].day, meal: "breakfast" }); // the breakfast's own day, even across midnight
 assert.equal(saved.value.items, 2);
 const usual = await call(turn(keeper.id, { asked: true }), "log_food", { items: [{ words: "my usual breakfast" }], meal: "breakfast" });
 assert.equal(usual.value.saved.length, 2);

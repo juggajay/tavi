@@ -150,11 +150,12 @@ export function phoneView(host: HTMLElement, payload: BodyPayload, created?: str
     return;
   }
   // Health (the menu's Health, a bot's open_health or log_sets): the Health home, and the workout page over it.
-  if (payload.view === "home" || payload.view === "workout" || payload.view === "food") {
+  if (payload.view === "home" || payload.view === "workout" || payload.view === "food" || payload.view === "scans" || payload.view === "measure") {
     let destroy: (() => void) | undefined, gone = false;
     // Other parts of Health add their rows from their own files first (food's Add food and Scan: shared/eating/rows.ts;
-    // the Watch's: shared/watch/row.ts; the gym's Progress: shared/training/progress-row.ts).
-    void Promise.all([import("./health"), import("../eating/rows"), import("../watch/row").catch(() => null), import("../training/progress-row")]).then(([m]) => { if (!gone) destroy = m.healthView(host, payload, created); }).catch(() => { host.textContent = "Connect to open Health."; });
+    // the Watch's: shared/watch/row.ts; the gym's Progress: shared/training/progress-row.ts; Measurements and the body
+    // scan: shared/measure/row.ts).
+    void Promise.all([import("./health"), import("../eating/rows"), import("../watch/row").catch(() => null), import("../training/progress-row"), import("../measure/row").catch(() => null), import("../measure/scan").catch(() => null)]).then(([m]) => { if (!gone) destroy = m.healthView(host, payload, created); }).catch(() => { host.textContent = "Connect to open Health."; });
     const observer = new MutationObserver(() => { if (!host.isConnected) { observer.disconnect(); gone = true; destroy?.(); } });
     observer.observe(document.body, { childList: true, subtree: true });
     return;

@@ -14,6 +14,7 @@ import { trainingTools } from "./training.js";
 import { progressTools } from "./progress.js";
 import { bodyWatchTools } from "./body-watch.js";
 import { eatingTools } from "./eating.js";
+import { bodyMeasureTools } from "./body-measure.js";
 
 const LIMITS = `These are wellbeing trends against his own normal, worked out by the app in code; they are not medical readings. ${NEVER_SAY}. When a reading could not be read, say it could not be read: it has no figures. ${FIXED_LINES}`;
 const EYE_LIMITS = "The eye check and the vision test never name a condition and never say his eyes or sight are fine or healthy. Eyelid-closure measures were validated with laboratory infrared cameras, not phone selfies; redness from a phone depends on the light; the vision test is a home trend, not an eye examination. A red eye that hurts, a sudden change in sight, flashes, a curtain or shadow across his sight, or an eye injury: an optometrist or GP the same day, or emergency.";
@@ -51,18 +52,19 @@ export function bodyTools(ctx: TurnCtx) {
           : { shown: name, where: "not on a screen", message: "It is kept as a card but not open on a screen. Tell him to open Health on his phone, then Checks." };
     })),
     tool("read_body_checks", `Read his recent body checks and where his normal stands: the app's own figures and words for each check, numbers only. kind: one kind (${KIND_WORDS}), or all of them when left out. days: how far back, 14 when left out. The eye check's redness and yellowness indexes are only comparisons with his own earlier checks, never amounts to quote as a measure; a vision test score is logMAR at 40 cm (lower means smaller letters read). For skin, his photo sessions in those days (widths in mm, dates, his answers and the app's fixed words) and every spot he keeps an eye on with its last width and whether photos are due; never a photo or an outline. ${LIMITS} ${EYE_LIMITS} ${SKIN}`, { kind: KIND.optional(), days: z.number().int().min(1).max(90).optional() }, async a => safe(() => ({ ...readForBot(a.kind, a.days ?? 14), note: `${LIMITS} ${EYE_LIMITS} ${SKIN}` }))),
-    tool("open_health", `Open Health when he asks for it on this turn. On his desktop it opens the Health space at a part: today (the day's summary), training (gym sessions, routines, programmes, exercises, calculators, import and export, settings), food (the day by meal, the week, his foods, his own targets), body (weight, the Watch's figures, body checks and skin spot photos) or progress (his lifts, sets per muscle, the weeks he trained, volume and weight). On his phone it opens the Health home (start or continue a workout with today's day from his routine, add or scan food, log weight, checks, last night from the Watch, progress), the workout page for training, or the Add food page for food. Say only what this tool reports happened. ${DAY_LIMITS}`, { part: HEALTH_PART.optional().describe("Which part: today when left out.") }, async a => safe(() => {
+    tool("open_health", `Open Health when he asks for it on this turn. On his desktop it opens the Health space at a part: today (the day's summary), training (gym sessions, routines, programmes, exercises, calculators, import and export, settings), food (the day by meal, the week, his foods, his own targets), body (weight, the Watch's figures, body checks and skin spot photos) or progress (his lifts, sets per muscle, the weeks he trained, volume and weight). On his phone it opens the Health home (start or continue a workout with today's day from his routine, add or scan food, log weight, checks, last night from the Watch, progress), the workout page for training, or the Add food page for food. Say only what this tool reports happened. ${DAY_LIMITS}`, { part: HEALTH_PART.optional().describe("Which part: today when left out."), section: z.enum(["scans", "measurements"]).optional().describe("Within body: the body scans (his scans, bringing in a recording, scanning with the Tavi app, the set-up test) or the tape measurements.") }, async a => safe(() => {
       asked("Open Health");
-      const part: HealthPart = a.part ?? "today", title = part === "today" ? "Health" : `Health: ${PART_NAMES[part]}`;
+      const part: HealthPart = a.section ? "body" : a.part ?? "today", title = a.section === "scans" ? "Health: Body scan" : a.section === "measurements" ? "Health: Measurements" : part === "today" ? "Health" : `Health: ${PART_NAMES[part]}`;
       if (ctx.test) ctx.turn.persist = false;
-      const item = createItem(ctx.turn, { kind: "body", title, source: "Health", payload: { view: part === "training" ? "workout" : part === "food" ? "food" : "home", part, ...(ctx.test ? { practice: true } : {}) } });
+      const view = a.section === "scans" ? "scans" : a.section === "measurements" ? "measure" : part === "training" ? "workout" : part === "food" ? "food" : "home";
+      const item = createItem(ctx.turn, { kind: "body", title, source: "Health", payload: { view, part, ...(ctx.test ? { practice: true } : {}) } });
       publishItem(item, ctx.turn);
       if (ctx.test) return { shown: title, message: "This is a test turn: a practice card was shown and nothing is saved." };
       const where = client();
       return where === "phone"
-        ? { shown: title, where: "his phone", message: part === "training" ? "The workout page is open on his phone." : part === "food" ? "The Add food page is open on his phone." : "The Health home is open on his phone." }
+        ? { shown: title, where: "his phone", message: a.section === "scans" ? "The Body scan page is open on his phone." : a.section === "measurements" ? "The Measurements page is open on his phone." : part === "training" ? "The workout page is open on his phone." : part === "food" ? "The Add food page is open on his phone." : "The Health home is open on his phone." }
         : where === "desktop"
-          ? { shown: title, where: "his desktop", message: `The Health space is open on his desktop at ${PART_NAMES[part]}.` }
+          ? { shown: title, where: "his desktop", message: `The Health space is open on his desktop at ${PART_NAMES[part]}${a.section === "scans" ? ", Body scan" : a.section === "measurements" ? ", Measurements" : ""}.` }
           : { shown: title, where: "not on a screen", message: "It is kept as a card but not open on a screen. Tell him to open Health from the menu on his phone, or from the sidebar's More on his PC." };
     })),
     tool("log_body_weight", `Save his body weight in kilograms when he tells you it on this turn ("I weighed 82.4 this morning"). day: another day, as 2026-12-07; today when left out. Returns the weighing and the app's own smoothed trend. Never estimate or round his figure differently, never judge it, never suggest a target. ${DAY_LIMITS}`, { kg: z.number().min(20).max(400).describe("His weight in kilograms, as he said it."), day: day.optional() }, async a => safe(() => {
@@ -83,4 +85,4 @@ export function bodyTools(ctx: TurnCtx) {
 }
 /** The Health group's own server for the built-in engine: the body tools, the gym's (sessions, routines and progress),
  * the Watch's and the food log's. */
-export const makeBodyServer = (ctx: TurnCtx) => createSdkMcpServer({ name: "body", version: "0.1.0", tools: [...bodyTools(ctx), ...trainingTools(ctx), ...progressTools(ctx), ...bodyWatchTools(ctx), ...eatingTools(ctx)] });
+export const makeBodyServer = (ctx: TurnCtx) => createSdkMcpServer({ name: "body", version: "0.1.0", tools: [...bodyTools(ctx), ...trainingTools(ctx), ...progressTools(ctx), ...bodyWatchTools(ctx), ...eatingTools(ctx), ...bodyMeasureTools(ctx)] });

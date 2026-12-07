@@ -13,7 +13,7 @@ import { bus } from "../events.js";
 /** Tell open apps that a part of Health changed, so a session saved on the phone shows on the desktop as it happens. */
 export const changed = (part: string) => { bus.emit("body", { part }); };
 
-export const SOURCES = ["check", "training", "watch", "food", "weight", "manual"] as const;
+export const SOURCES = ["check", "training", "watch", "food", "weight", "manual", "scan"] as const;
 export type Source = (typeof SOURCES)[number];
 export type Fact = { id: string; local_day: string; at: string; source: Source; kind: string; value: number | null; unit: string; detail: Record<string, unknown>; ref: string | null };
 export type NewFact = { source: Source; kind: string; value?: number | null; unit?: string; detail?: Record<string, unknown>; ref?: string | null; day?: string; at?: Date | string };

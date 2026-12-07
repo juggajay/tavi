@@ -21,6 +21,7 @@ import { daySummary, today } from "../../src/body/day-parts.js";
 import { takeDays } from "../../src/body/packet.js";
 import { saveCheck } from "../../src/body/store.js";
 import { addSpot } from "../../src/body/skin-store.js";
+import { updateSpot } from "../../src/body/skin-service.js";
 import { addWeight } from "../../src/body/weight.js";
 import { addSet, startSession } from "../../src/training/service.js";
 import { saveDrafts } from "../../src/eating/log.js";
@@ -214,6 +215,18 @@ for (let i = 8; i >= 3; i--) pulse(addDays(H, -i), 58, 40);
 const dH = joinDay(H, at(H, 9));
 assert.deepEqual([dH.checks.sight_days, dH.checks.pulse_gap, dH.checks.pulse_run], [41, 3, 6]);
 assert.equal(joinLines(dH).find(l => l.key === "checks_due")!.words, skinDueWords(1), "one checks line at most: the spot first");
+// A spot made and put away in the morning in Sydney (the evening before in UTC): it counts from its own day and up to
+// the day before it was put away, by his local day, never by the UTC date of its time. (Its days come after every day
+// read further down, so it changes nothing there.)
+setSetting("time.zone", "Australia/Sydney");
+const S = "2027-09-15";
+const calf = addSpot({ name: "Right calf", area: "calf", side: "right", notes: "" }, at(S, 9));
+assert.equal(joinDay(addDays(S, -1), at(S, 10)).checks.skin_due, 1, "the day before it was made: only the shoulder");
+assert.equal(joinDay(S, at(S, 10)).checks.skin_due, 2, "from the morning it was made");
+updateSpot(calf.id, { archived: true }, at(addDays(S, 3), 8));
+assert.equal(joinDay(addDays(S, 2), at(addDays(S, 3), 9)).checks.skin_due, 2, "the day before it was put away: still counted");
+assert.equal(joinDay(addDays(S, 3), at(addDays(S, 3), 9)).checks.skin_due, 1, "the morning it was put away: no longer");
+setSetting("time.zone", "UTC");
 
 /* ---------- today() and read_day ---------- */
 assert.equal(today(at(D, 19)).line, daySummary(D, at(D, 19)).joined[0]?.words ?? today(at(D, 19)).line, "the phone's line: the first joined line");

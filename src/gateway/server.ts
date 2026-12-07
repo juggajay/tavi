@@ -1033,6 +1033,8 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/shortcut") return await handleShortcut(req, res, url, shortcutTurns);
     // The Watch's daily packet (src/body/packet-door.ts): the same key and checks as the Shortcut door, into the daily record.
     if (req.method === "POST" && url.pathname === "/api/shortcut/watch") return await (await import("../body/packet-door.js")).handleWatchPacket(req, res, url);
+    // A body scan from Tavi's own iPhone app (src/body/scan/door.ts): its one-time ticket is its permission.
+    if (url.pathname.startsWith("/api/scan/") && await (await import("../body/scan/door.js")).handleScanDoor(req, res, url)) return;
     if (req.method === "POST" && url.pathname === "/api/session") {
       if (!sameOrigin(req)) return send(res, 403, { error: "origin not allowed" });
       if (!openaiKey()) return send(res, 503, { error: "No OpenAI key yet. Add OPENAI_API_KEY to .env and restart." });
