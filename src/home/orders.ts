@@ -6,6 +6,7 @@ import { getSettings, updateSettings } from "../store/settings.js";
 import { registerOperation, requestOperationApproval, pendingApprovals } from "../broker/broker.js";
 import { getBot } from "../hq/bots.js";
 import { rowsOf } from "../hq/rows.js";
+import type { Row } from "../hq/contract.js";
 import { ownerRequested } from "../hq/turns/requester.js";
 import type { TurnCtx } from "../brain/turn.js";
 import { cartShape, type Cart, type CartIn } from "./shape.js";
@@ -61,28 +62,117 @@ function keptPicture(key: string, find: () => string | undefined, fetchPicture: 
 }
 type Review = { id: string; bot: string; generation: number; boundary: number; revision: number; created: number; cart: string; origin: string | null; say: string; approval: string | null; tapped: number; used: number; placed: number };
 function load(id: string) { return db.prepare("SELECT * FROM home_reviews WHERE id = ?").get(id) as Review | undefined; }
-function newest(r: Review) {
-  const shop = (JSON.parse(r.cart) as Cart).shop;
-  const latest = (db.prepare("SELECT id,cart FROM home_reviews ORDER BY rowid DESC").all() as { id: string; cart: string }[]).find(row => (JSON.parse(row.cart) as Cart).shop === shop);
-  return latest?.id === r.id;
+/** The newest review for a shop. */
+function latest(shop: string) {
+  const row = (db.prepare("SELECT id,cart FROM home_reviews ORDER BY rowid DESC").all() as { id: string; cart: string }[]).find(row => (JSON.parse(row.cart) as Cart).shop === shop);
+  return row && load(row.id);
 }
-function valid(r: Review) { return newest(r) && Date.now() - r.created <= 15 * 60000 && r.created <= Date.now() && !r.used && !r.placed; }
+function newest(r: Review) { return latest((JSON.parse(r.cart) as Cart).shop)?.id === r.id; }
+const expired = (r: Review) => Date.now() - r.created > 15 * 60000 || r.created > Date.now();
+function valid(r: Review) { return newest(r) && !expired(r) && !r.used && !r.placed; }
+const declined = (r: Review) => (db.prepare("SELECT status FROM approvals WHERE id=?").get(r.approval) as { status: string } | undefined)?.status === "rejected";
 function caller(ctx: TurnCtx) {
-  if (ctx.test || ctx.background || ctx.turn.background || ownerRequested(ctx.turn.job_id) !== true) throw new Error("Only a live request from the owner can place groceries. Scheduled or unasked work cannot order.");
+  if (ctx.test || ctx.background || ctx.turn.background || ownerRequested(ctx.turn.job_id) !== true) throw new No("not-asked", "Only a live request from the owner can place groceries. Scheduled or unasked work cannot order.");
   const bot = getBot(ctx.turn.bot ?? ctx.bot ?? "");
-  if (!bot) throw new Error("Choose a bot on the team first.");
+  if (!bot) throw new No("no-bot", "Choose a bot on the team first.");
   return bot;
+}
+/** A point in the conversation from which the review's question may be put to him again: where it was made, and each later point. */
+type Ask = { boundary: number; revision: number };
+function asks(r: Review): Ask[] {
+  const later = (db.prepare("SELECT detail FROM audit_log WHERE event='home.ask' AND ref=? ORDER BY id").all(r.id) as { detail: string }[]).map(row => JSON.parse(row.detail) as Ask);
+  return [{ boundary: r.boundary, revision: r.revision }, ...later];
+}
+/**
+ * The app has the bot put the same review's question to him again (after a refusal while the review is still good, or
+ * when the bot reviews an unchanged cart): his answer to that question counts from here, as it did from the review.
+ */
+function askAgain(r: Review, why: string, job: string | null) {
+  const rows = rowsOf(r.bot, r.generation);
+  audit("brain", "home.ask", r.id, { boundary: rows.at(-1)?.seq ?? 0, revision: rows.reduce((n, row) => Math.max(n, row.rev), 0), why, job });
 }
 const money = (n: number) => `$${n.toFixed(2)}`;
 const squash = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Words as speech or typing gives them, made plain: small letters, no punctuation or double quotes. An apostrophe inside a word is kept. */
+const plain = (text: string) => squash(text.toLowerCase().replace(/[’‘]/g, "'").replace(/["“”]/g, " ").replace(/[,.!?;:…—–-]+/g, " ")).replace(/^'+|'+$/g, "");
+const PLAIN_YES = "(?:yes|yeah|yep|yup)";
+const YES_WORD = "(?:yes|yeah|yep|yup|ok|okay|sure|alright|right|righto|great|perfect|lovely|cool|sounds good|looks good|all good)";
+const POLITE = "(?:please|thanks|thank you|thankyou|cheers|ta|mate)";
+const THING = "(?:it|that|this|them|the groceries|(?:the|that|this|my) (?:grocery )?order)";
+const PLACE = `(?:order(?: (?:it|that|this|them|the groceries))?|place ${THING}|go ahead(?: and (?:order(?: ${THING})?|place ${THING}))?|go for it|do it|put ${THING} (?:through|in)|send ${THING}(?: (?:through|off|in))?)`;
+const ASKING = "(?:(?:can|could|would) you (?:please )?|you (?:can|could|may) )";
 /**
- * The owner's words that clearly say "place it", and nothing else: "yes order", "yes, go ahead", "order it",
- * "place the order", "yep, order it please". A bare "yes", a question, a condition ("yes but…", "order it
- * tomorrow") or anything added ("…and add rice") is not one. Speech arrives with its own punctuation and
- * capitals, so those are ignored; an apostrophe is kept, so "don't order it" can never match.
+ * The owner's words that clearly say "place it", and nothing else. Two kinds, each the whole of what he said:
+ * - a plain yes to the order question: "yes", "yeah", "yep", "yup", with polite words after ("yes please", "yeah
+ *   mate") or acknowledging words before ("okay, yes"). A bare "ok", "okay", "sure" or "alright" is not one: that is
+ *   how people acknowledge, not approve;
+ * - an ordering phrase, with optional yes-words before and polite words after: "order it", "place the order", "go
+ *   ahead", "go for it", "do it", "put the order through", "send it", "can you place the order", "could you place it
+ *   now", "you can place the order", "yes you can order it", "yep, do it".
+ * A question, a condition ("yes but…", "order it tomorrow") or anything added ("…and add rice") is not one. Speech
+ * arrives with its own punctuation and capitals, so those are ignored; an apostrophe is kept, so "don't order it" can
+ * never match.
  */
-const YES = /^(?:(?:yes|yep|yeah|yup|ok|okay|sure|alright) )*(?:please )?(?:order(?: (?:it|that|them|now))?|go ahead(?: and (?:order(?: it)?|place (?:it|the order)))?|place (?:it|the order|that order|my order)|do it)(?: (?:now|please|thanks|thank you))*$/;
-export const clearYes = (text: string) => YES.test(squash(text.toLowerCase().replace(/[,.!?;:]+/g, " ")));
+const YES = new RegExp(`^(?:(?:um|uh|erm) )?(?:(?:${YES_WORD} )*(?:please )?${ASKING}?${PLACE}(?: (?:now|for me|${POLITE}))*|(?:${YES_WORD} )*${PLAIN_YES}(?: ${POLITE})*)$`);
+export const clearYes = (text: string) => YES.test(plain(text));
+/** A word that can mean no, stop, wait, a condition, a change, a time other than now or a doubt. When in doubt, it holds the order back. */
+const HOLDS = /\b(?:no|nah|nope|not|don't|dont|didn't|doesn't|isn't|can't|cant|cannot|won't|wont|wouldn't|shouldn't|never|stop|wait|hold|hang|pause|cancel|but|except|unless|if|instead|rather|change|changed|add|remove|take|swap|replace|without|only|more|less|extra|another|other|different|too|also|plus|tomorrow|tonight|later|next|after|afterwards|before|first|then|until|till|soon|yesterday|maybe|perhaps|probably|might|think|guess|suppose|actually|hm+|check|forgot|forget|missing|wrong|want|need|get|make|minute|moment|sec|second)\b/;
+const ASKS = /^(?:what|what's|whats|how|how's|hows|why|when|where|which|who|whose|is|isn't|are|aren't|was|were|do|does|did|can|could|would|will|should|shall|have|has|may|am)\b/;
+/**
+ * What in one piece of his speech holds the order back, or null: a word from HOLDS, a number, or a question that is
+ * not the ordering request itself ("can you place the order?" is the request; "how much is delivery?" is a question).
+ * Each part of the piece between punctuation is looked at; a part that is itself a clear yes holds nothing back.
+ */
+export function heldBack(text: string): string | null {
+  for (const part of text.toLowerCase().replace(/[’‘]/g, "'").split(/(?<=[.!?;,:\n…—–])/)) {
+    const words = plain(part);
+    if (!words || clearYes(part)) continue;
+    if (part.includes("?") || ASKS.test(words)) return "a question";
+    const held = HOLDS.exec(words)?.[0] ?? /\d+/.exec(words)?.[0];
+    if (held) return held;
+  }
+  return null;
+}
+/** Every amount written in a text, in cents: "$129.66", "129.66", "$129.66.", "$1,234.50", "$7". Digits inside a longer number are not an amount. */
+export function amountsIn(text: string) {
+  const found: number[] = [];
+  for (const m of text.matchAll(/(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(?!\d|[.,]\d)/g)) {
+    const cents = m[2] ?? "";
+    if (/[^0]/.test(cents.slice(2))) continue; // a fraction of a cent is no amount of money
+    found.push(Number(m[1].replace(/,/g, "")) * 100 + Number(cents.slice(0, 2).padEnd(2, "0")));
+  }
+  return found;
+}
+/** Whether the text states this total exactly, to the cent. */
+export const statesTotal = (text: string, total: number) => amountsIn(text).includes(Math.round(total * 100));
+/** Whether the text ends by asking about ordering: it ends with a question, and that last sentence speaks of the order. */
+export function asksToOrder(text: string) {
+  const t = text.trim().replace(/[\s*_"'“”‘’)\]»]+$/u, "");
+  return t.endsWith("?") && /\border/i.test(t.split(/(?<=[.!?])\s+|\n+/).at(-1) ?? "");
+}
+/** The shop's everyday name from its site address ("https://www.example-basket.test" is "Example Basket"), or the host name. */
+export function shopName(site: string) {
+  let host = "";
+  try { host = new URL(site).hostname; } catch { return site; }
+  const labels = host.split(".");
+  while (labels.length > 2 && ["www", "www2", "shop", "shopping", "online", "store", "m"].includes(labels[0])) labels.shift();
+  if (labels.length < 2 || !/^[a-z][a-z0-9-]*$/i.test(labels[0])) return host;
+  return labels[0].split(/-+/).filter(Boolean).map(word => word[0].toUpperCase() + word.slice(1)).join(" ");
+}
+/** The review as the app says it: short enough that a bot has no reason to reword it. The list of changes stays on the card. */
+function reviewWords(cart: Cart) {
+  const end = (text: string) => text.trim().replace(/[\s.;,]+$/, ""), n = cart.lines.length, c = cart.changes.length;
+  const changes = !c ? "No swaps or missing things." : c <= 2 && cart.changes.every(text => end(text).length <= 60)
+    ? `${c === 1 ? "Change" : "Changes"}: ${cart.changes.map(end).join("; ")}.` : `${c} ${c === 1 ? "change" : "changes"}, shown on the card.`;
+  return `${n} ${n === 1 ? "thing" : "things"} from ${shopName(cart.shop)}. ${changes} ${end(cart.time)}. Fees ${money(cart.fees)}${cart.savings ? `, savings ${money(cart.savings)}` : ""}; total ${money(cart.total)}. Shall I place this grocery order?`;
+}
+/** The one sentence a bot says after a refusal while the review is still good. It states the total and asks about the order, so his answer to it counts. */
+export const sayOrTap = (total: number) => `To place this ${money(total)} order, can you say "yes, place the order", or tap Approve on the grocery review on your screen?`;
+const tapOnly = (total: number) => `To place this ${money(total)} order, can you tap Approve on the grocery review on your screen?`;
+/** A refusal: a short code the bot cannot misread, what to do, and the one sentence to say when there is one. */
+class No extends Error {
+  constructor(readonly code: string, words: string, readonly ask?: string) { super(ask ? `${words} Say only this one sentence, then wait for his answer: ${ask}` : words); }
+}
 /** Which part of the cart differs from the review, so a bot can tell a real change from its own slip in copying. */
 function cartDifference(reviewed: Cart, now: Cart) {
   const line = (l: Cart["lines"][number]) => `${l.name} · ${l.amount} · ${money(l.price)}`;
@@ -95,14 +185,20 @@ function cartDifference(reviewed: Cart, now: Cart) {
 export function reviewOrder(ctx: TurnCtx, input: CartIn) {
   const bot = caller(ctx), cart = cartShape.parse(input);
   if (!shopSite.safeParse(cart.shop).success) throw new Error("Use the shop's secure site address without a path.");
-  const id = newId("groceries");
-  const say = `${cart.lines.length} things from ${new URL(cart.shop).hostname}. ${cart.changes.length ? `Changes: ${cart.changes.join("; ")}.` : "No swaps or missing things."} ${cart.time}. Fees ${money(cart.fees)}${cart.savings ? `, savings ${money(cart.savings)}` : ""}; total ${money(cart.total)}. Shall I place this grocery order?`;
-  const rows = rowsOf(bot.id, bot.generation), boundary = rows.at(-1)?.seq ?? 0, revision = Math.max(0, ...rows.map(row => row.rev));
+  // On 8 December a bot reviewed the same cart three times while the owner kept saying yes. A cart unchanged since a
+  // review in this conversation that is still good gets that same review back: no new review, no new card.
+  const open = latest(cart.shop);
+  if (open && open.bot === bot.id && open.generation === bot.generation && valid(open) && !declined(open) && hash(JSON.parse(open.cart)) === hash(cart)) {
+    askAgain(open, "same cart", ctx.turn.job_id);
+    return { id: open.id, say: open.say, total: cart.total, same: true, tapped: !!open.tapped };
+  }
+  const id = newId("groceries"), say = reviewWords(cart);
+  const rows = rowsOf(bot.id, bot.generation), boundary = rows.at(-1)?.seq ?? 0, revision = rows.reduce((n, row) => Math.max(n, row.rev), 0);
   db.prepare("INSERT INTO home_reviews(id,bot,generation,boundary,revision,created,cart,say,origin) VALUES (?,?,?,?,?,?,?,?,?)").run(id, bot.id, bot.generation, boundary, revision, Date.now(), JSON.stringify(cart), say, ctx.turn.origin ? JSON.stringify(ctx.turn.origin) : null);
   audit("brain", "home.review", id, { cart });
   // Start fetching the photos now, so the review opens with them in place.
   cart.lines.slice(0, 60).forEach((line, n) => { if (line.picture) void reviewPicture(id, n); });
-  return { id, say };
+  return { id, say, total: cart.total, same: false, tapped: false };
 }
 export function requestOrderTap(id: string) {
   const r = load(id);
@@ -127,52 +223,72 @@ registerOperation("home.order", {
     return { status: "verified", message: started ? "Approved. The bot is checking this cart before ordering." : "Approved. Ask the bot to carry on when it is ready." };
   },
 });
+const OWN = ["typed", "voice", "siri"];
+const said = (row: Row) => row.body.kind === "message" && row.body.from === "owner";
+const reviewCard = (row: Row, review: string) => {
+  if (row.body.kind !== "card" || row.body.card !== "item") return false;
+  const item = getItem(row.body.ref);
+  return item?.kind === "home" && item.payload.view === "review" && item.payload.review === review;
+};
+/**
+ * His answer to this review, read only from the conversation the app recorded. The review is anchored by what the app
+ * made (the review, its card, and each point where the app had the bot ask again), never by the bot's wording:
+ * - the review's card is in the conversation after the review was made;
+ * - the bot's last message before his answer was finished after that point, states the review's total exactly and ends
+ *   by asking about the order;
+ * - his answer is every piece of his own speech or typing after that message (voice breaks one answer into pieces), up
+ *   to and ending with the words that started this turn, each said after the question was finished;
+ * - from that point to his answer there is nothing but the bot's working steps, the review's card, the "Stopped." a
+ *   voice interruption leaves, and bot messages that also state the total.
+ * The answer approves when its last piece is a clear yes and no piece holds the order back.
+ */
+function heard(r: Review, job: string | null, total: number) {
+  const rows = rowsOf(r.bot, r.generation), last = rows.filter(said).at(-1);
+  const current = db.prepare("SELECT text FROM conversation_log WHERE job_id=? AND role='user' AND channel IN ('typed','voice','siri') ORDER BY id DESC LIMIT 1").get(job) as { text: string } | undefined;
+  const again = (code: string, words: string) => { askAgain(r, code, job); return new No(code, `${words} The review is still good: do not review again.`, sayOrTap(total)); };
+  if (!last || last.body.kind !== "message" || !current || !OWN.includes(last.body.via ?? "")) throw again("not-his-words", "Not placed: the words that started this turn are not the owner's own.");
+  if (current.text !== last.body.text) throw new No("newer-words", "Not placed: he has said more since the words that started this turn. Do not order in this turn and ask him nothing: his newer words come to you next.");
+  const question = rows.filter(row => row.seq < last.seq && row.body.kind === "message" && row.body.from === "bot").at(-1);
+  const pieces = question ? rows.filter(row => said(row) && row.seq > question.seq && row.seq <= last.seq) : [];
+  const allowed = (row: Row) => row.body.kind === "step" || reviewCard(row, r.id) || (row.body.kind === "notice" && row.body.tone === "info" && row.body.text === "Stopped.")
+    || (row.body.kind === "message" && row.body.from === "bot" && !row.body.streaming && statesTotal(row.body.text, total));
+  const answers = (a: Ask) => question?.body.kind === "message" && !question.body.streaming && question.rev > a.revision && statesTotal(question.body.text, total) && asksToOrder(question.body.text)
+    && pieces.every(piece => piece.seq > a.boundary && piece.rev > question.rev && piece.body.kind === "message" && OWN.includes(piece.body.via ?? ""))
+    && rows.every(row => row.seq <= a.boundary || row.seq > last.seq || row === question || pieces.includes(row) || allowed(row));
+  if (!rows.some(row => row.seq > r.boundary && reviewCard(row, r.id)) || !asks(r).some(answers)) throw again("not-this-review", "Not placed: his words did not answer this review's question. The question must state the total exactly and end by asking whether to place the order, and nothing else may come between it and his answer.");
+  const words = pieces.map(piece => piece.body.kind === "message" ? piece.body.text : "");
+  const held = words.map(heldBack).find(Boolean);
+  if (held) throw again("not-yes", `Not placed: his words hold "${held}", which can mean no, wait, a change or a question. Do not order. If he asked for a change, make it and review the changed cart.`);
+  if (!clearYes(words.at(-1)!)) throw again("not-a-yes", `Not placed: "${squash(words.at(-1)!)}" is not a clear yes to ordering.`);
+}
 export function orderYes(ctx: TurnCtx, input: { review: string; cart: CartIn }) {
-  let reason = "", method = "";
+  let refused: No, method = "";
   try {
     const r = load(input.review), bot = caller(ctx), settings = getSettings();
-    if (!r || r.bot !== bot.id || r.generation !== bot.generation) throw new Error("This review belongs to another conversation.");
-    if (!newest(r)) throw new Error("A newer review exists for this shop.");
-    if (Date.now() - r.created > 15 * 60000 || r.created > Date.now()) throw new Error("The review is older than 15 minutes. Review again.");
-    if (r.used || r.placed) throw new Error("This permission was already used. Do not press the button again.");
+    if (!r || r.bot !== bot.id || r.generation !== bot.generation) throw new No("other-conversation", "Not placed: this review is not from this conversation. Use the review id review_groceries gave you here.");
+    if (!newest(r)) throw new No("newer-review", "Not placed: a newer review for this shop has replaced this one. Use the newest review if you made it in this conversation; if not, review the cart again.");
+    if (expired(r)) throw new No("expired", "Not placed: the review is older than 15 minutes, so it has closed. Review the cart again as it stands now.");
+    if (r.used || r.placed) throw new No("used", "Not placed: this review's permission was already used. Do not press the button again. Check the shop for the order; review again only if he wants another order.");
     const checked = cartShape.safeParse(input.cart);
-    if (!checked.success) throw new Error("Check the complete cart: each line, its amount and price, delivery day, fees, savings and total. The prices and fees, less any savings, must add up to the total.");
+    if (!checked.success) throw new No("cart-incomplete", "Check the complete cart: each line, its amount and price, delivery day, fees, savings and total. The prices and fees, less any savings, must add up to the total.");
     const cart = checked.data;
-    const approval = db.prepare("SELECT status FROM approvals WHERE id=?").get(r.approval) as { status: string } | undefined;
-    if (approval?.status === "rejected") throw new Error("The review was declined or stopped. Review again.");
-    if (hash(cart) !== hash(JSON.parse(r.cart))) throw new Error(`The cart does not match the review. ${cartDifference(JSON.parse(r.cart) as Cart, cart)} If the shop's cart really changed, review the whole cart again. If you copied it wrongly, call this again with the cart exactly as it stands.`);
-    if (!settings["home.shop"] || cart.shop !== settings["home.shop"]) throw new Error("This is not your chosen shop.");
+    if (declined(r)) throw new No("declined", "Not placed: he declined this order on his screen. Do not order. Review again only if he asks for the order again.");
+    if (hash(cart) !== hash(JSON.parse(r.cart))) throw new No("cart-changed", `Not placed: the cart does not match the review. ${cartDifference(JSON.parse(r.cart) as Cart, cart)} If the shop's cart really changed, review the whole cart again. If you copied it wrongly, call this again with the cart exactly as it stands.`);
+    if (!settings["home.shop"] || cart.shop !== settings["home.shop"]) throw new No("other-shop", "Not placed: this is not his chosen shop in Grocery settings. Tell him so in one short sentence.");
     if (r.tapped) method = "tap";
     else {
-      if (!settings["home.word"]) throw new Error("Ordering on your word is switched off. Use Approve.");
-      if (cart.total > settings["home.limit"]) throw new Error("This order is over your word limit. Use Approve.");
-      const rows = rowsOf(bot.id, bot.generation), after = rows.filter(row => row.seq > r.boundary);
-      const first = after.find(row => row.body.kind === "message" && row.body.from === "owner");
-      const latestOwner = rows.filter(row => row.body.kind === "message" && row.body.from === "owner").at(-1);
-      const current = db.prepare("SELECT text FROM conversation_log WHERE job_id=? AND role='user' AND channel IN ('typed','voice','siri') ORDER BY id DESC LIMIT 1").get(ctx.turn.job_id) as { text: string } | undefined;
-      if (!first || first.seq !== latestOwner?.seq || first.body.kind !== "message" || !["typed", "voice", "siri"].includes(first.body.via ?? "") || !current || current.text !== first.body.text) throw new Error("The owner's own next words in this conversation must approve this order.");
-      const before = rows.filter(row => row.seq < first.seq && row.body.kind === "message" && row.body.from === "bot").at(-1);
-      const interrupted = after.filter(row => row.seq < first.seq).some(row => {
-        // The bot's own working steps ask him nothing, so they never come between the review and his answer.
-        if (row.body.kind === "step") return false;
-        if (row.body.kind === "message") return row.body.from !== "bot" || row.body.streaming || !squash(row.body.text).includes(squash(r.say));
-        if (row.body.kind === "card" && row.body.card === "item") {
-          const item = getItem(row.body.ref);
-          return item?.kind !== "home" || item.payload.view !== "review" || item.payload.review !== r.id;
-        }
-        return true;
-      });
-      if (before?.body.kind !== "message" || before.rev <= r.revision || before.body.streaming || !squash(before.body.text).includes(squash(r.say)) || interrupted) throw new Error("The last question was not this order review. Give the review again.");
-      if (!clearYes(first.body.text)) throw new Error("Those words do not clearly approve ordering. Review again or use Approve.");
+      if (!settings["home.word"]) throw new No("tap-only", "Not placed: ordering on his word is switched off in Grocery settings, so only his tap can approve. The review is still good: do not review again.", tapOnly(cart.total));
+      if (cart.total > settings["home.limit"]) throw new No("over-limit", `Not placed: this order is over his ${money(settings["home.limit"])} limit for ordering on his word, so only his tap can approve it. The review is still good: do not review again.`, tapOnly(cart.total));
+      heard(r, ctx.turn.job_id, cart.total);
       method = "word";
     }
     const changed = db.prepare("UPDATE home_reviews SET used=? WHERE id=? AND used=0 AND placed=0").run(Date.now(), r.id);
-    if (Number(changed.changes) !== 1) throw new Error("This permission was already used.");
+    if (Number(changed.changes) !== 1) throw new No("used", "Not placed: this permission was already used. Do not press the button again.");
     audit("brain", "home.yes", input.review, { yes: true, method, job: ctx.turn.job_id, cartHash: hash(cart) });
     return { yes: true, message: "Place this exact order now, once. Any cart change needs another review.", method };
-  } catch (error) { reason = (error as Error).message; }
-  audit("brain", "home.yes", input.review, { yes: false, reason, job: ctx.turn.job_id });
-  return { yes: false, message: reason };
+  } catch (error) { refused = error instanceof No ? error : new No("error", (error as Error).message); }
+  audit("brain", "home.yes", input.review, { yes: false, code: refused.code, reason: refused.message, job: ctx.turn.job_id });
+  return { yes: false, code: refused.code, message: refused.message, ...(refused.ask ? { ask: refused.ask } : {}) };
 }
 export function recordOrder(ctx: TurnCtx, input: { review: string; number: string; total: number; expected: string }) {
   const r = load(input.review), bot = caller(ctx);
