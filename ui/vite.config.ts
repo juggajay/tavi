@@ -22,6 +22,7 @@ export default defineConfig({
         desktop: path.resolve(here, "desktop.html"),
         gallery: path.resolve(here, "gallery.html"),
         hq: path.resolve(here, "hq.html"),
+        "link-app": path.resolve(here, "link-app.html"),
       },
     },
   },

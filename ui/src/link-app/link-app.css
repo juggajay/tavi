@@ -1,0 +1,12 @@
+/* The phone's page for linking Tavi's iPhone app: one button, a line of what happened. */
+*,*::before,*::after{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.45 var(--f-ui);-webkit-font-smoothing:antialiased}
+body{min-height:100dvh}
+.link-page{max-width:440px;margin:0 auto;padding:calc(env(safe-area-inset-top) + 40px) 22px calc(env(safe-area-inset-bottom) + 32px);display:flex;flex-direction:column;gap:18px}
+.link-page h1{font:600 26px/1.2 var(--f-ui);letter-spacing:-.02em;margin:0}
+.link-note{margin:0;color:var(--ink-2);font-size:16px;line-height:1.5}
+.link-button{appearance:none;border:0;border-radius:16px;min-height:56px;padding:14px 20px;background:var(--accent);color:var(--on-accent);font:600 17px/1.2 var(--f-ui);cursor:pointer;-webkit-tap-highlight-color:transparent}
+.link-button:active{background:var(--accent-pressed)}
+.link-button:disabled{opacity:.6}
+.link-button:focus-visible{outline:3px solid var(--ring);outline-offset:3px}
+.link-said{margin:0;min-height:1.5em;color:var(--ink);font-size:16px;line-height:1.5}

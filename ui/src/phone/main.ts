@@ -27,8 +27,12 @@ import type { CamState } from "../shared/model3d-viewer/viewer";
 import type { Approval, CamPlace, Item, Pin, ServerBrain, ServerMessage, Settings, SurfaceCommand } from "../../../src/shared/protocol";
 
 document.body.innerHTML = PHONE_HTML;
-// The app is one fixed screen. Focusing the text box must never scroll it (it would push the caption off the top).
-for (const el of [document.scrollingElement, document.getElementById("app")]) el?.addEventListener("scroll", () => el && (el.scrollTop = 0));
+// Light or dark as last chosen, at once (the PC's settings decide when they arrive), so the app doesn't flash.
+try { const kept = localStorage.getItem("tavi-theme"); if (kept === "light" || kept === "dark") document.documentElement.dataset.theme = kept; } catch { /* a private window */ }
+// The app is one fixed screen. Focusing the text box must never scroll it (it would push the caption off the top, and
+// on an iPhone a scrolled page draws the caret away from its box). The page's own scrolling is told to the window.
+document.getElementById("app")!.addEventListener("scroll", (e) => ((e.currentTarget as HTMLElement).scrollTop = 0));
+addEventListener("scroll", () => { if (scrollY || document.scrollingElement?.scrollTop) scrollTo(0, 0); }, { passive: true });
 document.addEventListener("gesturestart", (e) => e.preventDefault());
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -86,6 +90,7 @@ function applySettings(s: Settings, first = false) {
   const theme = String(settings["ui.theme"] ?? "system");
   if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
   else delete document.documentElement.dataset.theme;
+  try { localStorage.setItem("tavi-theme", theme); } catch { /* a private window */ }
   const c = Palette.colourFor(settings);
   if (first) Palette.setNow(c);
   else Palette.blendTo(c, 1200);
@@ -93,6 +98,7 @@ function applySettings(s: Settings, first = false) {
   app.dataset.pebble3d = settings["ui.pebble_3d"] === false ? "off" : "on"; // read by the team's 3D Pebble, once settings are in
   voice.setTapToTalk(settings["ui.tap_to_talk"] === true);
   if (changedTalk) voice.brainDone();
+  document.dispatchEvent(new Event("phone-settings-changed"));
 }
 // midnight: a new day's colour
 setInterval(() => Palette.blendTo(Palette.colourFor(settings), 1500), 60_000);
@@ -1453,7 +1459,7 @@ function greeting() {
 
 setTimeout(() => anim.attention(1), 500);
 void pins.loadKept(); // the row at once, from what's kept on the phone; the gateway's list follows when it connects
-startTeam(gw, anim, voice, item => openSet([item]), approvals, text => { stopLocal(); line(text, "", true); if (padIsOpen) padHears?.(text); }, text => { void speak(text, { aloud: true, owned: true }); if (padIsOpen) padHears?.(text); }, sendTyped, { pick: () => camIn.click(), count: () => shots.count });
+startTeam(gw, anim, voice, (item, at) => openSet([item].flat(), at), approvals, text => { stopLocal(); line(text, "", true); if (padIsOpen) padHears?.(text); }, text => { void speak(text, { aloud: true, owned: true }); if (padIsOpen) padHears?.(text); }, sendTyped, { pick: () => camIn.click(), count: () => shots.count }, { get: () => settings, save: async patch => (await saveSettings(patch)) === true });
 
 /* dev only: a handle for tests */
 if (import.meta.env.DEV || new URLSearchParams(location.search).has("test")) {

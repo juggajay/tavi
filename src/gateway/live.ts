@@ -170,9 +170,19 @@ Delivery: when the answer arrives it is yours. Say it from its first word, exact
 speaking. Add nothing before it and nothing after it: no "okay", no name, no "so", no summary, no question of your own.
 Keep codes like D2.14 and HW-04 exact. Their name is for a greeting or a goodbye only.
 Nothing is ever sent without the owner's approval on screen. Never say something was sent unless the answer says so.`;
+/**
+ * One more line for a hands-free call from the linked iPhone app (appVoice.ts): the phone is in a pocket and the owner
+ * talks through earbuds. No greeting at the start or after a pause, and a sign-off of a few words when they are done.
+ * The PC hears that sign-off on the side link and rests the call once it has been said (rest.ts).
+ */
+export const appVoiceLine = (name: string) => `This call is hands-free: the owner talks through earbuds with the phone in a pocket.
+When the call starts, and whenever they come back after a pause, say nothing until they speak: no greeting.
+When they say they are done for now ("thanks ${name}", "that's all", "talk later"), sign off in two or three words ("Talk soon.") with no question, then stop.`;
+
 export type LiveSession = { id: string; answerSdp: string };
 
-export async function createLiveSession(apiKey: string, offerSdp: string, voice: string, team?: { name: string }, signal?: AbortSignal): Promise<LiveSession> {
+/** app: a hands-free call from the linked iPhone app (appVoice.ts); its voice gets one more line (appVoiceLine). */
+export async function createLiveSession(apiKey: string, offerSdp: string, voice: string, team?: { name: string }, signal?: AbortSignal, app = false): Promise<LiveSession> {
   const res = await fetch(API, {
     method: "POST",
     signal,
@@ -180,7 +190,7 @@ export async function createLiveSession(apiKey: string, offerSdp: string, voice:
     body: JSON.stringify({
       session: {
         model: "gpt-live-1",
-        instructions: team ? teamVoiceInstructions(team.name) : voiceInstructions(),
+        instructions: (team ? teamVoiceInstructions(team.name) : voiceInstructions()) + (app ? `\n\n${appVoiceLine(team?.name ?? assistantName() ?? "the assistant")}` : ""),
         // The acknowledgement: asked of the voice 800 ms into a hand-over unless the answer (or a note) is there first.
         delegation: { type: "client", acknowledgement_delay_ms: 800 },
         audio: { output: { voice } },

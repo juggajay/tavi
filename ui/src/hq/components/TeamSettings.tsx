@@ -58,6 +58,7 @@ export function TeamSettings() {
         {keys.map(key => <div key={key.name}><Row title={key.name} hint={key.last_used ? `Last used ${new Date(key.last_used).toLocaleDateString("en-AU")}` : "Not used yet"}><button className="link-btn" onClick={() => setRemove(key.name)}>Take away</button></Row>{remove === key.name && <div className="settings-confirm"><p>Take this key away? That Shortcut stops working.</p><button className="btn btn--secondary error" onClick={() => void run(async () => { await oldRequest(`/api/v2/shortcuts/${encodeURIComponent(key.name)}`, { method: "DELETE" }); setKeys(keys.filter(k => k.name !== key.name)); setRemove(null); })}>Take away key</button><button className="link-btn" onClick={() => setRemove(null)}>Keep key</button></div>}</div>)}
         <Row title="Make a key" hint="One for each phone. It is shown once, so have the Shortcut open."><form className="inline-form" onSubmit={submit(() => void run(async () => { const key = await oldRequest<{ name: string; key: string }>("/api/v2/shortcuts", json({ name: phoneName.trim() || "iphone" })); showKey(key); setKeys(before => [...before.filter(k => k.name !== key.name), { name: key.name, made_at: new Date().toISOString(), last_used: null }]); }))}><input aria-label="Name for the phone" maxLength={60} value={phoneName} onChange={e => setPhoneName(e.target.value)} /><button className="btn btn--secondary">Make a key</button></form></Row>
         {madeKey && <div className="settings-key"><b>Key for {madeKey.name}</b><code>{madeKey.key}</code><p>Shown once. Put it in the Shortcut’s Key box now.</p><button className="btn btn--secondary" onClick={() => copy(madeKey.key)}>Copy key</button></div>}</Section>
+      <AppLinks />
       <Section title="Routines">{([["brief_time", "Morning brief"], ["lunch_time", "Midday check"], ["wrap_time", "Wrap-up"]] as const).map(([key, title]) => <Row key={key} title={title}><form className="inline-form" onSubmit={submit(() => void save({ [key]: val(key) }))}><input type="time" required aria-label={title} value={val(key)} onChange={e => field(key, e.target.value)} /><button className="btn btn--secondary">Save</button></form></Row>)}</Section>
       <Section title="Sound"><Row title="Sound on the phone" hint="Read typed replies aloud when there is no call."><button className="settings-switch" role="switch" aria-label="Sound on the phone" aria-checked={settings["ui.sound"] !== false} onClick={() => void save({ "ui.sound": settings["ui.sound"] === false })}><span /></button></Row></Section>
       <Section title="Engine"><Row title="How a bot's turn is sent" hint="The new way lets a bot ask your OK before a risky command on its own computer. The old way refuses those commands. A change applies from the next turn; restart Tavi afterwards so a bot waits long enough for your answer."><select aria-label="How a bot's turn is sent" value={val("engine.route", "sessions")} onChange={e => void save({ "engine.route": e.target.value })}><option value="sessions">New way, with permission cards</option><option value="responses">Old way</option></select></Row></Section>
@@ -72,6 +73,42 @@ export function TeamSettings() {
         <details className="settings-detail"><summary>Recent changes</summary><pre>{profile.changes.map(c => `${c.target} · ${c.source}`).join("\n") || "None yet."}</pre></details></Section>
     </fieldset>}
   </div>;
+}
+/** Tavi's iPhone app, for talking hands-free: a one-time link to send to the phone, the linked apps, and Remove. Reads
+ * its own part, so Settings opens even if this can't. */
+type LinkedApp = { id: string; name: string; made_at: string; last_used: string | null };
+function AppLinks() {
+  const [apps, setApps] = useState<LinkedApp[] | null>(null), [link, setLink] = useState<{ link: string; expires_at: string } | null>(null);
+  const [error, setError] = useState(""), [notice, say] = useState(""), [busy, setBusy] = useState(false), [remove, setRemove] = useState<string | null>(null);
+  useEffect(() => {
+    let stopped = false;
+    oldRequest<{ apps: LinkedApp[] }>("/api/app-link/apps").then(r => { if (!stopped) setApps(r.apps); }).catch(() => { if (!stopped) setError("Couldn't read the linked iPhone apps."); });
+    return () => { stopped = true; };
+  }, []);
+  const act = async (action: () => Promise<void>) => {
+    setBusy(true); setError(""); say("");
+    try { await action(); } catch (e) { setError(e instanceof Error && e.message ? e.message : "That didn't work. Please try again."); } finally { setBusy(false); }
+  };
+  const ask = async <T,>(path: string, method: string) => {
+    const r = await fetch(path, { method, credentials: "same-origin" });
+    const data = await r.json().catch(() => ({})) as T & { error?: string };
+    if (!r.ok) throw new Error(data.error || "That didn't work. Please try again.");
+    return data;
+  };
+  const until = (iso: string) => new Date(iso).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
+  const used = (app: LinkedApp) => app.last_used ? `Last used ${new Date(app.last_used).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}` : "Not used yet";
+  return <Section title="iPhone app">
+    <Row title="Link the iPhone app" hint="For talking hands-free. Makes a link to send to your iPhone: open it there and the Tavi app links itself. It works once, for 10 minutes.">
+      <button className="btn btn--secondary" disabled={busy} onClick={() => void act(async () => setLink(await ask<{ link: string; expires_at: string }>("/api/app-link/ticket", "POST")))}>Make a link</button></Row>
+    {link && <div className="settings-key app-link"><b>Link for your iPhone</b><code>{link.link}</code><p>Send this to your iPhone and open it there. It works once, until {until(link.expires_at)} (10 minutes).</p>
+      <button className="btn btn--secondary" onClick={() => void act(async () => { try { await navigator.clipboard.writeText(link.link); say("Copied."); } catch { throw new Error("Couldn't copy that. Select the link and copy it."); } })}>Copy link</button></div>}
+    {(apps ?? []).map(app => <div key={app.id}><Row title={app.name} hint={used(app)}><button className="link-btn" disabled={busy} onClick={() => setRemove(app.id)}>Remove</button></Row>
+      {remove === app.id && <div className="settings-confirm"><p>Remove {app.name}? Talking hands-free stops working on it until you link it again.</p>
+        <button className="btn btn--secondary error" disabled={busy} onClick={() => void act(async () => { setApps((await ask<{ apps: LinkedApp[] }>(`/api/app-link/apps/${app.id}`, "DELETE")).apps); setRemove(null); say("Removed."); })}>Remove app</button>
+        <button className="link-btn" onClick={() => setRemove(null)}>Keep it</button></div>}</div>)}
+    {apps && !apps.length && <Row title="Linked" hint="No iPhone linked yet."><span /></Row>}
+    {(error || notice) && <div className="settings-key" role={error ? "alert" : "status"}><p>{error || notice}</p></div>}
+  </Section>;
 }
 function GrocerySettings() {
   const host = useRef<HTMLDivElement>(null);

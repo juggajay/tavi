@@ -14,6 +14,7 @@ export function quickHtml(settings: Settings, onCall: boolean, alerts: boolean) 
     <button class="quick-row" type="button" data-q="pebble3d" aria-pressed="${settings["ui.pebble_3d"] !== false}">3D Pebble<span class="v">${settings["ui.pebble_3d"] !== false ? "On" : "Off"}</span></button>
     <button class="quick-row" type="button" data-q="groceries">Grocery settings</button>
     ${alerts ? '<button class="quick-row" type="button" data-q="alerts">Turn on alerts</button>' : ""}
+    <div class="quick-label" id="quick-theme">Light or dark</div><div class="quick-theme" role="group" aria-labelledby="quick-theme">${([["system", "Auto"], ["light", "Light"], ["dark", "Dark"]] as const).map(([value, words]) => `<button type="button" data-theme-choice="${value}" aria-pressed="${String(settings["ui.theme"] ?? "system") === value}">${words}</button>`).join("")}</div>
     <div class="quick-label">Pebble's colour</div><div class="swatches">
     <button class="swatch-daily" type="button" data-colour="daily" aria-pressed="${active === "daily"}">Changes each day</button>
     ${[1,2,3,4,5,6,0].map(i => DAYS[i]).map(d => `<button class="swatch" type="button" data-colour="${d.name.toLowerCase()}" aria-label="${d.name}" aria-pressed="${active === d.name.toLowerCase()}" style="background:${d.base}"></button>`).join("")}</div>`;
@@ -30,6 +31,7 @@ export function bindQuick(body: HTMLElement, h: { settings: () => Settings; voic
     else if (b.dataset.q === "talk") { await h.save({ "ui.tap_to_talk": h.settings()["ui.tap_to_talk"] !== true }); h.refresh(); }
     else if (b.dataset.q === "pebble3d") { await h.save({ "ui.pebble_3d": h.settings()["ui.pebble_3d"] === false }); h.refresh(); }
     else if (b.dataset.q === "alerts") { await h.alerts(); h.close(); }
+    else if (b.dataset.themeChoice) { await h.save({ "ui.theme": b.dataset.themeChoice }); h.refresh(); }
     else if (b.dataset.q === "groceries") {
       h.close(); const now = new Date().toISOString();
       h.show([{ id: "home-settings", kind: "home", title: "Grocery settings", source: "Your choice", payload: { view: "settings" }, origin: "answer", job_id: null, seq: 0, created_at: now, shown_at: now, pinned: false }]);

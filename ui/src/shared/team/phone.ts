@@ -1,7 +1,7 @@
 import "../brand/browser";
 import "./team.css";
 import type { Bot, Row, Live, SafetyLevel } from "../../../../src/hq/contract";
-import type { Item, Approval, ClientMessage } from "../../../../src/shared/protocol";
+import type { Item, Approval, ClientMessage, Settings } from "../../../../src/shared/protocol";
 import type { Gateway } from "../gateway";
 import type { Animator } from "../pebble/pebble";
 import type { Voice } from "../voice";
@@ -11,6 +11,7 @@ import { link3d } from "../pebble3d/link";
 import { thoughtBubble, tinyBubble } from "./bubble";
 import { workKind } from "../../../../src/shared/faces/work-kind";
 import { createLayers } from "./layers";
+import { createMade } from "./made";
 import type { phoneLooks } from "./looks";
 import { elapsed, stepCount, stepJob, stepSummary } from "./progress";
 import { phoneWelcome } from "./onboarding";
@@ -20,11 +21,15 @@ import { TYPED_MAX, TYPED_TOO_LONG, type TypedResult } from "../../../../src/sha
 type TeamBot = Omit<Bot, "box">;
 type Safety = { level: SafetyLevel; until?: string | null; pinSet?: boolean };
 type State = { on: boolean; bots: TeamBot[]; live: Live[]; safety: Safety; guard: "up" | "down"; update?: { available: boolean; checked_at: string | null } };
-type Hooks = { gateway: Gateway; animator: Animator; voice: Voice; open: (item: Item) => void; approvals: Map<string, Approval>; line: (text: string) => void; say: (text: string) => void; fixtures: boolean;
+type Hooks = { gateway: Gateway; animator: Animator; voice: Voice;
+  /** Open a thing in the phone's viewer, or a set of them to swipe through (at: which page to start on). */
+  open: (item: Item | Item[], at?: number) => void; approvals: Map<string, Approval>; line: (text: string) => void; say: (text: string) => void; fixtures: boolean;
   /** Send what was typed in the conversation, the same way the older typing field does (photos waiting go with it). */
   typed: (text: string, requestId: string) => Promise<TypedResult>;
   /** The phone's photo picker, and how many photos are waiting to go with the next message. */
-  photos: { pick: () => void; count: () => number } };
+  photos: { pick: () => void; count: () => number };
+  /** The phone's settings as last heard from the PC, and saving a change to them; "phone-settings-changed" says they moved. */
+  settings: { get: () => Settings; save: (patch: Settings) => Promise<boolean> } };
 type Work = { id: string; bot: string; title: string; since: string; doing?: string | null; steps?: number; observed?: boolean };
 type Fixture = typeof import("./fixtures");
 const shield = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3 20 6v6c0 5-8 9-8 9s-8-4-8-9V6z"/><path d="m8 12 3 3 5-6"/></svg>`;
@@ -32,6 +37,8 @@ const menuIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" str
 const chatIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5.5h14a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 19 17h-6.2L8.5 20.5V17H5a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 5 5.5z"/></svg>`;
 const cameraIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5A1.5 1.5 0 0 1 5 7h2.6l1.5-2h5.8l1.5 2H19a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/><circle cx="12" cy="12.8" r="3.4"/></svg>`;
 const plusIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
+const madeIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="7.5" width="13" height="13" rx="2.5"/><path d="M7.5 4h10A3 3 0 0 1 20.5 7v10"/></svg>`;
+const chevron = `<svg class="team-pick-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>`;
 const downIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`;
 const pageIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h8l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20z"/><path d="M14 3.5v4h4M9 12h6M9 15.5h6"/></svg>`;
 const okIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 20 6v6c0 5-8 9-8 9s-8-4-8-9V6z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>`;
@@ -55,7 +62,7 @@ export function createTeamPhone(h: Hooks) {
   const wear = dress(h.animator);
   const bubble = thoughtBubble(h.animator);
   const root = document.createElement("div"); root.className = "team";
-  root.innerHTML = `<header class="team-top"><nav aria-label="Your team"></nav><button class="team-more" aria-label="More">${menuIcon}</button><button class="team-shield" aria-label="Safety switch">${shield}</button></header><button class="team-band" hidden></button><div class="team-home" hidden><button class="team-chat team-conversation" aria-label="Conversation">${chatIcon}<span></span><i hidden></i></button></div><div class="team-who" hidden><b></b><button type="button" hidden></button></div><div class="team-work" hidden></div><div class="team-shade" hidden></div><section class="team-panel" role="dialog" aria-modal="true" hidden tabindex="-1"><header><h2></h2><button class="team-close" aria-label="Close team panel">×</button></header><div class="team-body"></div></section>`;
+  root.innerHTML = `<header class="team-top"><nav aria-label="Your team"></nav><button class="team-made" type="button">${madeIcon}<span>Made</span></button><button class="team-more" aria-label="More">${menuIcon}</button><button class="team-shield" aria-label="Safety switch">${shield}</button></header><div class="team-menu-shade" hidden></div><div class="team-menu" id="team-menu" role="menu" aria-label="Your team" hidden></div><button class="team-band" hidden></button><div class="team-home" hidden><button class="team-chat team-conversation" aria-label="Conversation">${chatIcon}<span></span><i hidden></i></button></div><div class="team-who" hidden><b></b><button type="button" hidden></button></div><div class="team-work" hidden></div><div class="team-shade" hidden></div><section class="team-panel" role="dialog" aria-modal="true" hidden tabindex="-1"><header><h2></h2><button class="team-close" aria-label="Close team panel">×</button></header><div class="team-body"></div></section>`;
   app.append(root);
   const homeMic = document.createElement("button"); homeMic.className = "team-home-dictate"; homeMic.type = "button"; homeMic.hidden = true; homeMic.setAttribute("aria-label", "Speak a message"); homeMic.innerHTML = micIcon;
   root.querySelector(".team-home")!.append(homeMic);
@@ -119,9 +126,11 @@ export function createTeamPhone(h: Hooks) {
   }
   void fetch("/api/hq/dictation").then(r => r.ok ? r.json() : null).then(value => { dictationReady = value?.ready === true; paintDictation(); }).catch(() => {});
   function cleanup() { endDictation(); screenClose?.(); screenClose = undefined; clearInterval(pictureTimer); pictureTimer = undefined; }
-  function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; body.ontouchstart = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); pebble3d.sync(); }
+  function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-figures")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); pebble3d.sync(); }
   function show(title: string, nextMode: string) {
-    cleanup(); panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; body.ontouchstart = null; if (panel.hidden) focusBack = document.activeElement as HTMLElement;
+    cleanup(); panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-figures")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null;
+    const fromMenu = !menu.hidden; closeMenu(false);
+    if (panel.hidden) focusBack = fromMenu ? nav().querySelector<HTMLElement>(".team-pick") : document.activeElement as HTMLElement;
     if (mode === "room" && nextMode !== "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); }
     app.classList.add("team-sheet");
     mode = nextMode; panel.hidden = shade.hidden = false; panel.classList.toggle("team-full", mode === "screen");
@@ -131,8 +140,62 @@ export function createTeamPhone(h: Hooks) {
     pebble3d.sync();
   }
   find(".team-close").onclick = close; shade.onclick = close;
-  const keyboard = () => { const view = visualViewport; app.style.setProperty("--team-lift", `${view && panel.contains(document.activeElement) ? Math.max(0, innerHeight - view.height - view.offsetTop) : 0}px`); };
-  visualViewport?.addEventListener("resize", keyboard); panel.addEventListener("focusin", keyboard); panel.addEventListener("focusout", () => setTimeout(keyboard, 0));
+  // The words keep their place when the room they have changes (the keyboard coming up or going, the box growing): at
+  // the newest words he stays there; reading further back, the line nearest the box stays where it was.
+  let bodyHeight = 0;
+  new ResizeObserver(() => {
+    const height = body.clientHeight;
+    if (mode === "conversation" && bodyHeight && height !== bodyHeight) body.scrollTop = following ? body.scrollHeight : body.scrollTop + bodyHeight - height;
+    bodyHeight = height;
+  }).observe(body);
+  /* The keyboard. The sheets sit in the part of the screen the keyboard leaves: the conversation is sized to the visible
+     part itself (its height, and its top when iOS has moved it down), so the typing box is simply its last row, flush
+     on the keyboard; other sheets are lifted by what the keyboard covers. While the keyboard is up the home indicator's
+     inset is not added under the box. iOS also scrolls the page itself to show a focused box (opened from the home
+     screen the page is a little taller than the screen), and a scrolled page draws the caret away from its box: the
+     page is pulled back to the top whenever that happens. Everything is measured in the layout viewport's own figures
+     (the app's height, the visible part's height and top), never window.innerHeight, whose meaning differs by phone.
+     Android Chrome, where the page itself shrinks for the keyboard, needs nothing: the visible part is the whole app. */
+  const inset = document.createElement("i"); inset.className = "team-inset"; inset.setAttribute("aria-hidden", "true"); root.append(inset);
+  let fitFrame = 0, fitted = "";
+  const fit = () => { fitFrame ||= requestAnimationFrame(fitNow); };
+  function fitNow() {
+    fitFrame = 0;
+    if (scrollY || document.scrollingElement?.scrollTop) scrollTo(0, 0);
+    const view = visualViewport, height = app.clientHeight;
+    const real = !!view && Math.abs(view.scale - 1) < 0.01; // a pinch-zoomed view is not the keyboard
+    const top = real ? Math.min(height, Math.max(0, view.offsetTop)) : 0;
+    const bottom = real ? Math.min(height, Math.max(top, view.offsetTop + view.height)) : height;
+    const lift = Math.round(height - bottom), moved = top >= 1 || lift >= 1, keyboard = lift > 60;
+    if (moved) { app.style.setProperty("--team-vv-top", `${top}px`); app.style.setProperty("--team-vv-h", `${bottom - top}px`); }
+    else { app.style.removeProperty("--team-vv-top"); app.style.removeProperty("--team-vv-h"); }
+    app.style.setProperty("--team-lift", `${moved ? lift : 0}px`);
+    app.classList.toggle("team-keyboard", keyboard);
+    const key = `${top}:${bottom}:${keyboard}`;
+    if (key !== fitted) { fitted = key; recaret(); }
+    figures(top, bottom, lift);
+  }
+  /** iOS can leave the caret where the box was before it moved; setting the selection again has it drawn afresh. */
+  function recaret() {
+    const field = document.activeElement;
+    if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) || !panel.contains(field)) return;
+    requestAnimationFrame(() => { try { const { selectionStart: from, selectionEnd: to, selectionDirection: way } = field; if (from !== null && to !== null) field.setSelectionRange(from, to, way ?? undefined); } catch { /* a field without a caret */ } });
+  }
+  /** A line of figures on the conversation for checking the fit on a real phone. Switched on from the PC with the
+   *  setting ui.debug.keyboard; never shown otherwise. */
+  function figures(top: number, bottom: number, lift: number) {
+    let line = panel.querySelector<HTMLElement>(".team-figures");
+    if (mode !== "conversation" || h.settings.get()["ui.debug.keyboard"] !== true) { line?.remove(); return; }
+    if (!line) { line = document.createElement("p"); line.className = "team-figures"; line.setAttribute("aria-hidden", "true"); panel.append(line); }
+    const view = visualViewport, box = panel.querySelector(".team-compose")?.getBoundingClientRect().bottom ?? 0, n = (v: number) => Math.round(v);
+    // inner height · app height · visible height@top · page scroll · lift · home indicator inset · box bottom/visible bottom
+    line.textContent = `ih ${n(innerHeight)} app ${n(app.clientHeight)} vv ${n(view?.height ?? 0)}@${n(view?.offsetTop ?? 0)} sy ${n(scrollY)} lift ${lift} sab ${inset.offsetHeight} box ${n(box)}/${n(bottom)}${top ? ` top ${n(top)}` : ""}`;
+  }
+  visualViewport?.addEventListener("resize", fit); visualViewport?.addEventListener("scroll", fit);
+  addEventListener("scroll", fit, { passive: true }); addEventListener("orientationchange", fit);
+  document.addEventListener("focusin", fit); document.addEventListener("focusout", fit);
+  document.addEventListener("phone-settings-changed", fit);
+  new ResizeObserver(fit).observe(app);
   const trap = (e: KeyboardEvent) => {
     if (panel.hidden) return;
     if (e.key === "Escape") return close();
@@ -195,17 +258,108 @@ export function createTeamPhone(h: Hooks) {
     body.querySelector("input")!.focus();
   }
   find(".team-shield").onclick = () => safetyPanel(); find(".team-band").onclick = () => safetyPanel();
+  /* Who he is talking to: one face at the top with its name; a tap drops a small menu of the team (a long press on a
+     row, or the menu key, opens that bot's card). With one bot there is no menu: a tap opens its card. */
+  const menu = find(".team-menu"), menuShade = find(".team-menu-shade");
+  /** A long press opens the bot's card; a tap does what it says. The menu row under the finger is gone by the time it
+   *  lifts, so the click that follows the press is swallowed: it would otherwise land on the dimmed screen and close
+   *  the card just opened. */
+  function pressable(button: HTMLElement, tap: () => void, long: () => void) {
+    let timer: ReturnType<typeof setTimeout> | undefined, held = false;
+    const cancel = () => clearTimeout(timer);
+    const hold = () => { held = true; swallowClick(); long(); };
+    button.onpointerdown = () => { held = false; timer = setTimeout(hold, 500); };
+    button.onpointerup = cancel; button.onpointercancel = cancel; button.onpointerleave = cancel;
+    button.onclick = () => { if (!held) tap(); held = false; };
+    button.oncontextmenu = e => { e.preventDefault(); cancel(); if (!held) hold(); };
+  }
+  function swallowClick() {
+    const stop = (e: Event) => { e.stopPropagation(); e.preventDefault(); removeEventListener("click", stop, true); };
+    const done = () => { removeEventListener("pointerup", done, true); removeEventListener("pointercancel", done, true); setTimeout(() => removeEventListener("click", stop, true), 400); };
+    addEventListener("click", stop, true); addEventListener("pointerup", done, true); addEventListener("pointercancel", done, true);
+  }
   function paintTeam() {
-    const nav = find("nav"); nav.hidden = bots.length < 2; nav.innerHTML = bots.map(b => `<button class="team-face" data-bot="${esc(b.id)}" aria-label="Talk to ${esc(b.name)}" aria-pressed="${b.id === selected}">${face(b.look)}${tinyBubble}<span>${esc(b.name)}</span></button>`).join("");
-    nav.querySelectorAll<HTMLButtonElement>("button").forEach(button => {
-      let timer: ReturnType<typeof setTimeout> | undefined, long = false;
-      const cancel = () => clearTimeout(timer);
-      button.onpointerdown = () => { long = false; timer = setTimeout(() => { long = true; botCard(button.dataset.bot!); }, 500); };
-      button.onpointerup = cancel; button.onpointercancel = cancel; button.onpointerleave = cancel;
-      button.onclick = () => { if (!long) choose(button.dataset.bot!); };
-      button.oncontextmenu = e => { e.preventDefault(); cancel(); long = true; botCard(button.dataset.bot!); };
-    });
-    find(".team-home").hidden = !bots.length;
+    const nav = find("nav"), current = bot(), many = bots.length > 1;
+    nav.hidden = !current;
+    if (!current) { nav.replaceChildren(); closeMenu(false); find(".team-home").hidden = true; return; }
+    nav.innerHTML = `<button class="team-pick" type="button" ${many ? 'aria-haspopup="menu" aria-controls="team-menu"' : ""} aria-expanded="${!menu.hidden}" aria-label="${esc(current.name)}"><span class="team-pick-face" aria-hidden="true">${face(current.look)}</span><span class="team-pick-name">${esc(current.name)}</span>${many ? chevron : ""}<i class="team-pick-mark" aria-hidden="true" hidden></i></button>`;
+    const pick = nav.querySelector<HTMLButtonElement>("button")!;
+    if (!many) pick.removeAttribute("aria-expanded");
+    pressable(pick, () => many ? (menu.hidden ? openMenu() : closeMenu()) : botCard(current.id), () => botCard(current.id));
+    pick.onkeydown = e => { if (many && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); openMenu(e.key === "ArrowUp" ? "last" : "checked"); } };
+    menu.innerHTML = `<div class="team-menu-bots" role="group" aria-label="Who to talk to">${bots.map(b => `<button class="team-face" type="button" role="menuitemradio" tabindex="-1" data-bot="${esc(b.id)}" aria-checked="${b.id === selected}" aria-label="Talk to ${esc(b.name)}"><span class="team-row-face" aria-hidden="true">${face(b.look)}</span><span class="team-row-words"><b>${esc(b.name)}</b><small data-role="${esc(b.role)}">${esc(b.role)}</small></span>${tinyBubble}<i class="team-row-dot" aria-hidden="true"></i></button>`).join("")}</div>`
+      + `<div class="team-theme" role="group" aria-label="Light or dark">${themes.map(([value, words]) => `<button type="button" role="menuitemradio" tabindex="-1" data-theme-choice="${value}" aria-checked="false">${words}</button>`).join("")}</div>`;
+    // (the card's sheet closes the menu itself, and gives focus back to the face when it closes)
+    menu.querySelectorAll<HTMLButtonElement>("[data-bot]").forEach(row => pressable(row, () => { choose(row.dataset.bot!); closeMenu(); }, () => botCard(row.dataset.bot!)));
+    menu.querySelectorAll<HTMLButtonElement>("[data-theme-choice]").forEach(choice => choice.onclick = () => void setTheme(choice.dataset.themeChoice!));
+    paintTheme();
+    find(".team-home").hidden = false;
+    markTeam();
+  }
+  function menuItems() { return [...menu.querySelectorAll<HTMLElement>("[role^=menuitem]")].filter(el => !(el as HTMLButtonElement).disabled); }
+  function openMenu(at: "checked" | "last" = "checked") {
+    if (bots.length < 2) return;
+    menu.hidden = menuShade.hidden = false;
+    nav().querySelector(".team-pick")?.setAttribute("aria-expanded", "true");
+    markTeam();
+    // A role line shows only when it fits on one line beside the name (what a bot is doing always shows).
+    menu.querySelectorAll<HTMLElement>("small[data-role]").forEach(el => { if (el.dataset.state) return; el.hidden = false; if (el.scrollWidth > el.clientWidth + 1) el.hidden = true; });
+    const items = menuItems();
+    (at === "last" ? items.at(-1) : menu.querySelector<HTMLElement>('[data-bot][aria-checked="true"]') ?? items[0])?.focus({ preventScroll: true });
+  }
+  /* Light or dark, at the foot of the menu: the same setting as the desktop's (ui.theme), shown at once and kept on the
+     PC, so it is the same next time the app opens. If the PC can't keep it, it goes back to what it was. */
+  const themes = [["system", "Auto"], ["light", "Light"], ["dark", "Dark"]] as const;
+  const theme = () => { const value = String(h.settings.get()["ui.theme"] ?? "system"); return themes.some(([v]) => v === value) ? value : "system"; };
+  function paintTheme(value = theme()) {
+    menu.querySelectorAll<HTMLElement>("[data-theme-choice]").forEach(el => el.setAttribute("aria-checked", String(el.dataset.themeChoice === value)));
+  }
+  const showTheme = (value: string) => { if (value === "light" || value === "dark") document.documentElement.dataset.theme = value; else delete document.documentElement.dataset.theme; };
+  async function setTheme(value: string) {
+    const was = theme(); if (value === was) return;
+    paintTheme(value); showTheme(value);
+    if (!await h.settings.save({ "ui.theme": value })) { paintTheme(was); showTheme(was); }
+  }
+  document.addEventListener("phone-settings-changed", () => paintTheme());
+  function closeMenu(focus = true) {
+    if (menu.hidden) return;
+    menu.hidden = menuShade.hidden = true;
+    const pick = nav().querySelector<HTMLElement>(".team-pick"); pick?.setAttribute("aria-expanded", "false");
+    if (focus) pick?.focus({ preventScroll: true });
+  }
+  const nav = () => find("nav");
+  // Closed by the click, not the touch: the shade is still there to take it, so what lies under it is not tapped too.
+  menuShade.onclick = () => closeMenu();
+  menu.onkeydown = e => {
+    const items = menuItems(), at = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(); }
+    else if (e.key === "Tab") closeMenu(false);
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(at + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus(); }
+    else if (e.key === "Home" || e.key === "End") { e.preventDefault(); (e.key === "Home" ? items[0] : items.at(-1))?.focus(); }
+    else if ((e.key === "F10" && e.shiftKey) || e.key === "ContextMenu") { const id = (document.activeElement as HTMLElement)?.dataset.bot; if (id) { e.preventDefault(); botCard(id); } }
+  };
+  /** What the row of faces used to tell at a glance: a bot at work, one that needs his OK, one with words he hasn't read.
+   *  On each bot's row in the menu, and a small mark on the face at the top when another bot has something for him. */
+  function markTeam() {
+    const stopped = safety.level !== "open" || guard === "down";
+    let waiting = "";
+    for (const b of bots) {
+      const live = lives.find(l => l.bot === b.id), needs = attention(b.id), fresh = unread(b.id);
+      const busy = !stopped && !needs && (live?.state === "thinking" || live?.state === "working" || !!live?.work?.some(w => w.state !== "queued"));
+      if (b.id !== selected && (needs || fresh)) waiting ||= b.name;
+      const row = menu.querySelector<HTMLElement>(`[data-bot="${CSS.escape(b.id)}"]`); if (!row) continue;
+      row.dataset.busy = String(busy); row.dataset.needs = String(needs); row.dataset.unread = String(fresh && !needs);
+      const line = row.querySelector<HTMLElement>("small")!, word = needs ? "Needs your OK" : busy ? "Working" : fresh ? "New reply" : "";
+      if (word) { line.hidden = false; if (line.textContent !== word) line.textContent = word; } else if (line.textContent !== line.dataset.role) line.textContent = line.dataset.role!;
+      line.dataset.state = word ? word.toLowerCase().replaceAll(" ", "-") : "";
+      const said = [...new Set([word, fresh && !needs ? "New reply" : ""])].filter(Boolean).join(". ");
+      if (said) row.setAttribute("aria-description", said); else row.removeAttribute("aria-description");
+    }
+    const pick = nav().querySelector<HTMLElement>(".team-pick"), current = bot();
+    if (!pick || !current) return;
+    pick.querySelector<HTMLElement>(".team-pick-mark")!.hidden = !waiting;
+    pick.setAttribute("aria-label", bots.length > 1 ? `${current.name}. Choose who to talk to` : `${current.name}. About this bot`);
+    if (waiting) pick.setAttribute("aria-description", `${waiting} has something for you`); else pick.removeAttribute("aria-description");
   }
   function choose(id: string) {
     const next = bots.find(b => b.id === id); if (!next) { selected = ""; paintTeam(); return; }
@@ -254,6 +408,15 @@ export function createTeamPhone(h: Hooks) {
       result.rows.forEach(merge); if (read[id] === undefined) markRead(id); caption(); updateLive();
       if (mode === "conversation") renderRows();
     } catch { if (mode === "conversation" && id === selected) error("Couldn't load the conversation. Close it and try again."); }
+  }
+  /** The other bots' conversations, quietly: enough to know which has words he hasn't read (the mark at the top). */
+  function peek() {
+    if (fixture) return;
+    for (const b of bots) if (b.id !== selected) void request(`${path(b.id)}/rows`).then(result => {
+      if (result.generation < (generations.get(b.id) ?? 0)) return;
+      if (result.generation > (generations.get(b.id) ?? 0)) { rows.set(b.id, []); generations.set(b.id, result.generation); }
+      result.rows.forEach(merge); if (read[b.id] === undefined) markRead(b.id); markTeam();
+    }).catch(() => { /* the mark waits for the next look */ });
   }
   function conversation(typing = false) {
     show(bot()?.name ?? "Conversation", "conversation");
@@ -322,12 +485,13 @@ export function createTeamPhone(h: Hooks) {
       if (input.value.trim() === text) { input.value = ""; grow(); }
     };
     body.onscroll = () => { following = body.scrollHeight - body.scrollTop - body.clientHeight < 48; if (body.scrollTop < 12) void older(); };
-    // Touching the words to read them puts the keyboard away, as a messages app does.
-    body.ontouchstart = () => { if (document.activeElement === input) input.blur(); };
-    renderRows(true);
+    // Touching and scrolling the words leaves the keyboard up, so he can look back while he types. It goes with the
+    // keyboard's own Done, or when he leaves the conversation.
+    renderRows(true); bodyHeight = body.clientHeight;
     markRead(selected); paintHome();
     // Opened to type (not on a call): the keyboard comes up with it. On a call it opens for reading.
     if (typing) input.focus({ preventScroll: true });
+    fit();
   }
   async function older() {
     if (mode !== "conversation") return;
@@ -466,6 +630,8 @@ export function createTeamPhone(h: Hooks) {
     if (strip) { if (!strip.dataset.label) strip.innerHTML = chatIcon; strip.dataset.label = label; strip.dataset.unread = String(fresh); strip.setAttribute("aria-label", bar.getAttribute("aria-label")!); }
     document.dispatchEvent(new Event("call-bot"));
   }
+  /** A bot waiting on him: it asked, or one of its approvals is still open. */
+  function attention(id: string) { return lives.find(l => l.bot === id)?.state === "waiting_for_owner" || (rows.get(id) ?? []).some(r => r.body.kind === "card" && r.body.card === "approval" && r.body.state === "waiting" && h.approvals.has(r.body.ref)); }
   function workText(job: Work) { return `${job.doing || job.title} · ${job.observed ? "Seen for " : ""}${elapsed(job.since)}${job.steps ? " · " + stepCount(job.steps) : ""}`; }
   /** fromVoice: the call's own state changed. The bubble follows it, but the call is not told anything back: telling it
    *  "the bot is not working" at that moment put a call that had just handed a request over straight back to Listening. */
@@ -474,7 +640,6 @@ export function createTeamPhone(h: Hooks) {
     const all = jobs(), own = all.filter(w => w.bot === selected), stopped = safety.level !== "open" || guard === "down";
     if (!fromVoice) { h.voice.working(own.length > 0, live?.doing ?? ""); document.dispatchEvent(new Event("call-bot")); }
     const longer = own.filter(w => !w.id.startsWith("live-")), shown = longer.length ? longer : own;
-    const attention = (id: string) => lives.find(l => l.bot === id)?.state === "waiting_for_owner" || (rows.get(id) ?? []).some(r => r.body.kind === "card" && r.body.card === "approval" && r.body.state === "waiting" && h.approvals.has(r.body.ref));
     const state = stopped || live?.reason === "engine_down" ? "stopped" : attention(selected) ? "needs-you" : h.animator.state === "speaking" ? "speaking" : own.length ? (live?.state === "thinking" && !live.work?.length ? "thinking" : "working") : h.voice.on ? h.animator.state : "idle";
     app.dataset.teamState = state;
     const active = state === "thinking" || state === "working";
@@ -487,7 +652,7 @@ export function createTeamPhone(h: Hooks) {
     h.animator.working = active;
     if (!h.voice.on && h.animator.state !== "speaking") h.animator.set(state === "thinking" ? "thinking" : "idle");
     document.getElementById("charBtn")!.setAttribute("aria-description", state.replaceAll("-", " "));
-    root.querySelectorAll<HTMLElement>("[data-bot]").forEach(el => { const other = lives.find(l => l.bot === el.dataset.bot); el.dataset.busy = String(!stopped && !attention(el.dataset.bot!) && (other?.state === "thinking" || other?.state === "working" || !!other?.work?.some(w => w.state !== "queued"))); el.dataset.needs = String(attention(el.dataset.bot!)); });
+    markTeam();
     if (h.voice.on && !talked) { talked = true; try { localStorage.setItem(TALKED, "1"); } catch { /* it shows again next time, no harm */ } }
     const who = find(".team-who"), act = who.querySelector("button")!;
     const word = state === "needs-you" ? "Needs your OK" : state === "idle" && !h.voice.on && !talked ? "Tap to talk" : "";
@@ -590,6 +755,8 @@ export function createTeamPhone(h: Hooks) {
   });
   function morePanel() { layers.more(); }
   find(".team-more").onclick = morePanel;
+  const made = createMade({ body, show, close, error, request, bots: () => bots, fixture: () => fixture, open: (items, at) => h.open(items, at), showing: layer => !panel.hidden && (!layer || panel.dataset.layer === layer) });
+  find(".team-made").onclick = () => void made.open();
   find(".team-who button").onclick = e => { if ((e.currentTarget as HTMLElement).dataset.kind === "needs") conversation(); else document.getElementById("charBtn")!.click(); };
   let swipeX = 0, swipeY = 0;
   const stage = document.getElementById("stage")!;
@@ -643,8 +810,8 @@ export function createTeamPhone(h: Hooks) {
       updateLive(); if (mode === "work") renderWork();
     } catch { /* The next rejoin tries again. */ } finally { syncing = false; }
   }
-  h.gateway.on("hello", () => { if (bots.length) { void resync(); void loadRows(selected); } });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) { void resync(); void loadRows(selected); } });
+  h.gateway.on("hello", () => { if (bots.length) { void resync(); void loadRows(selected); peek(); } });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { void resync(); void loadRows(selected); peek(); } });
   // Rejoin after a dropped line without changing the shared connection used by the older apps.
   let wasOpen = h.gateway.status === "open";
   setInterval(() => { const open = h.gateway.status === "open"; if (open && !wasOpen) hello(); wasOpen = open; if (!document.hidden) updateWorkTime(); }, 1000);
@@ -708,7 +875,7 @@ export function createTeamPhone(h: Hooks) {
     chat: openChat,
     safety: acceptSafety,
     previewApproval(button: HTMLButtonElement) { if (!fixture) return false; button.disabled = true; button.textContent = "Preview: approved";  h.approvals.delete(fixture.approval.id); for (const list of rows.values()) for (const row of list) if (row.body.kind === "card" && row.body.ref === fixture.approval.id) row.body.state = "approved"; return true; },
-    state(s: State) { if (!s.on) return; bots = s.bots; lives = s.live; guard = s.guard; newer = s.update?.available === true; acceptSafety(s.safety); app.classList.add("team-on"); choose(selected || bots.find(b => b.lead)?.id || bots[0]?.id || ""); if (!joined) { joined = true; hello(); } },
+    state(s: State) { if (!s.on) return; bots = s.bots; lives = s.live; guard = s.guard; newer = s.update?.available === true; acceptSafety(s.safety); app.classList.add("team-on"); choose(selected || bots.find(b => b.lead)?.id || bots[0]?.id || ""); if (!joined) { joined = true; hello(); peek(); } },
     async preview() {
       fixture = await import("./fixtures"); h.approvals.set(fixture.approval.id, fixture.approval);
       fixture.rows.forEach(merge);

@@ -36,7 +36,7 @@ export function createCallbar(voice: Voice, words?: { on: () => boolean; open: (
     button("talk").setAttribute("aria-pressed", String(voice.inputOpen));
     const ready = !["connecting", "reconnecting"].includes(voice.state);
     for (const name of ["face", "mute", "talk", "stop"]) button(name).disabled = !ready;
-    const chosen = document.querySelector<HTMLElement>('.team-face[aria-pressed="true"]');
+    const chosen = document.querySelector<HTMLElement>('.team-face[aria-checked="true"]');
     const name = chosen?.getAttribute("aria-label")?.replace(/^Talk to /, "") ?? "Tavi";
     button("face").setAttribute("aria-label", `Talk to ${name}`);
     const svg = chosen?.querySelector("svg") ?? document.querySelector("#charStage svg");

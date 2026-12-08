@@ -60,6 +60,9 @@ const DEFS = {
   "ui.tap_to_talk": { schema: z.boolean(), def: false, raw: false },
   /** The phone's big bot drawn in 3D when its look is a pebble and the screen can do it. Off: the flat drawing, and nothing of the 3D one is fetched. */
   "ui.pebble_3d": { schema: z.boolean(), def: true, raw: false },
+  /** A small line of figures on the phone's conversation (visible height, keyboard, insets, where the typing box sits),
+   *  for checking how it fits the keyboard on a real phone. Switched on from the PC by whoever is checking; off by default. */
+  "ui.debug.keyboard": { schema: z.boolean(), def: false, raw: false },
   "brain.mode": { schema: z.enum(["fast", "balanced", "best"]), def: "balanced", raw: true },
   /** The most one piece of work (a job it takes away to do, Stage 21.1) may take and use: guards against a runaway, not
    *  a cap on ordinary work. When it reaches either, it stops and tells him what it has and what's left. */
@@ -85,6 +88,11 @@ const DEFS = {
   },
   /** How long a Siri Shortcut is kept waiting for the answer before "Working on it, I'll send it to your phone" (14.3). */
   "shortcut.wait_s": { schema: z.number().int().min(3).max(120), def: 20, raw: false },
+  /** Hands-free calls from the linked iPhone app (src/gateway/appVoice.ts, rest.ts): how long nobody speaks before the
+   *  PC rests the call, and how long the app stays resting before it ends the call. Sent with each call's start, so a
+   *  change applies from the next call without a new app. Within what the app accepts (5-120 s, 60-3600 s). */
+  "app.quiet_s": { schema: z.number().int().min(5).max(120), def: 20, raw: false },
+  "app.away_s": { schema: z.number().int().min(60).max(3600), def: 600, raw: false },
   /** The Brain (separate service): whether the assistant may start it when a job needs it, where it lives (empty:
    *  not set up), and the day's spend after which each step needs his OK again (US dollars, as it reports). */
   "brainlink.autostart": { schema: z.boolean(), def: true, raw: false },

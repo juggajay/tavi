@@ -44,10 +44,12 @@ import { bookPage, refInfo, refPageImage, refTile, warmRef } from "../reference/
 import { fileImage } from "../brain/fileTools.js";
 import { ownerPageTurn, savePage } from "../brain/pageTools.js";
 import { newsletterFile } from "../newsletter/route.js";
-import { fileMeta } from "../hq/ownership.js";
+import { fileMeta, itemBot } from "../hq/ownership.js";
 import { docPart } from "../files/library.js";
 import { handleModelPicture, handleModelUpload, handlePadPicture, handlePadShown, handlePictureUpload, handleV2, recentPadWords } from "./api-v2.js";
 import { handleShortcut, saveAttachment, shortcutRequest, type ShortcutTurn } from "./shortcut.js";
+import { handleAppLink, handleLinkSetup, usePhoneBase } from "./appLink.js";
+import { createAppVoice, type AppCaller } from "./appVoice.js";
 import { handleShopRoute } from "../drawings/shop.js";
 import { checkedPad, checkedPick, describeScreen, sheetPickWords } from "./surface.js";
 import { sheetForPad } from "../store/pad-sheet.js";
@@ -172,8 +174,11 @@ const call = new VoiceCall({
   remember,
   sitdown: sitdownOn,
   // Stage 18: at a round table (and for the words that start one) the gateway acts on his words itself, hand-over or not
+  // (not on a hands-free call from the linked iPhone app: it can't play a table's other voices, so those words go to the bot)
   table: () => table.on,
-  startsTable: (text) => !table.on && table.wants(text),
+  startsTable: (text) => !table.on && !appVoice.live() && table.wants(text),
+  // his words and the voice's speech, for the linked app's rest clock (appVoice.ts, rest.ts)
+  activity: (a) => appVoice.activity(a),
   guest: () => guestConfig().name,
   echo: (text, heard) => table.echo(text, heard),
 });
@@ -486,6 +491,30 @@ function muteCallVoice(muted: boolean) {
   toEach((c) => (c.v === 2 ? { type: "call_voice", muted } : null));
 }
 
+/* ---------- the linked iPhone app's hands-free calls (appVoice.ts): the same one live call, started with its key ---------- */
+const appVoice = createAppVoice({
+  start: (o) => startCall(o),
+  generation: () => live.generation,
+  hangUp: (reason) => endLive(undefined, reason),
+  voiceReady: () => !!openaiKey(),
+  safety: () => (hq ? hq.guard.level() : null),
+  bot: (id) => {
+    if (!hq) return process.env.LH_V3 === "1" ? null : { id: "tavi", name: assistantName() ?? "Tavi" };
+    const members = hq.members();
+    const b = id === undefined ? members.find((m) => m.lead) ?? members[0] : members.find((m) => m.id === id);
+    return b ? { id: b.id, name: b.name } : id === undefined ? null : undefined;
+  },
+  timings: () => ({ quiet_s: getSettings()["app.quiet_s"], away_s: getSettings()["app.away_s"] }),
+  // when to rest: what the call is doing (voiceCall.ts)
+  view: () => ({ busy: call.working, answers: call.answers, question: call.questionOpen }),
+  // resting: the PC's own second lock (voiceCall.ts rest), and the microphone's sound muted at the voice service's end
+  // as well as on the phone; awake: both undone. Nothing is sent that would make the voice speak first.
+  changed: (state) => {
+    call.rest(state === "resting");
+    live.sideband?.send({ type: state === "resting" ? "session.input_audio.mute" : "session.input_audio.unmute" });
+  },
+});
+
 /* ---------- Siri and the Action Button (Stage 14.3): a Shortcut's message is the owner's own turn ---------- */
 const shortcutTurns: ShortcutTurn = {
   botChoice: true,
@@ -544,7 +573,8 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, carrie
     return { spoken: hello, fast: true };
   }
   // The round table (Stage 17): on, or these words bring the guest in. It says its own lines; the voice is closed quietly.
-  if (utterance && table.wants(utterance)) return table.handOver(utterance, { origin: owner, clientId: ownerId, jobId, heard });
+  // (A hands-free call from the linked iPhone app doesn't start one: the app can't play the table's other voices.)
+  if (utterance && (table.on || !appVoice.live()) && table.wants(utterance)) return table.handOver(utterance, { origin: owner, clientId: ownerId, jobId, heard });
   const request = [
     `Context:\n${buildContext(utterance, ownerId ? describeScreen(ownerId) : undefined)}`,
     ...(recentPadWords() ? [recentPadWords()] : []),
@@ -588,6 +618,67 @@ function endLive(usage?: unknown, reason?: string) {
   call.end(usage, reason);
   live.sideband?.close();
   live.sideband = undefined;
+  appVoice.ended(reason); // a call from the linked iPhone app is told why it ended
+}
+
+/**
+ * Start the one live call: for the web apps (POST /api/session) and the linked iPhone app (appVoice.ts) alike. Any other
+ * call ends first, the voice service makes the session from the device's offer, and the side link is attached.
+ * generation: the call's generation when the request came in (a hang up while its offer was still arriving wins).
+ * app: the linked app it is for; its turns belong to no screen, so every answer is said in the call's own voice.
+ */
+async function startCall(o: { sdp: unknown; clientId: unknown; bot: unknown; micMs: unknown; iceMs: unknown; generation: number; app?: AppCaller }) {
+  if (o.generation !== live.generation) return { status: 409, body: { error: "That call has ended." } };
+  if (typeof o.sdp !== "string" || !o.sdp.startsWith("v=")) return { status: 400, body: { error: "missing SDP offer" } };
+  voiceOwner = !o.app && typeof o.clientId === "string" && /^[\w-]{1,64}$/.test(o.clientId) ? o.clientId : null;
+  callBot = hq?.pick("", typeof o.bot === "string" ? o.bot : undefined).bot.id;
+  endLive();
+  const pendingSetup = new AbortController();
+  live.setup = pendingSetup;
+  callVoiceBot = callBot;
+  const asked = Date.now();
+  const onCall = hq?.pick("", callBot).bot;
+  let session;
+  try {
+    session = await createLiveSession(openaiKey(), o.sdp, onCall?.voice ?? VOICE, process.env.LH_V3 === "1" && onCall ? { name: onCall.name } : undefined, pendingSetup.signal, !!o.app);
+  } catch (error) {
+    if (pendingSetup.signal.aborted) return { status: 409, body: { error: "That call has ended." } };
+    throw error;
+  } finally {
+    if (live.setup === pendingSetup) live.setup = undefined;
+  }
+  if (pendingSetup.signal.aborted) return { status: 409, body: { error: "That call has ended." } };
+  console.log(`[live] session ${session.id} created`);
+  // How long the call took to set up, for when a start feels slow: the microphone and the device's own network
+  // check (timed on the device), then the voice service making the session.
+  const took = (v: unknown) => (typeof v === "number" && v >= 0 && v < 120_000 ? Math.round(v) : null);
+  const setup = { mic_ms: took(o.micMs), ice_ms: took(o.iceMs), session_ms: Date.now() - asked, ...(o.app ? { app: o.app.id } : {}) };
+  const sb = new Sideband(openaiKey(), session.id, onLiveEvent, (why) => {
+    console.warn(`[live] ${why}`);
+    if (live.sideband !== sb) return;
+    toAll({ type: "live", state: "degraded", message: "Lost the link to the voice service." });
+    appVoice.lost(sb.sessionId);
+  });
+  live.sideband = sb;
+  call.attach(sb, session.id);
+  audit("voice", "call.setup", session.id, setup);
+  if (callBot) hq?.callChanged(callBot);
+  if (table.on) muteCallVoice(true); // a round table already on: the call's voice is muted from the start (18.1)
+  sb.attach().then(
+    () => {
+      if (live.sideband !== sb) return;
+      console.log("[live] sideband attached");
+      // a round table already on (started by typing): the voice hands everything over while it lasts (Stage 17)
+      if (table.on) sb.send({ type: "session.instructions.append", delegation_id: null, content: TABLE_VOICE_LINE(table.state().names) });
+    },
+    (err) => {
+      if (live.sideband !== sb) return;
+      console.error("[live] sideband attach failed:", err.message);
+      toAll({ type: "live", state: "degraded", message: "Voice connected, but I can't hear its requests. Restart the session." });
+      appVoice.lost(sb.sessionId);
+    },
+  );
+  return { status: 201, body: { session: { id: session.id }, transport: { type: "webrtc", sdp: session.answerSdp } } };
 }
 
 /* ---------- setup app helpers ---------- */
@@ -612,6 +703,7 @@ async function getPhoneUrl() {
   }
   return phoneUrl;
 }
+usePhoneBase(getPhoneUrl); // a link for the iPhone app made on the PC points at the phone's address
 
 async function setupStatus() {
   // An existing sign-in entry still counts until the owner installs the current one.
@@ -634,6 +726,9 @@ async function setupStatus() {
     pendingApprovals: pendingApprovals().length,
   };
 }
+
+/** The team as the linked iPhone app is told it when it links (its ids and names; which one leads). */
+const appBots = () => (hq?.members() ?? []).map((b) => ({ id: b.id, name: b.name, lead: !!b.lead }));
 
 /** Nothing said yet, by either side (test lines don't count): the very first run. */
 const neverSpoken = () => !db.prepare("SELECT 1 FROM conversation_log WHERE role IN ('user','assistant') AND channel != 'test' LIMIT 1").get();
@@ -758,6 +853,8 @@ const server = createServer(async (req, res) => {
     }
     /* ---------- v2 apps (built from ui/ into web/dist): phone at /v2, desktop at /desktop (PC only) ---------- */
     if (req.method === "GET" && url.pathname === "/v2") return serveApp(res, path.join(DIST, "phone.html"), req.headers.host);
+    // the phone's page for linking Tavi's iPhone app (ui/src/link-app): one button, served like the phone's app
+    if (req.method === "GET" && url.pathname === "/link-app") return serveApp(res, path.join(DIST, "link-app.html"), req.headers.host);
     const entry = entryPage(url.pathname);
     if (req.method === "GET" && entry?.local) {
       if (!isLocal(req)) return send(res, 404, { error: "The desktop app is only available on the PC." });
@@ -850,7 +947,8 @@ const server = createServer(async (req, res) => {
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 50));
       const q = url.searchParams.get("q");
       const items = q ? findItems(q, limit) : scope === "today" ? shownToday() : recentItems(limit);
-      return send(res, 200, { items });
+      // which bot made each one (null: from before the team), for the phone's list of what the team has made
+      return send(res, 200, { items, made_by: Object.fromEntries(items.map((i) => [i.id, itemBot(i)])) });
     }
     // A list row that points at a place on a sheet: open it as a sheet item of its own (kept, so "zoom out",
     // "keep that handy" and "shown today" work on it), ringed at the row's label.
@@ -1035,64 +1133,25 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/shortcut/watch") return await (await import("../body/packet-door.js")).handleWatchPacket(req, res, url);
     // A body scan from Tavi's own iPhone app (src/body/scan/door.ts): its one-time ticket is its permission.
     if (url.pathname.startsWith("/api/scan/") && await (await import("../body/scan/door.js")).handleScanDoor(req, res, url)) return;
+    // Tavi's own iPhone app for hands-free voice (src/gateway/appLink.ts): linked once by a one-time ticket made in his
+    // own apps; from then on its key, which opens its voice calls and nothing else.
+    if (url.pathname.startsWith("/api/app/link/") && await handleAppLink(req, res, url, appBots)) return;
+    if (await handleLinkSetup(req, res, url, { isLocal, sameOrigin, removed: (id) => appVoice.removed(id) })) return;
     if (req.method === "POST" && url.pathname === "/api/session") {
       if (!sameOrigin(req)) return send(res, 403, { error: "origin not allowed" });
       if (!openaiKey()) return send(res, 503, { error: "No OpenAI key yet. Add OPENAI_API_KEY to .env and restart." });
       const generation = live.generation;
       const { sdp, client_id, bot, mic_ms, ice_ms } = JSON.parse(await readBody(req));
-      if (generation !== live.generation) return send(res, 409, { error: "That call has ended." });
-      if (typeof sdp !== "string" || !sdp.startsWith("v=")) return send(res, 400, { error: "missing SDP offer" });
-      voiceOwner = typeof client_id === "string" && /^[\w-]{1,64}$/.test(client_id) ? client_id : null;
-      callBot = hq?.pick("", typeof bot === "string" ? bot : undefined).bot.id;
-      endLive();
-      const pendingSetup = new AbortController();
-      live.setup = pendingSetup;
-      callVoiceBot = callBot;
-      const asked = Date.now();
-      const onCall = hq?.pick("", callBot).bot;
-      let session;
-      try {
-        session = await createLiveSession(openaiKey(), sdp, onCall?.voice ?? VOICE, process.env.LH_V3 === "1" && onCall ? { name: onCall.name } : undefined, pendingSetup.signal);
-      } catch (error) {
-        if (pendingSetup.signal.aborted) return send(res, 409, { error: "That call has ended." });
-        throw error;
-      } finally {
-        if (live.setup === pendingSetup) live.setup = undefined;
-      }
-      if (pendingSetup.signal.aborted) return send(res, 409, { error: "That call has ended." });
-      console.log(`[live] session ${session.id} created`);
-      // How long the call took to set up, for when a start feels slow: the microphone and the device's own network
-      // check (timed on the device), then the voice service making the session.
-      const took = (v: unknown) => (typeof v === "number" && v >= 0 && v < 120_000 ? Math.round(v) : null);
-      const setup = { mic_ms: took(mic_ms), ice_ms: took(ice_ms), session_ms: Date.now() - asked };
-      const sb = new Sideband(openaiKey(), session.id, onLiveEvent, (why) => {
-        console.warn(`[live] ${why}`);
-        if (live.sideband === sb) toAll({ type: "live", state: "degraded", message: "Lost the link to the voice service." });
-      });
-      live.sideband = sb;
-      call.attach(sb, session.id);
-      audit("voice", "call.setup", session.id, setup);
-      if (callBot) hq?.callChanged(callBot);
-      if (table.on) muteCallVoice(true); // a round table already on: the call's voice is muted from the start (18.1)
-      sb.attach().then(
-        () => {
-          if (live.sideband !== sb) return;
-          console.log("[live] sideband attached");
-          // a round table already on (started by typing): the voice hands everything over while it lasts (Stage 17)
-          if (table.on) sb.send({ type: "session.instructions.append", delegation_id: null, content: TABLE_VOICE_LINE(table.state().names) });
-        },
-        (err) => {
-          if (live.sideband !== sb) return;
-          console.error("[live] sideband attach failed:", err.message);
-          toAll({ type: "live", state: "degraded", message: "Voice connected, but I can't hear its requests. Restart the session." });
-        },
-      );
-      return send(res, 201, { session: { id: session.id }, transport: { type: "webrtc", sdp: session.answerSdp } });
+      const started = await startCall({ sdp, clientId: client_id, bot, micMs: mic_ms, iceMs: ice_ms, generation });
+      return send(res, started.status, started.body);
     }
     if (req.method === "POST" && url.pathname === "/api/session/close") {
-      endLive(undefined, "hung up");
+      // (the web apps' own call: a call from the linked iPhone app is ended by the app, or by starting one here)
+      if (!appVoice.live()) endLive(undefined, "hung up");
       return send(res, 200, { ok: true });
     }
+    // The linked iPhone app's calls (src/gateway/appVoice.ts): its key, not an origin, is what lets it in.
+    if (url.pathname.startsWith("/api/app/voice/") && await appVoice.handle(req, res, url)) return;
 
     if (url.pathname === "/api/connections" && await handleConnections(req, res, url, { isLocal, sameOrigin, readBody, send })) return;
 
@@ -1610,7 +1669,10 @@ server.listen(PORT, HOST, () => {
     if (push) await pushToAll(notice.title, notice.spoken, { urgent: notice.priority === "urgent", tag: notice.id });
     // A piece of work is done (Stage 21.3): on a call, said out loud when he isn't mid-sentence (the brain's words, once).
     const work = /^task:(.+)$/.exec(notice.source ?? "")?.[1];
-    if (call.live && !table.on && (work || process.env.LH_V3 === "1")) void call.announce(notice.spoken, work ?? notice.source ?? notice.id).then((said) => said && markSeen([notice.id]));
+    if (call.live && !table.on && (work || process.env.LH_V3 === "1")) {
+      appVoice.workDone(); // (a hands-free call's quiet clock starts again)
+      void call.announce(notice.spoken, work ?? notice.source ?? notice.id).then((said) => said && markSeen([notice.id]));
+    }
     else if (live.sideband) live.sideband.send({ type: "session.instructions.append", delegation_id: null, content: `New update for the user (mention it when there's a natural pause): ${notice.spoken}` });
   });
   setBundlePush(async (title, body) => void (await pushToAll(title, body, { tag: "followups" })));
@@ -1717,4 +1779,4 @@ server.listen(PORT, HOST, () => {
 });
 
 /** For tests that run the gateway in-process (tests/gateway.ts); voiceCall takes a scripted call. */
-export { server, call as voiceCall, table as roundTable };
+export { server, call as voiceCall, table as roundTable, appVoice };

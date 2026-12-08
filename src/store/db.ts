@@ -677,6 +677,18 @@ export const MIGRATIONS: string[] = [
   ROUTINE_SCHEMA,
   STATS_SCHEMA,
   BODY_SCANS_SCHEMA,
+  `
+  -- 38: Tavi's own iPhone app, linked once with a one-time ticket, for hands-free voice (src/gateway/appLink.ts). Only a
+  -- hash of each app's key is kept; the key itself went once to the app, inside the ticket's HTTPS answer.
+  CREATE TABLE app_links (
+    id TEXT PRIMARY KEY,                -- app_<16 hex>
+    name TEXT NOT NULL,                 -- the device's name, as the app sent it (1 to 40 characters)
+    key_hash TEXT NOT NULL UNIQUE,      -- sha256 of the key, hex
+    made_at TEXT NOT NULL,
+    last_used TEXT,
+    removed_at TEXT                     -- set when he removes it (or links that device again); the key stops working at once
+  );
+  `,
 ];
 
 function migrate() {

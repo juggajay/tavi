@@ -10,12 +10,63 @@
 .team button{border-radius:16px;touch-action:manipulation}
 .team button:disabled{opacity:.5}
 .team-top{position:absolute;z-index:34;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top,0px) + 12px) calc(env(safe-area-inset-right,0px) + 14px) 8px calc(env(safe-area-inset-left,0px) + 14px);display:flex;gap:10px;align-items:flex-start;pointer-events:none}
-.team-top nav{display:flex;gap:6px;flex:1;overflow-x:auto;scrollbar-width:none;pointer-events:auto;padding:3px}
-.team-face{position:relative;width:46px;min-width:46px;flex-shrink:0;display:grid;place-items:center;color:var(--ink-2);padding:3px;border-radius:50%!important}
-.team-face svg{width:36px;height:36px;opacity:.65}
-.team-face span{display:none}
-.team-face[aria-pressed=true] svg{opacity:1}
-.team-face .team-tiny-bubble{display:none;position:absolute;right:0;top:0;width:20px;height:14px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);align-items:center;justify-content:center;gap:2px;pointer-events:none}
+/* Who he is talking to: one face and its name, a small chevron when there is a team to choose from */
+.team-top nav{display:flex;flex:1;min-width:0;pointer-events:auto}
+.team .team-pick{position:relative;display:flex;align-items:center;gap:9px;max-width:100%;min-height:48px;padding:2px 10px 2px 2px;border-radius:24px;color:var(--ink);text-align:left;transition:background-color .15s}
+.team .team-pick:active,.team .team-pick[aria-expanded=true]{background:var(--hover)}
+.team-pick-face{flex:none;width:42px;height:42px;display:grid;place-items:center}
+.team-pick-face svg{width:42px;height:42px}
+.team-pick-name{min-width:0;font:600 17px/1.2 var(--f-ui);letter-spacing:-.015em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.team-pick-chev{flex:none;width:16px;height:16px;margin-left:-3px;color:var(--ink-3);transition:transform .2s var(--ease)}
+.team-pick[aria-expanded=true] .team-pick-chev{transform:rotate(180deg)}
+.team-pick-mark{position:absolute;left:34px;top:4px;width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2.5px var(--bg)}
+/* the menu of the team: a small card under the face, one row per bot, and how the screen looks at its foot */
+.team-menu-shade{position:absolute;inset:0;z-index:35}
+.team-menu{position:absolute;z-index:36;top:calc(env(safe-area-inset-top,0px) + 64px);left:calc(env(safe-area-inset-left,0px) + 10px);width:min(318px,calc(100% - 20px - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px)));max-height:calc(100% - env(safe-area-inset-top,0px) - 84px);overflow-y:auto;overscroll-behavior:contain;padding:6px;border-radius:20px;background:var(--raised);box-shadow:0 0 0 1px var(--line),0 18px 44px -14px var(--shadow);transform-origin:24px 0;animation:team-drop .16s var(--ease-out)}
+@keyframes team-drop{from{opacity:0;transform:translateY(-6px) scale(.97)}to{opacity:1;transform:none}}
+.team-menu-bots{display:grid;gap:2px}
+.team .team-face{position:relative;display:flex;align-items:center;gap:12px;width:100%;min-height:56px;padding:6px 12px 6px 7px;border-radius:14px;text-align:left;color:var(--ink);transition:background-color .15s}
+.team .team-face:active{background:var(--sunk)}
+.team-face[aria-checked=true]{background:var(--hover)}
+.team-row-face{flex:none;width:40px;height:40px;display:grid;place-items:center}
+.team-row-face svg{width:40px;height:40px}
+.team-row-words{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.team-row-words b{font:500 16px/1.25 var(--f-ui);letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.team-row-words small{font-size:13px;line-height:1.3;color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.team-row-words small[data-state=working]{color:var(--ink-2)}
+.team-row-words small[data-state=needs-your-ok]{color:var(--warn);font-weight:500}
+.team-row-words small[data-state=new-reply]{color:var(--accent-ink);font-weight:500}
+.team-row-dot{display:none;flex:none;width:9px;height:9px;border-radius:50%;background:var(--accent)}
+.team-face[data-unread=true] .team-row-dot{display:block}
+.team-face[data-needs=true] .team-row-dot{display:block;background:#f2bf65}
+/* the Made list: a sheet of the same height whatever the box finds, the box staying at the top as the list scrolls */
+.team-panel[data-layer=made]{height:calc(100% - env(safe-area-inset-top,0px) - 82px - var(--team-lift,0px) - var(--team-vv-top,0px))}
+.team-panel[data-layer=made] .team-body{flex:1;padding-top:0}
+.team-made-find{position:sticky;top:0;z-index:1;margin:0 -20px;padding:12px 20px 6px;background:var(--bg)}
+.team .team-made-find input{display:block;width:100%;height:44px;padding:0 16px;border-radius:22px;border:1px solid var(--line);background:var(--raised);font-size:16px}
+.team .team-made-find input:focus-visible{outline:none;border-color:var(--accent)}
+.team-made-find input::placeholder{color:var(--ink-3)}
+.team-made-day{margin:16px 0 2px;font:600 13px/1.3 var(--f-ui);letter-spacing:.01em;color:var(--ink-3)}
+.team-made-rows{list-style:none;margin:0;padding:0}
+.team-made-rows>li{padding:0}
+.team .team-made-row{display:flex;align-items:center;gap:12px;width:calc(100% + 12px);min-height:60px;padding:8px 6px;margin:0 -6px;border-radius:14px;text-align:left;color:var(--ink)}
+.team .team-made-row:active{background:var(--sunk)}
+.team-made-row .team-made-sign{flex:none;width:40px;height:40px;border-radius:12px;background:var(--raised);box-shadow:0 0 0 1px var(--line);display:grid;place-items:center;color:var(--ink-2)}
+.team-made-sign svg{width:20px;height:20px}
+.team-made-row .team-made-words{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.team-made-words b{font:500 16px/1.3 var(--f-ui);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.team-body .team-made-words small{display:flex;align-items:center;gap:5px;font-size:13px;line-height:18px;color:var(--ink-3)}
+.team-made-row .team-made-face{flex:none;width:18px;height:18px;display:grid;place-items:center}
+.team-made-face svg{width:18px;height:18px}
+.team-made-row .team-made-pin{flex:none;width:15px;height:15px;color:var(--accent-ink)}
+.team-made-pin svg{width:15px;height:15px;display:block}
+.team-made-empty{margin:28px 0;text-align:center;color:var(--ink-3)}
+.team-on:has(> .team-first-conversation) .team-top .team-made{visibility:hidden}
+/* light or dark: a small, quiet three-way choice at the menu's foot */
+.team-theme{display:grid;grid-template-columns:repeat(3,1fr);gap:2px;margin:8px 3px 3px;padding:3px;border-radius:14px;background:var(--sunk)}
+.team .team-theme button{min-height:44px;min-width:0;border-radius:11px;font:500 14px/1 var(--f-ui);color:var(--ink-2);transition:background-color .15s,color .15s}
+.team .team-theme button[aria-checked=true]{background:var(--raised);color:var(--ink);box-shadow:0 0 0 1px var(--line),0 2px 6px -3px var(--shadow)}
+.team-face .team-tiny-bubble{display:none;position:relative;flex:none;width:24px;height:16px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink-2);align-items:center;justify-content:center;gap:2px;pointer-events:none}
 .team-face[data-busy=true] .team-tiny-bubble{display:flex}
 .team-tiny-bubble::before,.team-tiny-bubble::after{content:"";position:absolute;width:4px;height:4px;left:0;bottom:-5px;border-radius:50%;background:var(--bg);border:1px solid var(--line)}
 .team-tiny-bubble::after{width:2px;height:2px;left:-3px;bottom:-8px}
@@ -29,9 +80,11 @@
 .thought-dot:nth-child(3){animation-delay:.4s}
 @keyframes thought-pulse{0%,60%,100%{opacity:.3}30%{opacity:1}}
 @media(prefers-reduced-motion:reduce){.team-bubble{transition:none!important}.thought-dot{animation:none!important;opacity:1}}
-.team-face[data-needs=true]::after{content:"";position:absolute;right:0;top:0;width:7px;height:7px;border-radius:50%;background:#f2bf65;box-shadow:0 0 0 3px var(--bg)}
 .team-shield,.team-top .team-more{width:44px;height:44px;display:grid;place-items:center;pointer-events:auto;color:var(--ink-3)}
-.team-top .team-more{margin-left:auto}
+/* Made: everything the team has made, one tap from the top (made.ts) */
+.team .team-made{flex:none;display:flex;align-items:center;gap:6px;height:44px;margin-left:auto;padding:0 12px 0 10px;border-radius:22px;pointer-events:auto;color:var(--ink-2);font:500 15px/1 var(--f-ui);transition:background-color .15s}
+.team .team-made:active{background:var(--hover)}
+.team-made svg{flex:none;width:21px;height:21px}
 .team-top .team-more svg{width:23px;height:23px}
 .team-shield svg{width:23px;height:23px}
 .team-stopped .team-shield{color:#f2bf65}
@@ -61,7 +114,7 @@ body.call-open .team-home{display:none}
 /* Under the bot: its name, and one quiet line only when there is something to do. */
 .team-on .team-who{position:relative;z-index:3;display:flex;flex-direction:column;align-items:center;gap:2px;margin-top:-4px;flex-shrink:0}
 .team-who b{font:500 17px/1.3 var(--f-ui);letter-spacing:-.01em;color:var(--ink-2)}
-.team-who button{min-height:36px;padding:4px 14px;font:400 14px/1.3 var(--f-ui);color:var(--ink-3)}
+.team-who button{min-height:44px;padding:4px 14px;font:400 14px/1.3 var(--f-ui);color:var(--ink-3)}
 .team-who button[data-kind=needs]{color:var(--warn);font-weight:500}
 .team-on .team-work{position:relative;z-index:3;max-width:100%;font-size:14px;line-height:1.5;text-align:center;color:var(--ink-2);margin-top:-4px}
 .team-work>button{min-height:44px;padding:4px 0;max-width:100%;font:inherit;text-wrap:balance}
@@ -74,7 +127,7 @@ body.call-open .team-home{display:none}
 .team-on.team-stopped .pull{top:calc(env(safe-area-inset-top,0px) + 122px)}
 .team-on.fs .pull{top:0;--sat:env(safe-area-inset-top,0px)}
 /* Full screen (a page, or a bot's computer): only the safety switch stays on top, clear of the close button. */
-.team-on.fs .team-top nav,.app:has(.team-full:not([hidden])) .team-top nav,.team-on.fs .team-top .team-more,.app:has(.team-full:not([hidden])) .team-top .team-more{visibility:hidden}
+.team-on.fs .team-top nav,.app:has(.team-full:not([hidden])) .team-top nav,.team-on.fs .team-top .team-more,.app:has(.team-full:not([hidden])) .team-top .team-more,.team-on.fs .team-top .team-made,.app:has(.team-full:not([hidden])) .team-top .team-made{visibility:hidden}
 .team-on.fs .fsc{right:60px}
 .team-shade{position:absolute;inset:0;z-index:31;background:var(--scrim);backdrop-filter:blur(5px)}
 .team-panel{position:absolute;z-index:32;left:8px;right:8px;bottom:0;max-height:calc(100% - env(safe-area-inset-top,0px) - 82px);background:var(--bg);border-radius:26px 26px 0 0;box-shadow:0 0 0 1px var(--line);display:flex;flex-direction:column;overflow:hidden;outline:none;animation:team-arrive .25s ease-out}
@@ -168,7 +221,7 @@ body.call-open .team-home{display:none}
 @media(orientation:landscape){.team-full>header{padding-top:6px;padding-bottom:6px}.team-full .team-body>p:first-child{display:none}.team-screen-status{margin:2px!important}.team-full{max-height:none}}
 @media(prefers-reduced-motion:reduce){.team *,.team-on #charStage,.team-on .rings span{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 .team-on .stage{touch-action:none}
-.team-panel{bottom:var(--team-lift,0px);max-height:calc(100% - env(safe-area-inset-top,0px) - 82px - var(--team-lift,0px))}.team-panel:has(.team-compose){height:calc(100% - env(safe-area-inset-top,0px) - 82px - var(--team-lift,0px))}.team-full{bottom:0;max-height:none}
+.team-panel{bottom:var(--team-lift,0px);max-height:calc(100% - env(safe-area-inset-top,0px) - 82px - var(--team-lift,0px) - var(--team-vv-top,0px))}.team-panel:has(.team-compose){height:calc(100% - env(safe-area-inset-top,0px) - 82px - var(--team-lift,0px) - var(--team-vv-top,0px))}.team-full{bottom:0;max-height:none}
 .team-on{color:var(--ink)}
 @media(prefers-reduced-motion:reduce){.team *::before,.team *::after{animation:none!important;transition:none!important}}
 @media(prefers-reduced-motion:reduce){.team-on[data-team-state=listening] .rings span:first-child{opacity:.5;transform:translate(-50%,-50%) scale(1.1)}}
@@ -179,7 +232,7 @@ body.call-open .team-home{display:none}
 .team-panel[data-layer=more] .team-card{background:transparent;border-radius:0;padding:12px 0;border-bottom:1px solid var(--line);min-height:48px;margin:0}
 @media(prefers-reduced-motion:reduce){.team-on[data-state=listening]:not([data-team-state=stopped]):not([data-team-state=needs-you]) .rings span:first-child{opacity:.5;transform:translate(-50%,-50%) scale(1.1)}}
 .team-library-search{display:flex;gap:8px;margin:12px 0}.team-library-search input{min-width:0;width:100%}.team-library-search button{flex-shrink:0;min-width:100px;padding:8px 12px;background:var(--raised)}.team-card[href]{color:var(--ink);text-decoration:none;min-height:44px}
-.team-settings-header{display:flex;align-items:center;justify-content:space-between;padding:4px 0 12px;border-bottom:1px solid var(--line)}
+.team-settings-header{display:flex;align-items:center;justify-content:space-between;padding:4px 0 12px 14px;border-bottom:1px solid var(--line)}
 .team-settings-header h2{font-size:19px;font-weight:500;margin:0}
 .team-settings-header button{width:44px;height:44px;color:var(--ink-2);font-size:28px}
 .team-on .quick:has(.team-settings-header)>.grab{display:none}
@@ -202,7 +255,9 @@ body.call-open .team-home{display:none}
 .team-on .team-first-conversation{--ink:inherit;--ink-2:inherit;--ink-3:inherit;}
 
 /* ---------- The conversation: the whole screen, no box and no rules. Spacing does the separating. ---------- */
-.team-panel[data-layer=conversation]{left:0;right:0;top:0;bottom:var(--team-lift,0px);height:auto;max-height:none;border-radius:0;box-shadow:none;padding-top:env(safe-area-inset-top,0px)}
+/* Sized to the part of the screen the keyboard leaves (phone.ts fitNow): the typing box is its last row. */
+.team-panel[data-layer=conversation]{left:0;right:0;top:var(--team-vv-top,0px);bottom:auto;height:var(--team-vv-h,100%);max-height:none;border-radius:0;box-shadow:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}
+body.call-open .team-panel[data-layer=conversation]{max-height:none}
 .app:has(.team-panel[data-layer=conversation]:not([hidden])) .team-top{visibility:hidden}
 .team-panel[data-layer=conversation]>header{border-bottom:0;padding:10px 8px 6px 18px;gap:10px}
 .team-head-face{flex:none;width:36px;height:36px;display:grid;place-items:center}
@@ -225,6 +280,9 @@ body.call-open .team-home{display:none}
 .team-panel[data-layer=conversation] .team-body summary::-webkit-details-marker{display:none}
 .team-panel[data-layer=conversation] .team-body summary::marker{content:""}
 .team-panel[data-layer=conversation] .team-body details>summary::before{content:"›";flex:none;transition:transform .2s}
+/* the quiet line stays 32 px to look at, and takes a fingertip */
+.team-panel[data-layer=conversation] .team-body details>summary{position:relative}
+.team-panel[data-layer=conversation] .team-body details>summary::after{content:"";position:absolute;inset:-6px 0}
 .team-panel[data-layer=conversation] .team-body details[open]>summary::before{transform:rotate(90deg)}
 .team-panel[data-layer=conversation] .team-body details ol{padding:2px 0 8px 20px;font-size:13.5px;color:var(--ink-2)}
 .team-panel[data-layer=conversation] .team-body details li{padding:3px 0}
@@ -249,6 +307,15 @@ body.call-open .team-home{display:none}
 .team-on .team-compose .team-send{background:var(--accent);color:var(--on-accent)}
 .team-on .team-compose .team-send svg{width:19px;height:19px}
 .team-compose:has(textarea:placeholder-shown) .team-send{display:none}
+/* With the keyboard up the box sits just above it: the home indicator's inset is under the keyboard, not under the box.
+   On a call the call bar below already keeps clear of that inset. */
+body.call-open .team-panel .team-compose{margin-bottom:10px}
+.app.team-keyboard .team-panel .team-compose{margin-bottom:6px}
+.team-keyboard .team-body{padding-bottom:16px}
+.app.team-sheet.team-keyboard .shots,body.call-open .app.team-sheet .shots{bottom:calc(72px + var(--team-lift,0px))}
+.team-inset{position:fixed;left:0;bottom:0;width:0;height:env(safe-area-inset-bottom,0px);visibility:hidden;pointer-events:none}
+/* the keyboard figures, only when switched on from the PC (ui.debug.keyboard): small, at the top, never in the way */
+.team-figures{position:absolute;z-index:2;right:8px;top:calc(env(safe-area-inset-top,0px) + 58px);margin:0;padding:1px 6px;border-radius:6px;font:500 10px/1.4 var(--f-mono);color:var(--ink-3);background:color-mix(in srgb,var(--bg) 85%,transparent);pointer-events:none;white-space:nowrap}
 .team-on .team-compose .team-dictate[data-state=recording]{background:var(--accent);color:var(--on-accent)}
 .team-panel[data-layer=conversation] .team-words ul+p,.team-panel[data-layer=conversation] .team-words ol+p{margin-top:10px}
 .team-panel[data-layer=conversation] .team-body .team-words ul,.team-panel[data-layer=conversation] .team-body .team-words ol{margin-top:6px}

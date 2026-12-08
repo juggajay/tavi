@@ -148,7 +148,16 @@ export type VoiceDeps = {
   progress?: (text: string) => boolean;
   /** When he has spoken since asking, an answer waits this long after his last words before it is read out (ms). */
   speakAfterMs?: number;
+  /** Each piece of his words and of the voice's speech as it comes (the linked iPhone app's rest clock, rest.ts). until:
+   * when that piece of the voice's speech finishes playing, on the wall clock, as near as the call's timeline tells. */
+  activity?: (a: Activity) => void;
 };
+export type Activity = { kind: "heard"; text: string } | { kind: "said"; until: number };
+
+/** Hands-free (the linked iPhone app) and resting: a hand-over is closed with this, and nothing is said. */
+export const REST_NOTE = "(Tavi) The owner has paused the conversation. Say nothing at all until they speak to you again.";
+/** Resting, and the voice started talking by itself: told to stop (the instruction that can interrupt its speech). */
+export const REST_HUSH = "(Tavi) The owner has paused the conversation and can't answer now. Stop, and say nothing until they speak to you again.";
 
 /** The one filler (Stage 10.5): said once, through the sideband, when an answer has taken FILLER_MS. */
 export const FILLER = "Still on it.";
@@ -220,8 +229,46 @@ export class VoiceCall {
   private lastTalk: { text: string; at: number } | null = null;
   /** The bot's last answer asked him something, and nothing of his has gone to a bot since: a yes or a no is his answer. */
   private asked = false;
+  /** A hands-free call from the linked iPhone app is resting (rest.ts, appVoice.ts): see rest(). */
+  resting = false;
+  /** How many answers a bot has given on this call (said or played): the rest clock tells a reply to his sign-off apart. */
+  answers = 0;
 
   constructor(private deps: VoiceDeps) {}
+
+  /**
+   * The linked app's call rests (on) or wakes. While it rests the PC holds a second lock behind the phone's own: nothing
+   * he says is kept or reaches a bot, a hand-over is closed with nothing said, the voice is told to stop if it starts
+   * talking by itself, and no finished work is announced (its notice stays on his screen). An answer to something he
+   * asked while awake is still said.
+   */
+  rest(on: boolean) {
+    if (this.resting === on) return;
+    this.resting = on;
+    if (!on) return;
+    // (words a hand-over is still gathering are its own: he asked before resting)
+    if (!this.gathering) this.userTurn = [];
+    this.claimable = null;
+    if (this.actTimer) clearTimeout(this.actTimer);
+    this.actTimer = null;
+    this.dropPromise();
+  }
+
+  /** Something he asked for on this call is being gathered, worked on, or answered and about to be said. */
+  get working() {
+    if (!this.sb) return false;
+    if (this.gathering > 0 || this.capturing || this.promise) return true;
+    for (const t of this.turns.values()) {
+      if (!this.currentCall(t) || t.ignored || t.superseded || t.stopped || t.abort.signal.aborted) continue;
+      if (!t.done) return true;
+      if (t.answered && !t.readOut && this.now() - t.finishedAt < 15_000) return true;
+    }
+    return false;
+  }
+  /** The bot's last answer asked him something. */
+  get questionOpen() {
+    return this.asked;
+  }
 
   private now() {
     return this.deps.now?.() ?? Date.now();
@@ -249,6 +296,8 @@ export class VoiceCall {
     this.end();
     this.callAbort = new AbortController();
     this.sb = sb;
+    this.resting = false;
+    this.answers = 0;
     this.manualInput = this.inputOpen = this.firstInput = false;
     this.pendingDelegation = null;
     if (sessionId) this.releaseControls = listenForCallControls(sessionId, message => this.control(message));
@@ -289,6 +338,8 @@ export class VoiceCall {
     if (this.promise) clearTimeout(this.promise.timer);
     this.promise = null;
     this.muted = false;
+    this.resting = false;
+    this.answers = 0;
   }
 
   send(e: Record<string, unknown>) {
@@ -338,6 +389,9 @@ export class VoiceCall {
     if (typeof e.type === "string" && e.type.length < 80) this.seen.set(e.type, (this.seen.get(e.type) ?? 0) + 1);
     switch (e.type) {
       case "session.input_transcript.delta": {
+        // resting (the linked app): nothing heard now is kept, logged or passed on
+        if (this.resting) break;
+        this.deps.activity?.({ kind: "heard", text: String(e.delta ?? "") });
         const first = this.promise?.words[0] ?? this.claimable?.words[0] ?? this.userTurn[0];
         const working = !this.deps.table?.() && !this.deps.sitdown?.() && this.latestWork && (!this.latestWork.done || this.spokenBefore(Number(e.start_ms ?? 0), this.latestWork.finishedAt));
         const h: Heard = { text: String(e.delta ?? ""), start: Number(e.start_ms ?? 0), end: Number(e.end_ms ?? 0), at: Date.now(), duringWork: first?.duringWork ?? !!working };
@@ -389,6 +443,13 @@ export class VoiceCall {
         this.line.end = Number(e.end_ms ?? start);
         this.lastVoiceEnd = this.line.end;
         this.armLineTimer();
+        // (where this piece ends on the call's clock is when it finishes playing: speech is played as it is made)
+        this.deps.activity?.({ kind: "said", until: this.t0 === null ? this.now() : Math.max(this.now(), this.t0 + this.line.end) });
+        // resting (the linked app): the voice started talking by itself, not reading out an answer he asked for
+        if (this.resting && fresh && !reading && this.sb) {
+          this.sb.send({ type: "session.instructions.append", delegation_id: null, content: REST_HUSH });
+          audit("voice", "hushed", null, { resting: true, at_ms: start });
+        }
         if (this.deps.table?.()) {
           // At a round table the voice only listens: something of its own is told to stop (he can't hear it anyway)
           if (fresh && !reading && this.sb) {
@@ -403,6 +464,12 @@ export class VoiceCall {
         const offset = Number(e.offset_ms ?? 0);
         this.clock(offset);
         if (d?.id) {
+          // resting (the linked app): no turn for anyone; closed with nothing to say
+          if (this.resting) {
+            this.sb?.send({ type: "session.thinking.append", delegation_id: d.id, content: REST_NOTE });
+            audit("voice", "ignored_resting", d.id, { at_ms: this.atMs() });
+            return;
+          }
           if (this.manualInput && !this.inputOpen && !this.gathering && !joinWords(this.userTurn)) {
             this.sb?.send({ type: "session.thinking.append", delegation_id: d.id, content: "" });
             return;
@@ -510,7 +577,7 @@ export class VoiceCall {
     if (!this.currentCall(turn) || turn.abort.signal.aborted) return;
     // What the voice said before this is a finished line; what it says from here is the answer (or the filler).
     this.flushLine();
-    if (kind !== "filler") turn.answered = true;
+    if (kind !== "filler") { turn.answered = true; this.answers++; }
     if (kind === "answer") this.asked = /\?["')\]]*\s*$/.test(content.trim());
     turn.sent.push(content);
     // (a turn the gateway started itself has no hand-over to answer: it goes to the session as a whole)
@@ -769,7 +836,7 @@ export class VoiceCall {
       const delivered = await this.deps.deliver(res.spoken, turn.id, turn.abort.signal);
       if (!this.currentCall(turn) || turn.abort.signal.aborted) return;
       if (delivered) {
-        turn.answered = true; turn.readOut = true;
+        turn.answered = true; turn.readOut = true; this.answers++;
         this.deps.remember?.(`Assistant (backend result): ${res.spoken}`);
         if (!turn.gateway) this.sb?.send({ type: "session.thinking.append", delegation_id: turn.id, content: "The bot's answer was played on the phone. Say nothing yourself." });
         audit("voice", "answered", turn.id, { bot: this.deps.bot?.(), pieces: 1, chars: res.spoken.length, ms: this.now() - handedAt, at_ms: this.atMs(), silent: true });
@@ -831,6 +898,11 @@ export class VoiceCall {
     return new Promise((resolve) => {
       const tick = async () => {
         if (!this.sb || this.sb !== session) return resolve(false);
+        // a resting hands-free call (the linked app) hears nothing it didn't ask for; the notice stays on his screen
+        if (this.resting) {
+          audit("voice", "result_not_said", ref, { why: "resting", at_ms: this.atMs() });
+          return resolve(false);
+        }
         if (this.quiet()) {
           if (this.deps.deliver && await this.deps.deliver(text, ref, this.callAbort.signal).catch(() => false)) {
             this.deps.remember?.(`Assistant (backend result): ${text}`);

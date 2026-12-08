@@ -19,6 +19,7 @@ import path from "node:path";
 import { audit } from "../../store/log.js";
 import { INCOMING_DIR, takeIn } from "./service.js";
 import { decodeDepthU16, MAX_FRAMES, readScanJson, validName } from "./read-contract.js";
+import { reachable } from "../../gateway/tailnet.js";
 
 export const LIFETIME_MS = 30 * 60_000;
 export const MAX_FILE = 8_000_000;
@@ -66,16 +67,9 @@ export function makeTicket(o: { host: string; onPc: boolean; setUp?: string | nu
   return { ticket_url: ticketUrl, app_url: `taviar://scan?ticket=${encodeURIComponent(ticketUrl)}`, expires_at: new Date(t.expires).toISOString() };
 }
 
-/** Only from this PC's loopback, and a forwarded request only from a tailnet address (never Funnel). */
-export function reachable(req: IncomingMessage) {
-  const remote = req.socket.remoteAddress ?? "";
-  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(remote)) return false;
-  if (req.headers["tailscale-funnel-request"]) return false;
-  const fwd = String(req.headers["x-forwarded-for"] ?? "").split(",")[0].trim();
-  if (!fwd) return !req.headers["x-forwarded-host"];
-  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(fwd)) return true;
-  return /^fd7a:115c:a1e0:/i.test(fwd);
-}
+// (only from this PC's loopback, and a forwarded request only from a tailnet address, never Funnel: src/gateway/tailnet.ts,
+// shared with the linked iPhone app's voice door)
+export { reachable };
 const json = (res: ServerResponse, status: number, value: unknown) => {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
   res.end(JSON.stringify(value));

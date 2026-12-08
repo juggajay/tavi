@@ -58,7 +58,7 @@ export function healthView(host: HTMLElement, payload: BodyPayload, created?: st
       { order: 20, node: () => {
         const box = el("form", "", "health-row health-weight"); box.setAttribute("aria-label", "Log weight");
         const label = el("label", "", "health-weight-label"); label.append(el("b", "Log weight"));
-        const input = el("input"); input.inputMode = "decimal"; input.placeholder = weight.last ? String(weight.last.kg) : "kg"; input.setAttribute("aria-label", "Weight in kilograms");
+        const input = el("input"); input.inputMode = "decimal"; input.placeholder = weight.last ? String(weight.last.kg) : ""; input.setAttribute("aria-label", "Weight in kilograms"); // (its unit is written beside it)
         label.append(input, el("span", "kg", "health-unit"));
         const save = button("Save", "health-save"); save.type = "submit"; save.disabled = !!payload.practice;
         const words = el("small", weight.words, "health-words"); words.setAttribute("role", "status");

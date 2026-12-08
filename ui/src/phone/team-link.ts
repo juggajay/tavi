@@ -2,7 +2,7 @@ import type { ClientMessage } from "../../../src/shared/protocol";
 import type { Gateway } from "../shared/gateway";
 import type { Animator } from "../shared/pebble/pebble";
 import type { Voice } from "../shared/voice";
-import type { Item, Approval } from "../../../src/shared/protocol";
+import type { Item, Approval, Settings } from "../../../src/shared/protocol";
 import type { TeamPhone } from "../shared/team/phone";
 import type { TypedResult } from "../../../src/shared/typed";
 
@@ -28,6 +28,6 @@ export const teamMake = (gateway: Gateway): import("../shared/model3d-viewer/mak
   target: maker => team?.makeTarget(maker) ?? {},
   send: async (text, bot) => { teamSend(gateway, { type: "typed", text, request_id: `r-${Date.now().toString(36)}`, bot }); team?.follow(bot); },
 });
-export function startTeam(gateway: Gateway, animator: Animator, voice: Voice, open: (item: Item) => void, approvals: Map<string, Approval>, line: (text: string) => void, say: (text: string) => void, typed: (text: string, requestId: string) => Promise<TypedResult>, photos: { pick: () => void; count: () => number }) {
-  void import("./team-start").then(m => m.start({ gateway, animator, voice, open, approvals, line, say, typed, photos }, value => team = value));
+export function startTeam(gateway: Gateway, animator: Animator, voice: Voice, open: (item: Item | Item[], at?: number) => void, approvals: Map<string, Approval>, line: (text: string) => void, say: (text: string) => void, typed: (text: string, requestId: string) => Promise<TypedResult>, photos: { pick: () => void; count: () => number }, settings: { get: () => Settings; save: (patch: Settings) => Promise<boolean> }) {
+  void import("./team-start").then(m => m.start({ gateway, animator, voice, open, approvals, line, say, typed, photos, settings }, value => team = value));
 }

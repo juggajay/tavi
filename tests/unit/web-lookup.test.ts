@@ -66,11 +66,23 @@ const cut = await make({ backends: { codex: async () => ({ ...page, text: "x".re
 assert.equal(cut.text.length, 16000); assert.equal(cut.cut, true);
 
 db.prepare("INSERT INTO memories(id,kind,subject,fact,status,created_at,updated_at) VALUES ('privacy-person','person','Lena Vale','Lena prefers private notes.','active','now','now')").run();
-db.prepare("UPDATE about_card SET text='Morgan lives nearby.' WHERE id=1").run();
+db.prepare("UPDATE about_card SET text='Morgan Reed lives nearby, in Harbour Town.' WHERE id=1").run();
 db.prepare("INSERT INTO doc_parts VALUES ('private-file',1,NULL,'The private file has seven green folders arranged by room.',NULL)").run();
+// Notes the bots keep as they go: their capitalised words are not private names (a country, a card, a shop).
+db.prepare("INSERT INTO memories(id,kind,subject,fact,status,created_at,updated_at) VALUES ('privacy-fact','user','Card','Holds a Northern Star Platinum card in Australia.','active','now','now')").run();
+db.prepare("INSERT INTO memories(id,kind,subject,fact,status,created_at,updated_at) VALUES ('privacy-project','project','Riverside Station screen','Slats at 45 degrees.','active','now','now')").run();
+db.prepare("INSERT INTO commitments(id,title,owner,counterpart,status,created_at,updated_at) VALUES ('privacy-commitment','Ring Bunnings about the Order','assistant','Ruvo Pell','open','now','now')").run();
 const stored = privateWords();
-assert.ok(privacyReason("Lena public information", stored));
-assert.ok(privacyReason("Morgan public information", stored));
+// people: the whole name and each part of it, and the refusal says which name it was
+assert.match(privacyReason("Lena public information", stored)!, /private name \("Lena"\)/);
+assert.ok(privacyReason("Vale public information", stored));
+assert.ok(privacyReason("Ruvo public information", stored), "who an open commitment is with is a person");
+// what he named on his about card: the whole name only, and only when it is more than one word
+assert.match(privacyReason("Morgan Reed public information", stored)!, /private name \("Morgan Reed"\)/);
+assert.equal(privacyReason("Morgan Freeman films", stored), null, "one word of a name that is not a person's is an ordinary word");
+// ordinary words that happen to be in a note, a note's subject or a commitment's title pass
+for (const fine of ["peptide clinics Australia", "Platinum card benefits", "Northern Star Platinum annual fee", "Riverside Station timetable", "Bunnings opening hours", "https://example.com.au/medical/"])
+  assert.equal(privacyReason(fine, stored, fine.startsWith("https:") ? "address" : "words"), null, fine);
 assert.ok(privacyReason("why the private file has seven green folders arranged by room", stored), "a long run copied from a file is refused");
 assert.equal(privacyReason("seven green folders arranged by room", stored), null, "a few ordinary words that are also in a file are not private");
 

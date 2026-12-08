@@ -270,6 +270,9 @@ a.file-get{margin-top:22px;padding:0 22px;text-decoration:none;width:fit-content
 .swatch[aria-pressed="true"]::after{content:"";position:absolute;inset:-4px;border-radius:50%;border:2px solid var(--ink)}
 .swatch-daily{width:auto;height:36px;padding:0 14px;border-radius:999px;font-size:14px;font-weight:500;background:var(--sunk);color:var(--ink-2)}
 .swatch-daily[aria-pressed="true"]{background:var(--ink);color:var(--bg)}
+.quick-theme{display:grid;grid-template-columns:repeat(3,1fr);gap:2px;margin:6px 14px 8px;padding:3px;border-radius:14px;background:var(--sunk)}
+.quick-theme button{min-height:44px;border-radius:11px;font-size:14.5px;font-weight:500;color:var(--ink-2)}
+.quick-theme button[aria-pressed="true"]{background:var(--raised);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
 .quick-label{padding:10px 14px 2px;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
 
 /* Can't reach the computer */
@@ -377,3 +380,9 @@ tr.owner-pick{box-shadow:none}
 tr.owner-pick>td,tr.owner-pick>th{background:color-mix(in srgb,#348bc5 12%,transparent)}
 tr.owner-pick>:first-child{box-shadow:inset 4px 0 #348bc5}
 .row-open{display:block;min-width:44px;min-height:44px;padding:8px;color:var(--accent-ink);font:500 13px var(--f-ui)}
+/* Small round buttons keep their look but take a fingertip (44 px): the caption's pin, full screen and share, the
+   full-screen controls, and the cross on a pin being removed. */
+.cap-btn,.fsc-btn{position:relative}
+.cap-btn::after,.fsc-btn::after,.pin-x::after{content:"";position:absolute;inset:-5px}
+.fsc-grp .fsc-btn::after{inset:-3px}
+.pin-x::after{inset:-10px}

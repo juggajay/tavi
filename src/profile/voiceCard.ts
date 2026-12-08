@@ -99,11 +99,12 @@ const COMMON = new Set(
  * The names in USER.md (Work, People, Life) and open commitments (sites, people, titles): projects, people, places, as the
  * owner spells them. The voice gets the written spelling, such as "Lum", rather than a transcript spelling such as "Lummee". At most 40 words.
  */
-export function namesToHear(user = readUser()): string[] {
+export function namesToHear(user = readUser(), commitments = true): string[] {
   const texts: string[] = [];
   for (const m of user.matchAll(/^##\s+(Work|People|Life)\s*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/gm))
     for (const l of m[2].split(/\r?\n/)) if (l.startsWith("- ")) texts.push(l.slice(2).replace(/\s*\(\d{4}-\d{2}-\d{2}[^)]*\)\s*$/, ""));
-  for (const c of listCommitments("open", 30) as { title: string; site?: string | null; counterpart?: string | null }[]) texts.push(c.site ?? "", c.counterpart ?? "", c.title.replace(/^\S/, (ch) => ch.toLowerCase())); // a title's first word is just its capital
+  // (commitments false: only the names in the text given, for the web tools' private names, src/web/privacy.ts)
+  if (commitments) for (const c of listCommitments("open", 30) as { title: string; site?: string | null; counterpart?: string | null }[]) texts.push(c.site ?? "", c.counterpart ?? "", c.title.replace(/^\S/, (ch) => ch.toLowerCase())); // a title's first word is just its capital
   const out: string[] = [];
   const seen = new Set<string>();
   let words = 0;

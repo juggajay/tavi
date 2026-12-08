@@ -28,7 +28,7 @@ const handlers = runInNewContext(transformSync(code, { loader: "ts", target: "es
   VOICE: "fixture", Date, AbortController, process: { env: {} },
   createLiveSession: (_key: string, _sdp: string, _voice: string, _team: unknown, signal?: AbortSignal) => new Promise<Session>((resolve, reject) => { pending.push({ resolve, reject, signal }); }),
   Sideband, onLiveEvent() {}, call: { attach() { attached++; }, end() {} },
-  audit() {}, table: { on: false }, toAll() {}, console: { log() {}, warn() {}, error() {} },
+  audit() {}, table: { on: false }, toAll() {}, console: { log() {}, warn() {}, error() {} }, appVoice: { ended() {}, lost() {} },
   send: (_res: unknown, status: number) => { responses.push(status); },
 });
 const route = () => handlers.route({ method: "POST" }, {}, new URL("http://example.invalid/api/session"));
