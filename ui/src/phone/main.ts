@@ -29,10 +29,10 @@ import type { Approval, CamPlace, Item, Pin, ServerBrain, ServerMessage, Setting
 document.body.innerHTML = PHONE_HTML;
 // Light or dark as last chosen, at once (the PC's settings decide when they arrive), so the app doesn't flash.
 try { const kept = localStorage.getItem("tavi-theme"); if (kept === "light" || kept === "dark") document.documentElement.dataset.theme = kept; } catch { /* a private window */ }
-// The app is one fixed screen. Focusing the text box must never scroll it (it would push the caption off the top, and
-// on an iPhone a scrolled page draws the caret away from its box). The page's own scrolling is told to the window.
+// The app is one fixed screen. Focusing the text box must never scroll it (it would push the caption off the top). With
+// the team on, the page itself is pulled back to the top by the team's screen (shared/team/phone.ts fitNow), and not while
+// a finger is on the words: pulling it back on every scroll fought a drag on his iPhone.
 document.getElementById("app")!.addEventListener("scroll", (e) => ((e.currentTarget as HTMLElement).scrollTop = 0));
-addEventListener("scroll", () => { if (scrollY || document.scrollingElement?.scrollTop) scrollTo(0, 0); }, { passive: true });
 document.addEventListener("gesturestart", (e) => e.preventDefault());
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;

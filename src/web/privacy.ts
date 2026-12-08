@@ -6,7 +6,13 @@ import { listCommitments } from "../store/proactive.js";
 
 const fold = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 /** `own` is how many of the first texts are his own notes; the rest are files. Left out, every text counts as his own notes. */
-export type PrivateWords = { names: string[]; texts: string[] | (() => Iterable<string>); own?: number };
+export type PrivateWords = { names: string[]; texts: string[] | (() => Iterable<string>); own?: number; open?: boolean };
+/**
+ * The owner asked for this look-up himself (his conversation, or work he handed over): nothing is held back. He decided
+ * this on 8 December 2026: "if I ask it to go and search something, I want it to be able to search it... it needs full
+ * access". The checks below still guard look-ups nobody asked for (the bots' own finds, watches, picture prompts).
+ */
+export const OWNER_ASKED: PrivateWords = { names: [], texts: [], open: true };
 export const namesInContext = (text: string) => text.split(/\r?\n/).flatMap((line) => namesToHear(`## People\n- ${line}`)).flatMap((name) => [name, ...name.split(/\s+/).filter((w) => w.length >= 3)]);
 
 /** The names written in some text: runs of capitalised words, as the voice card finds them. */
@@ -56,6 +62,7 @@ const STREET_NAMED = /\b\d{1,5}[A-Za-z]?\s+(?:\p{Lu}[\p{L}'-]*\s+){1,3}(?:Way|Pl
 /** Why these words may not leave the PC, or null when they may. `address` is for a web address, where only names,
  *  contact details and hidden text are looked for: an address is not his own writing. */
 export function privacyReason(raw: string, known: PrivateWords, kind: "words" | "address" = "words"): string | null {
+  if (known.open) return null;
   let s = raw.normalize("NFKC");
   try { s = decodeURIComponent(s); } catch { return "Use plain words without hidden or encoded text."; }
   if (/%[0-9a-f]{2}|[​-‏‪-‮⁦-⁩]/i.test(s)) return "Use plain words without hidden or encoded text.";

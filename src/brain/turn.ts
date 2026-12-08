@@ -9,7 +9,7 @@ import { ownedTools } from "../hq/ownership.js";
 /** background: a routine or follow-up check with nobody listening; it can never confirm writes or touch the personality.
  * test: a turn from a test script; it may read and show things but must never save anything (see dryRun).
  * note: where a plain-words progress line goes (the progress tool, Stage 21.3): the asker's working line. */
-export type TurnCtx = { external: Set<string>; background: boolean; test: boolean; turn: TurnInfo; bot?: string; given_items?: string[]; note?: (line: string) => void };
+export type TurnCtx = { external: Set<string>; background: boolean; test: boolean; turn: TurnInfo; bot?: string; /** a bot's own quiet look, which nobody asked for (src/hq/toolbox/turns.ts ownerAsked) */ unasked?: boolean; given_items?: string[]; note?: (line: string) => void };
 export const newTurnCtx = (background = false): TurnCtx => ({ external: new Set(), background, test: false, turn: newTurn({ background }) });
 
 /**

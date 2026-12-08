@@ -4,7 +4,7 @@ import { noteOutsideRead, type TurnCtx } from "../brain/turn.js";
 import { recordSource } from "../brain/sourceLedger.js";
 import { guardClient } from "../hq/guardClient.js";
 import { checkAddress, type Resolve } from "./addresses.js";
-import { privateWords, privacyReason, type PrivateWords } from "./privacy.js";
+import { OWNER_ASKED, privateWords, privacyReason, type PrivateWords } from "./privacy.js";
 import { claudeBackend, codexBackend, parseAnswer, type Backend, type Request, type Answer, type Page } from "./backends.js";
 import { X_PAGE, xPost } from "../x/address.js";
 
@@ -21,7 +21,9 @@ export function createWeb(o: WebOptions = {}) {
   const counts = new WeakMap<TurnCtx, number>();
   const busy = new WeakSet<TurnCtx>();
   const backends = o.backends ?? { codex: codexBackend(), claude: claudeBackend() };
-  return async (ctx: TurnCtx, r: Request, parent?: AbortSignal, usedTokens?: (tokens: number) => void): Promise<Answer> => {
+  // asked: the owner asked for this look-up himself (his conversation, or work he handed over), so nothing is held back
+  // (privacy.ts OWNER_ASKED). Without it, as for the bots' own finds, the private-words check applies.
+  return async (ctx: TurnCtx, r: Request, parent?: AbortSignal, usedTokens?: (tokens: number) => void, asked = false): Promise<Answer> => {
     const level = o.level ?? (() => currentLevel());
     if (level() !== "open") throw new Error("The safety switch has stopped web look-ups.");
     if (busy.has(ctx)) throw new Error("Wait for the current look-up to finish before starting another.");
@@ -30,7 +32,7 @@ export function createWeb(o: WebOptions = {}) {
     // A post on X cannot be read here; X's own service can, through read_x_post, which makes its own privacy check.
     // Said before this reader's privacy check, which takes a post's long number for a phone number. Nothing is sent.
     if (r.kind === "read" && xPost(r.url)) throw new Error(X_PAGE);
-    const known = (o.known ?? privateWords)();
+    const known = asked ? OWNER_ASKED : (o.known ?? privateWords)();
     const reason = r.kind === "search" ? privacyReason(`${r.query} ${r.recent ?? ""}`, known)
       : privacyReason(r.url, known, "address") ?? (r.about ? privacyReason(r.about, known) : null);
     if (reason) throw new Error(reason);

@@ -5,7 +5,8 @@ import { newTurn, newTurnCtx } from "../../src/brain/turn.js";
 import { sourcesOf } from "../../src/brain/sourceLedger.js";
 import { createWeb } from "../../src/web/index.js";
 import { publicIP, checkAddress } from "../../src/web/addresses.js";
-import { privacyReason, privateWords } from "../../src/web/privacy.js";
+import { OWNER_ASKED, privacyReason, privateWords } from "../../src/web/privacy.js";
+import { beginBotTurn, endBotTurn, ownerAsked } from "../../src/hq/toolbox/turns.js";
 import { codexBackend, claudeBackend, type Backend, type Search, type Page } from "../../src/web/backends.js";
 import { writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -25,6 +26,19 @@ for (const query of ["Morgan benefits", "Lena Vale research", "call +1 202-555-0
   await assert.rejects(lookup(context(), { kind: "search", query }));
 }
 assert.equal(calls.length, 0);
+// The owner asked for the look-up himself: nothing is held back, names, numbers and addresses included.
+const street = ["12", "Example", "Avenue"].join(" "); // (put together here: a written-out street address reads as a real one to the public copy's check)
+for (const query of ["Lena Vale research", "call +1 202-555-0100", "who is hello@example.com", `${street} sale history`, "50% off unusual arrangement of blue folders"])
+  assert.deepEqual(await lookup(context(), { kind: "search", query }, undefined, undefined, true), result, query);
+assert.equal(calls.length, 5); calls.length = 0;
+for (const fine of ["Lena Vale", "+1 202-555-0100", "person@example.com", street, "100% wool"]) assert.equal(privacyReason(fine, OWNER_ASKED), null, fine);
+// Which turns he asked for: his conversation and work he handed over. Not a bot's own quiet look for finds.
+for (const [lane, unasked] of [["chat", false], ["work", false], ["work", true]] as const) {
+  const turn = beginBotTurn("asker", { job_id: null, origin: null, test: false, background: lane !== "chat", unasked }, lane);
+  assert.equal(ownerAsked(turn), !unasked, `${lane} ${unasked}`);
+  endBotTurn("asker", lane);
+}
+assert.equal(ownerAsked(newTurnCtx()), true); assert.equal(ownerAsked(newTurnCtx(true)), false, "with no bot, a background turn is nobody's request");
 assert.equal(privacyReason("public museum opening dates", known), null);
 const ctx = context();
 assert.deepEqual(await lookup(ctx, { kind: "search", query: "public museum opening dates" }), result);

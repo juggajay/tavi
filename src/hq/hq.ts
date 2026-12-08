@@ -272,7 +272,7 @@ export class Hq extends EventEmitter {
       run: async (bot, signal, body, request) => {
         await this.setups.get(bot.id);
         await this.withBot(bot.id, signal, body, {
-          job_id: request.id, origin: null, background: true, test: request.test,
+          job_id: request.id, origin: null, background: true, test: request.test, unasked: true,
         }, "work");
       },
       turn: (bot) => botTurn(bot.id, "work"),

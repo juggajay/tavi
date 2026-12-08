@@ -140,20 +140,51 @@ export function createTeamPhone(h: Hooks) {
     pebble3d.sync();
   }
   find(".team-close").onclick = close; shade.onclick = close;
-  // The words keep their place when the room they have changes (the keyboard coming up or going, the box growing): at
-  // the newest words he stays there; reading further back, the line nearest the box stays where it was.
-  let bodyHeight = 0;
+  /* A finger on a sheet, or its words still gliding after the finger lifts: nothing moves the words or the sheet under
+     him. On his iPhone a drag up the conversation with the keyboard up stuttered and sprang back: while he drags, iOS
+     reports small changes of the visible area, and each one re-laid the sheet, set the caret again (which has iOS
+     scroll to show it) and pinned the words to the newest while he was still within 48 px of them; a reply arriving
+     redrew them at the bottom too. Now what changes meanwhile (the visible area, new rows, the page's own scroll) is
+     applied once, when the words come to rest. A drag toward older words stops following the newest at once. */
+  let touching = false, touchY = 0, dragged = false, gliding: ReturnType<typeof setTimeout> | 0 = 0, fitLater = false, renderLater = false;
+  let stale: ReturnType<typeof setTimeout> | undefined;
+  const still = () => !touching && !gliding;
+  function settle() {
+    gliding = 0;
+    if (touching) return;
+    if (fitLater) { fitLater = false; fit(); }
+    if (renderLater) { renderLater = false; if (mode === "conversation") renderRows(); }
+  }
+  const glide = () => { clearTimeout(gliding); gliding = setTimeout(settle, 180); };
+  // (a touch whose end never comes, or a finger resting still for seconds, does not hold everything back for good)
+  const hold = () => { clearTimeout(stale); stale = setTimeout(() => { touching = false; settle(); }, 5000); };
+  panel.addEventListener("touchstart", e => { touching = true; dragged = false; touchY = e.touches?.[0]?.clientY ?? 0; clearTimeout(gliding); gliding = 0; hold(); }, { passive: true });
+  panel.addEventListener("touchmove", e => {
+    const y = e.touches?.[0]?.clientY ?? touchY;
+    if (Math.abs(y - touchY) > 6) dragged = true;
+    if (y - touchY > 6 && mode === "conversation") following = false;
+    hold();
+  }, { passive: true });
+  const lifted = (e: TouchEvent) => { touching = (e.touches?.length ?? 0) > 0; if (touching) return; clearTimeout(stale); if (dragged) glide(); else settle(); };
+  panel.addEventListener("touchend", lifted, { passive: true }); panel.addEventListener("touchcancel", lifted, { passive: true });
+  // The words keep their place when the room they have changes (the keyboard coming up or going, the box growing): the
+  // distance to the newest words stays the same, so at the newest words he stays there, and reading further back the
+  // line nearest the box stays where it was. Never while his finger is on them.
+  // (measured before the box changes: the browser has already clamped the scroll by the time it says the box changed)
+  let bodyHeight = 0, fromEnd = 0;
+  const measure = () => { fromEnd = Math.max(0, body.scrollHeight - body.scrollTop - body.clientHeight); };
   new ResizeObserver(() => {
     const height = body.clientHeight;
-    if (mode === "conversation" && bodyHeight && height !== bodyHeight) body.scrollTop = following ? body.scrollHeight : body.scrollTop + bodyHeight - height;
-    bodyHeight = height;
+    if (mode === "conversation" && bodyHeight && height !== bodyHeight && still()) body.scrollTop = body.scrollHeight - height - fromEnd;
+    bodyHeight = height; measure();
   }).observe(body);
+  body.addEventListener("toggle", measure, true); // a reply's steps opened or closed
   /* The keyboard. The sheets sit in the part of the screen the keyboard leaves: the conversation is sized to the visible
      part itself (its height, and its top when iOS has moved it down), so the typing box is simply its last row, flush
      on the keyboard; other sheets are lifted by what the keyboard covers. While the keyboard is up the home indicator's
      inset is not added under the box. iOS also scrolls the page itself to show a focused box (opened from the home
      screen the page is a little taller than the screen), and a scrolled page draws the caret away from its box: the
-     page is pulled back to the top whenever that happens. Everything is measured in the layout viewport's own figures
+     page is pulled back to the top whenever that happens, once no finger is on the words. Everything is measured in the layout viewport's own figures
      (the app's height, the visible part's height and top), never window.innerHeight, whose meaning differs by phone.
      Android Chrome, where the page itself shrinks for the keyboard, needs nothing: the visible part is the whole app. */
   const inset = document.createElement("i"); inset.className = "team-inset"; inset.setAttribute("aria-hidden", "true"); root.append(inset);
@@ -161,21 +192,29 @@ export function createTeamPhone(h: Hooks) {
   const fit = () => { fitFrame ||= requestAnimationFrame(fitNow); };
   function fitNow() {
     fitFrame = 0;
+    if (!still()) { fitLater = true; return; } // (applied when the words come to rest)
     if (scrollY || document.scrollingElement?.scrollTop) scrollTo(0, 0);
     const view = visualViewport, height = app.clientHeight;
     const real = !!view && Math.abs(view.scale - 1) < 0.01; // a pinch-zoomed view is not the keyboard
-    const top = real ? Math.min(height, Math.max(0, view.offsetTop)) : 0;
-    const bottom = real ? Math.min(height, Math.max(top, view.offsetTop + view.height)) : height;
+    const top = real ? Math.round(Math.min(height, Math.max(0, view.offsetTop))) : 0;
+    const bottom = real ? Math.round(Math.min(height, Math.max(top, view.offsetTop + view.height))) : height;
     const lift = Math.round(height - bottom), moved = top >= 1 || lift >= 1, keyboard = lift > 60;
-    if (moved) { app.style.setProperty("--team-vv-top", `${top}px`); app.style.setProperty("--team-vv-h", `${bottom - top}px`); }
-    else { app.style.removeProperty("--team-vv-top"); app.style.removeProperty("--team-vv-h"); }
-    app.style.setProperty("--team-lift", `${moved ? lift : 0}px`);
+    // Written only when a whole pixel changes, so the sheet is not re-laid for nothing.
+    const key = `${moved ? `${top}:${bottom - top}` : ""}:${lift}`;
+    if (key !== fitted) {
+      fitted = key;
+      if (moved) { app.style.setProperty("--team-vv-top", `${top}px`); app.style.setProperty("--team-vv-h", `${bottom - top}px`); }
+      else { app.style.removeProperty("--team-vv-top"); app.style.removeProperty("--team-vv-h"); }
+      app.style.setProperty("--team-lift", `${moved ? lift : 0}px`);
+    }
+    const opened = keyboard && !app.classList.contains("team-keyboard");
     app.classList.toggle("team-keyboard", keyboard);
-    const key = `${top}:${bottom}:${keyboard}`;
-    if (key !== fitted) { fitted = key; recaret(); }
+    if (opened) recaret();
     figures(top, bottom, lift);
   }
-  /** iOS can leave the caret where the box was before it moved; setting the selection again has it drawn afresh. */
+  /** iOS can leave the caret where the box was before it moved; setting the selection again has it drawn afresh. Only
+   *  as the keyboard comes up: setting it has iOS scroll to show the caret, which fought a drag when it ran on every
+   *  change of the visible area. */
   function recaret() {
     const field = document.activeElement;
     if (!(field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) || !panel.contains(field)) return;
@@ -484,7 +523,13 @@ export function createTeamPhone(h: Hooks) {
       }
       if (input.value.trim() === text) { input.value = ""; grow(); }
     };
-    body.onscroll = () => { following = body.scrollHeight - body.scrollTop - body.clientHeight < 48; if (body.scrollTop < 12) void older(); };
+    body.onscroll = () => {
+      // (with his finger down, only a drag toward older words changes this: touchmove above)
+      measure();
+      if (!touching) following = fromEnd < 48;
+      if (gliding) glide(); // still gliding after the finger lifted: rest comes later
+      if (body.scrollTop < 12) void older();
+    };
     // Touching and scrolling the words leaves the keyboard up, so he can look back while he types. It goes with the
     // keyboard's own Done, or when he leaves the conversation.
     renderRows(true); bodyHeight = body.clientHeight;
@@ -513,6 +558,8 @@ export function createTeamPhone(h: Hooks) {
     };
   }
   function renderRows(bottom = false) {
+    // Never redrawn under his finger, or while the words glide: a reply that arrives then is drawn when they rest.
+    if (!bottom && !still()) { renderLater = true; return; }
     const openEntries = new Set([...body.querySelectorAll<HTMLDetailsElement>("details[open]")].map(d => d.dataset.entry));
     const scroll = body.scrollTop;
     const top = body.getBoundingClientRect().top;
@@ -575,6 +622,7 @@ export function createTeamPhone(h: Hooks) {
       body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top - anchor.offset;
       break;
     }
+    measure();
     body.querySelectorAll<HTMLButtonElement>("[data-ref]").forEach(b => b.onclick = () => void openCard(b.dataset.ref!, b.dataset.card!));
     body.querySelectorAll<HTMLButtonElement>("[data-switch]").forEach(b => b.onclick = () => safetyPanel());
     body.querySelectorAll<HTMLButtonElement>("[data-decide]").forEach(b => b.onclick = () => {

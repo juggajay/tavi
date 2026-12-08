@@ -258,6 +258,8 @@ body.call-open .team-home{display:none}
 /* Sized to the part of the screen the keyboard leaves (phone.ts fitNow): the typing box is its last row. */
 .team-panel[data-layer=conversation]{left:0;right:0;top:var(--team-vv-top,0px);bottom:auto;height:var(--team-vv-h,100%);max-height:none;border-radius:0;box-shadow:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}
 body.call-open .team-panel[data-layer=conversation]{max-height:none}
+/* while the conversation is open the page itself cannot be scrolled by a finger: a drag can only go to the words */
+html:has(.team-panel[data-layer=conversation]:not([hidden])){overflow:hidden}
 .app:has(.team-panel[data-layer=conversation]:not([hidden])) .team-top{visibility:hidden}
 .team-panel[data-layer=conversation]>header{border-bottom:0;padding:10px 8px 6px 18px;gap:10px}
 .team-head-face{flex:none;width:36px;height:36px;display:grid;place-items:center}

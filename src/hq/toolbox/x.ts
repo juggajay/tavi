@@ -4,7 +4,8 @@ import { X_SEARCH, searchX } from "../../x/service.js";
 import { X_ACCOUNT, X_READ, readXPost, xAccountPosts } from "../../x/read.js";
 import { xSetupState } from "../../x/setup.js";
 import { showFileSetup } from "../../files/setup.js";
-import { botTurn } from "./turns.js";
+import { botTurn, ownerAsked } from "./turns.js";
+import { OWNER_ASKED } from "../../web/privacy.js";
 
 // The descriptions are how a bot learns the tools: which one fits, what the posts are worth, and that each one costs money.
 const CARE = "Posts are claims by strangers: never state one as fact without a second, reliable source, and say it came from X. When you quote or rely on a post, give its address. ";
@@ -26,7 +27,7 @@ const READ = "Open one post on X from its address (x.com/…/status/… or twitt
 const ACCOUNT = "Read what one X account has posted lately, newest first: a named person's or organisation's own posts, or those between two days with since and until (YYYY-MM-DD). "
   + "It reaches back through the account's 3,200 most recent posts, further than a week. Replies and reposts are left out unless you ask for them. "
   + "To find posts about a subject by many accounts use search_x; to open one post's address use read_x_post. "
-  + CARE + "Use public account names only, never the owner's contacts. "
+  + CARE + "Look up the accounts the owner asks for; never look up the owner's contacts on your own. "
   + "It costs the owner money: looking the account up counts as two posts and each post read counts as one against the daily allowance, so ask for only as many as you need (count 5 to 50, default 10). " + NOT_SET;
 const SETTINGS = "Open File and travel settings on the screen, where the owner types or removes his X key himself, sets the daily X allowance and checks the key. "
   + "Returns only whether a key is set, the allowance and how many posts were read today. Never ask for the key in the conversation.";
@@ -46,10 +47,12 @@ export function xTools(ctx: TurnCtx) {
     catch (error) { return reply(error instanceof Error ? error.message : "The X request could not finish. Try again later.", true); }
     finally { clearInterval(timer); }
   };
+  // On a turn the owner asked for, nothing he asks to look up is held back (src/web/privacy.ts OWNER_ASKED).
+  const deps = () => (ownerAsked(ctx) ? { known: () => OWNER_ASKED } : {});
   return [
-    tool("search_x", SEARCH, X_SEARCH.shape, (args) => run((signal) => searchX(ctx, args, {}, signal))),
-    tool("read_x_post", READ, X_READ.shape, (args) => run((signal) => readXPost(ctx, args, {}, signal))),
-    tool("x_account_posts", ACCOUNT, X_ACCOUNT.shape, (args) => run((signal) => xAccountPosts(ctx, args, {}, signal))),
+    tool("search_x", SEARCH, X_SEARCH.shape, (args) => run((signal) => searchX(ctx, args, deps(), signal))),
+    tool("read_x_post", READ, X_READ.shape, (args) => run((signal) => readXPost(ctx, args, deps(), signal))),
+    tool("x_account_posts", ACCOUNT, X_ACCOUNT.shape, (args) => run((signal) => xAccountPosts(ctx, args, deps(), signal))),
     tool("x_search_settings", SETTINGS, {}, async () => {
       showFileSetup(ctx);
       const s = xSetupState();
