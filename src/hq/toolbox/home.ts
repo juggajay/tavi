@@ -2,7 +2,7 @@ import { tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { testSafe, type TurnCtx } from "../../brain/turn.js";
 import { change, words, cartShape, trolleyShape } from "../../home/shape.js";
-import { orderYes, reviewOrder, recordOrder, proposeHomeSettings, homeSettingsShape, sayOrTap } from "../../home/orders.js";
+import { orderYes, reviewOrder, recordOrder, proposeHomeSettings, homeSettingsShape, orderSentence } from "../../home/orders.js";
 import { getSettings } from "../../store/settings.js";
 import { ownerRequested } from "../turns/requester.js";
 import { getBot } from "../bots.js";
@@ -32,10 +32,12 @@ export function homeTools(ctx: TurnCtx) {
       // once for them before any review exists, so he is never shown a list of empty boxes.
       if (!a.noPhotos && !a.cart.lines.some(line => line.picture)) throw new Error("Give each line its picture: the product photo's own web address, read from the shop's page (the address of the photo shown beside that thing in the cart or search results). Then call this again. If the shop's page truly shows no photos, call again with noPhotos true.");
       const review = reviewOrder(ctx, a.cart);
-      // Nothing changed: the same review, its card already on his screen. He hears one short sentence, not the review again.
+      // Nothing changed: the same review, its card already on his screen. He hears one short sentence, not the review again:
+      // with ordering on his word switched off or the cart over his limit, the one that offers only the tap and says why.
+      const ask = review.same && !review.tapped ? orderSentence(review.total) : "";
       if (review.same) return review.tapped
         ? { review: review.id, same: true, message: "Nothing changed since this review and he has already tapped Approve on it. Call may_order_groceries with this review now." }
-        : { review: review.id, same: true, ask: sayOrTap(review.total), message: `Nothing changed since this review, so it is the same review: its card is already on his screen and no new card was made. Do not read the review again. If he has not answered it, say only this one sentence and wait: ${sayOrTap(review.total)}` };
+        : { review: review.id, same: true, ask, message: `Nothing changed since this review, so it is the same review: its card is already on his screen and no new card was made. Do not read the review again. If he has not answered it, say only this one sentence and wait: ${ask}` };
       showHome(ctx, { view: "review", review: review.id });
       return { review: review.id, say: review.say, message: `Give him the review in these words or your own shorter ones. State the total exactly ($${review.total.toFixed(2)}) and end by asking whether to place the order, with nothing after the question. Then wait for his answer. The card also has Approve.` };
     })),

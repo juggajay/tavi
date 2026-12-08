@@ -1,7 +1,10 @@
 // What the second set of hands has seen, kept per access: his windows (and which are Tavi's own), each read of a
-// window's tree (which rows are password boxes), the last picture of the screen, and the browser tabs and page fields
-// it was shown. The refusals are decided from this, before anything reaches the driver.
+// window's tree (which rows are password boxes), and the browser tabs and page fields it was shown (which tabs a read
+// showed on a page that is not Tavi's, since they were last sent somewhere). The refusals are decided from this, before
+// anything reaches the driver.
+import { hostname } from "node:os";
 import type { TurnCtx } from "../../../brain/turn.js";
+import { PORTS } from "../../contract.js";
 import { TAVI_WINDOWS } from "../hands/session.js";
 import * as W from "./words.js";
 
@@ -25,20 +28,50 @@ export function isTaviWindow(app: string, title: string): boolean {
   const browser = TAVI_WINDOWS.browsers.includes(p) || TAVI_WINDOWS.browsers.some((b) => b.length > 3 && p.split(/[^a-z]+/).includes(b));
   return browser && taviTitle.test(title);
 }
-/** A page of Tavi's own: on this PC's own address, or on one of Tavi's ports. */
+// ---------------- Tavi's own addresses ----------------
+// A local copy of the rules of the shared "is this Tavi's own address" helper being added at src/hq/pc/own.ts on another
+// branch: swap this for that one at the merge.
+
+/** A host as written in an address: lower case, no brackets, no trailing dots, an IPv4-mapped IPv6 address as its IPv4. */
+export function hostKey(host: string): string {
+  let h = host.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  const dotted = /^(?:0{0,4}:){0,5}:?ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(h);
+  const hex = /^(?:0{0,4}:){0,5}:?ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h);
+  if (dotted) h = dotted[1];
+  else if (hex) { const a = parseInt(hex[1], 16), b = parseInt(hex[2], 16); h = `${a >> 8}.${a & 255}.${b >> 8}.${b & 255}`; }
+  return h;
+}
+/** Tavi's ports: the gateway's real one (read now), the toolbox, the guard, the app's own HQ and its sign-in return. */
+function taviPorts(): Set<string> {
+  return new Set([String(Number(process.env.PORT ?? 3077)), String(PORTS.toolbox), String(PORTS.guard), String(PORTS.hq), "3107"]);
+}
+/** This PC itself, or the tailnet it reaches Tavi by: loopback, Tailscale's addresses and names, this PC's own name. */
+function ownHost(h: string): boolean {
+  if (h === "localhost" || h.endsWith(".localhost") || h === "::1" || h === "::" || /^(127|0)\.\d+\.\d+\.\d+$/.test(h)) return true;
+  const v4 = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(h);
+  if (v4 && Number(v4[1]) === 100 && Number(v4[2]) >= 64 && Number(v4[2]) <= 127) return true; // Tailscale 100.64.0.0/10
+  if (/^fd7a:115c:a1e0:/.test(h)) return true; // Tailscale fd7a:115c:a1e0::/48
+  if (h.endsWith(".ts.net")) return true; // Tailscale's names, this PC's among them (the phone reaches Tavi that way)
+  const me = hostKey(hostname());
+  return !!me && (h === me || h === `${me}.local`);
+}
+/** An address of Tavi's own: on this PC or its tailnet, or on one of Tavi's ports. */
+export function isTaviAddress(raw: string): boolean {
+  let u: URL;
+  try { u = new URL(raw.trim()); } catch { return false; }
+  if (!/^(https?|wss?):$/.test(u.protocol)) return false;
+  return ownHost(hostKey(u.hostname)) || (u.port !== "" && taviPorts().has(u.port));
+}
+/** A page of Tavi's own: at one of its addresses, or with its name as the page's title. */
 export function isTaviPage(url: string, title: string): boolean {
-  let u: URL | null = null;
-  try { u = new URL(url); } catch { /* not an address */ }
-  if (u && /^https?:$/.test(u.protocol)) {
-    const h = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    if (h === "localhost" || h.endsWith(".localhost") || h === "::1" || h === "0.0.0.0" || /^127\./.test(h) || ["3090", "3091", "3100"].includes(u.port)) return true;
-  }
-  return taviTitle.test(title);
+  return isTaviAddress(url) || taviTitle.test(title);
 }
 
 // ---------------- reading the driver's answers ----------------
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+/** A window id: a number, or (from 0.73) the same number written as a string. */
+const idOf = (v: unknown) => num(v) ?? (typeof v === "string" && /^\d{1,15}$/.test(v) ? Number(v) : null);
 const str = (v: unknown, max = 300) => (typeof v === "string" ? v.slice(0, max) : "");
 const obj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 export const structured = (result: Record<string, unknown>): Record<string, unknown> => (obj(result.structuredContent) ? result.structuredContent : {});
@@ -68,9 +101,9 @@ export class Know {
   snaps = new Map<string, Snap>();
   /** The newest read of each window. */
   latest = new Map<number, string>();
-  /** The last picture of the whole screen: its size, and the real screen's. */
-  desktop: { sw: number; sh: number; ow: number; oh: number } | null = null;
+  /** Tabs a read showed on Tavi's own page; tabs a read showed on another page, since they were last sent somewhere. */
   taviTabs = new Set<string>();
+  checkedTabs = new Set<string>();
   passwordRefs = new Set<string>();
   refLabels = new Map<string, string>();
 
@@ -81,7 +114,7 @@ export class Know {
     this.windows.clear();
     for (const raw of list.slice(0, 500)) {
       if (!obj(raw)) continue;
-      const id = num(raw.window_id), pid = num(raw.pid);
+      const id = idOf(raw.window_id), pid = num(raw.pid);
       if (id === null) continue;
       const b = obj(raw.bounds) ? raw.bounds : {};
       const app = str(raw.app_name, 120), title = str(raw.title);
@@ -115,7 +148,7 @@ export class Know {
       const full = typeof o.tree_markdown === "string" ? o.tree_markdown : o === top && !diff && /^\s*-?\s*\[\d+\]/m.test(text) ? text : "";
       // A picture-only read keeps the rows it had: nothing to learn.
       if (!full && !diff && !Array.isArray(o.elements)) continue;
-      const pid = num(o.pid) ?? asked?.pid ?? -1, windowId = num(o.window_id) ?? asked?.window_id ?? -1;
+      const pid = num(o.pid) ?? asked?.pid ?? -1, windowId = idOf(o.window_id) ?? asked?.window_id ?? -1;
       const sinceId = str(o.since, 80) || asked?.since || "";
       const base = sinceId ? this.snaps.get(sinceId === "latest" ? this.latest.get(windowId) ?? "" : sinceId) : undefined;
       const rows = new Map<number, Row>();
@@ -172,24 +205,6 @@ export class Know {
     return snap.complete ? "ok" : "unsure";
   }
 
-  /** pcx_get_desktop_state: the picture's size and the real screen's, to place a point on his windows. */
-  learnDesktop(result: Record<string, unknown>) {
-    const s = structured(result);
-    const sw = num(s.screenshot_width), sh = num(s.screenshot_height);
-    const ow = num(s.screenshot_original_width) ?? num(s.screen_width), oh = num(s.screenshot_original_height) ?? num(s.screen_height);
-    if (sw && sh && ow && oh) this.desktop = { sw, sh, ow, oh };
-  }
-
-  /** Which window is under a point of the last screen picture: Tavi's own refuses, and so does not knowing the order. */
-  pointCheck(x: number, y: number): string | null {
-    if (!this.desktop) return W.LOOK_FIRST;
-    const rx = (x * this.desktop.ow) / this.desktop.sw, ry = (y * this.desktop.oh) / this.desktop.sh;
-    const under = [...this.windows.values()].filter((w) => w.onScreen && !w.minimized && rx >= w.x && ry >= w.y && rx < w.x + w.w && ry < w.y + w.h);
-    if (!under.some((w) => w.tavi)) return null;
-    if (under.some((w) => w.z === null)) return W.TAVI_AT;
-    const top = under.reduce((a, b) => ((b.z as number) > (a.z as number) ? b : a));
-    return top.tavi ? W.TAVI_AT : null;
-  }
   /** The window in front, for keys sent to "the window in front". */
   frontCheck(): string | null {
     const shown = [...this.windows.values()].filter((w) => w.onScreen && !w.minimized);
@@ -222,11 +237,24 @@ export class Know {
     return could.some((w) => w.tavi) ? W.TAVI_NAMED : null;
   }
 
-  /** A browser's state: tabs showing Tavi's own pages, password fields, and the names of fields for the record. */
-  learnBrowser(result: Record<string, unknown>) {
-    for (const o of objects(structured(result))) {
+  /**
+   * A browser's state: which tabs show Tavi's own page and which a page that is not (only by an address given for that
+   * tab, never by links in a page), password fields, and the names of fields for the record. read: the tab this was a
+   * read of, whose own address may be given without its id.
+   */
+  learnBrowser(result: Record<string, unknown>, read?: string) {
+    const top = structured(result);
+    const mark = (tab: string, url: string, title: string) => {
+      if (isTaviPage(url, title)) { this.taviTabs.add(tab); this.checkedTabs.delete(tab); }
+      else if (url) { this.taviTabs.delete(tab); this.checkedTabs.add(tab); }
+    };
+    if (read) for (const o of [top, top.tab, top.page]) if (obj(o) && (o.tab_id === undefined || o.tab_id === read)) {
+      const url = str(o.url, 2000) || str(o.current_url, 2000) || str(o.page_url, 2000);
+      if (url || str(o.title)) mark(read, url, str(o.title));
+    }
+    for (const o of objects(top)) {
       const tab = str(o.tab_id, 120);
-      if (tab && isTaviPage(str(o.url, 2000), str(o.title))) this.taviTabs.add(tab);
+      if (tab && (typeof o.url === "string" || typeof o.title === "string")) mark(tab, str(o.url, 2000), str(o.title));
       const ref = str(o.ref, 120);
       if (ref) {
         const label = str(o.name, 200) || str(o.label, 200);
@@ -240,6 +268,12 @@ export class Know {
     }
     while (this.refLabels.size > 5000) this.refLabels.delete(this.refLabels.keys().next().value!);
   }
+  /** May the hands act in this tab? Only one a read showed on a page that is not Tavi's, and not sent anywhere since. */
+  tabCheck(tab: string): "tavi" | "unchecked" | null {
+    return this.taviTabs.has(tab) ? "tavi" : this.checkedTabs.has(tab) ? null : "unchecked";
+  }
+  /** The tab is being sent somewhere: unchecked until a fresh read shows where it went. */
+  sent(tab: string) { this.checkedTabs.delete(tab); }
 }
 
 function toArray(v: unknown): string[] {

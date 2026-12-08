@@ -8,6 +8,10 @@ declare module "three" {
   export const PCFSoftShadowMap: number;
   export const PCFShadowMap: number;
   export const RepeatWrapping: number;
+  // the real look (real-look.ts; its blending and ShaderMaterial come from ../pebble3d/three.d.ts, read with this)
+  export const NeutralToneMapping: number;
+  export const VSMShadowMap: number;
+  export const NoColorSpace: string;
 
   export class Vector2 {
     x: number;
@@ -124,6 +128,8 @@ declare module "three" {
     anisotropy: number;
     repeat: Vector2;
     offset: Vector2;
+    needsUpdate: boolean;
+    constructor(image?: HTMLImageElement | HTMLCanvasElement | ImageBitmap);
     dispose(): void;
   }
   export class CanvasTexture extends Texture {
@@ -135,6 +141,7 @@ declare module "three" {
   }
   export class BufferGeometry {
     setAttribute(name: string, a: BufferAttribute): this;
+    getAttribute(name: string): BufferAttribute | undefined;
     addGroup(start: number, count: number, materialIndex?: number): void;
     computeBoundingSphere(): void;
     // the room file's flat marks (room.ts)
@@ -154,11 +161,17 @@ declare module "three" {
     opacity: number;
     depthWrite: boolean;
     needsUpdate: boolean;
+    /** The real look's eased edges add to the standard shader here (real-look.ts). */
+    onBeforeCompile: (shader: { uniforms: Record<string, { value: unknown }>; vertexShader: string; fragmentShader: string }) => void;
+    customProgramCacheKey: () => string;
     dispose(): void;
   }
   export type MeshStandardMaterialParameters = {
     color?: Color | string | number;
     map?: Texture | null;
+    normalMap?: Texture | null;
+    normalScale?: Vector2;
+    roughnessMap?: Texture | null;
     roughness?: number;
     metalness?: number;
     polygonOffset?: boolean;
@@ -168,6 +181,8 @@ declare module "three" {
   export class MeshStandardMaterial extends Material {
     color: Color;
     emissive: Color;
+    map: Texture | null;
+    normalMap: Texture | null;
     constructor(p?: MeshStandardMaterialParameters);
   }
   export class LineBasicMaterial extends Material {
@@ -176,6 +191,11 @@ declare module "three" {
   }
   export class ShadowMaterial extends Material {
     constructor(p?: { color?: Color | string | number; opacity?: number });
+  }
+  // the project space's box pick: each part drawn in a flat colour of its own (Viewer3D.partsIn)
+  export class MeshBasicMaterial extends Material {
+    color: Color;
+    constructor(p?: { color?: Color | string | number; toneMapped?: boolean });
   }
 
   export class Mesh extends Object3D {
@@ -186,6 +206,7 @@ declare module "three" {
   }
   export class LineSegments extends Object3D {
     material: Material;
+    geometry: BufferGeometry;
     constructor(geometry?: BufferGeometry, material?: Material);
   }
 
@@ -194,7 +215,7 @@ declare module "three" {
   }
   export class DirectionalLight extends Light {
     target: Object3D;
-    shadow: { mapSize: Vector2; camera: Camera; bias: number; normalBias: number; radius: number; map: { dispose(): void } | null };
+    shadow: { mapSize: Vector2; camera: Camera; bias: number; normalBias: number; radius: number; blurSamples: number; map: { dispose(): void } | null };
     constructor(color?: Color | string | number, intensity?: number);
   }
   export class HemisphereLight extends Light {
@@ -203,6 +224,8 @@ declare module "three" {
 
   export class WebGLRenderTarget {
     texture: Texture;
+    constructor(width?: number, height?: number);
+    setSize(width: number, height: number): void;
     dispose(): void;
   }
   export class WebGLRenderer {
@@ -212,7 +235,14 @@ declare module "three" {
     outputColorSpace: string;
     shadowMap: { enabled: boolean; type: number; autoUpdate: boolean; needsUpdate: boolean };
     localClippingEnabled: boolean;
+    autoClear: boolean;
     capabilities: { getMaxAnisotropy(): number };
+    // the real look: its programs compiled before it is swapped in, its textures uploaded, its shading pass
+    compileAsync(scene: Object3D, camera: Camera, targetScene?: Scene | null): Promise<unknown>;
+    initTexture(texture: Texture): void;
+    getDrawingBufferSize(target: Vector2): Vector2;
+    setRenderTarget(target: WebGLRenderTarget | null): void;
+    readRenderTargetPixels(target: WebGLRenderTarget, x: number, y: number, width: number, height: number, buffer: Uint8Array): void;
     constructor(p?: { canvas?: HTMLCanvasElement; antialias?: boolean; alpha?: boolean; premultipliedAlpha?: boolean; stencil?: boolean; powerPreference?: string; preserveDrawingBuffer?: boolean });
     setPixelRatio(r: number): void;
     getPixelRatio(): number;
@@ -234,6 +264,7 @@ declare module "three/addons/controls/OrbitControls.js" {
   import type { Camera, Vector3 } from "three";
   export class OrbitControls {
     target: Vector3;
+    enabled: boolean;
     enableDamping: boolean;
     dampingFactor: number;
     rotateSpeed: number;
@@ -243,6 +274,31 @@ declare module "three/addons/controls/OrbitControls.js" {
     constructor(camera: Camera, dom: HTMLElement);
     addEventListener(type: "change" | "start" | "end", fn: () => void): void;
     update(): boolean;
+    dispose(): void;
+  }
+}
+
+// The real look's soft shading at rest (real-look.ts): GTAO worked out by three's pass, drawn with a quad of our own.
+declare module "three/addons/postprocessing/GTAOPass.js" {
+  import type { Camera, Scene, Texture, WebGLRenderer, WebGLRenderTarget } from "three";
+  export class GTAOPass {
+    static OUTPUT: { Off: number; Default: number; Diffuse: number; Depth: number; Normal: number; AO: number; Denoise: number };
+    output: number;
+    readonly gtaoMap: Texture;
+    constructor(scene: Scene, camera: Camera, width?: number, height?: number);
+    setSize(width: number, height: number): void;
+    render(renderer: WebGLRenderer, writeBuffer: WebGLRenderTarget | null, readBuffer: WebGLRenderTarget | null): void;
+    updateGtaoMaterial(p: { radius?: number; distanceExponent?: number; thickness?: number; distanceFallOff?: number; scale?: number; samples?: number; screenSpaceRadius?: boolean }): void;
+    updatePdMaterial(p: { lumaPhi?: number; depthPhi?: number; normalPhi?: number; radius?: number; radiusExponent?: number; rings?: number; samples?: number }): void;
+    dispose(): void;
+  }
+}
+declare module "three/addons/postprocessing/Pass.js" {
+  import type { Material, WebGLRenderer } from "three";
+  export class FullScreenQuad {
+    material: Material;
+    constructor(material?: Material);
+    render(renderer: WebGLRenderer): void;
     dispose(): void;
   }
 }

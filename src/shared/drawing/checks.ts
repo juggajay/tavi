@@ -4,6 +4,7 @@
 import { AREA, COL_X, FRAME, type DrawingSet, gaHiddenLengths } from "./sheets.js";
 import { type Box, type DxfFile, PAGE, type Prim, type Text, segHitsBox, textBox } from "./prims.js";
 import { BIG_SCALE, SCALES, TITLE_LINE_STEP } from "./render.js";
+import { jointMust, looseInsert } from "./joints.js";
 
 /** plain: the check in plain words, when it is not the usual wording for its id (a frame check said of another kind of frame). */
 export type Check = { id: string; ok: boolean; why: string[]; plain?: string };
@@ -190,11 +191,11 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
           // a dimension's value sits on its own chain's lines; a table's and the title block's text sits in its cells
           if (t.role === "dim" && l.layer === "DIMS") continue;
           if ((t.layer === "TITLE" || t.layer === "TABLES") && (l.layer === "TITLE" || l.layer === "TABLES" || l.layer === "BORDER")) {
-            if (lineSegs(l).some(([a, c]) => segHitsBox(a, c, [b[0] + 0.3, b[1] + 0.3, b[2] - 0.3, b[3] - 0.3]))) why.push(`sheet ${sh.meta.sheet}: "${t.s}" crosses a ${l.layer.toLowerCase()} line`);
+            if (lineSegs(l).some(([a, c]) => segHitsBox(a, c, [b[0] + 0.3, b[1] + 0.3, b[2] - 0.3, b[3] - 0.3]))) why.push(`sheet ${sh.meta.sheet}: "${t.s}" crosses ${aLine(l.layer)}`);
             continue;
           }
           if (lineSegs(l).some(([a, c]) => segHitsBox(a, c, b))) {
-            why.push(`sheet ${sh.meta.sheet}: "${t.s}" crosses a ${l.layer.toLowerCase()} line`);
+            why.push(`sheet ${sh.meta.sheet}: "${t.s}" crosses ${aLine(l.layer)}`);
             break;
           }
         }
@@ -329,7 +330,8 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
       const n = sheets.flatMap((s) => s.meta.balloons).filter((b) => b.mark === mk.mark).length;
       // (a bought fixing may be numbered on its joint's detail instead, where it's called up, when the arrangement is full)
       const onDetail = sheets.some((s) => s.meta.views.some((v) => v.role === "apart" && v.ballooned?.includes(mk.mark)));
-      const fixing = (set.notDrawn ?? []).some((u) => u.mark === mk.mark && /BOUGHT FIXING/.test(u.note));
+      // (and a loose piece let into a joint, a slip tenon hidden in its mitre: on that joint's detail, pulled apart)
+      const fixing = (set.notDrawn ?? []).some((u) => u.mark === mk.mark && /BOUGHT FIXING/.test(u.note)) || set.joints.insts.some((j) => j.fixings.some((f) => f.mark === mk.mark && looseInsert(f)));
       if (n !== 1 && !(n === 0 && fixing && onDetail)) why.push(`part ${mk.mark} (${mk.label}) ballooned ${n} times`);
     }
     for (const p of set.parts) if (set.built.parts[p.index].polys.length && !p.mark) why.push(`${p.name} has no part number`);
@@ -360,7 +362,9 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
         const bb = set.built.parts[pi].bbox;
         const placed = [bb.max[0] - bb.min[0], bb.max[1] - bb.min[1], bb.max[2] - bb.min[2]].sort((a, b) => a - b);
         const off = (xs: number[]) => xs.some((v, i) => Math.abs(v - mine[i]) > 0.05);
-        if (off(sorted) && off(placed)) why.push(`part ${mk.mark}: schedule ${mine.join(" x ")} vs model ${sorted.map((v) => Math.round(v * 10) / 10).join(" x ")}`);
+        // (or a board at an angle in its own frame, a slip tenon drawn as a turned square: its size along its own faces)
+        const faces = faceBox(set.built.parts[pi].polys);
+        if (off(sorted) && off(placed) && (!faces || off(faces))) why.push(`part ${mk.mark}: schedule ${mine.join(" x ")} vs model ${sorted.map((v) => Math.round(v * 10) / 10).join(" x ")}`);
       }
     }
     add("A13", why);
@@ -550,22 +554,16 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
       const jd = set.details.find((x) => x.letter === letter);
       if (!jd) continue;
       const s = jd.inst.sizes;
-      const want: [string, number | undefined][] = jd.type.butt
-        ? []
-        : jd.inst.kind === "scarf"
-          ? [
-              ["the splice's length", s.splice],
-              ["the nibs", s.nib],
-              ["the table", s.table],
-              ["the lap", s.lap],
-              // (ends that are not square, under-squinted or bevelled: how far each is set back along the members)
-              ["the ends' set-back", s.back],
-            ]
-          : [
-              ["the depth of the cut", s.depth],
-              ["what goes in", s.len],
-            ];
-      for (const [what, v] of want) if (v !== undefined && v > 0.5 && !dims.some((d) => Math.abs(d.value - v) < 0.06)) why.push(`detail ${letter}: ${what} (${mmv(v)}) isn't dimensioned`);
+      // what it must give: the one list the detail is drawn from (jointMust), never one of the check's own
+      const must = jointMust(jd.inst, jd.type.butt);
+      for (const { what, value } of must.sizes) if (!dims.some((d) => Math.abs(d.value - value) < 0.06)) why.push(`detail ${letter}: ${what} (${mmv(value)}) isn't dimensioned`);
+      // (and the words it must write, an angle: written, and the model's)
+      for (const w of must.words) {
+        const said = sheets.flatMap((sh) => sh.prims.flatMap((p) => (p.t === "text" && p.view !== undefined && (ids.has(p.view) || p.view === letter) ? [...p.s.matchAll(w.re)].map((x) => Number(x[1])) : [])));
+        const want = w.value.split(" and ").map(Number);
+        if (!want.every((v) => said.some((x) => Math.abs(x - v) < 0.051))) why.push(`detail ${letter}: ${w.what} (${w.value}°) isn't written`);
+        for (const a of said) if (!want.some((v) => Math.abs(a - v) < 0.051)) why.push(`detail ${letter}: ${w.what} is written ${a}°, the model's is ${w.value}°`);
+      }
       // a scarf's ends that are not square: their angle off square is written, and is the one their faces measure
       if (jd.inst.kind === "scarf" && s.squint !== undefined) {
         const said = sheets.flatMap((sh) => sh.prims.flatMap((p) => (p.t === "text" && p.view !== undefined && ids.has(p.view) ? [...p.s.matchAll(/(\d+(?:\.\d+)?)° OFF SQUARE/g)].map((x) => Number(x[1])) : [])));
@@ -660,6 +658,23 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
   return out;
 }
 
+/**
+ * A part's size as a box, from its own faces: when every face is square to one of three directions at right angles
+ * (whatever way they lie in the model), its extent along each, smallest first; else null.
+ */
+function faceBox(polys: { v: [number, number, number][]; p: { n: [number, number, number] } }[]): number[] | null {
+  const dirs: [number, number, number][] = [];
+  const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  for (const p of polys) {
+    const n = p.p.n;
+    if (!dirs.some((d) => Math.abs(Math.abs(dot(d, n)) - 1) < 1e-6)) dirs.push(n);
+    if (dirs.length > 3) return null;
+  }
+  if (dirs.length !== 3 || dirs.some((a, i) => dirs.some((b, j) => i < j && Math.abs(dot(a, b)) > 1e-6))) return null;
+  const vs = polys.flatMap((p) => p.v);
+  return dirs.map((d) => Math.max(...vs.map((v) => dot(v, d))) - Math.min(...vs.map((v) => dot(v, d)))).sort((a, b) => a - b);
+}
+
 /** The share of the drawing area the boxes cover (2 mm cells, overlaps counted once). */
 function usedArea(boxes: Box[]): number {
   const c = 2;
@@ -688,6 +703,8 @@ function segsCross(a: [number, number], b: [number, number], c: [number, number]
 }
 
 const mmv = (v: number) => String(Math.round(v * 10) / 10);
+/** "an outline line", "a dims line": a layer's line in words, with its article. */
+export const aLine = (layer: string) => `${/^[aeiou]/i.test(layer) ? "an" : "a"} ${layer.toLowerCase()} line`;
 function distToSeg(p: [number, number], a: [number, number], b: [number, number]) {
   const dx = b[0] - a[0],
     dy = b[1] - a[1];

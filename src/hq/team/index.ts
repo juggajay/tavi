@@ -19,7 +19,8 @@ export type Brief = z.infer<typeof briefSchema>;
 export const receiptSchema = z.object({ summary: text, made: z.array(text).max(100), sources: z.array(z.object({ what: text, where: text }).strip()).max(100), unsure: z.string().max(8000), proposals: z.array(z.object({ kind: z.enum(["remember", "do", "about"]), text }).strip()).max(100) }).strip();
 export type Receipt = z.infer<typeof receiptSchema>;
 export type TrialResult = { ok: boolean; answer: string; usage: number; ms: number; tools?: string[]; job?: string };
-export type HandOverRun = { job: string; from: string; to: string; brief: Brief; given_items?: string[]; depth: number; signal: AbortSignal; progress: (used: number) => void };
+/** unasked: handed over from a quiet look nobody asked for, so the job's turn is unasked too. */
+export type HandOverRun = { job: string; from: string; to: string; brief: Brief; given_items?: string[]; depth: number; signal: AbortSignal; progress: (used: number) => void; unasked?: boolean };
 export type TeamDeps = {
   // A new bot stays out of live work until activateBot is called.
   isActive?(bot: string): boolean;
@@ -35,12 +36,13 @@ export type TeamDeps = {
   // Keep the lead's history and wider context out. Stop on signal, report this bot's total usage
   // as work goes on, and resolve when work ends. Only hand_back may send a result to the lead.
   startHandOver(input: HandOverRun): Promise<void>;
-  message(bot: string, text: string): void;
-  askOwner(input: { bot: string; question: string; why: string }): Promise<void>;
+  /** o.unasked: it comes from a job a quiet look handed over, so the turn it starts is unasked too. */
+  message(bot: string, text: string, o?: { unasked?: boolean }): void;
+  askOwner(input: { bot: string; question: string; why: string; unasked?: boolean }): Promise<void>;
   live(bot: string): { busy: boolean; queued: number };
   askBot?(input: BotQuestion): Promise<TurnResult>;
 };
-type Job = { id: string; parent?: string; from: string; to: string; returnTo: string; depth: number; brief: Brief; deadline: number; state: "running" | "done" | "stopped" | "failed"; controller: AbortController; used: number; ownUsed: number; questions: number; lastProgress: number; receipt?: Receipt; started: number; ended?: number; timer: ReturnType<typeof setInterval> };
+type Job = { id: string; parent?: string; from: string; to: string; returnTo: string; depth: number; brief: Brief; deadline: number; state: "running" | "done" | "stopped" | "failed"; controller: AbortController; used: number; ownUsed: number; questions: number; lastProgress: number; receipt?: Receipt; started: number; ended?: number; timer: ReturnType<typeof setInterval>; unasked?: boolean };
 const reply = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }] });
 const proposeSchema = z.object({ id: z.string().regex(BOT_ID), name: text.max(120), look: z.object({ shape: text.max(80), colour: text.max(80) }).strict(), card: cardSchema }).strict();
 const changeSchema = z.object({ bot: z.string().regex(BOT_ID), card: cardSchema, why: text }).strict();
@@ -144,7 +146,7 @@ export function createTeam(deps: TeamDeps) {
     job.controller.abort();
     for (const child of jobs.values()) if (child.parent === job.id) finish(child, "stopped", "the job that asked for this has ended");
     if (state !== "done") {
-      deps.message(job.returnTo, `Job from ${getBot(job.to)?.name ?? job.to}: ${reason ?? "stopped"}.`);
+      deps.message(job.returnTo, `Job from ${getBot(job.to)?.name ?? job.to}: ${reason ?? "stopped"}.`, job.unasked ? { unasked: true } : undefined);
     }
     const recent = [...jobs.values()].filter((j) => j.state !== "running");
     for (const old of recent.slice(0, Math.max(0, recent.length - 100))) jobs.delete(old.id);
@@ -194,7 +196,10 @@ export function createTeam(deps: TeamDeps) {
     let turn: string | undefined;
     let used = 0;
     try {
+      // A routine's or a quiet look's question makes a turn of the same kind (never his own request, never owner-asked
+      // when nobody asked): it cannot start work or reach his PC as if he had asked.
       const result = await deps.askBot({ from: from.id, to: to.id, question: args.question, instructions, test: ctx.test,
+        ...(ctx.background ? { background: true } : {}), ...(ctx.unasked || job?.unasked ? { unasked: true } : {}),
         signal: AbortSignal.any([shutdown.signal, ...(job ? [job.controller.signal] : [])]),
         started: (id) => { turn = id; questionScopes.set(id, { job, budget, depth: depth + 1 }); },
         progress: (total) => {
@@ -250,14 +255,15 @@ export function createTeam(deps: TeamDeps) {
           brief = { ...brief, minutes: Math.min(brief.minutes, (parent.deadline - started) / 60_000), usage: Math.min(brief.usage, parent.brief.usage - parent.used) };
           if (brief.minutes <= 0 || brief.usage <= 0) throw new Error("The job that asked for this has no time or usage left.");
         }
-        const job: Job = { id, parent: parent?.id, from: from.id, to: brief.to, returnTo: parent?.returnTo ?? from.id, depth: depth + 1, brief, deadline: started + brief.minutes * 60_000, state: "running", started, controller, used: 0, ownUsed: 0, questions: 0, lastProgress: started, timer: undefined! };
+        const job: Job = { id, parent: parent?.id, from: from.id, to: brief.to, returnTo: parent?.returnTo ?? from.id, depth: depth + 1, brief, deadline: started + brief.minutes * 60_000, state: "running", started, controller, used: 0, ownUsed: 0, questions: 0, lastProgress: started, timer: undefined!,
+          ...(ctx.unasked || parent?.unasked ? { unasked: true } : {}) };
         job.timer = setInterval(() => {
           if (Date.now() - started >= brief.minutes * 60_000) finish(job, "stopped", "the time limit was reached");
           else if (Date.now() - job.lastProgress >= Math.min(120_000, brief.minutes * 60_000)) finish(job, "stopped", "no progress was reported");
         }, Math.min(1000, brief.minutes * 60_000));
         job.timer.unref();
         jobs.set(id, job);
-        void Promise.resolve().then(() => job.state !== "running" ? undefined : deps.startHandOver({ job: id, from: from.id, to: brief.to, brief: structuredClone(brief), given_items, depth: job.depth, signal: controller.signal, progress: (used) => {
+        void Promise.resolve().then(() => job.state !== "running" ? undefined : deps.startHandOver({ job: id, from: from.id, to: brief.to, brief: structuredClone(brief), given_items, depth: job.depth, signal: controller.signal, ...(job.unasked ? { unasked: true } : {}), progress: (used) => {
           if (job.state !== "running") return;
           if (!Number.isSafeInteger(used) || used < job.ownUsed) { finish(job, "failed", "usage could not be checked"); return; }
           const added = used - job.ownUsed;
@@ -278,11 +284,11 @@ export function createTeam(deps: TeamDeps) {
         if (basis.length) receipt.summary += `\n${basis.join("\n")}`;
         job.receipt = receipt;
         finish(job, "done");
-        deps.message(job.returnTo, receiptMessage(caller(ctx).name, receipt));
+        deps.message(job.returnTo, receiptMessage(caller(ctx).name, receipt), job.unasked ? { unasked: true } : undefined);
         return { handedBack: job.id };
       }),
       wrap("propose_shared_note", "Propose exact words for the about card; the owner's tap is required.", { text: text.max(1500), why: text }, (a) => ({ approval: proposeAboutChange(caller(ctx).name, a.text, a.why).id })),
-      wrap("ask_owner", "Ask the owner one question, shown as coming from this bot.", { question: text.max(1000), why: text }, async (a) => { await deps.askOwner({ bot: caller(ctx).id, ...a }); return { asked: true }; }),
+      wrap("ask_owner", "Ask the owner one question, shown as coming from this bot.", { question: text.max(1000), why: text }, async (a) => { await deps.askOwner({ bot: caller(ctx).id, ...a, ...(ctx.unasked ? { unasked: true } : {}) }); return { asked: true }; }),
     ];
     if (getBot(ctx.turn.bot ?? ctx.bot ?? "")?.lead) all.push(
       wrap("give_computer", "Ask the owner to give a bot a computer or switch it off. Wait for their tap.", { bot: z.string().regex(BOT_ID), on: z.boolean() }, a => {

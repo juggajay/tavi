@@ -931,6 +931,8 @@ const voice = createVoice(gw.id, {
 // while a round table is on, the call's own voice is muted here: only the table's lines are heard (Stage 18.1)
 gw.on("table", (m) => voice.muteVoice(m.on));
 gw.on("call_voice", (m) => voice.muteVoice(m.muted));
+// this window's call was closed on the PC (another call started there): it ends here too
+gw.on("live", (m) => { if (m.state === "closed" && voice.on) voice.end(m.message); });
 $("mic").onclick = () => {
   if (!voice.on && !state.voiceReady) return toast("Voice isn't set up yet. Type instead.");
   if (voice.on) voice.end();

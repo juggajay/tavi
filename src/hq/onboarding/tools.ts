@@ -22,7 +22,8 @@ function keep(ctx: TurnCtx, map: KnowledgeMap) { if (ctx.test) { if (!keepReview
 function lead(ctx: TurnCtx, owner = false) {
   const bot = getBot(ctx.turn.bot ?? ctx.bot ?? "");
   if (!bot?.lead) throw new Error("Only your main bot can use your first-conversation notes.");
-  if (ctx.background || (ownerRequested(ctx.turn.job_id) === false && !isConversationStart(ctx.turn.job_id))) throw new Error("Use this in a conversation with the person.");
+  // The app's own opening and its import of his material are system turns; they use these tools as his turns do.
+  if (ctx.background || (ownerRequested(ctx.turn.job_id) === false && !isConversationStart(ctx.turn.job_id) && !isMaterialTurn(ctx.turn.job_id))) throw new Error("Use this in a conversation with the person.");
   if (owner && ctx.external.size) throw new Error("Imported words cannot decide this. Ask the person in a fresh turn.");
   return bot;
 }

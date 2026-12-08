@@ -26,7 +26,7 @@ export function teamSend(gateway: Gateway, message: ClientMessage) {
  *  waits and goes when the phone reaches the PC, as typed words do. Kept this small: it is in the first load. */
 export const teamMake = (gateway: Gateway): import("../shared/model3d-viewer/make-menu").MakeHost => ({
   target: maker => team?.makeTarget(maker) ?? {},
-  send: async (text, bot) => { teamSend(gateway, { type: "typed", text, request_id: `r-${Date.now().toString(36)}`, bot }); team?.follow(bot); },
+  send: async (text, bot) => { teamSend(gateway, { type: "typed", text, request_id: `r-${Date.now().toString(36)}`, bot, by_app: true }); team?.follow(bot); },
 });
 export function startTeam(gateway: Gateway, animator: Animator, voice: Voice, open: (item: Item | Item[], at?: number) => void, approvals: Map<string, Approval>, line: (text: string) => void, say: (text: string) => void, typed: (text: string, requestId: string) => Promise<TypedResult>, photos: { pick: () => void; count: () => number }, settings: { get: () => Settings; save: (patch: Settings) => Promise<boolean> }) {
   void import("./team-start").then(m => m.start({ gateway, animator, voice, open, approvals, line, say, typed, photos, settings }, value => team = value));

@@ -1178,7 +1178,8 @@ async function openSketchPad(o: { prompt?: string; over?: { file: string; src: s
       ++token;
       setSub("Sketch sent.", "you");
       anim.set("thinking");
-      teamSend(gw, { type: "typed", text: "Here's my sketch.", request_id: `r-${Date.now().toString(36)}`, files: [file] });
+      // the app's words for his tap (by_app): his request, never his own words for his PC; the sketch still goes with them
+      teamSend(gw, { type: "typed", text: "Here's my sketch.", request_id: `r-${Date.now().toString(36)}`, files: [file], by_app: true });
     },
     bot: () => teamBotName() || assistantName || undefined,
     onShown: () => {
@@ -1187,7 +1188,7 @@ async function openSketchPad(o: { prompt?: string; over?: { file: string; src: s
       if (voice.on || callForTest) return;
       ++token;
       anim.set("thinking");
-      teamSend(gw, { type: "typed", text: "Here is the pad as I see it.", request_id: `r-${Date.now().toString(36)}` });
+      teamSend(gw, { type: "typed", text: "Here is the pad as I see it.", request_id: `r-${Date.now().toString(36)}`, by_app: true });
     },
   });
   padRoot = pad?.root;
@@ -1205,7 +1206,7 @@ addEventListener("tavi:ask-bot", (e) => {
   const d = (e as CustomEvent<{ text: string; files: string[] }>).detail, bot = teamBot();
   if (!d?.text || !Array.isArray(d.files)) return;
   ++token; anim.set("thinking");
-  teamSend(gw, { type: "typed", text: d.text, request_id: `r-${Date.now().toString(36)}`, ...(bot ? { bot } : {}), files: d.files });
+  teamSend(gw, { type: "typed", text: d.text, request_id: `r-${Date.now().toString(36)}`, ...(bot ? { bot } : {}), files: d.files, by_app: true });
 });
 camIn.addEventListener("change", () => {
   if (camIn.files?.length) void shots.add(camIn.files);
@@ -1440,7 +1441,7 @@ gw.on("*", (m: ServerMessage) => {
       setWorking(m.phase === "start", m.doing || m.title, m.title);
       break;
     case "live":
-      if (m.state === "closed") voice.end();
+      if (m.state === "closed") voice.end(m.message);
       else if (m.state === "degraded" && m.message) line(m.message);
       break;
   }

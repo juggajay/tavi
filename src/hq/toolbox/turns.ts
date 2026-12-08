@@ -2,7 +2,7 @@ import { newTurn, newTurnCtx, type TurnCtx } from "../../brain/turn.js";
 import type { Origin } from "../../shared/protocol.js";
 import { db } from "../../store/db.js";
 import { jobBot } from "../../brain/tasks.js";
-import { ownerRequested } from "../turns/requester.js";
+import { madeByApp, ownerRequested } from "../turns/requester.js";
 import { laneKey, type TurnLane } from "./lanes.js";
 
 const turns = new Map<string, TurnCtx>();
@@ -41,16 +41,32 @@ export function ownerAsked(ctx: TurnCtx): boolean {
 /**
  * Narrower than ownerAsked: only a request the owner made himself. His own typed, voice or Siri turn, or work he started
  * from his conversation that is still running. Never a routine, a quiet look, a test, the system or another bot's
- * message. Bringing a drawing in (bringIn.ts) and every action on his PC (src/hq/pc) need this.
+ * message, nor words the app wrote for him (a tap on Approve, an onboarding button: turns/requester.ts madeByApp). Work
+ * counts only when the turn that started it was his own request (start_work saves owner_asked); a turn from another bot
+ * or a routine can start work, and that work is not his. Bringing a drawing in (bringIn.ts) and every action on his PC
+ * (src/hq/pc) need this.
  */
 export function ownersOwnRequest(ctx: TurnCtx): boolean {
   const job = ctx.turn.job_id;
   if (!job || ctx.test || !ctx.turn.persist || ctx.unasked) return false;
   const asked = ownerRequested(job);
-  if (asked !== undefined) return asked && !ctx.background && !ctx.turn.background;
+  if (asked !== undefined) return asked && !madeByApp(job) && !ctx.background && !ctx.turn.background;
   const row = db.prepare("SELECT kind, status, summary FROM jobs WHERE id = ?").get(job) as { kind: string; status: string; summary: string | null } | undefined;
   if (row?.kind !== "task" || row.status !== "running" || !ctx.bot || jobBot(job) !== ctx.bot) return false;
-  try { return !!(JSON.parse(row.summary ?? "{}") as { from_turn?: unknown }).from_turn; } catch { return false; }
+  try { return (JSON.parse(row.summary ?? "{}") as { owner_asked?: unknown }).owner_asked === true; } catch { return false; }
+}
+
+/**
+ * This bot's running work, started from a conversation before start_work kept whether the starting turn was his own
+ * request (its summary has from_turn and no owner_asked at all): it is refused like any work that is not his, with the
+ * one thing that works (src/hq/pc/words.ts OLD_WORK).
+ */
+export function startedBeforeOwnerAsked(ctx: TurnCtx): boolean {
+  const job = ctx.turn.job_id;
+  if (!job || !ctx.bot || ctx.test) return false;
+  const row = db.prepare("SELECT kind, status, summary FROM jobs WHERE id = ?").get(job) as { kind: string; status: string; summary: string | null } | undefined;
+  if (row?.kind !== "task" || row.status !== "running" || jobBot(job) !== ctx.bot) return false;
+  try { const s = JSON.parse(row.summary ?? "{}") as Record<string, unknown>; return !!s.from_turn && !("owner_asked" in s); } catch { return false; }
 }
 
 /** Hermes' own tools can read outside words too. Unfamiliar tools get the same caution. */

@@ -39,8 +39,10 @@ try {
   assert.equal(env["HOME"], "C:\\Example\\data\\cua-home", "its home is in Tavi's data, not his profile");
   assert.ok(!("ANTHROPIC_API_KEY" in env) && !("LH_SECRET_SAMPLE" in env) && !("LH_DATA_DIR" in env), "Tavi's keys and settings stay out");
   assert.ok(!Object.keys(env).some((k) => /DANGEROUS|BYPASS|ALLOW_BRIEF/.test(k)), "no approvals bypassed");
-  for (const ok of ["C:\\Tools\\Cua\\cua-driver.exe", "D:\\x\\CUA-DRIVER.EXE"]) assert.ok(cuaPathOk(ok), ok);
-  for (const bad of ["cua-driver.exe", "\\\\server\\share\\cua-driver.exe", "C:\\Tools\\..\\cua-driver.exe", "C:\\Tools\\notepad.exe", "C:\\Tools\\cua-driver.exe.bat"]) assert.ok(!cuaPathOk(bad), bad);
+  // Only cua-driver.exe inside Tavi's own data folder (pc-hands-cua-review shows the rest of that rule).
+  assert.ok(cuaPathOk(MADE_UP_PATH), MADE_UP_PATH);
+  for (const bad of ["cua-driver.exe", "\\\\server\\share\\cua-driver.exe", "C:\\Tools\\..\\cua-driver.exe", "C:\\Tools\\notepad.exe", "C:\\Tools\\cua-driver.exe.bat", "C:\\Tools\\Cua\\cua-driver.exe"])
+    assert.ok(!cuaPathOk(bad), bad);
 
   updateSettings({ "pc.hands": "both", "pc.cua.path": MADE_UP_PATH }, "local");
   const listed = toolNames("pc");

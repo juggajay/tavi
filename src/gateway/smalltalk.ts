@@ -21,17 +21,21 @@ const plain = (text: string) =>
 /** He is done for now: thanks, a goodbye, "that's all" (and, for signsOff only, DONE_MORE). */
 const THANKS = ["thanks(?: a lot| heaps| very much| so much| for that)?", "thank you(?: very much| so much| for that)?", "cheers", "ta", "much appreciated", "appreciate (?:it|that)",
   "(?:you'?re a )?legend", "nice one", "good on you"];
-const GOODBYE = ["bye(?: bye)?", "goodbye", "see (?:you|ya)(?: later| soon| tomorrow)?", "catch (?:you|ya)(?: later)?", "talk (?:to you )?(?:later|soon)", "have a good (?:one|day|night|evening|weekend)",
-  "that'?s (?:all|it|everything)(?: for now| thanks)?", "that'?ll do(?: for now)?", "i'?m done(?: for now)?"];
+const DAYS = "monday|tuesday|wednesday|thursday|friday|saturday|sunday";
+const GOODBYE = ["bye(?: bye)?", "goodbye", `see (?:you|ya)(?: later| soon| then| tomorrow| tonight| next week| in the morning| (?:on )?(?:${DAYS}))?`, "catch (?:you|ya)(?: later)?", "talk (?:to you )?(?:later|soon|tomorrow)", "have a good (?:one|day|night|evening|weekend)",
+  "that'?s (?:all|it|everything)(?: for (?:now|today|tonight|the day))?(?: thanks)?", "that'?ll do(?: for now)?", "i'?m done(?: for now)?"];
 /** More ways of saying he is done, for the hands-free call's rest only (rest.ts): kept out of small talk, so the web
- * calls answer exactly as before. */
-const DONE_MORE = ["i'?ll let you go", "(?:let'?s )?leave it there", "nothing else(?: for now)?", "that'?ll be all", "all done", "we'?re done(?: for now)?", "speak (?:to you )?(?:later|soon)", "chat (?:later|soon)", "night night"];
+ * calls answer exactly as before. "I'm good" and "I'm right" count only as a no ("Nah, I'm good"), or "I'm right" by
+ * itself; "I need" only after "that's all", so "I need the timber, thanks" is still a request. */
+const DONE_MORE = ["i'?ll let you go", "(?:let'?s )?leave it there", "nothing else(?: for now)?", "that'?ll be (?:all|it)", "all done", "we'?re done(?: for now)?", "speak (?:to you )?(?:later|soon|tomorrow)", "chat (?:later|soon|tomorrow)", "night night",
+  "that'?s all i need(?: for (?:now|today))?", "(?:nah|no)(?: thanks)? i'?m (?:good|right|fine|sweet|all good|set)(?: for now)?(?: thanks| thank you)?", "i'?m right(?: for now)?(?: thanks| thank you)?"];
 
-/** Pieces that are small talk in themselves. A line needs at least one of these. */
+/** Pieces that are small talk in themselves. A line needs at least one of these. (Not a bare "night": "Tomorrow night."
+ * is an answer, not a goodnight.) */
 const CORE = [
   // hello
   "hello(?: there)?", "hi(?: there)?", "hey(?: there)?", "hiya", "yo", "g'?day", "good day", "howdy",
-  "(?:good )?(?:morning|afternoon|evening)", "good night", "night",
+  "(?:good )?(?:morning|afternoon|evening)", "good night",
   // how are you
   "how are (?:you|ya|we)(?: going| doing| today| mate)?", "how(?:'re| are)? ?you (?:going|doing)", "how you going", "how ya going",
   "how(?:'s| is) it going", "how(?:'s| is) things", "how(?:'s| are) things(?: going)?", "how(?:'ve| have) you been", "how(?:'s| is) your (?:day|morning|afternoon|evening|night|week|weekend)(?: been| going)?",
@@ -60,59 +64,75 @@ const PROGRESS = /^(?:(?:hey|so|and|okay|ok|well) )*(?:how(?:'s| is) it going|ho
 const ASKS = new Set(("can could would will should shall please what what's whats when where who whose why which how how's hows is are was were do does did " +
   "have has had send find check count show tell get pull open make add book call ring need want remind look give put set read write draft email text message " +
   "search list start stop cancel change move delete save pin print play turn switch let let's lets i'd i'll if because about").split(" "));
+/** A day is a fact too: "Tomorrow morning." or "Friday, thanks" answers "When?", so it is the bot's, never small talk. */
+const WHEN = new Set(`today tomorrow tonight yesterday ${DAYS.split("|").join(" ")}`.split(" "));
 /** A yes or a no. At rest it is filler; when the bot has just asked something it is the answer. */
 const YES_NO = /\b(yes|yeah|yep|yup|sure|ok|okay|no|nah|nope|please|not now|go ahead|go for it|do it|don't|do not)\b/;
 
 const esc = (s: string) => s.replace(/[^a-z0-9' ]/g, "");
 const asPiece = (piece: string) => new RegExp(`^(?:${piece})(?= |$)`);
 const pieces = CORE.map(asPiece);
-const donePieces = [...THANKS, ...GOODBYE, "good night", "night", ...DONE_MORE].map((p) => new RegExp(`^(?:${p})$`));
+const donePieces = [...THANKS, ...GOODBYE, "good night", ...DONE_MORE].map((p) => new RegExp(`^(?:${p})$`));
 const withDone = [...pieces, ...DONE_MORE.map(asPiece)];
 const around = new RegExp(`^(?:${AROUND.join("|")})(?= |$)`);
 
+/** A piece of a line: small talk (hit), or a word that could not be placed (stray). Fillers and names are left out. */
+type Part = { hit: string } | { stray: string };
+
 /**
- * The small-talk pieces of a line, in order, or null when the whole line is not small talk. names: what the assistant
- * on the call is called; they may appear anywhere in the line. others: names that make a line somebody else's (another
- * bot): never small talk. A line with small talk in it may also carry up to two words that cannot be placed (a
- * transcript often has one: "how are you all" for "how are ya"), as long as none of them asks for anything.
+ * The pieces of a line, in order, or null when the whole line is not small talk. names: what the assistant on the call
+ * is called; they may appear anywhere in the line. others: names that make a line somebody else's (another bot): never
+ * small talk. A line with small talk in it may also carry up to two words that cannot be placed (a transcript often has
+ * one: "how are you all" for "how are ya"), as long as none of them asks for anything or names a day.
  */
-function talkPieces(text: string, names: string[], others: string[], from: RegExp[]): string[] | null {
+function talkParts(text: string, names: string[], others: string[], from: RegExp[]): Part[] | null {
   let rest = ` ${plain(text)} `;
   if (others.map((n) => esc(plain(n))).filter(Boolean).some((n) => rest.includes(` ${n} `))) return null;
   for (const name of names.map((n) => esc(plain(n))).filter(Boolean)) rest = rest.split(` ${name} `).join(" ");
   rest = rest.replace(/\s+/g, " ").trim();
   if (!rest || rest.split(" ").length > 14) return null;
-  const hits: string[] = [];
-  const stray: string[] = [];
+  const parts: Part[] = [];
+  let stray = 0;
   while (rest) {
     const hit = longest(rest, from);
-    if (hit) { hits.push(hit); rest = rest.slice(hit.length).trim(); continue; }
+    if (hit) { parts.push({ hit }); rest = rest.slice(hit.length).trim(); continue; }
     const a = around.exec(rest);
     if (a) { rest = rest.slice(a[0].length).trim(); continue; }
     const word = rest.split(" ")[0];
-    if (ASKS.has(word) || /\d/.test(word) || stray.push(word) > 2) return null;
+    if (ASKS.has(word) || WHEN.has(word) || /\d/.test(word) || ++stray > 2) return null;
+    parts.push({ stray: word });
     rest = rest.slice(word.length).trim();
   }
-  return hits.length ? hits : null;
+  return parts.some((p) => "hit" in p) ? parts : null;
 }
+const hitsOf = (parts: Part[]) => parts.flatMap((p) => ("hit" in p ? [p.hit] : []));
 
-/** True when the whole line is small talk (see talkPieces). */
+/** True when the whole line is small talk (see talkParts). */
 export function smallTalk(text: string, names: string[] = [], others: string[] = []): boolean {
-  return talkPieces(text, names, others, pieces) !== null;
+  return talkParts(text, names, others, pieces) !== null;
 }
 
 /** "Yes" in some form: when the bot has just asked him something, a line with one of these is his answer. */
 const YES = /\b(yes|yeah|yep|yup|sure|ok|okay|please|go ahead|go for it|do it)\b/;
 
+/** "That's all", "that'll do", "I'm right": what comes after them is only thanks, his name or a filler, or they are about
+ * something ("That's all the timber", "I'm right here"). */
+const THAT_ALL = /^(?:that'?s (?:all|it|everything)|that'?ll (?:do|be)|(?:(?:nah|no)(?: thanks)? )?i'?m (?:good|right|fine|sweet|all good|set))\b/;
+
 /**
  * He is done for now (the hands-free call's "asked" rest, rest.ts): the whole line is thanks, a goodbye or "that's
  * all", with the bot's name and fillers around it, and nothing else: no hello, no "how are you", no question or
- * request. asked: the bot's last answer asked him something, so a line with a yes in it ("yeah, thanks") is his answer
- * to that, not a sign-off; a no ("nah, that's all") is both.
+ * request. Never a question ("That's it?", "All done?"), never with not, never or yet in it ("Not all done yet"), and
+ * nothing that can't be placed after "that's all" or "that'll do" ("That's all the timber", "that'll do the job").
+ * asked: the bot's last answer asked him something, so a line with a yes in it ("yeah, thanks") is his answer to that,
+ * not a sign-off; a no ("nah, that's all") is both.
  */
 export function signsOff(text: string, names: string[] = [], others: string[] = [], asked = false): boolean {
-  const hits = talkPieces(text, names, others, withDone);
-  if (!hits || !hits.every((h) => donePieces.some((p) => p.test(h)))) return false;
+  if (/\?["'”’)\]\s]*$/.test(text) || /\b(?:not|never|yet)\b/.test(plain(text))) return false;
+  const parts = talkParts(text, names, others, withDone);
+  if (!parts || !hitsOf(parts).every((h) => donePieces.some((p) => p.test(h)))) return false;
+  const from = parts.findIndex((p) => "hit" in p && THAT_ALL.test(p.hit));
+  if (from >= 0 && parts.slice(from).some((p) => "stray" in p)) return false;
   return !(asked && YES.test(plain(text)));
 }
 

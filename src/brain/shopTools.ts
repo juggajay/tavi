@@ -727,12 +727,12 @@ export function recordJoint(turn: TurnInfo, a: JointRecordArgs) {
   let t: (typeof J.joints.types)[number] | undefined;
   if (a.detail) {
     const letter = a.detail.trim().replace(/^detail\s+/i, "").toUpperCase();
-    if (!d) return { error: "A detail letter needs the drawing it's on; there's no drawing of this model yet. Name the two parts that meet instead." };
-    // the letters as that drawing has them (drawn from the model it was last issued from)
+    // the letters as that drawing has them (drawn from the model it was last issued from); with no drawing issued yet (a
+    // set refused, or only previewed), as the model draws now: the letters preview_shop_drawing shows
     const was = last?.model ?? model;
     const L = last ? jointsOf(was, last.input.materials) : J;
     const lt = L.joints.types.find((x) => x.letter === letter);
-    if (!lt) return { error: `There's no detail ${letter} on ${d.number}. Its details are ${L.joints.types.flatMap((x) => (x.letter ? [x.letter] : [])).join(", ")}.` };
+    if (!lt) return { error: `There's no detail ${letter} ${d ? `on ${d.number}` : "in this model's drawings"}. Its details are ${L.joints.types.flatMap((x) => (x.letter ? [x.letter] : [])).join(", ")}.` };
     const ids = new Set(lt.insts.map((j) => idsOf(was, j.parts)));
     const matches = J.joints.types.filter((x) => x.insts.some((j) => ids.has(idsOf(model, j.parts))));
     if (matches.length > 1) return indistinct;
@@ -752,7 +752,12 @@ export function recordJoint(turn: TurnInfo, a: JointRecordArgs) {
     const first = idx(found[0]), second = idx(found[1]);
     const matches = J.joints.types.filter((x) => x.insts.some((j) => j.parts.some((i) => first.includes(i)) && j.parts.some((i) => second.includes(i))));
     if (!matches.length) return { error: `The ${ws[0]} and the ${ws[1]} don't meet anywhere in this model.` };
-    if (matches.length > 1) return indistinct;
+    // (more than one joint between them: each by its letter, so the bot can say which, rather than giving up)
+    if (matches.length > 1) {
+      const lettered = matches.filter((x) => x.letter);
+      if (lettered.length !== matches.length) return indistinct;
+      return { error: `The ${ws[0]} and the ${ws[1]} meet in ${matches.length} joints: ${lettered.map((x) => `detail ${x.letter} (${x.name.toLowerCase()}, ${x.insts.length} ${x.insts.length === 1 ? "place" : "places"})`).join(" and ")}. Say which by its detail letter${d ? "" : " (as preview_shop_drawing shows them)"}.`, details: lettered.map((x) => x.letter!) };
+    }
     t = matches[0];
   }
   const inst = t.insts[0];
@@ -1016,8 +1021,8 @@ export const shopTools = (ctx: TurnCtx) =>
         "Record how one joint of a model goes together, on the model as it is, without rebuilding it: name (what it's " +
           "called, e.g. 'corner half lap'), kind (a few words on what it is, e.g. 'each half 15 deep'), fixing (how it's held, " +
           "only as he said it, e.g. 'glued' or '2 M12 rods'; leave it out when nobody has said, and the drawing says 'to be " +
-          "confirmed') and by (owner: he chose it; assistant: you did). Say which joint by detail (its letter on the drawing) " +
-          "with drawing, or by parts (the two parts that meet). Every drawing made from the model after uses it: the joint " +
+          "confirmed') and by (owner: he chose it; assistant: you did). Say which joint by detail (its letter on the drawing, " +
+          "or in a preview when none is issued yet) or by parts (the two parts that meet). Every drawing made from the model after uses it: the joint " +
           "schedule, the detail's title, its fixing. Use it when a drawing calls a joint the wrong thing, or he tells you how " +
           "one is fixed or whose it is; then preview or reissue the drawing.",
         {

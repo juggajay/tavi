@@ -46,11 +46,15 @@ export type ScreenPick = {
   /** A pick on a 3D model (the desktop's project space). */
   model?: ModelPick;
 };
-/** part: one part or a group of them; piece: a whole piece of an arrangement (a wall), or the whole model; model spot: one point. */
-export type ModelPickKind = "part" | "piece" | "model spot";
 /**
- * parts: the part ids picked (the part a spot is on); piece: the arrangement piece they belong to; at: the exact point
- * clicked, in the model's own millimetres as if put together (a spot's point, or where a part was clicked).
+ * part: one part or a group of them; piece: a whole piece of an arrangement (a wall), or the whole model; model spot: one
+ * point; joint: two or more parts picked together (a box pulled round them, or Shift-click), meaning where they meet.
+ */
+export type ModelPickKind = "part" | "piece" | "model spot" | "joint";
+/**
+ * parts: the part ids picked (the part a spot is on); piece: the arrangement piece they belong to (all of them); at: the
+ * exact point clicked, in the model's own millimetres as if put together (a spot's point, or where a part was clicked),
+ * or for a joint the point the app found they meet at inside the box he drew (the gateway checks it against the item).
  */
 export type ModelPick = { parts: string[]; piece?: string; at?: Vec3 };
 
@@ -69,7 +73,9 @@ export type Pin = { id: string; item_ids: string[]; items: Item[]; idx: number; 
 
 export type ClientHello = { type: "hello"; v: 2; client: ClientKind; id: string; hq?: boolean };
 /** files: photos sent with these words (Stage 8.4), by the ids /api/v2/upload?as=photo answered with. */
-export type ClientTyped = { type: "typed"; text: string; request_id: string; test?: boolean; files?: string[]; bot?: string };
+/** by_app: words a button wrote (Make…, a sketch or pad sent, a Health page's fixed words), not his own typing: never his
+ *  own words for his PC (src/hq/turns/requester.ts madeByApp). */
+export type ClientTyped = { type: "typed"; text: string; request_id: string; test?: boolean; files?: string[]; bot?: string; by_app?: boolean };
 export type ClientDecide = { type: "decide"; id: string; nonce: string; decision: "approve" | "reject" };
 export type ClientSeen = { type: "seen"; ids: string[] };
 export type ClientScreen = { type: "screen" } & ScreenState;

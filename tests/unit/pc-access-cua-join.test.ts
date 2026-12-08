@@ -27,14 +27,14 @@ const settle = () => new Promise((r) => setTimeout(r, 60));
 
 try {
   // As he has it, with nothing to choose: Tavi's own hands until the driver is set up, then both.
-  assert.deepEqual(handsChoice(), { tavi: true, cua: false, path: "", mode: "tavi" });
+  assert.deepEqual(handsChoice(), { tavi: true, cua: false, path: "", mode: "tavi", why: "" });
   updateSettings({ "pc.cua.path": MADE_UP_PATH }, "local");
-  assert.deepEqual(handsChoice(), { tavi: true, cua: true, path: MADE_UP_PATH, mode: "both" });
+  assert.deepEqual(handsChoice(), { tavi: true, cua: true, path: MADE_UP_PATH, mode: "both", why: "" });
   updateSettings({ "pc.cua.path": "" }, "local");
 
   // Kept in code for a later change of mind: without the driver set up, Tavi's own hands stay on whatever pc.hands says.
   updateSettings({ "pc.hands": "cua" }, "local");
-  assert.deepEqual(handsChoice(), { tavi: true, cua: false, path: "", mode: "tavi" });
+  assert.deepEqual(handsChoice(), { tavi: true, cua: false, path: "", mode: "tavi", why: "" });
   updateSettings({ "pc.cua.path": MADE_UP_PATH }, "local");
   assert.equal(handsChoice().mode, "cua");
 

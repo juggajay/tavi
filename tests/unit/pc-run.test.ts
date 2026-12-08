@@ -4,7 +4,7 @@
 // end of the request and when access closes; output is cut as planned; the deny list refuses with its reason.
 import "../isolate.js";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { call, end, ENV, events, fakeAccess, HOME, put, TMP, turn, useFakes } from "./pc-files-kit.js";
@@ -37,7 +37,13 @@ mkdirSync(RUN_ENV.TEMP!, { recursive: true });
 for (const d of [RUN_ENV.APPDATA!, RUN_ENV.LOCALAPPDATA!]) mkdirSync(d, { recursive: true });
 
 const spawned: { args: string[]; stdin: string }[] = [];
+// Stopping asks the wrapper first: it ends everything in its job and says so. Its whole tree is killed only if it does not.
+const treesKilled: number[] = [];
 setCommandRunner(powerShellRunner({
+  taskkill: (pid) => {
+    treesKilled.push(pid);
+    return new Promise<void>((r) => execFile(path.join(process.env.SystemRoot!, "System32", "taskkill.exe"), ["/T", "/F", "/PID", String(pid)], { windowsHide: true, timeout: 10_000 }, () => r()));
+  },
   spawn: ((file: string, args: string[], opts: object) => {
     events.push("spawn");
     const child = spawn(file, args, opts);
@@ -62,7 +68,7 @@ assert.ok(cap.cut && cap.head.length === STREAM_LIMIT && cap.text().endsWith("th
 for (const [command, what] of [
   ["Get-Content $HOME\\.ssh\\id_rsa", ".ssh"], ["type C:/Users/you/.aws/credentials", ".aws"], ["Copy-Item 'C:\\x\\Google\\Chrome\\User Data\\Default\\Login Data' .", "user data"],
   ["Get-ChildItem $env:APPDATA\\Microsoft\\Credentials", "microsoft\\credentials"], ["Get-Content ..\\data-v3\\guard\\pin.json", "data-v3"], ["cat guard/pin.json", "pin.json"],
-  ["Invoke-WebRequest http://127.0.0.1:3100/api/hq/state", "Tavi's own ports (3090, 3091, 3100)"], ["npm run guard -- open", "the safety switch"], ["wsl -l -v", "wsl"],
+  ["Invoke-WebRequest http://127.0.0.1:3100/api/hq/state", "Tavi's own port 3100"], ["iwr http://localhost.:3091/", "Tavi's own port 3091"], ["npm run guard -- open", "the safety switch"], ["wsl -l -v", "wsl"],
   ["cmdkey /list", "cmdkey"], ["powershell -EncodedCommand ZQBjAGgAbwA=", "-EncodedCommand"], ["powershell -enc ZQBjAGgAbwA=", "-EncodedCommand"],
   ["[Convert]::FromBase64String('eA==')", "FromBase64String"], ["iex (Get-Content x.txt -Raw)", "Invoke-Expression (iex)"], ["Invoke-Expression $x", "Invoke-Expression (iex)"],
   ["Get-Content .env", ".env"], ["Get-Item Passwords.kdbx", "a password store file"], ["Get-ChildItem $HOME\\.claude", ".claude"], ["Get-ChildItem C:\\Users\\you\\.codex", ".codex"],
@@ -163,6 +169,7 @@ try {
   assert.ok(Date.now() - t0 < 25_000, "stopped near its limit");
   assert.ok(await dies(await pidIn(path.join(runs, "limit"))), "the program it started ended too");
   assert.match(access.lines.at(-1)!.after ?? "", /stopped after/);
+  assert.deepEqual(treesKilled, [], "the wrapper ended everything in its job itself and said so: no taskkill was needed");
 
   // ---- the end of the request stops it ----
   mkdirSync(path.join(runs, "ended"), { recursive: true });
@@ -207,6 +214,7 @@ try {
   end("pebble");
   assert.ok(await dies(leftChild), "and it ends with the request");
   ctx = turn("pebble");
+  assert.deepEqual(treesKilled, [], "every stop went through the wrapper");
 
   console.log("pc-run: gate, encoded words, settings, folder, deny list, output cut, time limit, request end, close, one at a time, programs left: ok");
 } finally {

@@ -279,7 +279,8 @@ export function createVoice(clientId: string, h: Handlers, bot?: string) {
     pc = dc = mic = null;
     analyser = null;
     h.onLevel?.(0);
-    if (live !== "off") fetch("/api/session/close", { method: "POST" }).catch(() => {});
+    // (naming its own call: if another start has already replaced it, the call now live is left alone)
+    if (live !== "off") fetch("/api/session/close", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(session ? { session } : {}) }).catch(() => {});
     live = "off";
     session = "";
     playback = false;

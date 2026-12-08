@@ -96,6 +96,27 @@ const COMMON = new Set(
 );
 
 /**
+ * Runs of capitalised words in a text, in order ("Lumi", "Example Club", "Zoë Ng"), as lists of words. A capital is any
+ * alphabet's. A run ends at a word without a capital, at punctuation or a symbol ("Mia/Theo", "[Ava]", "Sarah,"), at a
+ * line break or at the end; a short title or initial with its full stop keeps its run ("St. Kilda", "J. Lind").
+ * Markdown emphasis is taken out first ("**Sarah**"), and a possessive "'s" is dropped ("Ruvo's" is Ruvo).
+ */
+export function capitalRuns(text: string): string[][] {
+  const runs: string[][] = [], clean = text.replace(/[*_]+/g, "");
+  let run: string[] = [], end = 0, last = "";
+  for (const m of clean.matchAll(/[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu)) {
+    const word = m[0].replace(/[-'’]+$/u, ""), gap = clean.slice(end, m.index);
+    const joined = /^[ \t]+$/.test(gap) || (/^\.[ \t]+$/.test(gap) && /^(?:\p{Lu}|St|Mt|Dr|Mr|Mrs|Ms|Jr|Sr|Ft|Pt)$/u.test(last));
+    if (run.length && !joined) { runs.push(run); run = []; }
+    if (/^\p{Lu}/u.test(word)) run.push(word.replace(/['’]s$/u, ""));
+    else if (run.length) { runs.push(run); run = []; }
+    end = m.index + m[0].length; last = word;
+  }
+  if (run.length) runs.push(run);
+  return runs;
+}
+
+/**
  * The names in USER.md (Work, People, Life) and open commitments (sites, people, titles): projects, people, places, as the
  * owner spells them. The voice gets the written spelling, such as "Lum", rather than a transcript spelling such as "Lummee". At most 40 words.
  */
@@ -110,8 +131,7 @@ export function namesToHear(user = readUser(), commitments = true): string[] {
   let words = 0;
   for (const t of texts) {
     // Runs of capitalised words ("Lumi", "Example Club"), split at anything else.
-    for (const run of t.split(/[,;:()!?"]+/).flatMap((part) => part.match(/(?:\b[A-Z][\p{L}’'-]*\.?(?:\s+|$))+/gu) ?? [])) {
-      const ws = run.trim().split(/\s+/).map((w) => w.replace(/\.$/, "").replace(/['’]s$/, "")); // "St." → "St", "Ruvo's" → "Ruvo"
+    for (const ws of capitalRuns(t)) {
       while (ws.length && COMMON.has(ws[0].toLowerCase())) ws.shift();
       while (ws.length && COMMON.has(ws[ws.length - 1].toLowerCase())) ws.pop();
       const name = ws.join(" ");

@@ -12,6 +12,7 @@ import { type Framed, hipTies, hipUnderpurlins } from "./roof-hip-ties.js";
 import { type P2, type Plane, type Cut, type Profile, RAD, dot2, uOf, rafterProfile, heightAbovePlate, hull, overlapDepth } from "./roof-planes.js";
 import { type RoofLine, type RoofEdge, type RoofSkeleton, SkeletonError, area, clip, inside, outlineError, eaveOutline, edgeOverhangs, outsideCorner, roofSkeleton, faceRuns, straightCorner } from "./roof-skeleton.js";
 import { hipCover } from "./roof-hip-cover.js";
+import { OutlineRefusal, squareOutline } from "./roof-angled.js";
 
 const E = 1e-6, r1 = (v: number) => Math.round(v * 10) / 10;
 const fail = (tag: string, s: string): never => { throw new RoofError(`${tag}: ${s}.`); };
@@ -31,6 +32,8 @@ export function skeletonOf(tag: string, ...args: Parameters<typeof roofSkeleton>
     return roofSkeleton(...args);
   } catch (e) {
     if (e instanceof RoofError) throw e;
+    // (the skeleton's own refusals for an outline that isn't right-angled, in its words)
+    if (e instanceof OutlineRefusal) return fail(tag, e.message);
     const [, edges, , plates, overhang = 0, dutch = []] = args, near = e instanceof SkeletonError ? e.edges : [];
     const eaveOnes = edges.flatMap((edge, i) => (edge.kind === "eave" ? [i] : []));
     const differ = (values: number[]) => eaveOnes.some(i => Math.abs(values[i] - values[eaveOnes[0]]) > E);
@@ -140,11 +143,25 @@ export function resolveHipRoof(given: RoofInput, kind: "hip" | "hip-and-valley")
       axes[axis].push(v); return v;
     }) as P2);
   }
-  const pitches = [...(w.pitches ?? []), ...edges.flatMap(e => e.pitch === undefined ? [] : [e.pitch]), ...(pitch === undefined ? [] : [pitch])];
-  if (pitches.some(p => Math.abs(p - pitches[0]) > E)) fail(tag, "unequal pitches aren't built yet");
+  // Each eave's pitch: its own (an outline edge's pitch), else the roof's. pitches (a list) isn't how they're given.
+  if (w.pitches?.some(q => Math.abs(q - (pitch ?? w.pitches![0])) > E)) fail(tag, `pitches isn't how a hip roof takes unequal pitches: give each outline edge whose plane is at another pitch its own pitch (an edge given as { "kind": "eave", "pitch": 35 }); pitch is the pitch of the edges that give none`);
+  for (const [i, e] of edges.entries()) {
+    if (e.pitch === undefined) continue;
+    if (e.kind === "gable") fail(tag, `edge ${i + 1} is a gable, which has no slope; leave its pitch out`);
+    if (!(e.pitch >= 1 && e.pitch <= 75)) fail(tag, `edge ${i + 1}'s pitch must be from 1 to 75 degrees`);
+  }
+  const unequal = pitch !== undefined && edges.some(e => e.kind === "eave" && e.pitch !== undefined && Math.abs(e.pitch - pitch) > E);
   if (points.some(q => q.some(v => Math.abs(v) > 30000))) fail(tag, "outline coordinates must be within 30000 mm");
   // (one height all round: the roof's own, or the one every edge gives)
   const plate = w.plate_height ?? known[0];
+  // An outline whose corners aren't all right angles, or unequal pitches, is built on the weighted skeleton
+  // (roof-angled.ts): so far at one plate height, with hip ends only, no Dutch gable, and every eave at one height
+  // (checked once the eaves are known).
+  const angled = points.length > 0 && (!squareOutline(points) || unequal), angledWhat = unequal && squareOutline(points) ? "a roof whose pitches differ" : unequal ? "a roof whose corners aren't all right angles, and whose pitches differ," : "a roof whose corners aren't all right angles";
+  if (angled) {
+    if (plates) fail(tag, `${angledWhat} is built at one plate height so far: give every edge the same plate_height`);
+    for (const [i, e] of edges.entries()) if (e.dutch_gable) fail(tag, `a Dutch gable on edge ${i + 1} isn't built on ${angledWhat} yet: leave dutch_gable out`);
+  }
   if (plates) {
     // A gable end between two eaves at different heights, or one beside a step, isn't built yet.
     for (const [i, e] of edges.entries()) if (e.kind === "gable") fail(tag, `edge ${i + 1} is a gable; a roof whose walls are at different plate heights is built with hip ends only so far: give edge ${i + 1} as an eave, or one plate height`);
@@ -164,6 +181,25 @@ export function resolveHipRoof(given: RoofInput, kind: "hip" | "hip-and-valley")
   const everyEaveOwn = edges.length > 0 && edges.every(e => e.kind === "gable" || e.overhang !== undefined);
   const eave = pick("eave_overhang", w.eave_overhang, st?.eave_overhang, everyEaveOwn ? undefined : "the eave overhang (0 for none)");
   const eaves = edges.map(e => e.kind === "gable" ? 0 : e.overhang ?? eave ?? 0);
+  if (angled && !unequal && eaves.some((o, i) => edges[i].kind === "eave" && Math.abs(o - eaves[edges.findIndex(e => e.kind === "eave")]) > E)) fail(tag, `${angledWhat} takes one eave overhang for every eave so far: give every eave the same overhang`);
+  if (unequal) {
+    // With unequal pitches every eave is at one height so far: an overhang o on a pitch p drops its eave o tan(p) below
+    // its plate, the same all round. Given within half a millimetre of that (overhangs written to a tenth), each is taken
+    // exactly at the first eave's height, and said; further out, the overhangs that would do it are said.
+    // (a gable has no eave and no slope: left out)
+    const f0 = edges.findIndex(e => e.kind === "eave"), eaved = (i: number) => edges[i].kind === "eave";
+    const tanOf = (i: number) => Math.tan((edges[i].pitch ?? pitch!) * RAD), drop = eaves.map((o, i) => o * tanOf(i)), ref = drop[f0];
+    if (drop.some((d, i) => eaved(i) && Math.abs(d - ref) > 0.5)) {
+      const by = new Map<string, number[]>();
+      edges.forEach((e, i) => { if (eaved(i) && Math.abs(drop[i] - ref) > E) { const k = `(${r1(e.pitch ?? pitch!)} degrees) an overhang of ${r1(ref / tanOf(i))}`; by.set(k, [...(by.get(k) ?? []), i + 1]); } });
+      fail(tag, `with unequal pitches every eave is at one height so far (each edge's overhang times the tangent of its pitch the same all round): with edge ${f0 + 1}'s overhang of ${r1(eaves[f0])} at ${r1(edges[f0].pitch ?? pitch!)} degrees, give ${[...by].map(([o, xs]) => `${xs.length > 1 ? `edges ${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}` : `edge ${xs[0]}`} ${o}`).join("; ")}`);
+    }
+    eaves.forEach((o, i) => {
+      if (!eaved(i)) return;
+      const exact = ref / tanOf(i);
+      if (Math.abs(exact - o) > 1e-9) { assumed.push(`edge ${i + 1}'s overhang is taken as ${Math.round(exact * 100) / 100} (${r1(o)} given), which puts its eave at the same height as edge ${f0 + 1}'s`); eaves[i] = exact; }
+    });
+  }
   const tail = pick("tail_cut", w.tail_cut, st?.tail_cut, eave || eaves.some(o => o > 0) ? "how the rafter tails are cut (plumb or square)" : undefined) ?? "plumb";
   const seat = pick("seat", w.seat, st?.seat) ?? w.plate_width ?? 0;
   if (w.seat === undefined && st?.seat === undefined && w.plate_width !== undefined) assumed.push(`the rafter seats are the plate's full ${seat} width`);
@@ -191,6 +227,9 @@ export function resolveHipRoof(given: RoofInput, kind: "hip" | "hip-and-valley")
   if (fa && tail !== "plumb") fail(tag, "a fascia is fixed to plumb-cut tails; make the tails plumb, or leave the fascia out");
   // (the bottom batten at the end of the tails unless he says how far up, as on a gable)
   if (bt && bt.first === undefined) assumed.push("the bottom batten sits at the end of the rafter tails");
+  // (with unequal pitches the frame is built; what goes on or under it at one pitch isn't yet)
+  const extras = [...(fa ? ["a fascia"] : []), ...(bt ? ["battens"] : []), ...(ct ? ["collar ties"] : []), ...(up ? ["underpurlins"] : [])];
+  if (unequal && extras.length) fail(tag, `with unequal pitches ${extras.length > 1 ? `${extras.slice(0, -1).join(", ")} and ${extras.at(-1)} aren't` : `${extras[0]} isn't`} built yet: leave ${extras.length > 1 ? "them" : "it"} out (the frame itself is built)`);
   const material = w.material ?? "pine";
   if (!w.material) assumed.push("the timber is shown as pine");
   // A hip end finished in a Dutch gable: checked on the roof as it would be without one, then the skeleton made again
@@ -549,10 +588,21 @@ export function buildHipRoof(r: Resolved): RoofMade {
   if (S < t + 20) fail(tag, "the rafters would nearly touch at those centres");
   const top0 = D / c - r.seat * T;
   if (top0 < D / c / 3) fail(tag, "the birdsmouth leaves too little rafter over the plate");
+  // (made on the weighted skeleton, roof-angled.ts: an outline whose corners aren't all square, or unequal pitches)
+  const angledRoof = !squareOutline(sk.outline) || sk.planes.some(q => Math.abs(q.pitch - p) > E);
+  // Each plane's own pitch: its tangent and cosine, and its rafters' top over its set-out line (the roof's own at its
+  // pitch, the very same numbers, wherever a plane is at the roof's pitch).
+  const tanOf = (pl: Plane) => (pl.pitch === p ? T : Math.tan(pl.pitch * RAD)), cosOf = (pl: Plane) => (pl.pitch === p ? c : Math.cos(pl.pitch * RAD));
+  const top0Of = (pl: Plane) => (pl.pitch === p ? top0 : D / cosOf(pl) - r.seat * tanOf(pl));
+  for (const pl of sk.planes) if (top0Of(pl) < D / cosOf(pl) / 3) fail(tag, `the birdsmouth leaves too little rafter over the plate on ${pl.id} at ${r1(pl.pitch)} degrees`);
   // Each edge's own overhang. Two that differ meet at an outside corner (the hip's tail stops on the narrower eave's
   // line and the wider eave runs on to that line); at an inside corner only when one of them is none.
   const each = edgeOverhangs(sk.edges, r.eaves ?? r.eave), eaveOnes = each.filter((_, i) => sk.edges[i].kind !== "gable");
   const oneEave = eaveOnes.every(o => Math.abs(o - eaveOnes[0]) < E);
+  // (unequal pitches, every eave at one height: the overhangs differ but no eave runs past another; the eave line is the
+  // skeleton's own, roof-angled.ts)
+  const edgeTan = (i: number) => Math.tan((sk.edges[i].pitch ?? p) * RAD), firstEave = sk.edges.findIndex(e => e.kind === "eave");
+  const levelEaves = !oneEave && angledRoof && sk.edges.every((e, i) => e.kind === "gable" || Math.abs(each[i] * edgeTan(i) - each[firstEave] * edgeTan(firstEave)) < 1e-6);
   // Each plane bears at its own plate height where they differ (r.plates); a step in one wall line takes one overhang.
   const plates = r.plates, uneven = plates !== undefined;
   if (plates) sk.edges.forEach((_, i) => {
@@ -561,7 +611,7 @@ export function buildHipRoof(r: Resolved): RoofMade {
   });
   sk.edges.forEach((edge, i) => {
     const before = (i + sk.edges.length - 1) % sk.edges.length, a = each[before], b = each[i];
-    if (edge.kind === "gable" || sk.edges[before].kind === "gable" || outsideCorner(sk.outline, i) || Math.abs(a - b) < E || a < E || b < E || sk.sides?.includes(i) || sk.sides?.includes(before)) return;
+    if (levelEaves || edge.kind === "gable" || sk.edges[before].kind === "gable" || outsideCorner(sk.outline, i) || Math.abs(a - b) < E || a < E || b < E || sk.sides?.includes(i) || sk.sides?.includes(before)) return;
     fail(tag, `edges ${before + 1} and ${i + 1} meet at an inside corner with overhangs of ${r1(a)} and ${r1(b)}, so one eave would run over the other; give the two the same overhang, or 0 on one of them`);
   });
   const boundary = eaveOutline(sk.outline, sk.edges, each);
@@ -727,12 +777,12 @@ export function buildHipRoof(r: Resolved): RoofMade {
           const n: P2 = [sign * (b[1] - a[1]), -sign * (b[0] - a[0])];
           overlap = clip(overlap, n, dot2(n, a));
         }
-        if (Math.abs(area(overlap)) > E) excess.push(...overlap.filter(q => beam.a[2] + beam.top0 + dot2([q[0] - beam.a[0], q[1] - beam.a[1]], dir) * slope > other.z0 + top0 + uOf(other, q) * T + E));
+        if (Math.abs(area(overlap)) > E) excess.push(...overlap.filter(q => beam.a[2] + beam.top0 + dot2([q[0] - beam.a[0], q[1] - beam.a[1]], dir) * slope > other.z0 + top0Of(other) + uOf(other, q) * tanOf(other) + E));
       }
       if (excess.length) {
         const station = excess.reduce((sum, q) => sum + dot2([q[0] - beam.a[0], q[1] - beam.a[1]], dir), 0) / excess.length;
-        const end = station < Math.hypot(beam.b[0] - beam.a[0], beam.b[1] - beam.a[1]) / 2 ? "low" : "high";
-        (beam.roofCuts ??= []).push({ n: [-T * other.up[0], -T * other.up[1], 1], d: other.z0 + top0 - T * dot2(other.up, other.a), plane: other.id, end });
+        const end = station < Math.hypot(beam.b[0] - beam.a[0], beam.b[1] - beam.a[1]) / 2 ? "low" : "high", To = tanOf(other);
+        (beam.roofCuts ??= []).push({ n: [-To * other.up[0], -To * other.up[1], 1], d: other.z0 + top0Of(other) - To * dot2(other.up, other.a), plane: other.id, end });
         changed = true;
       }
     }
@@ -766,18 +816,39 @@ export function buildHipRoof(r: Resolved): RoofMade {
     }
     return result;
   }
+  /** A hip's or valley's two planes, each with |sin| and |cos| of the plan angle from its eave to the line: up . along
+   *  and up . across (along: the line's plan direction). Square on plan with one pitch, the old 45-degree values. */
+  const lineSides = (line: RoofLine) => {
+    const len = Math.hypot(line.b[0] - line.a[0], line.b[1] - line.a[1]), d: P2 = [(line.b[0] - line.a[0]) / len, (line.b[1] - line.a[1]) / len];
+    const [pp, qq] = line.planes.map(id => sk.planes.find(q => q.id === id)!);
+    const square = Math.abs(dot2(pp.up, qq.up)) < 1e-9 && Math.abs(pp.pitch - qq.pitch) < E;
+    return { square, sides: [pp, qq].map(pl => ({ pl, sin: Math.abs(dot2(pl.up, d)), cos: Math.abs(dot2(pl.up, [-d[1], d[0]])) })) };
+  };
   const makeBeam = (line: RoofLine): Beam => {
     const sz = r[line.kind]!, len = Math.hypot(line.b[0] - line.a[0], line.b[1] - line.a[1]), pitchH = Math.atan2(line.b[2] - line.a[2], len) / RAD;
-    const drop = line.kind === "hip" ? sz.t / 2 * planesMeet(p, p, 1).dropPer1 : 0;
+    // A dropped hip, its top square: lowered until neither top arris stands above its plane. Each plane falls away from
+    // the centre line by tan(its pitch) times up . across per mm across, so half the thickness times the larger of the
+    // two (square on plan at one pitch: tan(pitch) / sqrt(2), as planesMeet has it).
+    const shape = line.kind === "ridge" ? undefined : lineSides(line);
+    const dropped = line.kind === "hip" ? (shape!.square ? sz.t / 2 * planesMeet(p, p, 1).dropPer1 : sz.t / 2 * Math.max(...shape!.sides.map(s => Math.tan(s.pl.pitch * RAD) * s.cos))) : 0;
+    // (with unequal pitches each plane's rafters stand their own height over its set-out line: a hip's top is lowered
+    // until neither arris stands above its plane's rafters' tops, a valley's centre line and a ridge's arrises go under
+    // both; its drop is then how far below the lower plane's rafters' top over its line it is. At one pitch, as before)
+    const planesOf = line.planes.map(id => planeById(id)), onePitch = planesOf.every(pl => pl.pitch === p);
+    const lineTop0 = line.kind === "ridge" ? (onePitch ? top0 - sz.t / 2 * T : Math.min(...planesOf.map(pl => top0Of(pl) - sz.t / 2 * tanOf(pl))))
+      : onePitch ? top0 - dropped : line.kind === "hip" ? Math.min(...shape!.sides.map(s => top0Of(s.pl) - sz.t / 2 * tanOf(s.pl) * s.cos)) : Math.min(...planesOf.map(top0Of));
+    const drop = line.kind === "hip" && !onePitch ? Math.min(...planesOf.map(top0Of)) - lineTop0 : dropped;
     // (its foot on a plate: with different plate heights, on one of its planes' own eave lines, a wall or a beam line)
     const bird = uneven ? line.kind !== "ridge" && line.planes.some(id => Math.abs(uOf(planeById(id), xy(line.a))) < 1e-4) : line.a[2] <= r.front.z + E && line.kind !== "ridge";
-    if (line.kind !== "ridge" && sz.D / Math.cos(pitchH * RAD) - (top0 - drop) >= sz.D / Math.cos(pitchH * RAD) * 2 / 3) fail(tag, `${line.id}'s birdsmouth leaves too little depth`);
+    if (line.kind !== "ridge" && sz.D / Math.cos(pitchH * RAD) - (onePitch ? top0 - drop : lineTop0) >= sz.D / Math.cos(pitchH * RAD) * 2 / 3) fail(tag, `${line.id}'s birdsmouth leaves too little depth`);
     // Construct the complete seat in stock, even when the finished peak trims it
     // part way along. The final end faces, rather than this allowance, define the length.
-    const seatEnd = bird ? (sz.D / Math.cos(pitchH * RAD) - top0 + drop) / Math.tan(pitchH * RAD) : -Infinity;
-    // (its stock runs out past the wider of the two eaves at its corner; its tail's cheeks are cut to each eave's own line)
+    const seatEnd = bird ? (onePitch ? sz.D / Math.cos(pitchH * RAD) - top0 + drop : sz.D / Math.cos(pitchH * RAD) - lineTop0) / Math.tan(pitchH * RAD) : -Infinity;
+    // (its stock runs out past the wider of the two eaves at its corner; its tail's cheeks are cut to each eave's own line.
+    // In plan along it, an eave o out is o / (up . along) from its foot: o sqrt 2 square on plan at one pitch)
     const out = bird ? Math.max(...cornerEaves(line)) : 0;
-    return { id: line.id, name: line.kind === "ridge" ? "Ridge" : line.kind === "hip" ? "Hip" : "Valley", kind: line.kind, a: line.a, b: line.b, depth: sz.D, thick: sz.t, top0: line.kind === "ridge" ? top0 - sz.t / 2 * T : top0 - drop, low: line.kind === "ridge" ? -t / 2 : bird ? -out * Math.SQRT2 - sz.t : -sz.t * 2, high: Math.max(len + (line.kind === "ridge" ? t / 2 : sz.t * 2), seatEnd + 1), bird, drop, faces: [], line, tail: "plumb", ...(bird ? { eave: Math.min(...cornerEaves(line)) } : {}) };
+    const past = !bird ? 0 : shape!.square ? out * Math.SQRT2 : Math.max(...cornerEaves(line).map((o, k) => o / Math.max(shape!.sides[k].sin, 1e-6)));
+    return { id: line.id, name: line.kind === "ridge" ? "Ridge" : line.kind === "hip" ? "Hip" : "Valley", kind: line.kind, a: line.a, b: line.b, depth: sz.D, thick: sz.t, top0: lineTop0, low: line.kind === "ridge" ? -t / 2 : bird ? -past - sz.t : -sz.t * 2, high: Math.max(len + (line.kind === "ridge" ? t / 2 : sz.t * 2), seatEnd + 1), bird, drop, faces: [], line, tail: "plumb", ...(bird ? { eave: Math.min(...cornerEaves(line)) } : {}) };
   };
   /** The two eaves' overhangs at the plate corner a hip or a valley starts from. */
   const cornerEaves = (line: RoofLine) => line.planes.map(id => {
@@ -837,8 +908,9 @@ export function buildHipRoof(r: Resolved): RoofMade {
       for (const pl of sk.planes) {
         if (line.planes.includes(pl.id) || dot2(pl.up, dir) * (end === "low" ? 1 : -1) < E) continue;
         const u = uOf(pl, xy(point)), v = dot2([point[0] - pl.a[0], point[1] - pl.a[1]], pl.dir);
-        if (Math.abs(pl.z0 + u * T - point[2]) > E || !faceRuns(faces, pl, v).some(([lo, hi]) => u >= lo - E && u <= hi + E)) continue;
-        (b.roofCuts ??= []).push({ n: [-T * pl.up[0], -T * pl.up[1], 1], d: pl.z0 + top0 - T * dot2(pl.up, pl.a), plane: pl.id, end });
+        const Tp = tanOf(pl);
+        if (Math.abs(pl.z0 + u * Tp - point[2]) > E || !faceRuns(faces, pl, v).some(([lo, hi]) => u >= lo - E && u <= hi + E)) continue;
+        (b.roofCuts ??= []).push({ n: [-Tp * pl.up[0], -Tp * pl.up[1], 1], d: pl.z0 + top0Of(pl) - Tp * dot2(pl.up, pl.a), plane: pl.id, end });
       }
     }
     add(b);
@@ -860,9 +932,9 @@ export function buildHipRoof(r: Resolved): RoofMade {
     crowns.set(key, { plane: pl, v, hi, ridge });
     // (on the wall under it: a wall stepped out under the plane's slope starts it further out and lower)
     const wp = wallPlane(pl, v), a: Vec3 = [wp.a[0] + wp.dir[0] * v, wp.a[1] + wp.dir[1] * v, wp.z0], away: P2 = [-pl.up[0], -pl.up[1]], o = eaveAt(pl, v);
-    add({ id: key, kind: "crown_rafter", name: "Crown end rafter", a, b: node, depth: D, thick: t, top0, low: -o, high: uOf(wp, xy(node)) + t * 2, bird: true, drop: 0, faces: [butt(ridge, node, away, "high")], plane: pl.id, centre: v, tail: o > 0 ? r.tail : "plumb", eave: o });
+    add({ id: key, kind: "crown_rafter", name: "Crown end rafter", a, b: node, depth: D, thick: t, top0: top0Of(pl), low: -o, high: uOf(wp, xy(node)) + t * 2, bird: true, drop: 0, faces: [butt(ridge, node, away, "high")], plane: pl.id, centre: v, tail: o > 0 ? r.tail : "plumb", eave: o });
     const crownCuts = finished.at(-1)!.member.cutting!;
-    crownCuts.setout_ends = [[a[0] - pl.up[0] * o, a[1] - pl.up[1] * o, a[2] - o * T], node];
+    crownCuts.setout_ends = [[a[0] - pl.up[0] * o, a[1] - pl.up[1] * o, a[2] - o * tanOf(pl)], node];
     crownCuts.setout_length_mm = distance(...crownCuts.setout_ends);
     anchors.push({ pl, v, datum: v, id: key, what: "crown end rafter" });
   }
@@ -883,7 +955,7 @@ export function buildHipRoof(r: Resolved): RoofMade {
     if (near) { if (Math.abs(near.v - v) > 0.5) leftOut.push(`${key}: left out, ${r1(Math.abs(near.v - v) - t)} mm clear of ${near.what} ${near.id} (less than one rafter, ${r1(t)} mm)`); continue; }
     const wp = wallPlane(pl, v), a: Vec3 = [wp.a[0] + wp.dir[0] * v, wp.a[1] + wp.dir[1] * v, wp.z0], away: P2 = [-pl.up[0], -pl.up[1]], o = eaveAt(pl, v);
     try {
-      add({ id: key, kind: "rafter", name: "Common rafter", a, b: node, setout: [[a[0] - pl.up[0] * o, a[1] - pl.up[1] * o, a[2] - o * T], node], depth: D, thick: t, top0, low: -o, high: uOf(wp, xy(node)) + t * 2, bird: true, drop: 0, faces: [butt(ridge, node, away, "high")], plane: pl.id, centre: v, tail: o > 0 ? r.tail : "plumb", ridgeEnd: true, eave: o, step: 0 });
+      add({ id: key, kind: "rafter", name: "Common rafter", a, b: node, setout: [[a[0] - pl.up[0] * o, a[1] - pl.up[1] * o, a[2] - o * tanOf(pl)], node], depth: D, thick: t, top0: top0Of(pl), low: -o, high: uOf(wp, xy(node)) + t * 2, bird: true, drop: 0, faces: [butt(ridge, node, away, "high")], plane: pl.id, centre: v, tail: o > 0 ? r.tail : "plumb", ridgeEnd: true, eave: o, step: 0 });
     } catch (e) {
       // (an end no rafter can be fitted to as it stands: said, and the plane is set out from what else it has)
       if (!(e instanceof RoofError)) throw e;
@@ -935,7 +1007,11 @@ export function buildHipRoof(r: Resolved): RoofMade {
         const here = hosts.filter(h => h.line && onRoofLine(point, h.line) || (h.kind === "crown_rafter" || h.ridgeEnd) && distance(h.b, point) < 1e-4);
         for (const host of line.kind === "hip" && end === "high" && here.some(h => h.ridgeEnd) ? [...here.filter(h => !h.line), ...here.filter(h => h.line)] : here) {
           // A crown is contained in its ridge's strip at the node; their common side is one face.
-          const face = butt(host, point, toward, end);
+          // (a broken hip's square foot, below: what meets it there is cut against that foot; two diagonals mitred
+          // together at their tops, below: the second is cut on the first one's mitre)
+          const foot = host.line && distance(point, host.line.a) < 1e-4 ? host.faces.find(f => f.against === "foot") : undefined;
+          const mitre = host.line && end === "high" && distance(point, host.line.b) < 1e-4 ? host.faces.find(f => f.against === line.id && f.end === "high") : undefined;
+          const face: EndFace = foot ? { n: [-foot.n[0], -foot.n[1]], d: -foot.d, against: host.id, end } : mitre ? { n: [-mitre.n[0], -mitre.n[1]], d: -mitre.d, against: host.id, end } : butt(host, point, toward, end);
           if (b.faces.some(f => Math.hypot(f.n[0] - face.n[0], f.n[1] - face.n[1]) < E && Math.abs(f.d - face.d) < E)) continue;
           const actualHost = finished.find(f => f.beam === host)!;
           trialSolid ??= buildPart(finish(r, b).part);
@@ -943,7 +1019,19 @@ export function buildHipRoof(r: Resolved): RoofMade {
           if (!apart(trialSolid, hostSolid) && volumeOf(intersect(trialSolid.polys, hostSolid.polys)) > 0.1) { b.faces.push(finiteButt(b, actualHost, face)); trialSolid = null; }
         }
       }
+      // (on the skeleton's path, where diagonals meet at their tops with nothing there yet, as a bay's two valleys and its
+      // hip do under the main roof: this one is mitred with the one coming most nearly the other way, of its own kind
+      // first, on the vertical plane halfway between them; that one is cut on the same plane, and the rest against both)
+      const planDir = (l: RoofLine): P2 => { const k = Math.hypot(l.b[0] - l.a[0], l.b[1] - l.a[1]); return [(l.b[0] - l.a[0]) / k, (l.b[1] - l.a[1]) / k]; };
+      const partner = angledRoof && !b.faces.some(f => f.end === "high") ? diagonal.filter(l => l !== line && distance(l.b, line.b) < 1e-4 && !hosts.some(h => h.line === l)).sort((p, q) => Number(p.kind !== line.kind) - Number(q.kind !== line.kind) || dot2(planDir(p), dir) - dot2(planDir(q), dir))[0] : undefined;
+      if (partner) {
+        const m: P2 = [dir[0] - planDir(partner)[0], dir[1] - planDir(partner)[1]], k = Math.hypot(m[0], m[1]);
+        if (k > 1e-6) b.faces.push({ n: [m[0] / k, m[1] / k], d: dot2([m[0] / k, m[1] / k], xy(line.b)), against: partner.id, end: "high" });
+      }
       if (!b.faces.some(f => f.end === "high")) b.faces.push({ n: dir, d: dot2(dir, xy(line.b)), against: "peak", end: "high" });
+      // (on the skeleton's path: a broken hip whose foot is where two hips from a splayed corner meet, nothing there
+      // yet, is cut square there; those hips, made after it, are cut against its foot)
+      if (angledRoof && !b.bird && !b.faces.some(f => f.end === "low")) b.faces.push({ n: [-dir[0], -dir[1]], d: -dot2(dir, xy(line.a)), against: "foot", end: "low" });
       if (b.bird) {
         // The corner tail is cut against both eave faces, making its two real cheek cuts. With two different
         // overhangs each face is on its own eave's line: the tail stops on the narrower eave's.
@@ -1090,6 +1178,12 @@ export function buildHipRoof(r: Resolved): RoofMade {
   const across = (part: Part, l: RoofLine, other: Part) => {
     const c = xy(l.a), top = xy(l.b), vc = vOn(part.pl, c), oc = vOn(other.pl, c);
     const datum = other.here.length ? other.here.reduce((best, q) => (Math.abs(q.v - oc) < Math.abs(best.v - oc) ? q : best)).datum : other.datum!;
+    // (at two pitches the hip doesn't bisect the corner: a creeper d along one eave meets it s = d / cos from the corner,
+    // cos the plan angle between the hip and that eave, and so does the one s cos' along the other)
+    if (part.pl.pitch !== other.pl.pitch) {
+      const k = Math.hypot(top[0] - c[0], top[1] - c[1]), h: P2 = [(top[0] - c[0]) / k, (top[1] - c[1]) / k];
+      return vc + Math.sign(vOn(part.pl, top) - vc) * Math.sign(vOn(other.pl, top) - oc) * (datum - oc) * Math.abs(dot2(h, part.pl.dir)) / Math.abs(dot2(h, other.pl.dir));
+    }
     return vc + Math.sign(vOn(part.pl, top) - vc) * Math.sign(vOn(other.pl, top) - oc) * (datum - oc);
   };
   // (a side of a ridge with no rafter at either end, the other side with one: set out from that ridge's two ends, so its
@@ -1225,9 +1319,9 @@ export function buildHipRoof(r: Resolved): RoofMade {
   function buildPlace(place: Place): Finished[] {
     const made: Finished[] = [];
     // (on the wall under it: a wall stepped out under the plane's slope starts it further out and lower)
-    const v = place.v, pl = wallPlane(place.pl, v), ranges = faceRuns(faces, pl, v);
+    const v = place.v, pl = wallPlane(place.pl, v), ranges = faceRuns(faces, pl, v), Tp = tanOf(pl), cp = cosOf(pl);
     ranges.forEach(([lo, hi], index) => {
-      const point = (u: number): Vec3 => [pl.a[0] + pl.dir[0] * v + pl.up[0] * u, pl.a[1] + pl.dir[1] * v + pl.up[1] * u, pl.z0 + u * T];
+      const point = (u: number): Vec3 => [pl.a[0] + pl.dir[0] * v + pl.up[0] * u, pl.a[1] + pl.dir[1] * v + pl.up[1] * u, pl.z0 + u * Tp];
       const a = point(lo), b = point(hi), middle = xy(point((lo + hi) / 2));
       const bound: EndFace[] = [], meets: Beam[] = [], onStep: ("low" | "high")[] = [];
       // (a Dutch gable's hip end: a rafter running up to its gable's line lands on the waling plate, its end flush with it)
@@ -1251,7 +1345,10 @@ export function buildHipRoof(r: Resolved): RoofMade {
           if (cap.thick < t - E && valleys.length >= 2) {
             // A square cap outside the two valley cheeks needs an explicit extension.
             // Choosing that assembly instead of a shouldered end belongs to the input.
-            const needed = t / 2 + r.valley!.t / Math.SQRT2;
+            // (each valley's half thickness, measured along the cap: (t / 2) / sin of its plan angle to the cap,
+            // t / sqrt 2 at 45 degrees)
+            const capDir = direction(cap), sines = valleys.map(l => { const d: P2 = [l.b[0] - l.a[0], l.b[1] - l.a[1]], k = Math.hypot(d[0], d[1]); return Math.abs(d[0] * capDir[1] - d[1] * capDir[0]) / k; });
+            const needed = sines.every(s => Math.abs(s - Math.SQRT1_2) < 1e-9) ? t / 2 + r.valley!.t / Math.SQRT2 : t / 2 + Math.max(...sines.map(s => r.valley!.t / 2 / Math.max(s, 1e-6)));
             if (r.input.compound_cap_extension_mm === undefined || r.input.compound_cap_extension_mm < needed - E) fail(tag, `give compound_cap_extension_mm of at least ${needed} to confirm the extended ridge cap assembly at ${cap.id}; a shouldered end isn't built yet`);
           }
           bound.push(butt(cap, q, end === "low" ? pl.up : [-pl.up[0], -pl.up[1]], end)); meets.push(cap);
@@ -1286,11 +1383,11 @@ export function buildHipRoof(r: Resolved): RoofMade {
       const base: Vec3 = [pl.a[0] + pl.dir[0] * v, pl.a[1] + pl.dir[1] * v, pl.z0];
       const id = `${place.id}${ranges.length > 1 ? `-${index + 1}` : ""}`;
       const slope = (end: EndFace["end"]) => { const f = bound.find(f => f.end === end); return f ? -dot2(f.n, pl.dir) / dot2(f.n, pl.up) : 0; };
-      const beam: Beam = { id, name, kind, a: base, b: point(Math.max(hi, 1)), setout: [a, b], depth: D, thick: t, top0, low: lowU, high: highU, bird, drop: 0, faces: bound, plane: pl.id, centre: v, tail: bird && Math.abs(lowU + eave) < 1e-4 && eave > 0 ? r.tail : "plumb", step: Math.abs(slope("high") - slope("low")) * S / c, ...(atEave ? { eave } : {}), ...(onStep.length ? { onStep } : {}) };
+      const beam: Beam = { id, name, kind, a: base, b: point(Math.max(hi, 1)), setout: [a, b], depth: D, thick: t, top0: top0Of(pl), low: lowU, high: highU, bird, drop: 0, faces: bound, plane: pl.id, centre: v, tail: bird && Math.abs(lowU + eave) < 1e-4 && eave > 0 ? r.tail : "plumb", step: Math.abs(slope("high") - slope("low")) * S / cp, ...(atEave ? { eave } : {}), ...(onStep.length ? { onStep } : {}) };
       // Profile coordinates are from the eave, even for a valley creeper which starts further up the slope.
       const result = fitRoofFaces(beam, hostFinished);
       if (!result.plateBearing && (hi <= E || !beam.faces.some(f => f.end === "low"))) fail(tag, `${id} has no bearing remaining on its plate; give a different rafter station`);
-      const solid = solidOf(result.part), axis: Vec3 = [pl.up[0] * c, pl.up[1] * c, Math.sin(p * RAD)];
+      const solid = solidOf(result.part), axis: Vec3 = [pl.up[0] * cp, pl.up[1] * cp, Math.sin(pl.pitch * RAD)];
       const contacts = hostFinished.flatMap(host => { const h = solidOf(host.part); return apart(solid, h) ? [] : contactOf(solid.polys, h.polys)?.faces ?? []; });
       for (const end of ["low", "high"] as const) {
         if ((end === "low" && result.plateBearing) || onStep.includes(end)) continue;
@@ -1358,6 +1455,8 @@ export function buildHipRoof(r: Resolved): RoofMade {
   /** What happens where two eaves of different overhang meet, corner by corner. */
   function cornerWords(): string[] {
     const said = (o: number) => (o > E ? `${r1(o)}` : "none");
+    // (unequal pitches with every eave at one height: each hip and valley runs out to its eave corner, nothing runs past)
+    if (levelEaves) return [];
     return sk.edges.flatMap((edge, j) => {
       const i = (j + sk.edges.length - 1) % sk.edges.length;
       if (edge.kind !== "eave" || sk.edges[i].kind !== "eave" || Math.abs(each[i] - each[j]) < E || sides.includes(i) || sides.includes(j)) return [];
@@ -1442,7 +1541,7 @@ export function buildHipRoof(r: Resolved): RoofMade {
   const payload: RoofMade["payload"] = {
     // Match the saved JSON exactly, including normalising negative zero.
     parts: JSON.parse(JSON.stringify(parts)) as ModelPart[],
-    note: `${tag}: ${r.kind} at ${p} degrees, ${parts.length} members`,
+    note: `${tag}: ${r.kind} at ${angledRoof && sk.planes.some(q => q.pitch !== p) ? [...new Set(sk.planes.map(q => q.pitch))].sort((a, b) => a - b).join(" and ") : p} degrees, ${parts.length} members`,
     made_by: { recipe: ROOF_RECIPE, params: JSON.parse(JSON.stringify(r.input)) as Record<string, RecipeValue> },
   };
   const problem = modelProblem(payload);
@@ -1469,7 +1568,7 @@ export function buildHipRoof(r: Resolved): RoofMade {
         return {
           plane: pl.id,
           bears_on: `${sk.edges[Number(pl.id.slice(1)) - 1].wall ?? "plate"} at ${r.front.z} (${r.front.w} wide)`,
-          pitch_deg: p, rise_per_1000_run: T * 1000, run_mm: run, rise_mm: run * T, eave_overhang_mm: each[Number(pl.id.slice(1)) - 1],
+          pitch_deg: pl.pitch, rise_per_1000_run: tanOf(pl) * 1000, run_mm: run, rise_mm: run * tanOf(pl), eave_overhang_mm: each[Number(pl.id.slice(1)) - 1],
         };
       }),
       heights_mm: uneven

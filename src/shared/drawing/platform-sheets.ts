@@ -1041,7 +1041,10 @@ export function listPages(P: PlatformInfo, ctx: RoofCtx, common: string[]): Page
     const pairRows = schedLots.slice(i, i + 2), n = Math.ceil(schedLots.length / 2);
     const pair = pairRows.map((r, j) => tableBlock(i + j ? `${P.tag} MEMBER SCHEDULE, CONTINUED` : `${P.tag} MEMBER SCHEDULE`, schedHead, r, schedCols, (AREA_W - 12) / 2));
     const { notes, block } = ctx.split(schedOwn, [], `${P.tag} SCHEDULE NOTES`);
-    const tablesOnly = join(pair, true, 12), got = firstFit([join([tablesOnly, ...block], false, 12), tablesOnly]);
+    // (the two side by side, the gap between closing up to 6 when a table came out a little wider than its half: a long
+    // "MARKED ON" in the second ran the pair 0.8 past the sheet)
+    const gap = Math.max(6, Math.min(12, AREA_W - pair.reduce((t, b) => t + (b.box[2] - b.box[0]), 0)));
+    const tablesOnly = join(pair, true, gap), got = firstFit([join([tablesOnly, ...block], false, 12), tablesOnly]);
     if (!got) throw new FrameError(`${P.tag}'s member schedule doesn't fit on an A3 sheet.`);
     const here = marks.slice(row, row + pairRows.reduce((t, r) => t + r.length, 0));
     row += here.length;

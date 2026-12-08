@@ -1,10 +1,12 @@
 // The phone's page for linking Tavi's iPhone app (served by Tavi at /link-app): one button makes a one-time link
 // (POST /api/app-link/ticket, the same checks as the rest of the phone's web app) and opens it in the app. If nothing
-// opens, the app isn't on this phone yet, and the page says so.
+// opens, the app may not be on this phone yet, and the page says so, but never while Safari's "Open in Tavi?" prompt is
+// still waiting for him (opened.ts).
 // (the shared colours and fonts only: base.css is bundled with the phone app's first pages, which this page doesn't need)
 import "../shared/fonts.css";
 import "../shared/tokens.css";
 import "./link-app.css";
+import { DIDNT_OPEN, watchAppOpen } from "./opened";
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = "", cls = "") => {
   const n = document.createElement(tag);
@@ -27,21 +29,17 @@ page.append(
 );
 document.body.append(page);
 
+let watching: (() => void) | null = null;
 button.onclick = async () => {
   said.textContent = "";
   button.disabled = true;
+  watching?.();
   try {
     const r = await fetch("/api/app-link/ticket", { method: "POST", credentials: "same-origin" });
     const data = (await r.json().catch(() => ({}))) as { link?: string; error?: string };
     if (!r.ok || !data.link?.startsWith("taviar://link?")) throw new Error(data.error || "The link couldn't be made. Try again.");
-    let left = false;
-    const gone = () => { left = true; };
-    addEventListener("pagehide", gone, { once: true });
-    document.addEventListener("visibilitychange", gone, { once: true });
+    watching = watchAppOpen(window, document, () => { said.textContent = DIDNT_OPEN; });
     location.href = data.link;
-    setTimeout(() => {
-      if (!left && document.visibilityState === "visible") said.textContent = "The Tavi app didn't open: it isn't on this iPhone yet.";
-    }, 2500);
   } catch (err) {
     said.textContent = (err as Error).message;
   } finally {

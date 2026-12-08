@@ -101,10 +101,13 @@ try {
   const started = await call("/api/app/voice/session", offer, app);
   assert.equal(started.status, 201, JSON.stringify(started.data));
   const id = "voice-session-" + sessions;
-  assert.deepEqual(started.data, {
+  const { team, ...answer } = started.data;
+  assert.deepEqual(answer, {
     session: { id }, transport: { type: "webrtc", sdp: "v=0 answer" }, bot: { id: "pebble", name: "Pebble" }, wake: ["pebble"],
     quiet_s: 20, away_s: 600, events: `/api/app/voice/events?session=${id}`,
   }, "the contract's answer: the lead bot without one asked for");
+  const teamWake = team as { id: string; name: string; wake: string[] }[];
+  assert.deepEqual([teamWake.find((b) => b.id === "pebble"), teamWake.find((b) => b.id === "tim")], [{ id: "pebble", name: "Pebble", wake: ["pebble"] }, { id: "tim", name: "Tim", wake: ["tim"] }], "and every bot's wake words (added)");
   assert.match(made.at(-1)!.instructions, /hands-free/, "the voice gets the app line");
   assert.match(made.at(-1)!.instructions, /"thanks Pebble"/);
   assert.equal(appVoice.live(), true);
@@ -150,8 +153,9 @@ try {
   await until(() => s2.ended);
 
   /* ---------- one call at a time with the web apps ---------- */
-  // the web apps' hang up is for their own call: it leaves the app's alone
-  assert.equal((await call("/api/session/close", {})).status, 200);
+  // a web device's hang up for its own call (already replaced) leaves the app's alone (the Hang up naming no call ends
+  // it: app-voice-calls)
+  assert.equal((await call("/api/session/close", { session: "an-older-web-call" })).status, 200);
   assert.equal(appVoice.live(), true, "the web hang up did not end the app's call");
   // a web call starting ends the app's: end, with why, and the stream closes
   const web = await call("/api/session", { sdp: "v=0 web", client_id: "web-phone" });
@@ -268,7 +272,7 @@ try {
   while ((text.match(/event: ping/g) ?? []).length < 2) text += new TextDecoder().decode((await reader.read()).value);
   const ids = [...text.matchAll(/^id: (\d+)$/gm)].map((m) => Number(m[1]));
   assert.ok(ids.every((n, i) => i === 0 || n > ids[i - 1]), "pings have rising ids too");
-  assert.match(text, /event: ping\ndata: \{\}\n\n/);
+  assert.match(text, /event: ping\ndata: \{"state":"awake"\}\n\n/, "each with the PC's state (added)");
   ac.abort();
   mini.closeAllConnections();
   await new Promise<void>((ok) => mini.close(() => ok()));

@@ -1,13 +1,39 @@
 // The screen helper behind the hands: one hidden Windows PowerShell process (helper.ps1, which compiles hands.cs) in his
 // own session, talking in JSON lines: one request per line in, one answer per line out, and a few events of its own
 // (a heartbeat, his own input, the screen locking). Everything goes through HelperLink, so tests play a fake helper and
-// never start the real one; the real one refuses to start inside a test.
-import { spawn } from "node:child_process";
+// never start the real one; the real one refuses to start inside a test. It is started by Windows PowerShell's full
+// path with only the usual Windows settings, never Tavi's own keys: every program pc_open starts inherits them from it.
+import { spawn, type SpawnOptions } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Env } from "../files/drivers.js";
+import { commandEnv, powershellPath } from "../run/env.js";
 
 export const HANDS_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const HELPER_PS1 = path.join(HANDS_DIR, "helper.ps1");
+
+/** How the real helper is started: hidden, single-threaded apartment (the sign and the reading of password boxes need it). */
+export function helperCommand(env: Env = process.env): { file: string; args: string[]; options: SpawnOptions } {
+  return {
+    file: powershellPath(env),
+    args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", HELPER_PS1],
+    options: { windowsHide: true, stdio: ["pipe", "pipe", "ignore"], env: commandEnv(env) },
+  };
+}
+
+/** After "bye", how long the helper has to let go of anything it holds and end by itself before it is ended. */
+export const BYE_MS = 500;
+let exiting = false;
+process.once("exit", () => { exiting = true; });
+type Ending = { exitCode: number | null; signalCode: NodeJS.Signals | string | null; once(event: "exit", fn: () => void): unknown; kill(): boolean };
+/** Ends the helper once it has had its moment (at once when Tavi itself is ending: there is no later then). */
+export function stopGently(child: Ending, ms = BYE_MS): void {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const end = () => { try { child.kill(); } catch { /* already gone */ } };
+  if (exiting) { end(); return; }
+  const timer = setTimeout(end, ms);
+  child.once("exit", () => clearTimeout(timer));
+}
 
 /** Lines in, lines out. */
 export interface HelperLink {
@@ -28,11 +54,11 @@ const MAX_LINE = 16 * 1024 * 1024;
 /** True inside a test: the data folder is a throwaway one (tests/isolate.ts). The real helper never starts there. */
 export const inTest = () => /(^|[\\/])lh-test-[^\\/]*$/.test(process.env.LH_DATA_DIR ?? "");
 
-/** The real helper: hidden, single-threaded apartment (the sign and the reading of password boxes need it). */
+/** The real helper. */
 export const realLaunch: Launch = () => {
   if (inTest()) throw new Error("The real screen helper never runs in a test.");
-  const child = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", HELPER_PS1],
-    { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+  const how = helperCommand();
+  const child = spawn(how.file, how.args, how.options);
   let lineFn: (line: string) => void = () => {}, exitFn: (why: string) => void = () => {}, buffer = "", ended = false;
   const end = (why: string) => { if (!ended) { ended = true; exitFn(why); } };
   child.stdout!.setEncoding("utf8");
@@ -53,7 +79,9 @@ export const realLaunch: Launch = () => {
     send: (line) => { if (!ended && child.stdin!.writable) child.stdin!.write(`${line}\n`); },
     onLine: (fn) => { lineFn = fn; },
     onExit: (fn) => { exitFn = fn; },
-    kill: () => { try { child.kill(); } catch { /* already gone */ } end("killed"); },
+    // "bye" has just been sent: the helper lets go of any button or key it holds and ends; if it has not within half a
+    // second, it is ended. Tavi stops listening at once either way.
+    kill: () => { stopGently(child); end("killed"); },
   };
 };
 

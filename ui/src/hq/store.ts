@@ -178,6 +178,8 @@ export function handleEvent(message: unknown) {
     case "outcome": void refresh(); break;
     // Health changed (a set ticked on the phone): the Health space's parts read again
     case "body": dispatchEvent(new CustomEvent("tavi:body", { detail: Array.isArray(m.parts) ? m.parts : [] })); break;
+    // this device's call was closed on the PC (another call started there): the call on the screen ends too
+    case "live": if (m.state === "closed") dispatchEvent(new CustomEvent("tavi:call-closed", { detail: typeof m.message === "string" ? m.message : "" })); break;
   }
 }
 export function startConnection() {

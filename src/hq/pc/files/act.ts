@@ -1,13 +1,15 @@
 // What every pc file and command tool does around its own work: ask the switch first (pcAccess().gate) and pass its
-// refusal on as it is; resolve paths before checking them; ask pcProtect(); write the record line before acting and
-// finish it after; and stop at once when access closes or the request ends (the same test the web tools use to tie a
-// look-up to its turn: the bot's turn in progress is still this one).
+// refusal on as it is; check the path as asked against the protected names and closed places, then resolve it and
+// check where it really is; ask pcProtect(); write the record line before acting and finish it after; and stop at once
+// when access closes or the request ends (the same test the web tools use to tie a look-up to its turn: the bot's turn
+// in progress is still this one).
 import path from "node:path";
 import type { TurnCtx } from "../../../brain/turn.js";
 import { botTurn } from "../../toolbox/turns.js";
 import { pcAccess, pcProtect, type Grant, type Kind, type Level } from "../contract.js";
-import { pcDrivers, type PcDrivers, type Stat } from "./drivers.js";
+import { pcDrivers, type PcDrivers, type PcFs, type Stat } from "./drivers.js";
 import { askedPath, newPlace, oneName, realOf, recordName, Refusal, shownPath } from "./paths.js";
+import { plainReal, PROTECT_WORDS, protectedName, runsCode } from "./protect.js";
 
 export { Refusal };
 export type Result = { isError?: boolean; content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[] };
@@ -53,8 +55,15 @@ export type Act = {
   homeReal: string;
   /** The record line, written now: call done when finished. */
   note(kind: Kind, words: string): { done(ok: boolean, words?: string): void };
-  /** Throws a refusal naming the place (and writes "Refused: ...") when it is protected. */
+  /** Throws a refusal naming the place (and writes "Refused: ...") when it is protected (or, to change, runs code by itself). */
   check(real: string, write: boolean): void;
+  /**
+   * The protected names and closed places, on a full path as asked, before anything is resolved or touched: a protected
+   * place answers the same whether or not anything is there.
+   */
+  checkAsked(full: string): void;
+  /** When a path as asked can't be resolved: the place it would be (by the nearest folder that can) is checked too. */
+  checkNearest(full: string): Promise<void>;
   /** Throws if access closed or the request ended. */
   alive(): void;
   shown(real: string): string;
@@ -80,17 +89,24 @@ export async function act(ctx: TurnCtx, tool: string, need: Level, work: (a: Act
       grant, signal: w.signal, drivers, homeReal, note, shown,
       record: (real) => recordName(real, homeReal),
       check(real, write) {
-        const why = pcProtect()(real, write);
-        if (!why) return;
-        note("refused", `Refused: ${why}`).done(false);
-        throw new Refusal(`${why} Nothing was done.`);
+        refuse(pcProtect()(real, write) ?? (write ? runsCode(real) : null));
+      },
+      checkAsked(full) {
+        const why = pcProtect()(full, false);
+        // An 8.3 short name as asked is not a plain place yet: its names are checked here, the rest once Windows resolves it.
+        refuse(why === PROTECT_WORDS.plain ? protectedName(full) : why);
+      },
+      async checkNearest(full) {
+        const near = await nearestReal(fs, full);
+        if (near) a.check(near, false);
       },
       alive() { w.check(); if (w.signal.aborted) throw new Refusal(w.why() ?? STOPPED.ended); },
       async existing(input, o) {
         const asked = askedPath(input, drivers.home);
         if ("why" in asked) throw new Refusal(asked.why);
+        a.checkAsked(asked.full);
         const asShown = shown(asked.full);
-        const real = await realOf(fs, asked.full, asShown);
+        const real = await realOf(fs, asked.full, asShown).catch(async (err) => { await a.checkNearest(asked.full); throw err; });
         a.check(real, o.write);
         const own = await fs.lstat(asked.full);
         if (own.kind === "link" && !o.allowLink) throw new Refusal(`${asShown} is a link to another place. Name the place it leads to (${shown(real)}) instead. Nothing was done.`);
@@ -101,13 +117,20 @@ export async function act(ctx: TurnCtx, tool: string, need: Level, work: (a: Act
       async fresh(input, o = {}) {
         const asked = askedPath(input, drivers.home);
         if ("why" in asked) throw new Refusal(asked.why);
+        a.checkAsked(asked.full);
         const asShown = shown(asked.full);
-        const place = await newPlace(fs, asked.full, asShown);
+        const place = await newPlace(fs, asked.full, asShown).catch(async (err) => { await a.checkNearest(asked.full); throw err; });
+        // Checked before saying whether anything is there, so a protected place answers the same either way.
+        a.check(place.real, true);
         if (!place.missing.length) throw new Refusal(`Something is already at ${shown(place.real)}, and nothing is ever written over. Choose a new name. Nothing was done.`);
         if (place.missing.length > 1 && !o.parents) throw new Refusal(`The folder ${shown(path.win32.dirname(place.real))} isn't there. Make it first with pc_make_folder. Nothing was done.`);
-        a.check(place.real, true);
         return { ...place, shown: shown(place.real) };
       },
+    };
+    const refuse = (why: string | null) => {
+      if (!why) return;
+      note("refused", `Refused: ${why}`).done(false);
+      throw new Refusal(`${why} Nothing was done.`);
     };
     return await work(a);
   } catch (err) {
@@ -123,6 +146,26 @@ export async function act(ctx: TurnCtx, tool: string, need: Level, work: (a: Act
     w.end();
   }
 }
+
+/** Where a path that can't be resolved would be: the nearest folder above it that can, by Windows, with the names after it. */
+async function nearestReal(fs: PcFs, full: string): Promise<string | null> {
+  const rest: string[] = [];
+  let cur = full;
+  for (let i = 0; i < 64; i++) {
+    const real = await fs.realpath(cur).then((r) => plainReal(r) ?? "", () => null);
+    if (real === "") return null; // resolved, but not to a plain place: refused as it is
+    if (real) return path.win32.join(real, ...rest);
+    const parent = path.win32.dirname(cur);
+    if (parent === cur) return null;
+    rest.unshift(path.win32.basename(cur));
+    cur = parent;
+  }
+  return null;
+}
+
+/** Why some work stopped, for its record line. */
+export const whyStopped = (a: Act, err: unknown, otherwise: string) =>
+  a.signal.aborted ? String((a.signal.reason as Error)?.message || STOPPED.ended) : err instanceof Refusal ? err.message : otherwise;
 
 /** "12 KB", "3.4 MB". */
 export const sizeWords = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(n >= 10 * 1024 * 1024 ? 0 : 1)} MB` : `${Math.max(n ? 1 : 0, Math.round(n / 1024))} KB`);

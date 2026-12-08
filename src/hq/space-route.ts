@@ -47,8 +47,9 @@ export async function spaceRoute(req: IncomingMessage, res: ServerResponse, rout
       if (!client) throw new Error("Open the project space again, then answer the change.");
       const said = answerPreview({ id: answer[1], client: client.id, answer: data.answer });
       if (!said.bot) throw new Error("The bot that checked that change is no longer here. Ask for it again.");
-      // his answer goes to the bot the way his typed words do, with what he tapped said beside what is on his screen
-      send(res, 202, hq.ask(said.bot, { text: said.text, via: "typed", origin: { client: client.kind, id: client.id }, onScreen: (describeScreen(client.id) ?? "") + said.note })); return true;
+      // his answer goes to the bot the way his typed words do, with what he tapped said beside what is on his screen; the
+      // words are the app's (byApp): his request, but never his own words for his PC (turns/requester.ts madeByApp)
+      send(res, 202, hq.ask(said.bot, { text: said.text, via: "typed", origin: { client: client.kind, id: client.id }, onScreen: (describeScreen(client.id) ?? "") + said.note, byApp: true })); return true;
     }
     const steps = new RegExp(`^/space/steps/(${ITEM})(/back)?$`).exec(route);
     if (steps && !steps[2] && method === "GET") {

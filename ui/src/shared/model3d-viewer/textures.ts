@@ -40,7 +40,7 @@ function periodicNoise(seed: number, px: number, py: number) {
   };
 }
 
-type Wood = { early: string; late: string; rings: number; contrast: number; pores: number; rays?: boolean };
+export type Wood = { early: string; late: string; rings: number; contrast: number; pores: number; rays?: boolean };
 const WOOD: Record<string, Wood> = {
   pine: { early: "#E3C48F", late: "#BE8C52", rings: 16, contrast: 0.7, pores: 0 },
   hardwood: { early: "#B07250", late: "#7E4830", rings: 24, contrast: 0.5, pores: 0.05 },
@@ -103,8 +103,9 @@ function sideGrain(w: Wood, seed: number) {
   });
 }
 
-/** End grain: one tile is 600 mm square, growth rings round its centre (the build code puts the pith off the board). */
-function endGrain(w: Wood, seed: number) {
+/** End grain: one tile is 600 mm square, growth rings round its centre (the build code puts the pith off the board).
+ *  (Exported, with plyEdge and speckle, for scripts/bake-model-look.mjs, which paints the real look's from them.) */
+export function endGrain(w: Wood, seed: number) {
   const S = 512;
   const wob = periodicNoise(seed + 3, 16, 8),
     grain = periodicNoise(seed + 11, 64, 64),
@@ -129,7 +130,7 @@ function endGrain(w: Wood, seed: number) {
 }
 
 /** Ply edge: seven layers across the thickness (v 0 to 1), each a slightly different veneer, thin glue lines between. */
-function plyEdge(seed: number) {
+export function plyEdge(seed: number) {
   const W = 512,
     H = 256;
   const n = periodicNoise(seed, 32, 7),
@@ -149,7 +150,7 @@ function plyEdge(seed: number) {
   });
 }
 
-function speckle(base: string, seed: number, amount: number, size = 256) {
+export function speckle(base: string, seed: number, amount: number, size = 256) {
   const n = periodicNoise(seed, 64, 64),
     m = periodicNoise(seed + 9, 16, 16);
   const c0 = hex(base);

@@ -24,6 +24,7 @@ export function Composer({ bot, running, chip }: { bot: TeamBot; running: boolea
   const chatBusy = useStore(s => presence(s.live[bot.id] ? { ...s.live[bot.id], work: [] } : undefined).busy);
   useEffect(() => () => { voice.current?.destroy(); set({ call: null }); }, [bot.id]);
   useEffect(() => { if (safety !== "open") { voice.current?.end(); set({ call: null }); } }, [safety]);
+  useEffect(() => { const closed = (e: Event) => { if (voice.current?.on) voice.current.end((e as CustomEvent<string>).detail || undefined); }; addEventListener("tavi:call-closed", closed); return () => removeEventListener("tavi:call-closed", closed); }, []);
   useEffect(() => { if (!chatBusy) voice.current?.brainDone(); }, [chatBusy]);
   useEffect(() => { drafts.set(bot.id, text); }, [bot.id, text]);
   useLayoutEffect(() => { if (input.current) { input.current.style.height = "0px"; input.current.style.height = `${Math.min(200, input.current.scrollHeight)}px`; } }, [text]);

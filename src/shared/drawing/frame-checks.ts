@@ -378,11 +378,14 @@ export function checkFrameSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: 
       const ok = [p, 90 - p, 90].map((v) => Math.round(v * 10) / 10);
       // (a hip roof's hips, valleys and creepers have their own pitches and cheek cuts: the maker's, each of them)
       const own = R.made.geom.skeleton ? hipAngles(R) : [];
+      // (a hip roof whose planes have pitches of their own: each plane's pitch, plumb cut and rise too)
+      const planePitches = R.made.geom.skeleton ? [...new Set(R.made.geom.planes.map((q) => q.pitch))].filter((q) => q !== p) : [];
+      const okAll = [...ok, ...planePitches.flatMap((q) => [q, 90 - q].map((v) => Math.round(v * 10) / 10))], pers = [per, ...planePitches.map((q) => Math.round(Math.tan((q * Math.PI) / 180) * 1000))];
       const texts = (sh: (typeof sheets)[number]) => sh.prims.flatMap((q) => (q.t === "text" ? [q.s] : []));
       for (const sh of ofRoof(R.tag)) {
         for (const s of texts(sh)) {
-          for (const m of s.matchAll(/(\d+(?:\.\d+)?)°/g)) if (!ok.includes(Number(m[1])) && !own.includes(Number(m[1]))) why.push(`sheet ${sh.meta.sheet}: "${s}" says ${m[1]}°, but ${R.tag}'s angles are ${ok.join("°, ")}°`);
-          for (const m of s.matchAll(/(\d+) (?:RISE )?IN 1000/g)) if (Number(m[1]) !== per) why.push(`sheet ${sh.meta.sheet}: "${s}" says ${m[1]} in 1000, but ${R.tag}'s is ${per}`);
+          for (const m of s.matchAll(/(\d+(?:\.\d+)?)°/g)) if (!okAll.includes(Number(m[1])) && !own.includes(Number(m[1]))) why.push(`sheet ${sh.meta.sheet}: "${s}" says ${m[1]}°, but ${R.tag}'s angles are ${ok.join("°, ")}°`);
+          for (const m of s.matchAll(/(\d+) (?:RISE )?IN 1000/g)) if (!pers.includes(Number(m[1]))) why.push(`sheet ${sh.meta.sheet}: "${s}" says ${m[1]} in 1000, but ${R.tag}'s is ${per}`);
         }
         const all = texts(sh).join(" ");
         const need = sh.meta.frame?.kind === "roof-rafters" ? [`${ok[1]}°`, `${ok[0]}°`] : sh.meta.frame?.kind === "roof-plan" || sh.meta.frame?.kind === "roof-section" ? [`${ok[0]}° PITCH`] : [];

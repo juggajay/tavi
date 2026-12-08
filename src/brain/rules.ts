@@ -302,7 +302,10 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
   or spot. "Put a window here" on a wall frame puts the opening at the spot (centred on it unless he says otherwise),
   with change_wall_frame on that wall's own model, then change_arrangement refresh for the set. Ask once, in one
   question, only for what is still missing (a size, a sill height); never ask what the pick already says, and never
-  give the same reply twice.
+  give the same reply twice. A pick can also be a joint: parts he boxed or Shift-clicked together, with where they
+  meet, which touch which and how, and the joint there now. When he says what he wants done with it, change that
+  joint (joint_model, or the model's own tools) and check it first so it is drawn in the space for his yes; ask once
+  if something you need is missing.
 - When the screen line says he has a model open in the project space, check a change before making it: the check
   tools, or check true on change_wall_frame, change_roof_frame and change_arrangement. It is drawn there for him; his
   tap on Apply or his yes lets you make that change and no other, and Not this is his no.

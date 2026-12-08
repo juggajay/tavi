@@ -234,7 +234,8 @@ test("a detail with repeated part names resolves by saved ids and refuses ambigu
   const selectedIds = target.insts[0].parts.map((i) => model.parts[i].id).sort();
   const ambiguous = recordJoint(turn, { model: item.id, parts: ["rail", "stile"], name: "Unclear", by: "owner" });
   assert.ok("error" in ambiguous);
-  assert.match(ambiguous.error!, /couldn't be told apart/);
+  // (refused, nothing recorded; each joint named by its letter so the bot can say which: December 2026)
+  assert.match(ambiguous.error!, /meet in 2 joints: detail A \(butt, 1 place\) and detail B \(butt, 1 place\)\. Say which by its detail letter/);
   assert.equal((getItem(item.id) as Model).payload.design, undefined);
   // Reorder the live model and rename its parts after issue: only ids link it to the old detail.
   const renamed = { ...model, parts: [...model.parts].reverse().map((p) => ({ ...p, name: `New ${p.name}` })) };

@@ -2,7 +2,7 @@
 // program, pc-hands-cua-fake-driver.mjs) started through the same link the real one uses, and one log of the order things
 // happened in (the switch asked, the record line written, a message sent to the child). Import ../isolate.js first.
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { TEST_DIR } from "../isolate.js";
@@ -18,8 +18,46 @@ import { db } from "../../src/store/db.js";
 
 export const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "pc-hands-cua-fake-driver.mjs");
 export const LOG = path.join(TEST_DIR, "fake-cua.jsonl");
-/** A made-up place for the driver: nothing is ever started from it. */
-export const MADE_UP_PATH = "C:\\Tools\\Cua\\cua-driver.exe";
+/** A made-up driver inside the test's own data folder (where the setting must point): an empty file, never started. */
+export const MADE_UP_PATH = path.join(TEST_DIR, "cua", "cua-driver.exe");
+mkdirSync(path.dirname(MADE_UP_PATH), { recursive: true });
+writeFileSync(MADE_UP_PATH, "");
+
+/** The real driver's tool lists (names and argument names), as served by the made-up driver. */
+export const LISTS = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "pc-hands-cua-lists.json"), "utf8")) as Record<"0.62.1" | "0.73.2", Record<string, string[]>>;
+/** Every driver tool Tavi does not offer, each left out on purpose (NOTES.md says why). */
+export const EXCLUDED = ["run_script", "check_for_update", "install_extension", "install_ffmpeg", "set_config", "get_config", "start_recording", "stop_recording", "get_recording_state",
+  "replay_trajectory", "move_cursor", "set_agent_cursor_enabled", "set_agent_cursor_motion", "set_agent_cursor_theme", "set_agent_cursor_badge", "get_agent_cursor_state", "start_session",
+  "end_session", "get_session", "list_sessions", "check_permissions", "health_report", "debug_window_info", "get_accessibility_tree", "browser_download", "browser_motion_policy",
+  "parse_visual_regions", "set_window_frame", "get_screen_size", "get_cursor_position", "clipboard_read"];
+export const QUOTE = "C:\\Example\\Jobs\\Quote.pdf", KEY = "C:\\Example\\.ssh\\id_rsa";
+/** A call for every pcx_ tool that does its job against the made-up driver (some are filled in after a read). */
+export function samples(): Record<string, Record<string, unknown>> {
+  return {
+    pcx_list_apps: {}, pcx_list_windows: {}, pcx_get_window_state: { pid: 200, window_id: 2001 }, pcx_get_desktop_state: {},
+    pcx_zoom: { window_id: 1001, x1: 0, y1: 0, x2: 100, y2: 100 },
+    pcx_verify_state: { pid: 200, window_id: 2001, expect: [{ element: { selector: { role: "Button", label_contains: "Send" }, exists: true } }] },
+    pcx_page: { action: "get_text", pid: 400, window_id: 4002 }, pcx_click: { pid: 100, window_id: 1001, x: 10, y: 10 }, pcx_double_click: { pid: 100, window_id: 1001, x: 10, y: 10 },
+    pcx_right_click: { pid: 100, window_id: 1001, x: 10, y: 10 }, pcx_drag: { pid: 100, window_id: 1001, from_x: 1, from_y: 1, to_x: 50, to_y: 50 },
+    pcx_scroll: { pid: 100, window_id: 1001, direction: "down" }, pcx_type_text: { pid: 100, window_id: 1001, text: "hello" }, pcx_press_key: { pid: 100, window_id: 1001, key: "return" },
+    pcx_hotkey: { pid: 100, window_id: 1001, keys: ["ctrl", "s"] }, pcx_set_value: { element_token: "s00000000:1", value: "x" },
+    pcx_invoke_menu: { pid: 100, window_id: 1001, path: ["File", "Save"] }, pcx_bring_to_front: { pid: 100, window_id: 1001 }, pcx_launch_app: { name: "notepad" },
+    pcx_kill_app: { pid: 800 }, pcx_clipboard_write: { text: "hello" },
+    pcx_run_steps: { pid: 100, window_id: 1001, steps: [{ tool: "press_key", args: { key: "return" } }] },
+    pcx_get_browser_state: { pid: 400, window_id: 4002 }, pcx_browser_prepare: { pid: 400, window_id: 4002, strategy: { kind: "existing_profile" } },
+    pcx_browser_navigate: { target_id: "t1", tab_id: "tab-1", url: "https://example.com/quotes?id=7" }, pcx_browser_click: { target_id: "t1", tab_id: "tab-1", ref: "p1:1" },
+    pcx_browser_type: { target_id: "t1", tab_id: "tab-1", ref: "p1:1", text: "ada@example.com" }, pcx_browser_pointer: { target_id: "t1", tab_id: "tab-1", action: "hover", ref: "p1:1" },
+    pcx_browser_select: { target_id: "t1", tab_id: "tab-1", ref: "p1:1", label: "Large" }, pcx_browser_dialog: { target_id: "t1", tab_id: "tab-1", action: "inspect" },
+    pcx_browser_set_input_files: { target_id: "t1", tab_id: "tab-1", ref: "p1:1", files: [QUOTE] }, pcx_get_guide: { topic: "overview" },
+  };
+}
+/** Every call the made-up driver was given used only arguments its own tool has (it refuses others anyway). */
+export function argsWithin(version: "0.62.1" | "0.73.2") {
+  for (const l of driverLog()) if (l.method === "tools/call") {
+    const extra = Object.keys(l.params!.arguments ?? {}).filter((k) => !LISTS[version][l.params!.name!]?.includes(k));
+    if (extra.length) throw new Error(`${l.params!.name} was sent ${extra.join(", ")}, which ${version} does not have`);
+  }
+}
 
 /** Everything in order: "gate", "note:<tool>", "send:<method or tool>". */
 export const order: string[] = [];

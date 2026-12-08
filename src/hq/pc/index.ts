@@ -4,10 +4,10 @@
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { testSafe, type TurnCtx } from "../../brain/turn.js";
-import { ownersOwnRequest } from "../toolbox/turns.js";
+import { ownersOwnRequest, startedBeforeOwnerAsked } from "../toolbox/turns.js";
 import type { Level, PcTools } from "./contract.js";
 import { pcSwitch, type AskEnd } from "./access.js";
-import { CLOSED_RULES, NOT_HIS, openWhat, timeLeft } from "./words.js";
+import { CLOSED_RULES, NOT_HIS, OLD_WORK, openWhat, timeLeft } from "./words.js";
 import { pcFileTools } from "./files/index.js";
 import { pcRunTools } from "./run/index.js";
 import { pcHands } from "./cua/index.js";
@@ -53,7 +53,7 @@ function switchTools(ctx: TurnCtx) {
       async (a) => {
         const s = pcSwitch();
         if (!s) return reply("Access to his PC cannot be asked for just now. Nothing was done.", true);
-        if (!ctx.bot || !ownersOwnRequest(ctx)) return reply(NOT_HIS, true);
+        if (!ctx.bot || !ownersOwnRequest(ctx)) return reply(startedBeforeOwnerAsked(ctx) ? OLD_WORK : NOT_HIS, true);
         const g = s.current();
         if (g && g.bot === ctx.bot && g.level >= ALL) return reply(`Access is already open for you, ${openFor(g.level, g.until)}. Go ahead with what he asked.`);
         ctx.note?.("Waiting for him to open access to the PC");

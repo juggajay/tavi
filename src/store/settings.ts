@@ -60,6 +60,8 @@ const DEFS = {
   "ui.tap_to_talk": { schema: z.boolean(), def: false, raw: false },
   /** The phone's big bot drawn in 3D when its look is a pebble and the screen can do it. Off: the flat drawing, and nothing of the 3D one is fetched. */
   "ui.pebble_3d": { schema: z.boolean(), def: true, raw: false },
+  /** 3D models in real wood, stone and steel (pictures fetched the first time a model opens). Off: the plain drawn look. */
+  "ui.model_real_look": { schema: z.boolean(), def: true, raw: false },
   /** A small line of figures on the phone's conversation (visible height, keyboard, insets, where the typing box sits),
    *  for checking how it fits the keyboard on a real phone. Switched on from the PC by whoever is checking; off by default. */
   "ui.debug.keyboard": { schema: z.boolean(), def: false, raw: false },

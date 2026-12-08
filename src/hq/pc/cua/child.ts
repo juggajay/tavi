@@ -4,11 +4,12 @@
 // keys). One JSON-RPC message per line each way. Tests play a fake child through the same link; the real one refuses
 // to start inside a test, as the screen helper does.
 import { spawn } from "node:child_process";
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { DATA_DIR } from "../../../store/db.js";
 import { inTest } from "../hands/helper.js";
 import { commandEnv } from "../run/runner.js";
+import * as W from "./words.js";
 
 /**
  * How it is started. `mcp`: the stdio MCP server; `--direct`: it owns the runtime itself and never starts or reaches a
@@ -47,11 +48,25 @@ export function cuaEnv(base: NodeJS.ProcessEnv, home = cuaHome()): Record<string
   };
 }
 
-/** The setting must be the full path of cua-driver.exe on a drive of this PC: no network path, no "..". */
-export function cuaPathOk(p: string): boolean {
-  if (!/^[a-z]:\\/i.test(p) || p.length > 500 || /[\u0000-\u001f"*?<>|]/.test(p.slice(2))) return false;
-  if (p.split(/[\\/]/).some((part) => part === "..")) return false;
-  return path.win32.basename(p).toLowerCase() === "cua-driver.exe";
+/**
+ * Why the setting can't be used, or null when it can. It must be the full path of cua-driver.exe on a drive of this PC
+ * (no network path, no ".."), and the file it really is (links followed) must be cua-driver.exe inside Tavi's own data
+ * folder, which the bots' file tools can't change: a copy anywhere else could be swapped for another program.
+ */
+export function cuaPathWhy(p: string): string | null {
+  if (!/^[a-z]:\\/i.test(p) || p.length > 500 || /[\u0000-\u001f"*?<>|]/.test(p.slice(2))) return W.PATH_FORM;
+  if (p.split(/[\\/]/).some((part) => part === "..") || path.win32.basename(p).toLowerCase() !== "cua-driver.exe") return W.PATH_FORM;
+  const real = cuaRealPath(p);
+  if (!real) return W.PATH_MISSING;
+  let data: string;
+  try { data = realpathSync.native(DATA_DIR); } catch { data = DATA_DIR; }
+  const inside = real.toLowerCase().startsWith(`${data.replace(/[\\/]+$/, "").toLowerCase()}\\`);
+  return inside && path.win32.basename(real).toLowerCase() === "cua-driver.exe" ? null : W.PATH_OUTSIDE(DATA_DIR);
+}
+export const cuaPathOk = (p: string) => cuaPathWhy(p) === null;
+/** The file the setting really names (links followed), or null when there is none. */
+function cuaRealPath(p: string): string | null {
+  try { const real = realpathSync.native(p); return statSync(real).isFile() ? real : null; } catch { return null; }
 }
 
 /** Lines in, lines out. */
@@ -104,14 +119,15 @@ export function spawnLink(exe: string, args: readonly string[], o: { cwd: string
   };
 }
 
-/** The real driver, from the setting's path. Never inside a test, never off Windows, never a program that is not cua-driver.exe. */
+/** The real driver, from the setting's path (the file it really is). Never inside a test, never off Windows, never a program that is not cua-driver.exe in Tavi's data. */
 export const realCuaLaunch: CuaLaunch = (exe) => {
   if (inTest()) throw new Error("The real Cua Driver never runs in a test.");
   if (process.platform !== "win32") throw new Error("Cua Driver runs here only on Windows.");
-  if (!cuaPathOk(exe) || !statSync(exe).isFile()) throw new Error("That is not cua-driver.exe.");
+  const why = cuaPathWhy(exe), real = cuaRealPath(exe);
+  if (why || !real) throw new Error(why ?? W.PATH_MISSING);
   const home = cuaHome();
   mkdirSync(home, { recursive: true });
-  return spawnLink(exe, CUA_ARGS, { cwd: home, env: cuaEnv(process.env, home) });
+  return spawnLink(real, CUA_ARGS, { cwd: home, env: cuaEnv(process.env, home) });
 };
 
 let launch: CuaLaunch = realCuaLaunch;

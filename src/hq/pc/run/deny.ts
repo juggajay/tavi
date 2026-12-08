@@ -1,6 +1,9 @@
 // Words a command may not contain. A speed bump, not a wall: it stops an honest mistake or a careless copy of planted
 // text, and it says why. It cannot stop a command that builds these words while it runs (see docs/v3/NOTES.md).
+// Tavi's own addresses (its ports, the gateway's real one included, and this PC's own Tailscale name and addresses) are
+// asked of ../own.ts, the one place that knows them.
 import { PROTECTED_NAMES } from "../files/protect.js";
+import { taviMention } from "../own.js";
 
 type Deny = { re: RegExp; what: string; why: string };
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -13,7 +16,6 @@ export const DENY: Deny[] = [
   { re: /\.(kdbx|kdb)\b/i, what: "a password store file", why: "a protected place" },
   { re: /(^|[^\w-])id_(rsa|dsa|ecdsa|ed25519)/i, what: "a key file", why: "a protected place" },
   { re: /pin\.json/i, what: "pin.json", why: "the safety switch's PIN" },
-  { re: /:(3090|3091|3100)\b|-port\s+(3090|3091|3100)\b/i, what: "Tavi's own ports (3090, 3091, 3100)", why: "Tavi itself, which a command may not call" },
   { re: /npm(\.cmd)?\s+(run\s+)?guard\b|src[\\/]guard\b/i, what: "the safety switch", why: "the safety switch, which only he works" },
   { re: /(^|[^\w-])wsl(\.exe)?($|[^\w-])|\\\\wsl(\$|\.localhost)/i, what: "wsl", why: "the bots' own Linux space" },
   { re: /(^|[^\w-])cmdkey(\.exe)?($|[^\w-])/i, what: "cmdkey", why: "Windows' saved passwords" },
@@ -25,5 +27,5 @@ export const DENY: Deny[] = [
 /** The first thing in a command it may not contain, or null. */
 export function denied(command: string): { what: string; why: string } | null {
   for (const d of DENY) if (d.re.test(command)) return { what: d.what, why: d.why };
-  return null;
+  return taviMention(command);
 }

@@ -20,7 +20,8 @@ import { intersect, volumeOf } from "../shared/model3d/csg.js";
 import { MAX_ROOF_PARTS } from "../store/model.js";
 import { MIN_BATTEN, type MemberCutting, type Resolved, type RoofFacts, type RoofMember } from "./roof-frame.js";
 import { type P2, type Plane, RAD, dot2, hull, uOf } from "./roof-planes.js";
-import { type RoofSkeleton, area, clip, outsideCorner } from "./roof-skeleton.js";
+import { type RoofSkeleton, area, clip, eaveOutline, outsideCorner } from "./roof-skeleton.js";
+import { squareOutline } from "./roof-angled.js";
 import { halfSpace } from "./roof-hips.js";
 
 const r1 = (v: number) => Math.round(v * 10) / 10;
@@ -181,10 +182,13 @@ function fascias(I: CoverInput, regions: Map<string, P2[][]>, topAt: (pl: Plane,
     for (const k of [0, 1] as const) {
       if (x.why[k]) continue;
       const E = point(x, k), z = topAt(x.pl, x.ue);
-      const j = runs.findIndex((y, n) => n !== i && y.pl.id !== x.pl.id && Math.abs(dot2(y.pl.up, x.pl.up)) < 1e-6 && Math.abs(topAt(y.pl, y.ue) - z) < 0.5 && ([0, 1] as const).some((m) => !y.why[m] && Math.hypot(point(y, m)[0] - E[0], point(y, m)[1] - E[1]) < 0.5));
+      // (two eaves meeting at a corner of any angle; square on plan, the old 45-degree mitre)
+      const j = runs.findIndex((y, n) => n !== i && y.pl.id !== x.pl.id && Math.abs(dot2(y.pl.up, x.pl.up)) < 1 - 1e-6 && Math.abs(topAt(y.pl, y.ue) - z) < 0.5 && ([0, 1] as const).some((m) => !y.why[m] && Math.hypot(point(y, m)[0] - E[0], point(y, m)[1] - E[1]) < 0.5));
       if (j < 0) continue;
-      const qs = dot2(runs[j].pl.up, x.L.e), end = boards[i].ends[k];
-      end.out = end.s - ft * qs;
+      // (the outside faces, ft out from each eave line, cross ft (b - 1) / a along this board from the back faces' corner:
+      // a = the other's up along this board's eave, b = the other's up along this one's; square on plan, -ft a)
+      const qs = dot2(runs[j].pl.up, x.L.e), qb = dot2(runs[j].pl.up, x.pl.up), end = boards[i].ends[k];
+      end.out = Math.abs(qb) < 1e-6 ? end.s - ft * qs : end.s + (ft * (qb - 1)) / qs;
       end.kind = (k ? end.out > end.s : end.out < end.s) ? "outside" : "inside";
       end.partner = String(j);
     }
@@ -254,8 +258,10 @@ function fascias(I: CoverInput, regions: Map<string, P2[][]>, topAt: (pl: Plane,
   const sec = `${r1(fD)} x ${r1(ft)}`, corners: string[] = [];
   const boardsSaid = made.map(({ b, member }) => {
     const ends = b.ends.map((e, k) => {
-      if (e.kind === "outside") return `${k ? "end" : "start"}: mitred 45° in plan with ${e.partner} at the outside corner, its long point on the outside face`;
-      if (e.kind === "inside") return `${k ? "end" : "start"}: an internal mitre, 45° in plan, with ${e.partner}, its long point on the back face`;
+      // (half the corner's angle off square: 45 on a square corner)
+      const mitre = r1((Math.atan2(Math.abs(e.out - e.s), ft) * 180) / Math.PI);
+      if (e.kind === "outside") return `${k ? "end" : "start"}: mitred ${mitre}° in plan with ${e.partner} at the outside corner, its long point on the outside face`;
+      if (e.kind === "inside") return `${k ? "end" : "start"}: an internal mitre, ${mitre}° in plan, with ${e.partner}, its long point on the back face`;
       const said = squareWhy(I, b, e);
       corners.push(`${member.id} (${r1(member.length)} long) ends square ${said}`);
       return `${k ? "end" : "start"}: square, ${said}`;
@@ -265,9 +271,11 @@ function fascias(I: CoverInput, regions: Map<string, P2[][]>, topAt: (pl: Plane,
   if (made.length) {
     const metres = r2(made.reduce((t, m) => t + m.member.length, 0) / 1000);
     const outside = made.flatMap((m) => m.b.ends).filter((e) => e.kind === "outside").length / 2, inside = made.flatMap((m) => m.b.ends).filter((e) => e.kind === "inside").length / 2;
+    // (every mitre 45° on a square outline; else each at half its corner's angle, as its board says)
+    const square = made.flatMap((m) => m.b.ends).every((e) => !e.partner || Math.abs(Math.abs(e.out - e.s) - ft) < 1e-6), how = square ? "45° in plan" : "in plan at half the corner's angle (each board says its own)";
     out.fascias = {
       size: sec,
-      said: `${made.length} fascia board${made.length > 1 ? "s" : ""}, ${sec} (depth x thickness), ${metres} m in all, each one length long point to long point (not joined for stock lengths): fixed to the plumb cuts of the rafter tails and the hips' tails, the back face on the tails' line and the top level with the top of the rafters there (as on a gable), the outside face ${r1(ft)} out. ${outside ? `${outside} outside corner${outside > 1 ? "s" : ""} mitred 45° in plan (long point outside)` : "No outside corner mitred"}${inside ? `; ${inside} inside corner${inside > 1 ? "s" : ""} (at a valley) an internal mitre, 45° in plan (long point on the back face)` : ""}; any other end cut square where its eave ends${corners.length ? ", as corners says" : ""}.`,
+      said: `${made.length} fascia board${made.length > 1 ? "s" : ""}, ${sec} (depth x thickness), ${metres} m in all, each one length long point to long point (not joined for stock lengths): fixed to the plumb cuts of the rafter tails and the hips' tails, the back face on the tails' line and the top level with the top of the rafters there (as on a gable), the outside face ${r1(ft)} out. ${outside ? `${outside} outside corner${outside > 1 ? "s" : ""} mitred ${how} (long point outside)` : "No outside corner mitred"}${inside ? `; ${inside} inside corner${inside > 1 ? "s" : ""} (at a valley) an internal mitre, ${how} (long point on the back face)` : ""}; any other end cut square where its eave ends${corners.length ? ", as corners says" : ""}.`,
       boards: boardsSaid,
       corners,
       metres,
@@ -280,7 +288,10 @@ function squareWhy(I: CoverInput, b: Board, e: FEnd): string {
   const { sk, r, each } = I, n = sk.outline.length, E = b.L.at(e.s, b.ue), at = `(${Math.round(E[0])}, ${Math.round(E[1])})`;
   // (the outline corner it is beside: within its eave and the board of it)
   const reach = Math.max(0, ...each) + (r.fascia?.t ?? 0) + 5;
-  const ks = sk.outline.map((q, i) => ({ i, d: Math.hypot(q[0] - E[0], q[1] - E[1]) })).filter((x) => x.d <= reach * Math.SQRT2 + 1).sort((x, y) => x.d - y.d);
+  // (square, the eave's corner is at most reach sqrt 2 from it; at any other angle, as far as its own eave corner is)
+  const eaves = eaveOutline(sk.outline, sk.edges, each), square = squareOutline(sk.outline);
+  const within = (i: number) => (square ? reach * Math.SQRT2 + 1 : Math.hypot(eaves[i][0] - sk.outline[i][0], eaves[i][1] - sk.outline[i][1]) + reach + 1);
+  const ks = sk.outline.map((q, i) => ({ i, d: Math.hypot(q[0] - E[0], q[1] - E[1]) })).filter((x) => x.d <= within(x.i)).sort((x, y) => x.d - y.d);
   const said = (o: number) => (o > 1e-6 ? `${r1(o)}` : "none");
   if (e.short) return `at ${at}, short of ${e.short}'s roof, which stands within the board's depth there`;
   const k0 = ks[0]?.i;

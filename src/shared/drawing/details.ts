@@ -18,7 +18,7 @@ import { intersect } from "../model3d/csg.js";
 import { solidPolys } from "../model3d/solids.js";
 import { type ViewDir, type ViewLines, drawSection, drawView, partEdges, viewFrom } from "./hlr.js";
 import type { Mark, PartInfo } from "./parts.js";
-import { AXIS, type JointInst, type JointSet, type JointType, type Turn, axisOf, boxCentre3, boxInter3, drawAxis, jointAndList, roundFixing, toModelBox } from "./joints.js";
+import { AXIS, type JointInst, type JointSet, type JointType, type SetOutChain, type Turn, axisOf, boxCentre3, boxInter3, chainSizes, drawAxis, jointAndList, mitreWords, roundFixing, toModelBox } from "./joints.js";
 import { type DimSpec, Occupied, type Side, bestSide, cornerAt, footAt, leaderNote } from "./dims.js";
 import { type Block, type ViewBuild, LayoutError, addPrims, blockH, blockW, clipLines, emptyBlock, growBox, key, merge, moveBlock, mvBox, placeView, primBox, r1 } from "./blocks.js";
 import { type Box, DASH, type P2, type Prim, TH, type Text, W, textBox, textWidth, wrap } from "./prims.js";
@@ -185,6 +185,10 @@ export function planOne(ctx: DCtx, t: JointType, inst: JointInst, letter: string
           win.max[i] = Math.max(win.max[i], bb(pi).max[i] + 8);
         }
   }
+  // a mitre: its own sections, square to its loose piece, its sizes the ones it's set out by (see planMitre)
+  if (inst.mitre && opts.normal === undefined && axisOf(inst.mitre.normal) >= 0) return planMitre(ctx, t, inst, letter, win, drawn, opts);
+  // a birdsmouth: along the member at its slope, cut level and plumb (see planSeat)
+  if (inst.seat && opts.normal === undefined) return planSeat(ctx, t, inst, letter, win, drawn, opts);
   // the sections: through the middle, across the cut's longest way (a tenon's width, a housing's length), so its depth
   // and thickness show; at right angles when the joint's shape changes that way
   const meas = inst.hostCut ?? inst.contact;
@@ -297,6 +301,148 @@ export function planOne(ctx: DCtx, t: JointType, inst: JointInst, letter: string
   // a second section that gives no size of its own repeats the first (a halving seen from its other side): left out
   if (opts.normal === undefined && views.length === 2 && views[1].role === "second" && !(views[1].dims as PD[]).some((d) => d.owners.length)) views.pop();
   for (const v of views) for (const d of v.dims as PD[]) for (const k of d.owners) jd.keys.add(k);
+  return jd;
+}
+
+/**
+ * A mitre's detail (December 2026; a mitre with a slip tenon had been drawn as a halving, measured along the model's axes
+ * across its slanted cut, and refused): a section through the mitre and its loose piece, square to the piece (as it
+ * sits when the piece is square to the model; turned with it, the mitre up the sheet, when the piece is turned square to
+ * the mitre), with the chains it's set out by (inst.mitre: along the mitre from the outside corner, across it the
+ * housing in each member) and its angle written beside the mitre; with a loose piece, a second section across the
+ * mitre through it, with the piece's thickness and where it sits in the members' depth. Every size is a chain of
+ * stations the section draws (an edge across the way measured, or a corner), so it can be placed and A23 finds it.
+ */
+function planMitre(ctx: DCtx, t: JointType, inst: JointInst, letter: string, win: Box3, drawn: Set<number>, opts: { bigger?: number; given?: Set<string> }): JointDetail {
+  const mt = inst.mitre!;
+  const N = mt.normal;
+  const o = orient(axisOf(N));
+  const ins = mt.insert;
+  const ib = ins ? ctx.built.parts[ins.part].bbox : null;
+  const ic: V3 = ib ? boxCentre3(ib) : [(mt.outer[0] + mt.inner[0]) / 2, (mt.outer[1] + mt.inner[1]) / 2, (mt.outer[2] + mt.inner[2]) / 2];
+  const word = ins ? (inst.fixings.find((f) => f.part === ins.part)?.label ?? "LOOSE TENON") : "";
+  // as it sits when the piece's sides are the model's ways; else turned with the piece, the mitre up the sheet
+  const asSits = !ins || ins.axes.every((e) => axisOf(e) >= 0);
+  const views: DView[] = [];
+  const mk = (role: DView["role"], n: V3, up: V3, caption: string) => views.push({ id: `${letter}${views.length + 1}`, role, n, w: dot(n, ic), up, caption, dims: [], feetFix: null });
+  mk("section", o.n, asSits ? o.up : ins!.axes[0], ins ? `SECTION THROUGH ${word}${asSits ? "" : ", DRAWN SQUARE TO THE MITRE"}` : "SECTION THROUGH MITRE");
+  if (ins && mt.depth) mk("second", ins.axes[0], N, asSits ? "SECTION AT RIGHT ANGLES" : "SECTION ACROSS MITRE");
+  // pulled apart: the guest off the mitre face, clear of the piece, which stays in the host
+  const deep = Math.max(20, ...mt.chains.slice(1).flatMap((c) => chainSizes(c)));
+  const off = clamp(deep + 40, 40, 140);
+  const shift = new Map<number, V3>();
+  for (const g of inst.guests) shift.set(g, [mt.face[0] * off, mt.face[1] * off, mt.face[2] * off]);
+  // (looked at from the section's side, a little from above, or from the front when the frame lies flat)
+  const lift: V3 = axisOf(N) === 2 ? [0, -1, 0] : [0, 0, 1];
+  const cam = norm([0, 1, 2].map((k) => o.n[k] * 0.8 + mt.face[k] * 0.2 + lift[k] * 0.45) as V3);
+  const jd: JointDetail = { letter, type: t, inst, window: win, drawn, views, shift, cam, keys: new Set(), ...(opts.bigger ? { bigger: opts.bigger } : {}) };
+  for (const v of views) {
+    const vd = viewOf(v.n, v.up);
+    const P = (p: V3): P2 => [dot(p, vd.right), dot(p, vd.up)];
+    placeChains(ctx, jd, v, v.role === "section" ? mt.chains : mt.depth ? [mt.depth] : []);
+    if (v.role !== "section") {
+      // the face the piece's place is measured from, named (the front, as the arrangement's front elevation sees it;
+      // a frame lying flat, its underside)
+      const st = mt.depth?.st;
+      if (st?.length) {
+        const low = st[0].p;
+        const c = axisOf(N);
+        v.notes = [{ at: P([low[0] + mt.face[0] * 0.25 * deep, low[1] + mt.face[1] * 0.25 * deep, low[2] + mt.face[2] * 0.25 * deep]), s: c === 1 ? "FRONT FACE" : c === 2 ? "UNDERSIDE" : "LEFT FACE" }];
+      }
+      continue;
+    }
+    // the mitre's angle beside it: the leader to a stretch of the mitre's line the section shows (between the outside
+    // corner and the piece, or the piece and the inside corner, the longer; the piece hides the rest), else its middle
+    const tl = norm([mt.inner[0] - mt.outer[0], mt.inner[1] - mt.outer[1], mt.inner[2] - mt.outer[2]]);
+    const full = Math.hypot(mt.inner[0] - mt.outer[0], mt.inner[1] - mt.outer[1], mt.inner[2] - mt.outer[2]);
+    let along = full / 2;
+    if (ins) {
+      const ch = mt.chains[0],
+        sz = chainSizes(ch),
+        k = Math.max(1e-6, Math.abs(dot(tl, ch.dir)));
+      // (a stretch with the piece's sides at both ends is the piece, not the mitre's line)
+      const open = (i: number) => ch.st[i].what.includes("CORNER") && !(ch.st[i].what.includes(word) && ch.st[i === 0 ? 1 : i - 1].what.includes(word));
+      const first = open(0) ? sz[0] / k : 0,
+        last = open(ch.st.length - 1) ? sz[sz.length - 1] / k : 0;
+      along = first >= last ? (first > 0.5 ? first / 2 : 0) : full - last / 2;
+    }
+    const tip: V3 = [mt.outer[0] + tl[0] * along, mt.outer[1] + tl[1] * along, mt.outer[2] + tl[2] * along];
+    v.notes = [{ at: P(tip), s: mitreWords(mt, ctx.parts[inst.host].label, ctx.parts[inst.guests[0]].label) }];
+    const said = inst.fixNote.replace(/,?\s*FIXING TBC$/, "");
+    if (said) v.feetFix = { at: P(ins ? ic : tip), s: said.split(" + ").join("\n") };
+  }
+  ownedKeys(jd, opts.given);
+  return jd;
+}
+
+/**
+ * A set-out's chains on a section (a mitre's, a birdsmouth's), each a chain of sizes along the way it runs on the paper
+ * (across or up it; a chain slanted on the paper isn't placed, and check A23 says so), on the side its extension lines
+ * are shorter, each station's foot an edge across the way measured or a corner of the section.
+ */
+function placeChains(ctx: DCtx, jd: JointDetail, v: DView, chains: SetOutChain[]) {
+  const vd = viewOf(v.n, v.up);
+  const P = (p: V3): P2 => [dot(p, vd.right), dot(p, vd.up)];
+  const lines = sectionLines(ctx, jd, v);
+  const clipped = clipLines(lines, sectionClip(ctx, jd, v, lines, 0));
+  chains.forEach((ch, i) => {
+    const hor = Math.abs(Math.abs(dot(ch.dir, vd.right)) - 1) < 1e-6,
+      ver = Math.abs(Math.abs(dot(ch.dir, vd.up)) - 1) < 1e-6;
+    if (!hor && !ver) return;
+    const stations = ch.st.map((s) => P(s.p)[hor ? 0 : 1]).sort((a, b) => a - b);
+    const edge = (side: Side) => (side === "below" ? clipped.min[1] : side === "above" ? clipped.max[1] : side === "left" ? clipped.min[0] : clipped.max[0]);
+    let best: { side: Side; feet: (number | undefined)[]; reach: number } | null = null;
+    for (const side of (hor ? ["below", "above"] : ["left", "right"]) as Side[]) {
+      const feet = stations.map((s) => footAt(clipped, side, s) ?? cornerAt(clipped, side, s) ?? undefined);
+      const reach = feet.some((f) => f === undefined) ? Infinity : Math.max(...feet.map((f) => Math.abs(f! - edge(side))));
+      if (!best || reach < best.reach) best = { side, feet, reach };
+    }
+    const keys = stations.slice(1).map((s, k) => key(`joint${jd.letter}`, `${v.id}${hor ? "h" : "v"}${i}`, stations[k], s));
+    (v.dims as PlannedDim[]).push({ side: best!.side, stations, feet: best!.feet, keys, partial: true, tier: 0, axis: -1, owners: keys });
+  });
+}
+
+/** The sizes a detail gives (its keys), less those the standard details already give when he asked for this one (in
+ *  brackets here). */
+function ownedKeys(jd: JointDetail, given?: Set<string>) {
+  for (const v of jd.views)
+    for (const d of v.dims as PlannedDim[]) {
+      const st = [...d.stations].sort((a, b) => a - b);
+      d.owners = d.owners.filter((k) => {
+        if (!given?.has(k)) return true;
+        const i = d.keys.indexOf(k);
+        if (i >= 0) (d.refSegs ??= []).push([st[i], st[i + 1]]);
+        return false;
+      });
+      d.owners.forEach((k) => jd.keys.add(k));
+    }
+}
+
+/**
+ * A birdsmouth's detail: a section along the member at a slope, square to its thickness and through the middle of the
+ * notch, as it sits: the seat measured level from the plumb cut, the plumb cut's depth from the seat, its pitch written
+ * beside the member (inst.seat). Both chains run level and plumb, so the section's own lines give every station.
+ */
+function planSeat(ctx: DCtx, t: JointType, inst: JointInst, letter: string, win: Box3, drawn: Set<number>, opts: { bigger?: number; given?: Set<string> }): JointDetail {
+  const so = inst.seat!;
+  const o = orient(axisOf(so.normal));
+  const mid = boxCentre3(inst.contact);
+  const v: DView = { id: `${letter}1`, role: "section", n: o.n, w: dot(o.n, mid), up: o.up, caption: `SECTION ALONG ${ctx.parts[inst.host].label}`, dims: [], feetFix: null };
+  const di = axisOf(inst.d);
+  const off = clamp(1.4 * (chainSizes(so.chains[1])[0] ?? 20) + 15, 30, 140);
+  const shift = new Map<number, V3>();
+  for (const g of inst.guests) shift.set(g, [inst.d[0] * off, inst.d[1] * off, inst.d[2] * off]);
+  const jd: JointDetail = { letter, type: t, inst, window: win, drawn, views: [v], shift, cam: camFor(di >= 0 ? inst.d : [0, 0, 1]), keys: new Set(), ...(opts.bigger ? { bigger: opts.bigger } : {}) };
+  placeChains(ctx, jd, v, so.chains);
+  const vd = viewOf(v.n, v.up);
+  const P = (p: V3): P2 => [dot(p, vd.right), dot(p, vd.up)];
+  // the pitch beside the member, past the seat's end along its underside
+  const end = so.chains[0].st[so.chains[0].st.length - 1].p;
+  const reach = Math.max(20, 0.5 * (chainSizes(so.chains[0])[0] ?? 40));
+  v.notes = [{ at: P([end[0] + so.along[0] * reach, end[1] + so.along[1] * reach, end[2] + so.along[2] * reach]), s: `${Math.round(so.pitch * 10) / 10}° PITCH` }];
+  const said = inst.fixNote.replace(/,?\s*FIXING TBC$/, "");
+  if (said) v.feetFix = { at: P(mid), s: said.split(" + ").join("\n") };
+  ownedKeys(jd, opts.given);
   return jd;
 }
 
@@ -619,6 +765,24 @@ function planDims(ctx: DCtx, jd: JointDetail, v: DView) {
       if (Hx.length >= 2) {
         const h = chain(Hx, g ? (gside === "below" ? "above" : gside === "left" ? "right" : side) : side, a, { flexSide: !g });
         if (h) v.dims.push(h);
+      }
+      // dowels: how deep each member's holes go, from the face where the parts meet (jointMust asks for both)
+      if (inst.kind === "dowelled" && (inst.sizes.holeH !== undefined || inst.sizes.holeG !== undefined)) {
+        const D: St[] = [];
+        add(D, entry, -1, a);
+        for (const pi of [host, guest]) {
+          const p = P[pi];
+          for (const fi of inst.feats.get(pi) ?? []) {
+            const f = p.features[fi];
+            if (!f.hole || axisOf(drawAxis(p, f.hole.axis)) !== a) continue;
+            const mb = toModelBox(p, f.box);
+            add(D, Math.abs(mb.min[a] - entry) > Math.abs(mb.max[a] - entry) ? mb.min[a] : mb.max[a], pi, a, undefined, true);
+          }
+        }
+        for (const x of D) if (Math.abs(x.s - entry) < 0.05) (x.owners.add(host), x.owners.add(guest));
+        const used = v.dims.slice(before).filter((d) => d.side === side).length;
+        const dc = chain(D, side, a, { flexSide: false, tier: used });
+        if (dc) v.dims.push(dc);
       }
       // a scarf whose profile is one cut: its turns this way (the top of a nib, a table's levels, the lap's), each on a
       // chain across the whole depth at the end of the splice its corner is at, so no extension line runs the length
@@ -996,6 +1160,7 @@ export function jointGroup(ctx: DCtx, jd: JointDetail, scale: number, maxW: numb
   caption(iso, av.id, `${av.id}  ${isoScale === scale ? av.title : `${av.title}, SCALE 1:${isoScale}`}`);
   // the sections: in projection if they can be
   const col = emptyBlock();
+  let pair: { b1: Block; b2: Block } | null = null;
   if (secs.length === 2) {
     const [v1, v2] = jd.views;
     const d1 = viewOf(v1.n, v1.up),
@@ -1021,19 +1186,27 @@ export function jointGroup(ctx: DCtx, jd: JointDetail, scale: number, maxW: numb
       placed2.views[0].aligned = [{ with: m1.id, axis: "y", at: placed2.views[0].oy, other: m1.oy }];
       merge(col, b1);
       merge(col, placed2);
+      pair = { b1, b2: placed2 };
     } else {
       merge(col, b1);
       merge(col, moveBlock(b2, b1.box[2] + 12 - b2.box[0], (m1.box[1] + m1.box[3]) / 2 - (m2.box[1] + m2.box[3]) / 2));
+      // (or tops level, so the pulled-apart view can go under the second)
+      pair = { b1, b2: moveBlock(b2, b1.box[2] + 12 - b2.box[0], b1.box[3] - b2.box[3]) };
     }
   } else for (const b of secs) merge(col, b);
   const t = jd.type;
   const places = t.insts.length;
-  // the pulled-apart view to the right of the sections, its middle level with theirs; else under them
-  for (const beside of [true, false]) {
+  // the pulled-apart view to the right of the sections, its middle level with theirs; or, with two sections side by side,
+  // under the second (a mitre's corner: its sections at 1:2 and its pulled-apart view at 1:5 together); else under them
+  for (const mode of pair ? (["beside", "under", "below"] as const) : (["beside", "below"] as const)) {
     const g = emptyBlock();
-    merge(g, col);
-    if (beside) merge(g, moveBlock(iso, col.box[2] + 12 - iso.box[0], (col.box[1] + col.box[3]) / 2 - (iso.box[1] + iso.box[3]) / 2));
-    else merge(g, moveBlock(iso, col.box[0] - iso.box[0], col.box[1] - 8 - iso.box[3]));
+    if (mode === "under" && pair) {
+      merge(g, pair.b1);
+      merge(g, pair.b2);
+      merge(g, moveBlock(iso, pair.b2.box[0] - iso.box[0], pair.b2.box[1] - 8 - iso.box[3]));
+    } else merge(g, col);
+    if (mode === "beside") merge(g, moveBlock(iso, col.box[2] + 12 - iso.box[0], (col.box[1] + col.box[3]) / 2 - (iso.box[1] + iso.box[3]) / 2));
+    else if (mode === "below") merge(g, moveBlock(iso, col.box[0] - iso.box[0], col.box[1] - 8 - iso.box[3]));
     // the title under it all: the bubble (its letter over the sheet it's marked on), the parts, what it is and how many
     // places, the scale
     const left = g.box[0];
@@ -1095,8 +1268,11 @@ export function jointVariants(ctx: DCtx, jd: JointDetail, areaW: number, areaH: 
       if (small && blockW(b) * blockH(b) > blockW(small) * blockH(small) * 1.15) ((alt = b), (b = small));
     }
     // (at 1:1 or 1:2, two sections one over the other too tall for most of a sheet: side by side, if that goes in)
+    // (never by drawing its pulled-apart view smaller than the stacked one's: a mitre's corner went to 1:10 that way,
+    // when stacked with it at 1:5 it fits a sheet)
+    const apartAt = b.views.find((v) => v.role === "apart")?.scale ?? s;
     if (s <= 2 && jd.views.length === 2 && blockH(b) > areaH * 0.78) {
-      for (const iso of [1, 2, 5, 10].filter((x) => x > s).slice(0, 2)) {
+      for (const iso of [1, 2, 5, 10].filter((x) => x > s && x <= apartAt).slice(0, 2)) {
         const flat = jointGroup(ctx, jd, s, areaW, areaH * 0.78, iso, false);
         if (flat) {
           b = flat;
@@ -1270,9 +1446,10 @@ export function detailPages(area: Box, schedule: Block | null, items: { blocks: 
     else {
       if (cur.length) sheets.push(cur);
       cur = [i];
-      // a detail too big for a sheet with the schedule on it: down a scale
+      // a detail too big for a sheet with the schedule on it: down a scale, while it stays readable (a mitre's corner went
+      // to 1:10 under a long schedule, its 20s 2 mm on the paper); past that the schedule has the sheet to itself, below
       const own = items[i].cur;
-      while (!layout(cur, sheets.length === 0 ? schedH : 0) && items[i].cur > 0) items[i].cur--;
+      while (!layout(cur, sheets.length === 0 ? schedH : 0) && items[i].cur > (sheets.length === 0 && schedH ? (items[i].floor ?? 0) : 0)) items[i].cur--;
       // still too big under the schedule (a joint as big as a whole panel): the schedule has the first sheet to itself and
       // the detail goes on the next, as it would without the schedule, rather than running off the bottom of the sheet
       if (sheets.length === 0 && schedH && !layout(cur, schedH)) {

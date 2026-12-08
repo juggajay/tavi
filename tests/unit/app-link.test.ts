@@ -94,10 +94,11 @@ try {
   assert.equal((await call(viaGet.path)).status, 404, "a GET never uses a ticket");
   const old = ticketPath(makeLinkTicket({ host: "tavi.example" }, Date.now() - TICKET_MS - 1000).link);
   assert.deepEqual((await post(old.path, { name: "Test Phone" })).data, { error: LINK_REFUSED }, "after 10 minutes the ticket is gone");
-  // a missing or too long device name uses the ticket up too (one use), with the same refusal
-  for (const name of ["", " ", "x".repeat(41), 7, "bad\u0007name"]) {
+  // a missing or too long device name is cleaned rather than refused (app-link-fixes has the cases); a body far too big
+  // uses the ticket up (one use), with the same refusal
+  {
     const t = ticketPath(makeLinkTicket({ host: "tavi.example" }).link);
-    assert.deepEqual((await post(t.path, { name })).data, { error: LINK_REFUSED }, `name ${JSON.stringify(name)}`);
+    assert.deepEqual((await post(t.path, { name: "x".repeat(5000) })).data, { error: LINK_REFUSED });
     assert.equal((await post(t.path, { name: "Test Phone" })).status, 404, "and the ticket is used up");
     resetAppDoor(); // (so the bad tries above don't slow the next round)
   }
@@ -180,7 +181,7 @@ try {
   assert.equal((await call("/api/app-link/ticket", { method: "POST", headers: { ...phone, "tailscale-funnel-request": "?1" } })).status, 403);
   assert.equal((await call("/api/app-link/ticket")).status, 405);
   usePhoneBase(async () => null);
-  assert.match((await call("/api/app-link/ticket", { method: "POST", headers: fromPc })).data.error, /address your phone uses/, "no phone address yet: said plainly");
+  assert.match((await call("/api/app-link/ticket", { method: "POST", headers: fromPc })).data.error, /Tailscale address\. Is Tailscale running\?/, "no phone address yet: said plainly");
   // the list and Remove are on the PC only
   assert.equal((await call("/api/app-link/apps", { headers: phone })).status, 404);
   const listed = await call("/api/app-link/apps");

@@ -14,6 +14,7 @@ import { openSignIn } from "../browser/profile.js";
 import { screenOf } from "./showTools.js";
 import { clientById } from "../gateway/clients.js";
 import { command } from "../gateway/surface.js";
+import { ownersOwnRequest } from "../hq/toolbox/turns.js";
 
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
 
@@ -119,8 +120,9 @@ export const actionTools = (ctx: TurnCtx) =>
         how_long: z.string().max(40).describe("Your honest guess, e.g. 'about five minutes'"),
       },
       async ({ title, understood, how_long }) => {
-        if (ctx.background) return json({ error: "You're already the work: do it here." });
-        const id = startTask({ title, brief: `${title}. ${understood}`, origin: ctx.turn.origin, understood, howLong: how_long, fromTurn: ctx.turn.job_id, open: true });
+        if (ctx.background) return json({ error: "This turn already runs in the background (a piece of work, a routine, or a question from one), so no separate work was started: do it here." });
+        // The work is his own request only when this turn is (another bot's message or the system can start work too).
+        const id = startTask({ title, brief: `${title}. ${understood}`, origin: ctx.turn.origin, understood, howLong: how_long, fromTurn: ctx.turn.job_id, open: true, ownerAsked: ownersOwnRequest(ctx) });
         return json({
           started: id,
           now: "Answer with only this: what you understood (in your own words, not a stock phrase), that you're on it, and roughly how long. Don't start the work in this answer: it carries on separately from here, with everything you know.",
@@ -140,6 +142,8 @@ export const actionTools = (ctx: TurnCtx) =>
         const id = job ?? latestRunningTask(ctx.bot);
         if (!id) return json({ error: "Nothing of yours is being worked on. If he wants it done, start it again with start_work." });
         if (ctx.bot && jobBot(id) !== ctx.bot) return json({ error: "That piece of work belongs to another bot, so nothing was passed on." });
+        // The work reads these as "The owner added": only his own words (a team turn he asked for himself) may say so.
+        if ((ctx.bot ?? ctx.turn.bot) && !ownersOwnRequest(ctx)) return json({ error: "This turn's words are not from him (another bot, a routine, a quiet look or the system), so nothing was passed on to the work. Only what he says himself goes into it: tell him what you would add, and pass it on when he says it." });
         const text = wrap_up
           ? `(Tavi) He wants it now: "${say}". Stop where you are and give him the best answer you have, saying what's unfinished.`
           : `(Tavi) He's just added: "${say}". Take it into account and carry on.`;

@@ -26,7 +26,7 @@ export type TurnDeps = {
   chatOnlyEngine(): Engine;
   getBot(id: string): Bot | null;
   level(): SafetyLevel;
-  beginBotTurn(botId: string, t: { job_id: string | null; origin: Origin | null; test: boolean; background: boolean; given_items?: string[]; note?: (line: string) => void }): unknown;
+  beginBotTurn(botId: string, t: { job_id: string | null; origin: Origin | null; test: boolean; background: boolean; unasked?: boolean; given_items?: string[]; note?: (line: string) => void }): unknown;
   endBotTurn(botId: string): void;
   noteBuiltinTool(botId: string, toolName: string): void;
   /** The owner's newly sent photos, as pictures to pass on with his message (see turns/pictures.ts). */
@@ -38,6 +38,8 @@ export type TurnDeps = {
 export type TurnResult = { ok: boolean; text: string; spoken: string; failed?: FailReason };
 export type BotQuestion = {
   from: string; to: string; question: string; instructions: string; test: boolean;
+  /** The asking turn was a routine or other background work, or a quiet look nobody asked for: so is the answering turn. */
+  background?: boolean; unasked?: boolean;
   signal?: AbortSignal; started(id: string): void; progress(used: number): void;
 };
 export type Ask = {
@@ -47,6 +49,11 @@ export type Ask = {
   origin: Origin | null;
   test?: boolean;
   background?: boolean;
+  /** Started by a quiet look nobody asked for (a question it asked, a job it handed over): never owner-asked. */
+  unasked?: boolean;
+  /** Words the app wrote itself on his behalf (his tap on Approve, an onboarding button), not his own typing or speech:
+   *  never his own request for his PC, and they never hand the mouse and keyboard back (requester.ts madeByApp). */
+  byApp?: boolean;
   onScreen?: string | null;
   given_items?: string[];
   from?: "owner" | "other-bot" | "system";
@@ -479,13 +486,14 @@ export class TurnQueues extends EventEmitter<Events> {
     try {
       const instructions = this.instructions(job);
       const engine = level === "walled" ? this.deps.chatOnlyEngine() : this.deps.engineFor(bot);
-      noteRequester(job.id, (!ask.from || ask.from === "owner") && ["typed", "voice", "siri"].includes(ask.via));
+      noteRequester(job.id, (!ask.from || ask.from === "owner") && ["typed", "voice", "siri"].includes(ask.via), !!ask.byApp);
       began = true;
-      const ctx = this.deps.beginBotTurn(bot.id, { job_id: job.id, origin: ask.origin, test: !!ask.test, background: !!ask.background || ask.via === "routine", given_items: ask.given_items, note: (line) => {
+      const ctx = this.deps.beginBotTurn(bot.id, { job_id: job.id, origin: ask.origin, test: !!ask.test, background: !!ask.background || ask.via === "routine", ...(ask.unasked ? { unasked: true } : {}), given_items: ask.given_items, note: (line) => {
         if (!active.abort.signal.aborted && !terminal) this.update(bot.id, { doing: line });
       } });
       if (ctx && typeof ctx === "object") Object.assign(ctx, { given_items: ask.given_items });
-      // His own photos travel with his own words to a Hermes bot (the only engine that passes pictures on).
+      // His own photos travel with his own words to a Hermes bot (the only engine that passes pictures on), and with the
+      // words a button wrote for him (byApp: a sketch sent, the pad's Show, a Health page's photo are those pictures).
       const ownWords = !ask.test && !ask.background && ask.question === undefined && (!ask.from || ask.from === "owner") && ["typed", "voice", "siri"].includes(ask.via);
       const sent = ownWords && level === "open" && bot.engine === "hermes" && !active.abort.signal.aborted
         ? await this.deps.sentPictures?.(bot.id, conversation, 4 - (ask.images?.length ?? 0)).catch(() => undefined) : undefined;
@@ -575,7 +583,7 @@ export class TurnQueues extends EventEmitter<Events> {
       approval.row = this.rewrite(approval.job, approval.row, { kind: "card", card: "approval", ref: id, title, state });
       const job = approval.job;
       if (followUp && !this.closed && this.deps.getBot(job.bot.id)?.generation === job.bot.generation) this.enqueue(job.bot.id, {
-        text: `${status === "refused" ? "The action was refused" : `The owner ${state}`}: ${title}. Result: ${message.replace(/[.!]+$/, "")}.`, from: "system", via: "bot", origin: job.ask.origin, test: job.ask.test, background: job.ask.background,
+        text: `${status === "refused" ? "The action was refused" : `The owner ${state}`}: ${title}. Result: ${message.replace(/[.!]+$/, "")}.`, from: "system", via: "bot", origin: job.ask.origin, test: job.ask.test, background: job.ask.background, unasked: job.ask.unasked,
       }, job.hops, job.chain);
       db.exec("RELEASE settle_turn_approval");
     } catch (error) { db.exec("ROLLBACK TO settle_turn_approval; RELEASE settle_turn_approval"); throw error; }
@@ -630,7 +638,7 @@ export class TurnQueues extends EventEmitter<Events> {
       try {
         const queued = this.enqueue(to.id, {
           text: input.question, question: input.instructions, from: "other-bot", who: from.id, via: "bot", origin: null,
-          test: input.test, onUsage: input.progress,
+          test: input.test, background: input.background, unasked: input.unasked, onUsage: input.progress,
           onDone: (result) => {
             if (settled) return;
             if (input.signal?.aborted) { stopped(); return; }
@@ -656,14 +664,14 @@ export class TurnQueues extends EventEmitter<Events> {
     if (depth >= 4) throw new Error("That's enough back and forth; ask the owner.");
     const chain = [...(current?.chain ?? [fromBot]), toBot];
     const queued = this.enqueue(toBot, {
-      text, from: "other-bot", who: fromBot, via: "bot", origin: null, test: current?.ask.test, background: current?.ask.background,
+      text, from: "other-bot", who: fromBot, via: "bot", origin: null, test: current?.ask.test, background: current?.ask.background, unasked: current?.ask.unasked,
       onDone: (result) => {
         if (this.closed || !this.deps.getBot(fromBot)) return;
         if (depth + 1 >= 4) {
           this.add(targetJob, { kind: "notice", tone: "info", text: "That's enough back and forth; ask the owner." });
           return;
         }
-        this.enqueue(fromBot, { text: result.text, from: "other-bot", who: toBot, via: "bot", origin: null, test: current?.ask.test, background: current?.ask.background }, depth + 2, [...chain, fromBot]);
+        this.enqueue(fromBot, { text: result.text, from: "other-bot", who: toBot, via: "bot", origin: null, test: current?.ask.test, background: current?.ask.background, unasked: current?.ask.unasked }, depth + 2, [...chain, fromBot]);
       },
     }, depth + 1, chain);
     const targetJob = this.lane(toBot).queue.find((job) => job.id === queued.job_id)!;

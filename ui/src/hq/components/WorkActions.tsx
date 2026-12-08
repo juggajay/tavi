@@ -7,7 +7,8 @@ export function WorkActions({ bot, job }: { bot: TeamBot; job: Work }) {
   const [busy, setBusy] = useState(false);
   const ask = async (words: string) => {
     setBusy(true);
-    try { await request(`/bots/${encodeURIComponent(bot.id)}/messages`, "POST", { text: `${words}: ${job.title}` }); }
+    // the button's words, marked as the app's (by_app): his request, but never his own words for his PC
+    try { await request(`/bots/${encodeURIComponent(bot.id)}/messages`, "POST", { text: `${words}: ${job.title}`, by_app: true }); }
     catch (error) { reportError(error); } finally { setBusy(false); }
   };
   return <div className="work-actions" aria-label={`Actions for ${job.title}`}>

@@ -5,7 +5,7 @@
 // cuts; nothing is guessed from pictures.
 import type { ModelMaterial, ModelPayload, Solid } from "../protocol.js";
 import type { BuiltModel, BuiltPart } from "../model3d/build.js";
-import { type Box3, type V3, type Xf, apply, applyDir, compose, emptyBox, grow, invert } from "../model3d/math.js";
+import { type Box3, type V3, type Xf, apply, applyDir, compose, emptyBox, grow, invert, xf } from "../model3d/math.js";
 import type { Poly } from "../model3d/csg.js";
 import { solidPolys } from "../model3d/solids.js";
 
@@ -252,6 +252,31 @@ function finishedShape(bp: BuiltPart): string {
   return best!;
 }
 
+/**
+ * A prism whose outline is a rectangle turned in its plane (every side square to one of two directions at right angles,
+ * neither the plane's own): the turn about its depth that lays it square, else null.
+ */
+export function outlineTurn(stock: Extract<Solid, { type: "prism" }>, polys: Poly[]): Xf | null {
+  const e = stock.plane === "xy" ? 2 : stock.plane === "xz" ? 1 : 0;
+  const [u, v] = [0, 1, 2].filter((i) => i !== e);
+  const angles = polys.filter((p) => Math.abs(p.p.n[e]) < 1e-6).map((p) => ((Math.atan2(p.p.n[v], p.p.n[u]) % (Math.PI / 2)) + Math.PI / 2) % (Math.PI / 2));
+  if (angles.length < 4) return null;
+  const a = angles[0];
+  const near = (x: number, y: number) => Math.min(Math.abs(x - y), Math.PI / 2 - Math.abs(x - y)) < 1e-4;
+  if (!angles.every((x) => near(x, a)) || near(a, 0)) return null;
+  // turned by the angle about the depth axis, so its sides lie along u and v (either way round: the one that does)
+  for (const sgn of [1, -1]) {
+    const deg = (sgn * a * 180) / Math.PI;
+    const t = xf(e === 0 ? [deg, 0, 0] : e === 1 ? [0, deg, 0] : [0, 0, deg]);
+    const back = invert(t);
+    if (polys.filter((p) => Math.abs(p.p.n[e]) < 1e-6).every((p) => {
+      const n = applyDir(back, p.p.n);
+      return Math.abs(Math.abs(n[u]) - 1) < 1e-6 || Math.abs(Math.abs(n[v]) - 1) < 1e-6;
+    })) return t;
+  }
+  return null;
+}
+
 /** Everything about the parts a drawing needs. */
 export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: (p: PartInfo) => string): { parts: PartInfo[]; marks: Mark[] } {
   const infos: PartInfo[] = [];
@@ -268,6 +293,12 @@ export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: 
       const inModel = boxOf(bp.polys);
       const vol = (b: Box3) => sizeOf(b).reduce((x, y) => x * y, 1);
       if (vol(inModel) < 0.9 * vol(own)) frame = { r: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] };
+    }
+    // a board drawn as a prism whose outline is a rectangle turned in its plane (a slip tenon drawn as a diamond, square
+    // to a mitre): sized and drawn by that rectangle, not by the box round it (a 60 square tenon scheduled 84.9 x 84.9)
+    if (frame === bp.frame && mp.stock.type === "prism" && !(mp.cuts ?? []).length && bp.polys.length) {
+      const turn = outlineTurn(mp.stock, solidPolys(mp.stock));
+      if (turn) frame = compose(bp.frame, turn);
     }
     // own frame to the frame it's drawn from (the same, unless it sits square in the model as above)
     const rel = compose(invert(frame), bp.frame);
@@ -384,7 +415,23 @@ export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: 
     const k = sig(p);
     groups.set(k, [...(groups.get(k) ?? []), p]);
   }
-  const ordered = [...groups.values()].sort((a, b) => built.parts[b[0].index].volume - built.parts[a[0].index].volume || a[0].index - b[0].index);
+  let ordered = [...groups.values()].sort((a, b) => built.parts[b[0].index].volume - built.parts[a[0].index].volume || a[0].index - b[0].index);
+  // a family of alike parts (more than six of one name, material and section: a lattice's slats) numbered in one run, so
+  // it's written "7-30", not every number around another part's (a slip tenon's volume put it among the slats, and the
+  // run "7,8,...,17,19,20" ran its balloon over the drawing); the family keeps the place of its largest
+  const common = (g: PartInfo[]) => {
+    const n = new Map<string, number>();
+    for (const p of g) n.set(p.label, (n.get(p.label) ?? 0) + 1);
+    return [...n.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  };
+  const famKey = (g: PartInfo[]) => `${common(g)}|${g[0].material}|${Math.round(g[0].T * 10)}|${Math.round(g[0].W * 10)}`;
+  const famCount = new Map<string, number>();
+  for (const g of ordered) famCount.set(famKey(g), (famCount.get(famKey(g)) ?? 0) + 1);
+  if ([...famCount.values()].some((n) => n > 6)) {
+    const first = new Map<string, number>();
+    ordered.forEach((g, i) => !first.has(famKey(g)) && first.set(famKey(g), i));
+    ordered = ordered.map((g, i) => ({ g, at: famCount.get(famKey(g))! > 6 ? first.get(famKey(g))! : i, i })).sort((a, b) => a.at - b.at || a.i - b.i).map((x) => x.g);
+  }
   // one name per part number: the most common label in the group; two different parts with one name get a letter
   const marks: Mark[] = ordered.map((g, i) => {
     const counts = new Map<string, number>();
@@ -406,9 +453,46 @@ export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: 
   // tell them apart, and past 26 there are no letters left)
   // (a lattice's short corner pieces among them: up to two)
   const alike = (list: Mark[]) => list.length > 6 && list.every((mk) => mk.first.material === list[0].first.material && Math.abs(mk.first.T - list[0].first.T) < 0.05 && Math.abs(mk.first.W - list[0].first.W) < 0.05) && list.filter((mk) => mk.first.L < 4 * mk.first.W).length <= 2;
-  for (const [, list] of byLabel) if (list.length > 1 && list.length <= 26 && !alike(list)) list.forEach((mk, i) => (mk.label = `${mk.label} ${String.fromCharCode(65 + i)}`));
+  for (const [, list] of byLabel) {
+    if (list.length < 2 || list.length > 26 || alike(list)) continue;
+    // parts of different lengths under one name aren't "A" and "B" (two different lengths read as the two halves of one
+    // part, "MID RAIL HALF A/B"): each is told by the word its own names share that the drawing's name left out ("CENTRE
+    // MID RAIL"), else, where that doesn't tell them apart, by its length ("MID RAIL 650 LONG")
+    if (list.some((mk) => Math.abs(mk.first.L - list[0].first.L) > 0.5)) {
+      const told = tellApart(list, m);
+      if (told) {
+        list.forEach((mk, i) => (mk.label = told[i]));
+        continue;
+      }
+    }
+    list.forEach((mk, i) => (mk.label = `${mk.label} ${String.fromCharCode(65 + i)}`));
+  }
   for (const mk of marks) for (const i of mk.parts) infos[i].label = mk.label;
   return { parts: infos, marks };
+}
+
+/**
+ * Names for part numbers that share one (of different lengths): each the word its parts' own names all have and the
+ * others' don't, of those the drawing's name leaves out (centre, left, upper...), put first ("CENTRE MID RAIL"); one
+ * with no such word keeps the plain name when it's the only one; a "half" with none, its length ("MID RAIL HALF 650
+ * LONG"). Null (letters, as before) when that still doesn't make every name different.
+ */
+function tellApart(list: Mark[], m: ModelPayload): string[] | null {
+  const label = list[0].label;
+  const words = (s: string) => new Set(s.toUpperCase().split(/[^A-Z]+/).filter((w) => w.length > 1));
+  const inLabel = words(label);
+  const own = list.map((mk) => {
+    const sets = mk.parts.map((i) => words(m.parts[i].name));
+    return [...sets[0]].filter((w) => !inLabel.has(w) && sets.every((s) => s.has(w)) && new RegExp(`^(${POSITION_WORDS.source})$`, "i").test(w));
+  });
+  const mine = own.map((ws, i) => ws.filter((w) => own.every((o, j) => j === i || !o.includes(w))));
+  const plain = mine.filter((ws) => !ws.length).length;
+  // (lengths only for a "half": a letter after it reads as the halves of one part; other names left without a word of
+  // their own keep their letters, as a lattice's lengths of slat do)
+  const half = /\bHALF\b|\bHALVES\b/.test(label);
+  if (plain > 1 && !half) return null;
+  const out = list.map((mk, i) => (mine[i].length ? `${mine[i].join(" ")} ${label}` : plain === 1 ? label : `${label} ${Math.round(mk.first.L * 10) / 10} LONG`));
+  return new Set(out).size === out.length && out.every((x) => x.length <= LABEL_MAX + 12) ? out : null;
 }
 
 /** Where parts meet with one let into the other (their boxes overlap), grouped where they're close, keyed by arrangement. */

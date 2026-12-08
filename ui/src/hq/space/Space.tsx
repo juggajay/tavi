@@ -19,8 +19,9 @@ import { reportError, set, socketId, useStore } from "../store";
 import { oldRequest } from "../lib/api";
 import { presence } from "../lib/presence";
 import { Icon } from "../components/Icon";
-import { cardFor, chipFor, groupsOf, partCount, pickFor, pieceFor, piecesOf, whenWords, type Picked } from "./words";
+import { cardFor, chipFor, groupsOf, partCount, pickFor, pieceFor, piecesOf, severalCard, whenWords, type Picked } from "./words";
 import { chooseSnap, endsOf, labelSpot, measure, nearestOnSegment, type Candidate, type P2, type Rect, type Snap, type V3 } from "./snap";
+import { JOINT_MAX, endsHere, meetOf, type Half, type Meet } from "../../../../src/shared/model3d/meet";
 import { keep, keptFor } from "./lineage";
 import { MakeTool } from "./MakeTool";
 import { Plan, type PlanHandle } from "./Plan";
@@ -60,6 +61,29 @@ async function ask<T>(path: string, body?: unknown): Promise<T> {
 }
 const GONE: Record<string, string> = { changed: "The model changed, so that change is no longer waiting.", expired: "That change is no longer waiting. Ask for it again." };
 let seq = 0;
+/** A Shift-drag further than this (screen px) draws a box; shorter is a Shift-click. At most this many parts in a pick. */
+const BOX_PX = 6, MOST_PARTS = 400;
+type Band = { x0: number; y0: number; x1: number; y1: number; on: boolean; id: number };
+/** A box's twelve edges, by its corners numbered x + 2y + 4z (0 low, 1 high). */
+const BOX_EDGES = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]] as const;
+/** Parts picked together: two or more of them (a box, or Shift-click), or a joint. */
+const together = (p: Picked | null) => !!p && (p.kind === "joint" || (!!p.several && p.ids.length > 1));
+/**
+ * The box he drew, as four half-spaces in the model's mm (each through the eye and one side of the box): where the
+ * parts meet is worked out from the contact inside it.
+ */
+function halvesOf(v: Viewer3D, r: { left: number; top: number; right: number; bottom: number }): Half[] {
+  const rays = ([[r.left, r.top], [r.right, r.top], [r.right, r.bottom], [r.left, r.bottom]] as const).map(([x, y]) => v.rayAt(x, y));
+  const mid = v.rayAt((r.left + r.right) / 2, (r.top + r.bottom) / 2).dir, o = rays[0].origin;
+  return rays.map((a, i) => {
+    const d1 = a.dir, d2 = rays[(i + 1) % 4].dir;
+    let n: V3 = [d1[1] * d2[2] - d1[2] * d2[1], d1[2] * d2[0] - d1[0] * d2[2], d1[0] * d2[1] - d1[1] * d2[0]];
+    const l = Math.hypot(...n) || 1;
+    n = [n[0] / l, n[1] / l, n[2] / l];
+    if (n[0] * mid[0] + n[1] * mid[1] + n[2] * mid[2] < 0) n = [-n[0], -n[1], -n[2]];
+    return { n, w: n[0] * o[0] + n[1] * o[1] + n[2] * o[2] };
+  });
+}
 
 export function Space({ item, viewer, state, onPick }: Props) {
   // what the viewer on screen is drawing: the saved model, or (below) a preview over it or an earlier step of it
@@ -103,12 +127,27 @@ export function Space({ item, viewer, state, onPick }: Props) {
     return { added: at(diff.added), changed: at(diff.changed), removed: at(diff.removed) };
   }, [diff, showing, index]);
 
+  // parts picked together: where they meet (worked out once for each pick, and again for a newer model)
+  const meetCache = useRef<{ key: string; payload: unknown; meet: Meet } | null>(null);
+  const meetFor = (p: Picked, v = viewer, pl = payload): Meet | null => {
+    if (!v || !together(p) || p.ids.length > JOINT_MAX) return null;
+    const key = `${p.ids.join("|")}#${JSON.stringify(p.focus ?? null)}`, c = meetCache.current;
+    if (c && c.key === key && c.payload === pl) return c.meet;
+    const meet = meetOf(pl, p.ids, v.payload === pl ? v.shapes : undefined, p.focus);
+    meetCache.current = { key, payload: pl, meet };
+    return meet;
+  };
+  const meet = useMemo(() => (picked && !readonly ? meetFor(picked) : null), [picked, viewer, payload, readonly]);
+
   // what the pointer handlers read (they are bound once per viewer)
-  const live = useRef({ tool, picked, pending, measures, slice, hidden: hiddenSet, viewer, index, payload, apart: state.apart, readonly });
-  live.current = { tool, picked, pending, measures, slice, hidden: hiddenSet, viewer, index, payload, apart: state.apart, readonly };
+  const live = useRef({ tool, picked, pending, measures, slice, hidden: hiddenSet, viewer, index, payload, apart: state.apart, readonly, meet, meetFor });
+  live.current = { tool, picked, pending, measures, slice, hidden: hiddenSet, viewer, index, payload, apart: state.apart, readonly, meet, meetFor };
   const hover = useRef(-1), pointer = useRef<P2 | null>(null), snap = useRef<Snap | null>(null), selectStart = useRef(0);
   const lines = useRef(new Map<number, SVGGElement>()), labels = useRef(new Map<number, HTMLDivElement>());
   const liveLine = useRef<SVGGElement>(null), liveLabel = useRef<HTMLDivElement>(null), marker = useRef<SVGCircleElement>(null), cut = useRef<SVGPolygonElement>(null), pin = useRef<SVGGElement>(null);
+  // the box being drawn (Shift-drag), and the mark where picked parts meet
+  const band = useRef<Band | null>(null), bandEl = useRef<SVGRectElement>(null), letGoBand = useRef<() => void>(() => {});
+  const jointG = useRef<SVGGElement>(null), jointMarks = useRef<{ el: SVGElement; pts: V3[]; part: number; box?: boolean }[]>([]);
   const timings = useRef({ hover: [] as number[], snap: [] as number[] });
   // how long finding the part (or the snap) under the pointer takes, on average over the last 40, for the checks
   const timed = (k: "hover" | "snap", ms: number) => { const t = timings.current[k]; t.push(ms); if (t.length > 40) t.shift(); root.current!.dataset[`${k}Ms`] = (t.reduce((a, b) => a + b, 0) / t.length).toFixed(2); };
@@ -149,7 +188,8 @@ export function Space({ item, viewer, state, onPick }: Props) {
     setPending(p => (p && has(p.part) ? p : null));
     setOpen(o => o.filter(k => pieces.some(p => p.key === k)));
     setPicked(p => {
-      const still = (q: Picked | null | undefined) => !q ? null : q.kind === "piece" ? (!q.piece || payload.arrangement?.pieces.some(x => x.name === q.piece) ? q : null) : q.ids.filter(has).length ? { ...q, ids: q.ids.filter(has) } : null;
+      // (a joint whose parts are down to one is just that part)
+      const still = (q: Picked | null | undefined): Picked | null => !q ? null : q.kind === "piece" ? (!q.piece || payload.arrangement?.pieces.some(x => x.name === q.piece) ? q : null) : q.ids.filter(has).length ? { ...q, ids: q.ids.filter(has), ...(q.kind === "joint" && q.ids.filter(has).length < 2 ? { kind: "part" as const } : {}) } : null;
       return (related ? still(p) : null) ?? (carry ? still(keptFor(item.id, replaced)?.picked as Picked | undefined) : null);
     });
     const saved = loadViews(item.id);
@@ -282,9 +322,9 @@ export function Space({ item, viewer, state, onPick }: Props) {
   useEffect(() => {
     if (!viewer) return;
     if (!picked || readonly) { onPick(null); set({ spaceChip: null }); return; }
-    onPick(pickFor(item.id, item.title, payload, picked));
-    set({ spaceChip: { text: chipFor(payload, picked), clear: () => setPicked(null) } });
-  }, [picked, viewer, item.id, readonly]);
+    onPick(pickFor(item.id, item.title, payload, picked, meet));
+    set({ spaceChip: { text: chipFor(payload, picked, meet), clear: () => setPicked(null) } });
+  }, [picked, viewer, item.id, readonly, meet]);
 
   /* ---------- the cut ---------- */
   const box = viewer ? (state.apart ? viewer.shapes.bboxApart : viewer.shapes.bbox) : null;
@@ -339,10 +379,67 @@ export function Space({ item, viewer, state, onPick }: Props) {
       outline.style.display = pts.length && pts.every(Boolean) ? "" : "none";
       if (pts.length && pts.every(Boolean)) outline.setAttribute("points", pts.map(q => `${q!.x},${q!.y}`).join(" "));
     }
+    // the box being drawn
+    const b = band.current, br = bandEl.current;
+    if (br) {
+      br.style.display = b?.on ? "" : "none";
+      if (b?.on) {
+        const cr = v.canvas.getBoundingClientRect();
+        br.setAttribute("x", String(Math.min(b.x0, b.x1) - cr.left)); br.setAttribute("y", String(Math.min(b.y0, b.y1) - cr.top));
+        br.setAttribute("width", String(Math.abs(b.x1 - b.x0))); br.setAttribute("height", String(Math.abs(b.y1 - b.y0)));
+      }
+    }
+    // where picked parts meet: the faces in contact (seen through the parts) and the point they meet at
+    const jg = jointG.current;
+    if (jg) {
+      const on = live.current.picked?.kind === "joint" && !!live.current.meet?.touches.length;
+      jg.style.display = on ? "" : "none";
+      if (on) for (const m of jointMarks.current) {
+        const n = live.current.index.get(live.current.meet!.ids[m.part] ?? "") ?? -1;
+        const s = m.pts.map(p => v.toScreen(p as V3, n));
+        const ok = s.every(Boolean);
+        m.el.style.display = ok ? "" : "none";
+        if (!ok) continue;
+        if (m.el.tagName === "circle") (m.el.setAttribute("cx", String(s[0]!.x)), m.el.setAttribute("cy", String(s[0]!.y)));
+        else if (m.box) m.el.setAttribute("d", BOX_EDGES.map(([i, j]) => `M${s[i]!.x},${s[i]!.y}L${s[j]!.x},${s[j]!.y}`).join(""));
+        else m.el.setAttribute("points", s.map(q => `${q!.x},${q!.y}`).join(" "));
+      }
+    }
     if (selectStart.current) (root.current!.dataset.selectMs = (performance.now() - selectStart.current).toFixed(1)), (selectStart.current = 0);
   }
   useEffect(() => (viewer ? viewer.onFrame(draw) : undefined), [viewer]);
-  useEffect(() => { draw(); }, [measures, pending, tool, picked]);
+  useEffect(() => { draw(); }, [measures, pending, tool, picked, meet]);
+  // the mark for where picked parts meet, made once for each meeting: the faces lying on each other (those where a
+  // member ends, which make the joint, brighter than two members lying along each other through it), a part running
+  // into another as the box of the overlap, and the point they meet at
+  const stage = viewer?.root.querySelector<HTMLElement>(".m3-stage") ?? null;
+  useEffect(() => {
+    const g = jointG.current;
+    if (!g) return;
+    g.replaceChildren();
+    jointMarks.current = [];
+    if (meet) {
+      const add = (tag: string, cls: string, pts: V3[], part: number, box = false) => {
+        const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        el.setAttribute("class", cls);
+        g.appendChild(el);
+        jointMarks.current.push({ el, pts, part, box });
+        return el;
+      };
+      // (where members end on each other is the joint; parts lying along each other through it are drawn only when
+      // that is all there is, two plates picked on their own)
+      const anyEnd = meet.touches.some(endsHere);
+      for (const t of meet.touches) {
+        if (anyEnd && !endsHere(t)) continue;
+        if (t.how === "into") {
+          const r = t.shown ?? t.region;
+          add("path", "space-joint__box", [0, 1, 2, 3, 4, 5, 6, 7].map((k): V3 => [k & 1 ? r.max[0] : r.min[0], k & 2 ? r.max[1] : r.min[1], k & 4 ? r.max[2] : r.min[2]]), t.a, true);
+        } else for (const p of t.patches) add("polygon", `space-joint__patch${endsHere(t) ? "" : " is-along"}`, p.pts as V3[], p.part);
+      }
+      if (meet.at) for (const [cls, r] of [["space-joint__halo", 11], ["space-joint__dot", 4.5]] as const) add("circle", cls, [meet.at as V3], -1).setAttribute("r", String(r));
+    }
+    draw();
+  }, [meet, stage]);
 
   /* ---------- the pointer on the model ---------- */
   const snapAt = (v: Viewer3D, x: number, y: number): Snap | null => {
@@ -402,20 +499,56 @@ export function Space({ item, viewer, state, onPick }: Props) {
       if (live.current.readonly) { c.style.cursor = "default"; if (hover.current >= 0) (hover.current = -1), paint(); return; }
       const t0 = performance.now(), hit = v.pickAt(e.clientX, e.clientY), n = hit?.index ?? -1;
       timed("hover", performance.now() - t0);
-      c.style.cursor = hit ? "pointer" : "default";
+      // (Shift held: a box can be drawn from here)
+      c.style.cursor = e.shiftKey ? "crosshair" : hit ? "pointer" : "default";
       if (n !== hover.current) (hover.current = n), paint();
     };
     const onMove = (e: PointerEvent) => {
       const r = c.getBoundingClientRect();
       pointer.current = { x: e.clientX - r.left, y: e.clientY - r.top };
+      // drawing a box: it follows the pointer once it has gone further than a click would
+      const b = band.current;
+      if (b && e.pointerId === b.id) {
+        b.x1 = e.clientX; b.y1 = e.clientY;
+        if (!b.on && Math.hypot(b.x1 - b.x0, b.y1 - b.y0) > BOX_PX) b.on = true;
+        if (b.on) draw();
+        return;
+      }
       // turning or panning it: no glow, and no half-made line pointing where the pointer was
       if (e.buttons) { snap.current = null; if (hover.current >= 0) (hover.current = -1), paint(); return; }
       last = e;
       if (!raf) raf = requestAnimationFrame(move);
     };
     const onLeave = () => { pointer.current = null; snap.current = null; if (hover.current >= 0) (hover.current = -1), paint(); draw(); };
-    const onDown = (e: PointerEvent) => { if (e.button === 0) down = { x: e.clientX, y: e.clientY }; };
+    // Shift with Select: the drag draws a box (and a Shift-click adds a part or takes it out), so the turning, which
+    // would pan with Shift, is held off for it. This comes first (caught on the way down to the canvas). The plain
+    // drag still turns the model, as in every tool; the right button still pans.
+    const stage = c.parentElement!;
+    const onShiftDown = (e: PointerEvent) => {
+      const v = live.current.viewer;
+      if (e.target !== c || e.button !== 0 || !e.shiftKey || live.current.tool !== "select" || live.current.readonly || !v) return;
+      v.setOrbit(false);
+      band.current = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, on: false, id: e.pointerId };
+      try { c.setPointerCapture(e.pointerId); } catch { /* the box still works inside the model */ }
+    };
+    const letGo = () => {
+      const b = band.current;
+      if (!b) return;
+      band.current = null;
+      live.current.viewer?.setOrbit(true);
+      try { c.releasePointerCapture(b.id); } catch { /* already let go */ }
+      draw();
+    };
+    letGoBand.current = letGo;
+    const onDown = (e: PointerEvent) => { if (e.button === 0 && !band.current) down = { x: e.clientX, y: e.clientY }; };
     const onUp = (e: PointerEvent) => {
+      const b = band.current;
+      if (b && e.pointerId === b.id) {
+        letGo();
+        if (b.on) boxPick(b);
+        else shiftClick(e.clientX, e.clientY);
+        return;
+      }
       if (e.button !== 0 || !down) return;
       const far = Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5;
       down = null;
@@ -423,7 +556,7 @@ export function Space({ item, viewer, state, onPick }: Props) {
     };
     const onDouble = (e: MouseEvent) => {
       const v = live.current.viewer;
-      if (live.current.tool !== "select" || !v || live.current.readonly) return;
+      if (live.current.tool !== "select" || !v || live.current.readonly || e.shiftKey) return;
       const hit = v.pickAt(e.clientX, e.clientY);
       if (!hit) return;
       const piece = pieceFor(live.current.payload, hit.id);
@@ -431,14 +564,49 @@ export function Space({ item, viewer, state, onPick }: Props) {
       if (piece) setPicked({ kind: "piece", ids: [], piece: piece.name });
       else if (!live.current.payload.arrangement) setPicked({ kind: "piece", ids: [] });
     };
-    c.addEventListener("pointermove", onMove); c.addEventListener("pointerleave", onLeave); c.addEventListener("pointerdown", onDown); c.addEventListener("pointerup", onUp); c.addEventListener("dblclick", onDouble);
+    stage.addEventListener("pointerdown", onShiftDown, true);
+    c.addEventListener("pointermove", onMove); c.addEventListener("pointerleave", onLeave); c.addEventListener("pointerdown", onDown); c.addEventListener("pointerup", onUp); c.addEventListener("pointercancel", letGo); c.addEventListener("dblclick", onDouble);
     return () => {
-      c.removeEventListener("pointermove", onMove); c.removeEventListener("pointerleave", onLeave); c.removeEventListener("pointerdown", onDown); c.removeEventListener("pointerup", onUp); c.removeEventListener("dblclick", onDouble);
+      stage.removeEventListener("pointerdown", onShiftDown, true);
+      c.removeEventListener("pointermove", onMove); c.removeEventListener("pointerleave", onLeave); c.removeEventListener("pointerdown", onDown); c.removeEventListener("pointerup", onUp); c.removeEventListener("pointercancel", letGo); c.removeEventListener("dblclick", onDouble);
+      letGo();
       cancelAnimationFrame(raf);
       c.style.cursor = "";
       viewer.dblFits = true; viewer.setLook({}); viewer.setClip(null);
     };
   }, [viewer]);
+  /** Parts picked together: the joint where they meet when they do, else just the parts. */
+  const together2 = (p: Picked): Picked => {
+    const m = p.ids.length > 1 ? live.current.meetFor(p, live.current.viewer, live.current.payload) : null;
+    return { ...p, kind: m?.touches.length ? "joint" : "part" };
+  };
+  /** A box drawn with Shift: every part seen inside it, in the model's own order. */
+  function boxPick(b: Band) {
+    const v = live.current.viewer;
+    if (!v || live.current.readonly) return;
+    selectStart.current = performance.now();
+    const rect = { left: Math.min(b.x0, b.x1), right: Math.max(b.x0, b.x1), top: Math.min(b.y0, b.y1), bottom: Math.max(b.y0, b.y1) };
+    const seen = v.partsIn(rect).slice(0, MOST_PARTS).map(f => f.index).sort((x, y) => x - y);
+    const ids = seen.map(n => v.shapes.parts[n].id);
+    if (!ids.length) return setPicked(null);
+    // (pulled apart, the parts aren't where the box is as put together: the whole contact counts then)
+    setPicked(together2({ kind: "part", ids, several: true, ...(live.current.apart ? {} : { focus: halvesOf(v, rect) }) }));
+  }
+  /** Shift-click: the part under the pointer goes into the pick, or comes out of it. On nothing, the pick stays. */
+  function shiftClick(x: number, y: number) {
+    const v = live.current.viewer, now = live.current.picked;
+    if (!v || live.current.readonly) return;
+    const hit = v.pickAt(x, y);
+    if (!hit) return;
+    selectStart.current = performance.now();
+    const pl = live.current.payload;
+    const had = !now ? [] : now.kind === "piece" ? (now.piece ? pl.arrangement?.pieces.find(p => p.name === now.piece)?.parts ?? [] : pl.parts.map(p => p.id)) : now.ids;
+    const base = had.length < MOST_PARTS ? had : [];
+    const ids = base.includes(hit.id) ? base.filter(id => id !== hit.id) : [...base, hit.id];
+    if (!ids.length) return setPicked(null);
+    if (ids.length === 1) return setPicked({ kind: "part", ids, several: true, ...(ids[0] === hit.id ? { at: hit.point as V3 } : {}) });
+    setPicked(together2({ kind: "part", ids, several: true, ...(now?.focus ? { focus: now.focus } : {}) }));
+  }
   function click(x: number, y: number) {
     const v = live.current.viewer;
     if (!v) return;
@@ -461,7 +629,7 @@ export function Space({ item, viewer, state, onPick }: Props) {
   // for the checks (as the desktop's __lh): where a point of the model is on the screen, and the viewer itself
   useEffect(() => {
     if (!new URLSearchParams(location.search).has("test")) return;
-    (window as unknown as { __space?: unknown }).__space = { viewer, at: (p: V3, part = -1) => { const s = viewer?.toScreen(p, part), r = viewer?.canvas.getBoundingClientRect(); return s && r ? { x: r.left + s.x, y: r.top + s.y } : null; } };
+    (window as unknown as { __space?: unknown }).__space = { viewer, at: (p: V3, part = -1) => { const s = viewer?.toScreen(p, part), r = viewer?.canvas.getBoundingClientRect(); return s && r ? { x: r.left + s.x, y: r.top + s.y } : null; }, meet: () => live.current.meet };
   }, [viewer]);
 
   /* ---------- Escape: one step back at a time. It never answers a waiting change: that takes Apply or Not this. ---------- */
@@ -472,7 +640,8 @@ export function Space({ item, viewer, state, onPick }: Props) {
       if (t?.matches("textarea, input:not([type=range])")) { t.blur(); return; }
       e.preventDefault();
       const now = live.current;
-      if (now.pending) setPending(null);
+      if (band.current) letGoBand.current();
+      else if (now.pending) setPending(null);
       else if (confirm) setConfirm(false);
       else if (stepsOpen) setStepsOpen(false);
       else if (now.picked) setPicked(null);
@@ -488,11 +657,12 @@ export function Space({ item, viewer, state, onPick }: Props) {
   /* ---------- the parts of the screen ---------- */
   const choose = (t: "select" | "measure") => { setTool(t); setPanel(null); setPending(null); snap.current = null; if (viewer) viewer.canvas.style.cursor = t === "measure" ? "crosshair" : "default"; };
   const toggle = (p: Panel) => { setPanel(panel === p ? null : p); if (p === "slice" && !slice && box) setSlice({ axis: 1, at: Math.round((box.min[1] + box.max[1]) / 2), flip: false }); };
-  const card = picked && viewer && !readonly ? cardFor(payload, facts, picked, item.title) : null;
+  // parts picked together: where they meet (The joint) or Just these parts, or that they don't touch
+  const sev = picked && together(picked) && viewer && !readonly ? severalCard(payload, picked, meet) : null;
+  const card = !picked || !viewer || readonly ? null : sev ? { title: sev.title, line: sev.line, whole: "" } : cardFor(payload, facts, picked, item.title);
   const firstPiece = picked?.ids[0] ? pieceFor(payload, picked.ids[0]) : null;
   const hideIds = (ids: string[], hide: boolean) => setHidden(h => hide ? [...new Set([...h, ...ids])] : h.filter(id => !ids.includes(id)));
-  const stage = viewer?.root.querySelector<HTMLElement>(".m3-stage") ?? null;
-  const style = { "--card-h": card ? "150px" : "0px", "--plan-w": `${planW}px` } as CSSProperties;
+  const style = { "--card-h": card ? (sev ? "210px" : "150px") : "0px", "--plan-w": `${planW}px` } as CSSProperties;
   const previewOn = !!mine && showing?.key === `preview:${mine.id}`, stepOn = !!earlier && showing?.key === `step:${earlier.item}`;
   const applying = sending === "apply" || mine?.state === "applying";
   const count = steps?.steps.length ?? 0;
@@ -519,7 +689,7 @@ export function Space({ item, viewer, state, onPick }: Props) {
       onPart={(n, at) => { selectStart.current = performance.now(); choosePick({ kind: "part", ids: [payload.parts[n].id], at }); }} onPiece={name => { selectStart.current = performance.now(); choosePick({ kind: "piece", ids: [], piece: name }); }} onNothing={() => choosePick(null)} onHover={n => { if (n !== hover.current) (hover.current = n), paint(); }} />}
     {planW > 0 && <div className="space-split" role="separator" aria-orientation="vertical" aria-label="Plan width" aria-valuenow={Math.round(plan.w * 100)} aria-valuemin={20} aria-valuemax={70} tabIndex={0} onPointerDown={dragSplit} onKeyDown={nudgeSplit} />}
     <nav className="space-rail" aria-label="Tools">
-      <button className="space-tool" aria-pressed={tool === "select"} disabled={!viewer} onClick={() => choose("select")}><Icon name="select" size={19} />Select</button>
+      <button className="space-tool" aria-pressed={tool === "select"} disabled={!viewer} title="Click a part. Shift-drag a box round where parts meet; Shift-click adds a part or takes it out." onClick={() => choose("select")}><Icon name="select" size={19} />Select</button>
       <button className="space-tool" aria-pressed={tool === "measure"} disabled={!viewer} onClick={() => choose("measure")}><Icon name="measure" size={19} />Measure</button>
       <span className="space-rail__rule" aria-hidden="true" />
       <button className="space-tool" aria-pressed={panel === "slice"} aria-expanded={panel === "slice"} disabled={!viewer} onClick={() => toggle("slice")}><Icon name="slice" size={19} />Slice{slice && <i className="space-tool__on" aria-label="A cut is on" />}</button>
@@ -570,10 +740,14 @@ export function Space({ item, viewer, state, onPick }: Props) {
         <button className="space-btn" onClick={() => { let n = views.length + 1; while (views.some(v => v.name === `View ${n}`)) n++; const next = [...views, { name: `View ${n}`, cam: viewer.cameraState() }]; setViews(next); storeViews(item.id, next); }}><Icon name="plus" />Save this view</button>
       </div>}
     </section>}
-    {card && picked && <div className="space-card" role="status" aria-label="What is picked">
+    {card && picked && <div className={`space-card${picked.kind === "joint" && sev?.meets ? " is-joint" : ""}`} role="status" aria-label="What is picked">
       <span className="space-card__sw" aria-hidden="true" />
       <div className="space-card__t"><b>{card.title}</b><p>{card.line}</p>
-        {(card.whole || (picked.kind === "part" && picked.at && picked.ids.length === 1) || picked.kind === "spot") && <div className="space-card__acts">
+        {sev?.meets && <div className="space-card__acts" role="group" aria-label="Pick the joint or the parts">
+          <button className="space-chip" aria-pressed={picked.kind === "joint"} onClick={() => setPicked({ ...picked, kind: "joint" })}>The joint</button>
+          <button className="space-chip" aria-pressed={picked.kind !== "joint"} onClick={() => setPicked({ ...picked, kind: "part" })}>Just these parts</button>
+        </div>}
+        {!sev && (card.whole || (picked.kind === "part" && picked.at && picked.ids.length === 1) || picked.kind === "spot") && <div className="space-card__acts">
           {card.whole && picked.kind !== "piece" && <button className="space-chip" onClick={() => setPicked(firstPiece ? { kind: "piece", ids: [], piece: firstPiece.name } : { kind: "piece", ids: [] })}>{card.whole}</button>}
           {picked.kind === "part" && picked.at && picked.ids.length === 1 && <button className="space-chip" onClick={() => setPicked({ ...picked, kind: "spot" })}>Just this spot</button>}
           {picked.kind === "spot" && <button className="space-chip" onClick={() => setPicked({ ...picked, kind: "part" })}>The whole {(payload.parts[index.get(picked.ids[0]) ?? 0]?.name ?? "part").toLowerCase()}</button>}
@@ -606,6 +780,8 @@ export function Space({ item, viewer, state, onPick }: Props) {
         <g ref={liveLine} style={{ display: "none" }}><line className="space-line__halo" /><line className="space-line is-live" /><circle className="space-line__end" r={3.5} /><circle className="space-line__end is-live" r={3} /></g>
         <circle ref={marker} className="space-snap" r={7} style={{ display: "none" }} />
         <g ref={pin} className="space-pin" style={{ display: "none" }}><circle r={9} /><circle r={3.5} /></g>
+        <g ref={jointG} className="space-joint" style={{ display: "none" }} />
+        <rect ref={bandEl} className="space-band" rx={3} style={{ display: "none" }} />
       </svg>
       {measures.map(m => { const r = measure(m.a.p, m.b.p); return <div key={m.id} className="space-mlabel" ref={el => { if (el) labels.current.set(m.id, el); else labels.current.delete(m.id); }}>
         <span className="space-mlabel__d">{mm(Math.round(r.d))} mm</span>{r.skew && <small title="Left to right, front to back, and up">x {mm(Math.round(r.dx))} · y {mm(Math.round(r.dy))} · z {mm(Math.round(r.dz))}</small>}

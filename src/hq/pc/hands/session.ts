@@ -51,6 +51,8 @@ export class HandsSession {
   /** His takeovers, as the helper counts them, and the last one handed back. */
   takenSeq = 0;
   handedSeq = 0;
+  /** Hand-backs on their way to the helper. */
+  private handingBack = 0;
   /** The screen last driven (the sign's frame goes round it), and the one last looked at. */
   lastScreen: number | null = null;
   lastLooked: number | null = null;
@@ -99,13 +101,29 @@ export class HandsSession {
     if (this.ownerHasControl !== had) { this.publish(); this.sign(); }
   }
 
+  /**
+   * The helper refused because it still has his takeover (its count: seq). A count Tavi took as handed back means the
+   * hand-back never reached the helper, or a move came in the middle of it: he is offered Hand back again, so he is
+   * never left with the hands paused and nothing to tap. (An event with an old count is still ignored: only a refusal
+   * says the helper has his takeover now.)
+   */
+  stillHas(seq: number) {
+    if (seq > this.takenSeq) { this.took(seq); return; }
+    if (this.ownerHasControl || this.handingBack > 0) return;
+    this.handedSeq = Math.min(this.handedSeq, seq - 1);
+    this.publish();
+    this.sign();
+  }
+
   /** His tap on Hand back, or his next own message: the helper forgets his takeover, and the bot may carry on. */
   async handBack() {
     if (this.stopped) return;
     this.handedSeq = Math.max(this.handedSeq, this.takenSeq);
     this.publish();
     this.sign();
-    const r = await this.request({ op: "hand-back" });
+    this.handingBack++;
+    let r: Reply;
+    try { r = await this.request({ op: "hand-back" }); } finally { this.handingBack--; }
     if (r.ok && typeof r.seq === "number") { this.handedSeq = Math.max(this.handedSeq, r.seq); this.takenSeq = Math.max(this.takenSeq, r.seq); }
     this.publish();
   }
@@ -153,7 +171,7 @@ export class HandsSession {
   /** A refusal from the helper, in words; what it says about him, the lock or the screens is kept. */
   why(r: Reply): Stop {
     switch (r.why) {
-      case "owner": this.took(typeof r.seq === "number" ? r.seq : this.takenSeq + 1); return { code: "owner", words: W.OWNER };
+      case "owner": if (typeof r.seq === "number") this.stillHas(r.seq); else this.took(this.takenSeq + 1); return { code: "owner", words: W.OWNER };
       case "locked": this.setLocked(true); return { code: "locked", words: W.LOCKED };
       case "watch": this.alive = false; return { code: "watch", words: W.NO_WATCH };
       case "tavi": return { code: "tavi", words: W.TAVI };

@@ -4,6 +4,7 @@ import { isAgentRequest } from "../browser/sites.js";
 // turns voice delegations into brain requests, and pushes subtitles/cards to the app.
 import "dotenv/config";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
 import { readFile, mkdir, writeFile, rename } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -48,7 +49,8 @@ import { fileMeta, itemBot } from "../hq/ownership.js";
 import { docPart } from "../files/library.js";
 import { handleModelPicture, handleModelUpload, handlePadPicture, handlePadShown, handlePictureUpload, handleV2, recentPadWords } from "./api-v2.js";
 import { handleShortcut, saveAttachment, shortcutRequest, type ShortcutTurn } from "./shortcut.js";
-import { handleAppLink, handleLinkSetup, usePhoneBase } from "./appLink.js";
+import { handleAppLink, handleLinkSetup, keepFound, usePhoneBase } from "./appLink.js";
+import { hostRefused, hostServed, ownPageOnly, ownPageRefused, refreshTailnet, servedAt } from "./hosts.js";
 import { createAppVoice, type AppCaller } from "./appVoice.js";
 import { handleShopRoute } from "../drawings/shop.js";
 import { checkedPad, checkedPick, describeScreen, sheetPickWords } from "./surface.js";
@@ -308,6 +310,8 @@ type Ask = {
   streamed?: () => boolean;
   /** The brain's own line of what it's doing now (its progress tool, not a tool's label): for the call's one filler. */
   onNote?: (line: string) => void;
+  /** Words a button wrote (the phone's Make…, its sketch and pad sends): never his own words for his PC. */
+  byApp?: boolean;
 };
 
 /** v2 clients get the turn's ids and origin on every brain event; v1 clients get the event exactly as before. */
@@ -352,7 +356,7 @@ async function askBrain(ask: Ask): Promise<BrainResult | undefined> {
       if (process.env.LH_V3 === "1") {
         if (!hq) throw new Error("The bot team is not available.");
         const result = await hq.answer(said, { bot: a.bot ?? (voice ? callBot : undefined), via: voice ? "voice" : "client" in a.origin && a.origin.id.startsWith("shortcut:") ? "siri" : "typed",
-          origin: a.origin, test, request, signal: ac.signal, onProgress, onSpoken: ask.onSpoken });
+          origin: a.origin, test, request, signal: ac.signal, onProgress, onSpoken: ask.onSpoken, ...(a.byApp ? { byApp: true } : {}) });
         res = { spoken: result.spoken, ms: Date.now() - t0 };
       } else res = await think(request, { onProgress, said, test, turn, voice, onSpoken: ask.onSpoken, signal: ac.signal, recent: (skip) => recentConversation(16, 6, skip, jobId) });
       // where the conversation's record stood at this answer: a piece of work started in this turn begins from here (21.3)
@@ -504,6 +508,7 @@ const appVoice = createAppVoice({
     const b = id === undefined ? members.find((m) => m.lead) ?? members[0] : members.find((m) => m.id === id);
     return b ? { id: b.id, name: b.name } : id === undefined ? null : undefined;
   },
+  team: () => (hq?.members() ?? []).map((b) => ({ id: b.id, name: b.name })),
   timings: () => ({ quiet_s: getSettings()["app.quiet_s"], away_s: getSettings()["app.away_s"] }),
   // when to rest: what the call is doing (voiceCall.ts)
   view: () => ({ busy: call.working, answers: call.answers, question: call.questionOpen }),
@@ -546,6 +551,7 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, carrie
   if (switched) {
     callBot = switched.id;
     hq?.callChanged(switched.id);
+    appVoice.switched(switched); // a call from the linked iPhone app: it wakes on this bot's name now
     audit("voice", "call.bot", delegationId, { bot: switched.id, voice: switched.voice, at_ms: call.timeline });
     if (/^\s*let me talk to\b/i.test(utterance)) return { spoken: `${switched.name} here.`, fast: true };
     utterance = utterance.trimStart().slice(switched.name.length).replace(/^[\s,:]+/, "");
@@ -630,7 +636,15 @@ function endLive(usage?: unknown, reason?: string) {
 async function startCall(o: { sdp: unknown; clientId: unknown; bot: unknown; micMs: unknown; iceMs: unknown; generation: number; app?: AppCaller }) {
   if (o.generation !== live.generation) return { status: 409, body: { error: "That call has ended." } };
   if (typeof o.sdp !== "string" || !o.sdp.startsWith("v=")) return { status: 400, body: { error: "missing SDP offer" } };
-  voiceOwner = !o.app && typeof o.clientId === "string" && /^[\w-]{1,64}$/.test(o.clientId) ? o.clientId : null;
+  const starter = !o.app && typeof o.clientId === "string" && /^[\w-]{1,64}$/.test(o.clientId) ? o.clientId : null;
+  // A web call this one replaces is told so on its own device, which would otherwise keep it running there with nothing
+  // answering; only that device, never the one starting. (Its hang up then names its own call, so it ends nothing else.)
+  if (call.live && !appVoice.live()) {
+    const closed = { type: "live", state: "closed", message: "Another call started in Tavi." };
+    if (voiceOwner) { if (voiceOwner !== starter) toClient(voiceOwner, closed); }
+    else if (o.app || starter) toEach((c) => (c.id === starter ? null : closed));
+  }
+  voiceOwner = starter;
   callBot = hq?.pick("", typeof o.bot === "string" ? o.bot : undefined).bot.id;
   endLive();
   const pendingSetup = new AbortController();
@@ -691,18 +705,12 @@ function isLocal(req: IncomingMessage) {
   return (host === "localhost" || host === "127.0.0.1") && !proxied && ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
 }
 
-let phoneUrl: string | null | undefined;
-async function getPhoneUrl() {
-  if (phoneUrl !== undefined) return phoneUrl;
-  try {
-    const { stdout } = await execFileP("C:\\Program Files\\Tailscale\\tailscale.exe", ["status", "--json"], { windowsHide: true, timeout: 5000 });
-    const dns = String(JSON.parse(stdout)?.Self?.DNSName ?? "").replace(/\.$/, "");
-    phoneUrl = dns ? `https://${dns}` : null;
-  } catch {
-    phoneUrl = null;
-  }
-  return phoneUrl;
-}
+// this PC's Tailscale name, kept once found; not found (Tailscale not up yet when Tavi started) is looked up again next time
+const getPhoneUrl = keepFound(async () => {
+  const { stdout } = await execFileP("C:\\Program Files\\Tailscale\\tailscale.exe", ["status", "--json"], { windowsHide: true, timeout: 5000 });
+  const dns = String(JSON.parse(stdout)?.Self?.DNSName ?? "").replace(/\.$/, "");
+  return dns ? `https://${dns}` : null;
+});
 usePhoneBase(getPhoneUrl); // a link for the iPhone app made on the PC points at the phone's address
 
 async function setupStatus() {
@@ -761,7 +769,14 @@ function recentActivity(limit: number) {
 /* ---------- HTTP ---------- */
 connectionsService();
 
+/** The port this gateway is listening on (a test's random one, or PORT). */
+function servedPort() {
+  const address = server.address();
+  return address && typeof address === "object" ? address.port : PORT;
+}
 function sameOrigin(req: IncomingMessage) {
+  // Only an address this gateway is really served at (hosts.ts): a page whose own name was made to point here is not.
+  if (!hostServed(req.headers.host, servedPort())) return false;
   const origin = req.headers.origin;
   if (!origin) return true;
   const host = (req.headers["x-forwarded-host"] as string | undefined) ?? req.headers.host;
@@ -797,6 +812,8 @@ async function sendPage(res: ServerResponse, file: string, host: string | undefi
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://local");
+    // Nothing at all for an address this gateway is not served at (DNS rebinding: hosts.ts).
+    if (!(await servedAt(req, servedPort()))) return send(res, 403, { error: hostRefused(servedPort()) });
     // Tavi's own browser must never use this gateway (its Setup page could change its own access).
     if (isAgentRequest(req.headers)) {
       audit("system", "browser.gateway_refused", null, { path: url.pathname });
@@ -805,6 +822,9 @@ const server = createServer(async (req, res) => {
     // Nothing that changes state may be asked for by another website open in the same browser. Routes below may
     // check again; this is the one place that covers them all (including /api/session/close).
     if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS" && !sameOrigin(req)) return send(res, 403, { error: "origin not allowed" });
+    // Every change to the team (/api/hq), the PC app (/api/v2) and settings: only from a page of his own apps, never a
+    // program on this PC with no Origin (hosts.ts ownPageOnly).
+    if (ownPageOnly(req.method, url.pathname) && !req.headers.origin) return send(res, 403, { error: ownPageRefused });
     if (await fileDownload(req, res, url.pathname)) return;
     if (process.env.LH_V3 === "1") {
       if (url.pathname.startsWith("/api/hq/") && !sameOrigin(req)) return send(res, 403, { error: "This page cannot use the bot team." });
@@ -1093,6 +1113,8 @@ const server = createServer(async (req, res) => {
           return send(res, 400, { error: "expected a JSON object" });
         }
         if (!patch || typeof patch !== "object" || Array.isArray(patch)) return send(res, 400, { error: "expected a JSON object" });
+        // pc.cua.path names a program Tavi starts itself: never set through a page or a program on this PC.
+        if (Object.keys(patch).some((key) => key.startsWith("pc."))) return send(res, 403, { error: "The settings for access to this PC (pc.hands, pc.cua.path) are not changed here: they are set on this PC by Tavi's set-up, in code. Nothing was changed." });
         try {
           return send(res, 200, { values: visible(updateSettings(patch as Record<string, unknown>, local ? "local" : "remote")) });
         } catch (err) {
@@ -1135,7 +1157,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname.startsWith("/api/scan/") && await (await import("../body/scan/door.js")).handleScanDoor(req, res, url)) return;
     // Tavi's own iPhone app for hands-free voice (src/gateway/appLink.ts): linked once by a one-time ticket made in his
     // own apps; from then on its key, which opens its voice calls and nothing else.
-    if (url.pathname.startsWith("/api/app/link/") && await handleAppLink(req, res, url, appBots)) return;
+    if (url.pathname.startsWith("/api/app/link/") && await handleAppLink(req, res, url, appBots, { removed: (id) => appVoice.removed(id, "relinked") })) return;
     if (await handleLinkSetup(req, res, url, { isLocal, sameOrigin, removed: (id) => appVoice.removed(id) })) return;
     if (req.method === "POST" && url.pathname === "/api/session") {
       if (!sameOrigin(req)) return send(res, 403, { error: "origin not allowed" });
@@ -1146,8 +1168,10 @@ const server = createServer(async (req, res) => {
       return send(res, started.status, started.body);
     }
     if (req.method === "POST" && url.pathname === "/api/session/close") {
-      // (the web apps' own call: a call from the linked iPhone app is ended by the app, or by starting one here)
-      if (!appVoice.live()) endLive(undefined, "hung up");
+      // The Hang up: ends the live call, a call from the linked iPhone app too. A device names its own call ({ session });
+      // one whose call another start already replaced names that older call, and the live one is left alone.
+      const named = await readBody(req).then((t) => { try { return (JSON.parse(t) as { session?: unknown } | null)?.session; } catch { return undefined; } }, () => undefined);
+      if (typeof named !== "string" || !named || named === live.sideband?.sessionId) endLive(undefined, "hung up");
       return send(res, 200, { ok: true });
     }
     // The linked iPhone app's calls (src/gateway/appVoice.ts): its key, not an origin, is what lets it in.
@@ -1420,7 +1444,12 @@ function liveView(ws: WebSocket) {
   ws.on("close", off);
   ws.on("error", off);
 }
+// A WebSocket too only for an address this gateway is served at (hosts.ts); then each door's own checks.
 server.on("upgrade", (req, socket, head) => {
+  socket.on("error", () => socket.destroy());
+  void servedAt(req, servedPort()).then((ok) => (ok ? upgrade(req, socket, head) : socket.destroy()), () => socket.destroy());
+});
+function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
   if (process.env.LH_V3 === "1" && new URL(req.url ?? "/", "http://local").pathname.startsWith("/api/hq/bots/")) {
     void import("../hq/api.js").then(m => { if (!m.handleScreenUpgrade(req, socket, head, hq, { isLocal, sameOrigin })) socket.destroy(); }).catch(() => socket.destroy());
     return;
@@ -1433,7 +1462,7 @@ server.on("upgrade", (req, socket, head) => {
   }
   if (new URL(req.url ?? "/", "http://local").pathname !== "/ws" || !sameOrigin(req) || isAgentRequest(req.headers)) return socket.destroy();
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
-});
+}
 /** The opening line (memory/opener.ts) after a quiet spell, as hello.say: shown under Pebble, never spoken. */
 const opening = (): { say?: string } => {
   const say = openerFor();
@@ -1601,7 +1630,8 @@ wss.on("connection", (ws) => {
         const withPhotos = parts.length ? `\n\nSent with this message: ${parts.join("; ")} (look with view_file).` : "";
         const request = `Context:\n${buildContext(text, me.v === 2 ? describeScreen(me.id) : undefined)}\n\nRecent conversation:\n${RECENT}${withPhotos}\n\nThe user typed: "${text}"`;
         db.prepare("UPDATE jobs SET request = ? WHERE id = ?").run(request, typedJob);
-        const answer = askBrain({ request, said: text, source: "typed", test, origin, requestId, jobId: typedJob, bot: picked?.id ?? (typeof msg.bot === "string" ? msg.bot : undefined) });
+        const answer = askBrain({ request, said: text, source: "typed", test, origin, requestId, jobId: typedJob, bot: picked?.id ?? (typeof msg.bot === "string" ? msg.bot : undefined),
+          ...((msg as { by_app?: unknown }).by_app === true ? { byApp: true } : {}) });
         if (me.v === 2) ws.send(JSON.stringify({ type: "typed_delivery", request_id: requestId, status: "accepted" }));
         const res = await answer;
         if (res && !test) remember(`Assistant (backend result): ${res.spoken}`);
@@ -1663,6 +1693,7 @@ server.listen(PORT, HOST, () => {
   if (process.env.LH_V3 !== "1") warmUp();
   // Proactive side: deliver notices to the open app (and, once set up, as phone push), then start the heartbeat.
   void getPhoneUrl().then(setPushSubject);
+  void refreshTailnet(); // the phone's address is known before its first request (hosts.ts)
   addChannel(async (notice, { push }) => {
     const { source: _from, ...shown } = notice; // (where it came from is the gateway's business, not the apps')
     toAll({ type: "notice", notice: { ...shown, card: noticeCard(notice) } });

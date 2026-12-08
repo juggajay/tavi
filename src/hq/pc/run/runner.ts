@@ -1,21 +1,28 @@
 // Running one command on his PC: Windows PowerShell, started through run.ps1, which puts the command and everything it
 // starts in a Windows job object that ends them all when the wrapper ends. The bot's words travel only inside
 // -EncodedCommand (UTF-16, base64), handed to the wrapper on standard input: none of them is on any command line in
-// clear. Stopping kills the wrapper's whole tree (taskkill /T /F) and closes the job.
+// clear. Stopping closes the wrapper's input: it ends everything in its job at once and says so, then ends any hidden
+// Office program the command started through automation (Windows starts those itself, outside the job), and goes. A
+// wrapper that does not say so at once, or that could not make a job, has its whole tree killed (taskkill /T /F).
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
-import { powershellExe, type Env } from "../files/drivers.js";
+import type { Env } from "../files/drivers.js";
+import { inTest } from "../hands/helper.js";
+import { commandEnv, powershellPath } from "./env.js";
+
+export { commandEnv };
 
 export const RUN_PS1 = path.join(path.dirname(fileURLToPath(import.meta.url)), "run.ps1");
 /** Set before the bot's words: no progress bars, and output in UTF-8. */
 export const PRELUDE = "$ProgressPreference = 'SilentlyContinue'\n[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)\n$OutputEncoding = [Console]::OutputEncoding\n";
 export const encodeCommand = (text: string) => Buffer.from(PRELUDE + text, "utf16le").toString("base64");
 
-/** exit: the command's own exit code (null if it never finished); left: programs it started still running (-1 unknown). */
-export type RunEnd = { exit: number | null; left: number; job: boolean };
+/** exit: the command's own exit code (null if it never finished); left: programs it started still running (-1 unknown);
+ *  hidden: hidden automation programs it started (Excel through New-Object -ComObject, say) that the wrapper ended. */
+export type RunEnd = { exit: number | null; left: number; job: boolean; hidden?: string[] };
 export type Running = {
   /** The command itself has ended (or was stopped). */
   ended: Promise<RunEnd>;
@@ -27,22 +34,38 @@ export type Running = {
 export type RunStart = { encoded: string; folder: string; env: Env; onOut(text: string): void; onErr(text: string): void };
 export interface CommandRunner { start(o: RunStart): Running }
 
-/** Only the usual Windows settings reach a command: never Tavi's own keys or settings from its environment. */
-const KEEP = /^(SystemRoot|SystemDrive|windir|ComSpec|PATH|PATHEXT|TEMP|TMP|USERPROFILE|USERNAME|USERDOMAIN|USERDOMAIN_ROAMINGPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|ProgramData|ProgramFiles|ProgramFiles\(x86\)|ProgramW6432|CommonProgramFiles|CommonProgramFiles\(x86\)|CommonProgramW6432|PUBLIC|ALLUSERSPROFILE|COMPUTERNAME|LOGONSERVER|SESSIONNAME|OS|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|PROCESSOR_IDENTIFIER|PROCESSOR_LEVEL|PROCESSOR_REVISION|DriverData|OneDrive|OneDriveConsumer|OneDriveCommercial)$/i;
-export const commandEnv = (env: Env): Record<string, string> => Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => KEEP.test(e[0]) && typeof e[1] === "string"));
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export type RunnerOptions = {
+  spawn?: typeof spawn;
+  /** Kills a process and its whole tree. */
+  taskkill?: (pid: number, env: Env) => Promise<void>;
+  /** How long the wrapper has to say it has ended everything in its job, before its tree is killed. */
+  ackMs?: number;
+  /** How long it then has to end hidden programs and go. */
+  sweepMs?: number;
+};
 
-export function powerShellRunner(o: { spawn?: typeof spawn } = {}): CommandRunner {
+const realTaskkill = (pid: number, env: Env) => new Promise<void>((r) => {
+  const exe = path.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "taskkill.exe");
+  execFile(exe, ["/T", "/F", "/PID", String(pid)], { windowsHide: true, timeout: 10_000 }, () => r());
+});
+
+export function powerShellRunner(o: RunnerOptions = {}): CommandRunner {
   const start = o.spawn ?? spawn;
+  const taskkill = o.taskkill ?? realTaskkill;
+  const ackMs = o.ackMs ?? 600, sweepMs = o.sweepMs ?? 4000;
   return {
     start({ encoded, folder, env, onOut, onErr }) {
       const nonce = randomBytes(16).toString("hex");
-      const child = start(powershellExe(env), ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", RUN_PS1], { cwd: folder, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams;
+      const child = start(powershellPath(env), ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", RUN_PS1], { cwd: folder, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] }) as ChildProcessWithoutNullStreams;
       let job = false, finished = false, exited = false;
+      const hidden: string[] = [];
       let pending = "";
       let endWith!: (e: RunEnd) => void;
       const ended = new Promise<RunEnd>((r) => (endWith = r));
+      let stoppingNow!: () => void;
+      const stopping = new Promise<void>((r) => (stoppingNow = r));
       const gone = new Promise<void>((resolve) => {
         const done = () => {
           if (exited) return;
@@ -50,7 +73,7 @@ export function powerShellRunner(o: { spawn?: typeof spawn } = {}): CommandRunne
           if (!finished) {
             if (pending) onOut(pending);
             finished = true;
-            endWith({ exit: null, left: 0, job });
+            endWith({ exit: null, left: 0, job, ...(hidden.length ? { hidden: [...hidden] } : {}) });
           }
           resolve();
         };
@@ -59,13 +82,15 @@ export function powerShellRunner(o: { spawn?: typeof spawn } = {}): CommandRunne
       });
       const out = new StringDecoder("utf8"), err = new StringDecoder("utf8");
       const keep = nonce.length + 64;
+      // The wrapper's own lines are read for as long as it runs (it says "stopping" even after the command has ended);
+      // the command's output is passed on only until the command ends.
       const take = (text: string) => {
         pending += text;
         for (;;) {
           const at = pending.indexOf(nonce);
           if (at < 0) {
             // Nothing from the wrapper yet: pass on all but a short tail (a marker may be arriving in pieces).
-            if (!finished && pending.length > keep) { onOut(pending.slice(0, -keep)); pending = pending.slice(-keep); }
+            if (pending.length > keep) { if (!finished) onOut(pending.slice(0, -keep)); pending = pending.slice(-keep); }
             return;
           }
           const lineEnd = pending.indexOf("\n", at);
@@ -76,25 +101,34 @@ export function powerShellRunner(o: { spawn?: typeof spawn } = {}): CommandRunne
           pending = pending.slice(lineEnd + 1);
           const started = /^start job=(yes|no)$/.exec(words);
           if (started) job = started[1] === "yes";
+          if (words === "stopping") stoppingNow();
+          const ended = /^hidden names=([\w.,-]*)$/.exec(words);
+          if (ended) for (const n of ended[1].split(",")) if (n && hidden.length < 20) hidden.push(n);
           const end = /^end exit=(-?\d+) left=(-?\d+)$/.exec(words);
-          if (end && !finished) { finished = true; endWith({ exit: Number(end[1]), left: Number(end[2]), job }); }
+          if (end && !finished) { finished = true; endWith({ exit: Number(end[1]), left: Number(end[2]), job, ...(hidden.length ? { hidden: [...hidden] } : {}) }); }
         }
       };
-      child.stdout.on("data", (b: Buffer) => { if (!finished) take(out.write(b)); });
+      child.stdout.on("data", (b: Buffer) => take(out.write(b)));
       child.stderr.on("data", (b: Buffer) => { if (!finished) onErr(err.write(b)); });
       child.stdin.on("error", () => {});
-      child.stdin.write(JSON.stringify({ nonce, encoded }) + "\n");
+      // sweep: whether the wrapper ends hidden automation programs it finds. Never inside a test: there the programs it
+      // would find could be his own.
+      child.stdin.write(JSON.stringify({ nonce, encoded, sweep: !inTest() }) + "\n");
       return {
         ended,
         gone,
         async stop() {
           if (exited) return;
-          // The whole tree first, while it is all there; then the job closes with the wrapper.
-          if (child.pid) {
-            const taskkill = path.join(env.SystemRoot ?? env.windir ?? "C:\\Windows", "System32", "taskkill.exe");
-            await new Promise<void>((r) => execFile(taskkill, ["/T", "/F", "/PID", String(child.pid)], { windowsHide: true, timeout: 10_000 }, () => r()));
-          }
+          // Its input closing tells the wrapper to end everything in its job (it says "stopping" once it has), then any
+          // hidden program the command started, then itself.
           try { child.stdin.end(); } catch { /* already closed */ }
+          let told = false;
+          if (job) {
+            await Promise.race([stopping.then(() => { told = true; }), gone, sleep(ackMs)]);
+            if (told) await Promise.race([gone, sleep(sweepMs)]);
+          }
+          // No job, no word from it, or it is taking too long: its whole tree, as before.
+          if (!exited && child.pid) await taskkill(child.pid, env);
           try { child.kill(); } catch { /* already gone */ }
           await Promise.race([gone, sleep(5000)]);
         },

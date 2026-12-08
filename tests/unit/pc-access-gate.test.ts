@@ -64,16 +64,26 @@ try {
   try { const g = pcAccess().gate(quiet, 1); assert.equal(g.ok, false); if (!g.ok) assert.equal(g.why, NOT_HIS); }
   finally { endBotTurn("pebble", "work"); }
 
-  // Work he started from his own conversation, while it runs, passes; a task nobody started from his words, a finished
-  // one, or another bot's, does not.
-  const task = (id: string, bot: string, status: string, fromTurn: boolean) => db.prepare("INSERT INTO jobs (id, kind, request, status, created_at, updated_at, summary) VALUES (?, 'task', '{}', ?, ?, ?, ?)")
-    .run(id, status, new Date().toISOString(), new Date().toISOString(), JSON.stringify({ bot, ...(fromTurn ? { from_turn: `lh-${bot}-${randomUUID()}` } : {}) }));
+  // Work he started from his own conversation, while it runs, passes; a task nobody started from his words (started in a
+  // turn that was not his own request: it carries that turn's id but not owner_asked), a finished one, or another bot's,
+  // does not.
+  const task = (id: string, bot: string, status: string, fromTurn: boolean, his: boolean | "unknown" = fromTurn) => db.prepare("INSERT INTO jobs (id, kind, request, status, created_at, updated_at, summary) VALUES (?, 'task', '{}', ?, ?, ?, ?)")
+    .run(id, status, new Date().toISOString(), new Date().toISOString(), JSON.stringify({ bot, ...(fromTurn ? { from_turn: `lh-${bot}-${randomUUID()}` } : {}), ...(fromTurn && his !== "unknown" ? { owner_asked: his } : {}) }));
   const worked = (id: string) => {
     const ctx = beginBotTurn("pebble", { job_id: id, origin: null, test: false, background: true }, "work");
     try { return pcAccess().gate(ctx, 1); } finally { endBotTurn("pebble", "work"); }
   };
   task("task_his", "pebble", "running", true);
   assert.equal(worked("task_his").ok, true, "his task passes while it runs");
+  task("task_from_other", "pebble", "running", true, false);
+  const fromOther = worked("task_from_other");
+  assert.equal(fromOther.ok, false, "a task started in another bot's turn fails");
+  if (!fromOther.ok) assert.equal(fromOther.why, NOT_HIS);
+  // Work started before Tavi kept whether he asked for it (no owner_asked at all): told the one thing to do.
+  task("task_old", "pebble", "running", true, "unknown");
+  const old = worked("task_old");
+  assert.equal(old.ok, false, "work from before is not taken as his");
+  if (!old.ok) assert.match(old.why, /"Ask me again to start this work, then the PC tools will run\."/, "it says exactly what to do");
   task("task_unasked", "pebble", "running", false);
   assert.equal(worked("task_unasked").ok, false, "a task not started from his words fails");
   task("task_done", "pebble", "done", true);

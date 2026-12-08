@@ -173,7 +173,8 @@ export class Hq extends EventEmitter {
     this.offLogins = installLogins(this.guard);
     this.offHome = installHomeOrders((bot, origin) => {
       if (this.closed || this.stopped || this.guard.level() !== "open") return false;
-      try { this.ask(bot, { text: "Place the grocery order I just approved.", via: "typed", origin }); return true; }
+      // The app's words on his tap (byApp): still the request his tap made, never his own words for his PC.
+      try { this.ask(bot, { text: "Place the grocery order I just approved.", via: "typed", origin, byApp: true }); return true; }
       catch { return false; }
     });
     const guard = this.guard;
@@ -411,11 +412,11 @@ export class Hq extends EventEmitter {
         if (this.closed || this.stopped || !isActive(input.to)) throw new Error("That bot is not live on the team.");
         return this.turns.askBot(input);
       },
-      message: (bot, text) => { if (!this.closed && !this.stopped) this.ask(bot, { text, via: "bot", from: "other-bot", who: "Team", origin: null }); },
-      askOwner: async ({ bot, question, why }) => {
+      message: (bot, text, o) => { if (!this.closed && !this.stopped) this.ask(bot, { text, via: "bot", from: "other-bot", who: "Team", origin: null, ...(o?.unasked ? { unasked: true } : {}) }); },
+      askOwner: async ({ bot, question, why, unasked }) => {
         this.publish({ type: "hq_question", bot, question, why });
         const lead = leadBot();
-        if (lead) this.ask(lead.id, { text: `${getBot(bot)?.name ?? bot} asks: ${question}\nWhy: ${why}`, via: "bot", from: "other-bot", who: getBot(bot)?.name, origin: null });
+        if (lead) this.ask(lead.id, { text: `${getBot(bot)?.name ?? bot} asks: ${question}\nWhy: ${why}`, via: "bot", from: "other-bot", who: getBot(bot)?.name, origin: null, ...(unasked ? { unasked: true } : {}) });
       },
       live: (id) => { const live = this.turns.live(id); return { busy: live.state !== "idle", queued: live.queued }; },
       engineOptions: () => this.engineOptions(),
@@ -618,8 +619,8 @@ export class Hq extends EventEmitter {
     if (this.stopped || this.closed) throw new Error("The team is stopped. Restart the server after checking the safety switch.");
     if (!ask.background && ask.via !== "routine" && ask.via !== "bot" && ask.from !== "system" && ask.from !== "other-bot") this.seen();
     if (!isActive(bot)) throw new Error("That bot is still waiting for its trials to pass.");
-    // His own next message to the bot gives back the mouse and keyboard he took on his PC.
-    if (!ask.test && (!ask.from || ask.from === "owner") && ["typed", "voice", "siri"].includes(ask.via)) this.pc?.switch.handBack(bot);
+    // His own next message to the bot gives back the mouse and keyboard he took on his PC (never words the app wrote).
+    if (!ask.test && !ask.byApp && (!ask.from || ask.from === "owner") && ["typed", "voice", "siri"].includes(ask.via)) this.pc?.switch.handBack(bot);
     const queued = this.turns.ask(bot, ask);
     if (ask.test) this.keepTest(bot, queued.job_id);
     return queued;
@@ -691,7 +692,7 @@ export class Hq extends EventEmitter {
   private async startHandOver(input: HandOverRun) {
     const brief = JSON.stringify(input.brief, null, 2);
     let usage = 0;
-    const turn = this.managedTurn(input.to, { text: brief, via: "bot", from: "other-bot", who: getBot(input.from)?.name ?? input.from, origin: null }, {
+    const turn = this.managedTurn(input.to, { text: brief, via: "bot", from: "other-bot", who: getBot(input.from)?.name ?? input.from, origin: null, ...(input.unasked ? { unasked: true } : {}) }, {
       job: input.job, signal: input.signal, brief, given_items: input.given_items,
       event: (event) => { if (event.type === "usage") { usage += event.input + event.output; input.progress(usage); } },
     });
@@ -704,7 +705,7 @@ export class Hq extends EventEmitter {
     if (!response.ok) throw new Error("The team's known models could not be read. Try again when the engine is running.");
     return readEngineOptions(await response.json());
   }
-  async answer(text: string, o: { bot?: string; via: Ask["via"]; origin: Origin; test?: boolean; request?: string; signal?: AbortSignal; onProgress?: (label: string, tool?: string) => void; onSpoken?: (text: string) => void }) {
+  async answer(text: string, o: { bot?: string; via: Ask["via"]; origin: Origin; test?: boolean; request?: string; signal?: AbortSignal; onProgress?: (label: string, tool?: string) => void; onSpoken?: (text: string) => void; byApp?: boolean }) {
     const picked = this.pick(text, o.bot);
     if (o.signal?.aborted) return { ok: false, text: "Stopped.", spoken: "Stopped.", failed: "stopped" as const };
     let jobId: string | undefined;
@@ -721,7 +722,7 @@ export class Hq extends EventEmitter {
     o.signal?.addEventListener("abort", stop, { once: true });
     try {
       const result = await new Promise<TurnResult>((resolve) => {
-        const queued = this.ask(picked.bot.id, { text: picked.text, via: o.via, origin: o.origin, test: o.test, onDone: resolve });
+        const queued = this.ask(picked.bot.id, { text: picked.text, via: o.via, origin: o.origin, test: o.test, onDone: resolve, ...(o.byApp ? { byApp: true } : {}) });
         jobId = queued.job_id;
         if (o.request) this.requestContext.set(jobId, o.request);
       });

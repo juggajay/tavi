@@ -192,6 +192,32 @@ SOFTWARE.
 
 The eye check and the vision test run Google's MediaPipe Face Landmarker in the phone's browser. Its model file, ui/src/shared/checks/face_landmarker.task (float16, version 1: a face detector, the face mesh with irises and the blendshapes model; 3,758,596 bytes, sha256 64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff), is copied unchanged into this source release. Google publishes it under the Apache License 2.0 (on the model's card; the file itself carries no licence words). A copy of that licence is kept beside it in ui/src/shared/checks/face_landmarker.LICENSE.txt. Copyright Google LLC and the MediaPipe Authors. The app serves the model and the package's WebAssembly from its own files; the package's own usage counts are refused inside the page and never sent.
 
+## Roof straight skeleton
+
+The roof maker's hip roofs on outlines whose corners are not all right angles, and on walls at different pitches, are worked out with the weighted straight skeleton from roof-simulator by xdze2 (https://github.com/xdze2/roof-simulator, src/geometry/skeleton.ts at commit d4a598f). It is copied unchanged into src/workshop/vendor/xdze2-straight-skeleton.ts, with this notice at its top; Tavi's own src/workshop/roof-angled.ts reads its output. It uses the MIT licence below.
+
+MIT License
+
+Copyright (c) 2026 xdze2
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ## Release review
 
 These notices are taken from the working third-party file, source attribution comments and package lock metadata, without contacting outside services. Review the licence files of dependencies when assembling a binary distribution; this source notice is not a substitute for those files.

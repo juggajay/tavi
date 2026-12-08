@@ -5,18 +5,23 @@
 // picture. Only the arguments listed here reach the driver: anything else a bot sends is dropped by the schema.
 //
 // Left out, on purpose: update checks, config writes, extensions, recording and replay, cursor themes and the agent
-// cursor's settings, sessions, diagnostics, the deprecated tools, the real-pointer move, run_script (its calls happen
-// inside the driver, out of reach of these checks and the record; run_steps covers fixed batches, each step checked),
-// browser downloads (it needs an approval step the gateway does not have; a click on the link downloads as usual) and
-// the visual parser (it needs an optional extension).
+// cursor's settings (its badge too, new in 0.73), sessions, diagnostics, the deprecated tools, the real-pointer move and
+// every action at a point on the whole screen (scope desktop: the driver moves his real pointer there), run_script (its
+// calls happen inside the driver, out of reach of these checks and the record; run_steps covers fixed batches, each step
+// checked), reading the clipboard (it may hold a password he just copied), browser downloads (it needs an approval step
+// the gateway does not have; a click on the link downloads as usual) and the visual parser (it needs an optional
+// extension). Works with 0.62.1 and 0.73.2: an argument the installed copy's own list lacks is refused in plain words.
+// While he has taken the mouse and keyboard, nothing that goes through them or brings a window forward is sent.
+import path from "node:path";
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { TurnCtx } from "../../../brain/turn.js";
+import { pcSwitch } from "../access.js";
 import { pcAccess, type Grant, type Kind, type PcTools } from "../contract.js";
 import { openTarget, type OpenTarget } from "../hands/open.js";
 import { cuaPathOk } from "./child.js";
 import { handsChoice } from "./choice.js";
-import { structured, textOf } from "./know.js";
+import { isTaviAddress, structured, textOf } from "./know.js";
 import { cuaFor, cuaTiming, SESSION, type Called, type CuaSession, type Stop } from "./session.js";
 import * as W from "./words.js";
 
@@ -33,7 +38,7 @@ const MAX_TEXT = 80_000;
 export const OFFERED = [
   "list_apps", "list_windows", "get_window_state", "get_desktop_state", "zoom", "verify_state", "page",
   "click", "double_click", "right_click", "drag", "scroll", "type_text", "press_key", "hotkey", "set_value", "invoke_menu",
-  "bring_to_front", "launch_app", "kill_app", "clipboard_read", "clipboard_write", "run_steps",
+  "bring_to_front", "launch_app", "kill_app", "clipboard_write", "run_steps",
   "get_browser_state", "browser_prepare", "browser_navigate", "browser_click", "browser_type", "browser_pointer", "browser_select",
   "browser_dialog", "browser_set_input_files", "get_guide",
 ] as const;
@@ -84,11 +89,14 @@ const recordStop = (stop: Stop) => (W.RECORD_WHY[stop.code] ? `Stopped: ${W.RECO
 const pidArg = z.number().int().min(1).describe("pid from pcx_list_windows");
 const windowArg = z.number().int().min(1).describe("window_id from pcx_list_windows");
 const tokenArg = z.string().regex(/^s[0-9a-f]{8}:[0-9]+$/).describe("A row of your last pcx_get_window_state read of that window: <snapshot_id>:<row number>");
-const xArg = z.number().finite().describe("x in the window's picture from pcx_get_window_state (or the screen's, with scope desktop)");
+const xArg = z.number().finite().describe("x in the window's picture from pcx_get_window_state");
 const yArg = z.number().finite().describe("y, in the same picture as x");
 const deliveryArg = z.enum(["background", "foreground"]).describe("background (the default) never brings the window forward; use foreground only after background was refused");
 const revisionArg = z.number().int().min(0).describe("ui_tree_revision of the read this was planned from: refused, before anything happens, if the window changed since");
-const scopeArg = z.enum(["window", "desktop"]).describe("desktop: x,y on the screen picture from pcx_get_desktop_state, with no pid or window_id");
+/** Pointer tools: a point on the whole screen is refused (the driver moves his real pointer there); kept so it is refused plainly. */
+const scopeArg = z.enum(["window", "desktop"]).describe("window (the default). desktop is refused: it would move his own mouse");
+/** Keys: desktop sends them to the window in front, with no pid or window_id and no point. */
+const keysScopeArg = z.enum(["window", "desktop"]).describe("desktop: the keys go to the window in front (no pid, window_id or x,y)");
 const zoomArg = z.boolean().describe("true: x,y are in the last pcx_zoom picture of this window");
 const mouseModifiers = z.array(z.enum(["ctrl", "shift", "alt"])).max(3).describe("Keys held down during it");
 const keyModifiers = z.array(z.enum(["ctrl", "shift", "alt", "win"])).max(4);
@@ -108,10 +116,10 @@ const shapes = {
     delivery_mode: deliveryArg.optional(), ui_tree_revision: revisionArg.optional() },
   type_text: { text: z.string().min(1).max(5000), element_token: tokenArg.optional(), pid: pidArg.optional(), window_id: windowArg.optional(), x: xArg.optional(), y: yArg.optional(),
     delivery_mode: deliveryArg.optional(), delay_ms: z.number().int().min(0).max(200).optional(), ui_tree_revision: revisionArg.optional() },
-  press_key: { key: keyName, modifiers: keyModifiers.optional(), element_token: tokenArg.optional(), pid: pidArg.optional(), window_id: windowArg.optional(), scope: scopeArg.optional(),
+  press_key: { key: keyName, modifiers: keyModifiers.optional(), element_token: tokenArg.optional(), pid: pidArg.optional(), window_id: windowArg.optional(), scope: keysScopeArg.optional(),
     x: xArg.optional(), y: yArg.optional(), delivery_mode: deliveryArg.optional(), ui_tree_revision: revisionArg.optional() },
   hotkey: { keys: z.array(keyName).min(2).max(5).describe('Modifiers then one key, e.g. ["ctrl", "s"]'), element_token: tokenArg.optional(), pid: pidArg.optional(), window_id: windowArg.optional(),
-    scope: scopeArg.optional(), x: xArg.optional(), y: yArg.optional(), delivery_mode: deliveryArg.optional(), ui_tree_revision: revisionArg.optional() },
+    scope: keysScopeArg.optional(), x: xArg.optional(), y: yArg.optional(), delivery_mode: deliveryArg.optional(), ui_tree_revision: revisionArg.optional() },
   set_value: { element_token: tokenArg, value: z.string().max(5000), delivery_mode: deliveryArg.optional(), ui_tree_revision: revisionArg.optional() },
 } satisfies Record<StepTool, z.ZodRawShape>;
 /** A step may name its target instead of carrying a token (the driver finds it fresh). */
@@ -137,7 +145,7 @@ async function use(ctx: TurnCtx): Promise<Use | Out> {
   const gate = pcAccess().gate(ctx, 3);
   if (!gate.ok) return refuse(gate.why);
   const choice = handsChoice();
-  if (!choice.cua) return refuse(choice.path ? W.OFF : W.NO_PATH);
+  if (!choice.cua) return refuse(choice.why ? W.NOT_SET_UP(choice.why) : choice.path ? W.OFF : W.NO_PATH);
   if (!cuaPathOk(choice.path)) return refuse(W.BAD_PATH);
   // Window titles, screen text, pages and the clipboard are other people's words: memory writes after them wait for his OK.
   ctx.external.add("his PC");
@@ -164,19 +172,23 @@ async function windowsNow(ctx: TurnCtx, s: CuaSession): Promise<Stop | null> {
 }
 
 type Target = { element_token?: string; pid?: number; window_id?: number; scope?: "window" | "desktop"; x?: number; y?: number; to?: [number, number]; front?: boolean };
-/** Tavi's own window refuses; so does a target these hands cannot place. Returns [code, words] or null. */
+/**
+ * Tavi's own window refuses; so does a target these hands cannot place, and any action at a point on the whole screen
+ * (scope desktop: the driver moves his real pointer there, as its own guide says). Keys for the window in front
+ * (front, no point) are the one use of scope desktop left. Returns [code, words] or null.
+ */
 function aimed(s: CuaSession, t: Target): [string, string] | null {
   const k = s.know;
+  if (t.scope === "desktop") {
+    if (!t.front || t.x !== undefined || t.y !== undefined || t.to || t.element_token || t.pid !== undefined || t.window_id !== undefined) return ["pointer", W.REAL_POINTER];
+    const why = k.frontCheck();
+    return why ? [why === W.TAVI ? "tavi" : "unknown", why] : null;
+  }
   if (t.element_token) {
     const at = k.token(t.element_token);
     if (!at) return ["unknown", W.UNKNOWN_TOKEN];
     const why = k.windowCheck(undefined, at.snap.windowId);
     return why === W.TAVI ? ["tavi", why] : why ? ["unknown", why] : null;
-  }
-  if (t.scope === "desktop" && t.pid === undefined && t.window_id === undefined) {
-    if (t.x === undefined || t.y === undefined) { const why = t.front ? k.frontCheck() : W.LOOK_FIRST; return why ? [why === W.TAVI ? "tavi" : "unknown", why] : null; }
-    for (const [x, y] of [[t.x, t.y], ...(t.to ? [t.to] : [])]) { const why = k.pointCheck(x, y); if (why) return [why === W.TAVI_AT ? "tavi" : "unknown", why]; }
-    return null;
   }
   if (t.pid === undefined && t.window_id === undefined) return ["unknown", "Say which window: its pid and window_id from pcx_list_windows (or an element_token). Nothing was done."];
   const why = k.windowCheck(t.pid, t.window_id);
@@ -219,16 +231,40 @@ function where(s: CuaSession, t: Target): string {
   return xy ? `${xy} in ${title}` : title;
 }
 
+/**
+ * Does this call go through his own mouse or keyboard, or bring a window forward? Foreground delivery, the window in
+ * front (scope desktop), bring_to_front, a shortcut (the driver sends Win32 shortcuts with modifiers through the
+ * system's input with a brief swap to the front, whatever delivery_mode says), and a batch with any of those or with
+ * foreground_fallback.
+ */
+export function realInput(driver: string, args: Record<string, unknown>): boolean {
+  const one = (tool: string, x: Record<string, unknown>) => x.delivery_mode === "foreground" || x.scope === "desktop" || tool === "hotkey" || tool === "bring_to_front";
+  if (one(driver, args)) return true;
+  if (driver !== "run_steps") return false;
+  if (args.foreground_fallback === true) return true;
+  const steps = Array.isArray(args.steps) ? args.steps as { tool?: unknown; args?: unknown }[] : [];
+  return steps.some((s) => one(String(s.tool), s.args && typeof s.args === "object" ? s.args as Record<string, unknown> : {}));
+}
+/** He has taken the mouse and keyboard while this access is open (Tavi's own hands saw him; the band offers Hand back). */
+const ownerHas = (g: Grant) => { const s = pcSwitch(); return !!s && s.current()?.id === g.id && s.hands.ownerHasControl; };
+
 type Act = { name: string; driver: string; kind: Kind; args: Record<string, unknown>; before: string; done: string; read?: boolean; ms?: number;
-  learn?: (result: Record<string, unknown>) => void; extra?: (result: Record<string, unknown>) => string };
+  learn?: (result: Record<string, unknown>) => void; extra?: (result: Record<string, unknown>) => string;
+  /** After learning: a refusal instead of the driver's answer (what it read turned out to be Tavi's own). */
+  veto?: (result: Record<string, unknown>) => string | null };
 /** One call: the record line first, then the driver, then the line finished. */
 async function act(ctx: TurnCtx, u: Use, a: Act): Promise<Out> {
+  if (realInput(a.driver, a.args) && ownerHas(u.g)) return refused(ctx, u.g, a.name, "owner", W.OWNER_HAS);
   const line = pcAccess().note(u.g, ctx, a.name, a.kind, a.before);
   const r: Called = await u.s.call(ctx, a.driver, a.args, a.ms);
   if (!r.ok) { line.done(false, recordStop(r)); return refuse(r.words); }
   try { a.learn?.(r.result); } catch { /* what is learnt only ever adds refusals */ }
+  const vetoed = a.veto?.(r.result);
+  if (vetoed) { line.done(false, `Refused: ${W.RECORD_WHY.tavi}`); return refuse(vetoed); }
   const failed = r.result.isError === true;
-  line.done(!failed, failed ? "It could not be done" : a.done);
+  // From 0.73 an action says whether it took: one that did not is not recorded as done.
+  const notTaken = !failed && structured(r.result).committed === "not_committed";
+  line.done(!failed && !notTaken, failed ? "It could not be done" : notTaken ? `${a.before}: it did not take effect` : a.done);
   return shape(r.result, { read: a.read === true, extra: a.extra?.(r.result) });
 }
 
@@ -256,6 +292,11 @@ export const pcCuaTools: PcTools = (ctx) => {
     const bad = typingCheck(ctx, u.s, t);
     return bad ? refused(ctx, u.g, name, bad[0], bad[1]) : null;
   };
+  /** A browser tab the hands may act in: not Tavi's own page, and read since it was last sent anywhere. */
+  const tabNo = (u: Use, name: string, tab: string): Out | null => {
+    const t = u.s.know.tabCheck(tab);
+    return t === "tavi" ? refused(ctx, u.g, name, "tavi", W.TAVI_TAB) : t === "unchecked" ? refuse(W.TAB_UNCHECKED) : null;
+  };
   const one = (a: { element_token?: string; x?: number; y?: number }) =>
     (a.element_token ? 1 : 0) + (a.x !== undefined && a.y !== undefined ? 1 : 0) === 1 && (a.x === undefined) === (a.y === undefined);
   const ONE = "Give either element_token or both x and y. Nothing was done.";
@@ -281,7 +322,7 @@ export const pcCuaTools: PcTools = (ctx) => {
     tool("pcx_get_window_state",
       "Second hands: read one window as Windows lists it (its tree of buttons, fields and text, each actionable row numbered [N]) and a picture of it. " +
         "Read a window this way in this request before acting on its rows: a row's element_token is <snapshot_id>:N. Rows marked password are password boxes: never type there. " +
-        "Use query to read only matching rows, since to see only what changed.",
+        "To find a named button or field, even in a big window, use query (its name; 'a|b' for either): only matching rows and their parents come back. since: only what changed.",
       readShape,
       run<z.infer<z.ZodObject<typeof readShape>>>(async (a, u) => {
         const no = await targeted(u, "pcx_get_window_state", { pid: a.pid, window_id: a.window_id });
@@ -293,11 +334,10 @@ export const pcCuaTools: PcTools = (ctx) => {
       })),
 
     tool("pcx_get_desktop_state",
-      "Second hands: a picture of his main screen (the whole of it), with its true size. Its numbers are the ones for scope desktop actions.",
+      "Second hands: a picture of his main screen (the whole of it), to see what is open where. To act, read the window itself with pcx_get_window_state: these hands never act at a point on the whole screen.",
       { max_image_dimension: z.number().int().min(1).max(PICTURE_SIDE).optional().describe(`Longest side of the picture (at most ${PICTURE_SIDE})`) },
       run<{ max_image_dimension?: number }>(async (a, u) => act(ctx, u, { name: "pcx_get_desktop_state", driver: "get_desktop_state", kind: "look",
-        args: pick({}, [], { max_image_dimension: a.max_image_dimension ?? PICTURE_SIDE }), before: "Looking at the main screen", done: "Looked at the main screen", read: true,
-        learn: (r) => u.s.know.learnDesktop(r) }))),
+        args: pick({}, [], { max_image_dimension: a.max_image_dimension ?? PICTURE_SIDE }), before: "Looking at the main screen", done: "Looked at the main screen", read: true }))),
 
     tool("pcx_zoom", "Second hands: see part of a window larger, to read small writing. x1,y1 top left and x2,y2 bottom right in its picture from pcx_get_window_state (at most 500 wide).",
       { window_id: windowArg, pid: pidArg.optional(), x1: z.number().finite(), y1: z.number().finite(), x2: z.number().finite(), y2: z.number().finite() },
@@ -337,7 +377,7 @@ export const pcCuaTools: PcTools = (ctx) => {
 
     // ---- acting on a window ----
     tool("pcx_click",
-      `Second hands: click a row of the window (element_token, best) or x,y in its picture. ${W.BACKGROUND} A refusal saying background is unavailable: try again with delivery_mode foreground.`,
+      `Second hands: click a row of the window (element_token, best) or x,y in its picture. ${W.BACKGROUND} ${W.FOREGROUND_RETRY}`,
       shapes.click,
       run<z.infer<z.ZodObject<typeof shapes.click>>>(async (a, u) => {
         if (!one(a)) return refuse(ONE);
@@ -362,7 +402,7 @@ export const pcCuaTools: PcTools = (ctx) => {
         const at = where(u.s, a);
         return act(ctx, u, { name: "pcx_right_click", driver: "right_click", kind: "hands", args: pick(a, Object.keys(clickShape)), before: `Right-clicking ${at}`, done: `Right-clicked ${at}` });
       })),
-    tool("pcx_drag", "Second hands: press at from_x,from_y and drag to to_x,to_y in the window's picture (or the screen's, with scope desktop), then let go.", shapes.drag,
+    tool("pcx_drag", "Second hands: press at from_x,from_y and drag to to_x,to_y in the window's picture, then let go.", shapes.drag,
       run<z.infer<z.ZodObject<typeof shapes.drag>>>(async (a, u) => {
         const no = await targeted(u, "pcx_drag", { pid: a.pid, window_id: a.window_id, scope: a.scope, x: a.from_x, y: a.from_y, to: [a.to_x, a.to_y] });
         if (no) return no;
@@ -370,7 +410,7 @@ export const pcCuaTools: PcTools = (ctx) => {
         const span = `from ${Math.round(a.from_x)}, ${Math.round(a.from_y)} to ${Math.round(a.to_x)}, ${Math.round(a.to_y)}`;
         return act(ctx, u, { name: "pcx_drag", driver: "drag", kind: "hands", args: pick(a, Object.keys(shapes.drag)), before: `Dragging ${span} in ${at}`, done: `Dragged ${span} in ${at}` });
       })),
-    tool("pcx_scroll", "Second hands: scroll a window (or a row of it) up, down, left or right, by lines (default) or pages.", shapes.scroll,
+    tool("pcx_scroll", "Second hands: scroll a window (pid and window_id, or a row of it) up, down, left or right, by lines (default) or pages.", shapes.scroll,
       run<z.infer<z.ZodObject<typeof shapes.scroll>>>(async (a, u) => {
         const no = await targeted(u, "pcx_scroll", a);
         if (no) return no;
@@ -392,18 +432,18 @@ export const pcCuaTools: PcTools = (ctx) => {
         // His record keeps how much was typed, never what.
         return act(ctx, u, { name: "pcx_type_text", driver: "type_text", kind: "hands", args: pick(a, Object.keys(shapes.type_text)), before: `Typing ${n} into ${into}`, done: `Typed ${n} into ${into}` });
       })),
-    tool("pcx_press_key", "Second hands: press one key in a window (return, tab, escape, up, down, left, right, space, delete, home, end, pageup, pagedown, f1-f12, a letter or digit), with modifiers held if given.",
+    tool("pcx_press_key", `Second hands: press one key in a window (return, tab, escape, up, down, left, right, space, delete, home, end, pageup, pagedown, f1-f12, a letter or digit), with modifiers held if given. ${W.FOREGROUND_RETRY}`,
       shapes.press_key,
       run<z.infer<z.ZodObject<typeof shapes.press_key>>>(async (a, u) => {
-        const no = await targeted(u, "pcx_press_key", { element_token: a.element_token, pid: a.pid, window_id: a.window_id, scope: a.scope, front: true });
+        const no = await targeted(u, "pcx_press_key", { element_token: a.element_token, pid: a.pid, window_id: a.window_id, scope: a.scope, x: a.x, y: a.y, front: true });
         if (no) return no;
         if (typesText([...(a.modifiers ?? []), a.key])) { const bad = typed(u, "pcx_press_key", a); if (bad) return bad; }
         const keys = [...(a.modifiers ?? []), a.key].join("+"), at = where(u.s, { ...a, x: undefined, y: undefined });
         return act(ctx, u, { name: "pcx_press_key", driver: "press_key", kind: "hands", args: pick(a, Object.keys(shapes.press_key)), before: `Pressing ${keys} in ${at}`, done: `Pressed ${keys} in ${at}` });
       })),
-    tool("pcx_hotkey", 'Second hands: press a shortcut in a window, e.g. ["ctrl", "s"] to save. A paste counts as typing: it needs a place known not to be a password box.', shapes.hotkey,
+    tool("pcx_hotkey", `Second hands: press a shortcut in a window, e.g. ["ctrl", "s"] to save. A paste counts as typing: it needs a place known not to be a password box. ${W.FOREGROUND_RETRY}`, shapes.hotkey,
       run<z.infer<z.ZodObject<typeof shapes.hotkey>>>(async (a, u) => {
-        const no = await targeted(u, "pcx_hotkey", { element_token: a.element_token, pid: a.pid, window_id: a.window_id, scope: a.scope, front: true });
+        const no = await targeted(u, "pcx_hotkey", { element_token: a.element_token, pid: a.pid, window_id: a.window_id, scope: a.scope, x: a.x, y: a.y, front: true });
         if (no) return no;
         if (typesText(a.keys)) { const bad = typed(u, "pcx_hotkey", a); if (bad) return bad; }
         const keys = a.keys.join("+"), at = where(u.s, { element_token: a.element_token, pid: a.pid, window_id: a.window_id, scope: a.scope });
@@ -459,11 +499,7 @@ export const pcCuaTools: PcTools = (ctx) => {
         return act(ctx, u, { name: "pcx_kill_app", driver: "kill_app", kind: "hands", args: pick(a, ["pid"]), before: `Closing ${what} by force`, done: `Closed ${what} by force` });
       })),
 
-    // ---- the clipboard ----
-    tool("pcx_clipboard_read", "Second hands: what kinds of thing are on his clipboard, and with include_text its text. If it looks like a password or code, do not use it or repeat it.",
-      { include_text: z.boolean().optional() },
-      run<{ include_text?: boolean }>(async (a, u) => act(ctx, u, { name: "pcx_clipboard_read", driver: "clipboard_read", kind: "look", args: pick(a, ["include_text"]),
-        before: a.include_text ? "Reading the clipboard's text" : "Looking at what is on the clipboard", done: a.include_text ? "Read the clipboard's text" : "Looked at what is on the clipboard", read: true }))),
+    // ---- the clipboard: putting things there only (reading it could hand over a password he just copied) ----
     tool("pcx_clipboard_write", "Second hands: put one thing on his clipboard: text, a picture from a file (image_path) or a file itself (file_path), each by full path.",
       { text: z.string().min(1).max(20_000).optional(), image_path: z.string().min(3).max(1000).optional(), file_path: z.string().min(3).max(1000).optional() },
       run<{ text?: string; image_path?: string; file_path?: string }>(async (a, u) => {
@@ -505,11 +541,17 @@ export const pcCuaTools: PcTools = (ctx) => {
     // ---- his browser (Chrome, Edge, Brave) ----
     tool("pcx_get_browser_state",
       "Second hands: a browser page, read exactly. With pid and window_id of a Chrome, Edge or Brave window: bind it, getting target_id and tab ids (if refused, its next_call names the pcx_browser_prepare call). " +
-        "With target_id and tab_id: read that tab, with refs to click or type into.",
+        "With target_id and tab_id: read that tab, with refs to click or type into (read a tab again after sending it somewhere, before acting in it). " +
+        "include_screenshot adds a picture of the tab: screenshot_clip for part of it, include_snapshot false for the picture alone.",
       { pid: pidArg.optional(), window_id: windowArg.optional(), target_id: z.string().min(1).max(120).optional(), tab_id: z.string().min(1).max(120).optional(),
         query: z.string().max(200).optional(), scope_ref: z.string().max(120).optional(), continuation: z.string().max(2000).optional(),
-        snapshot_format: z.enum(["dom_refs_v1", "semantic_v2"]).optional(), include_screenshot: z.boolean().optional() },
-      run<{ pid?: number; window_id?: number; target_id?: string; tab_id?: string; query?: string; scope_ref?: string; continuation?: string; snapshot_format?: string; include_screenshot?: boolean }>(async (a, u) => {
+        snapshot_format: z.enum(["dom_refs_v1", "semantic_v2"]).optional(), include_screenshot: z.boolean().optional(),
+        include_snapshot: z.boolean().optional().describe("false: the picture only (with include_screenshot)"),
+        screenshot_clip: z.object({ x: z.number().min(0), y: z.number().min(0), width: z.number().positive(), height: z.number().positive() }).optional()
+          .describe("Only this part of the page's view, in CSS pixels from its top left (with include_screenshot)"),
+        max_image_dimension: z.number().int().min(1).max(PICTURE_SIDE).optional().describe(`Longest side of the picture (at most ${PICTURE_SIDE})`) },
+      run<{ pid?: number; window_id?: number; target_id?: string; tab_id?: string; query?: string; scope_ref?: string; continuation?: string; snapshot_format?: string; include_screenshot?: boolean;
+        include_snapshot?: boolean; screenshot_clip?: Record<string, number>; max_image_dimension?: number }>(async (a, u) => {
         let before = "Reading a page", done = "Read a page";
         if (a.window_id !== undefined || a.pid !== undefined) {
           const no = await targeted(u, "pcx_get_browser_state", { pid: a.pid, window_id: a.window_id });
@@ -517,10 +559,14 @@ export const pcCuaTools: PcTools = (ctx) => {
           const title = where(u.s, a);
           before = `Reading the browser ${title}`; done = `Read the browser ${title}`;
         }
+        // A tab not known to be Tavi's may be read: the read is the check. If it shows Tavi's own page, it is not passed on.
         if (a.tab_id && u.s.know.taviTabs.has(a.tab_id)) return refused(ctx, u.g, "pcx_get_browser_state", "tavi", W.TAVI_TAB);
+        // Pictures sized for the model, where this copy can size them (0.73 and later); an older copy sends its own size.
+        const size = a.include_screenshot && u.s.knows("get_browser_state", "max_image_dimension") ? { max_image_dimension: a.max_image_dimension ?? PICTURE_SIDE } : {};
         return act(ctx, u, { name: "pcx_get_browser_state", driver: "get_browser_state", kind: "look",
-          args: pick(a, ["pid", "window_id", "target_id", "tab_id", "query", "scope_ref", "continuation", "snapshot_format", "include_screenshot"]), before, done, read: true,
-          learn: (r) => u.s.know.learnBrowser(r) });
+          args: pick(a, ["pid", "window_id", "target_id", "tab_id", "query", "scope_ref", "continuation", "snapshot_format", "include_screenshot", "include_snapshot", "screenshot_clip"], size),
+          before, done, read: true, learn: (r) => u.s.know.learnBrowser(r, a.tab_id),
+          veto: () => (a.tab_id && u.s.know.taviTabs.has(a.tab_id) ? W.TAVI_TAB : null) });
       })),
     tool("pcx_browser_prepare",
       "Second hands: attach the browser tools to a browser: his own running Chrome, Edge or Brave window (pid, window_id, strategy {kind: existing_profile}), " +
@@ -537,22 +583,27 @@ export const pcCuaTools: PcTools = (ctx) => {
         return act(ctx, u, { name: "pcx_browser_prepare", driver: "browser_prepare", kind: "hands", args: pick(a, ["pid", "window_id", "strategy", "allow_launch", "profile", "delivery_mode"]),
           before: `Attaching to ${what}`, done: `Attached to ${what}`, learn: (r) => u.s.know.learnBrowser(r) });
       })),
-    tool("pcx_browser_navigate", "Second hands: go to a web address (http or https) in a bound tab.",
+    tool("pcx_browser_navigate", "Second hands: go to a web address (http or https) in a bound tab. Read the tab again afterwards, before acting in it.",
       { ...browserTab, url: z.string().min(1).max(2000) },
       run<{ target_id: string; tab_id: string; url: string }>(async (a, u) => {
-        if (u.s.know.taviTabs.has(a.tab_id)) return refused(ctx, u.g, "pcx_browser_navigate", "tavi", W.TAVI_TAB);
+        const no = tabNo(u, "pcx_browser_navigate", a.tab_id);
+        if (no) return no;
         const blank = a.url === "about:blank";
         const o = blank ? null : openTarget(a.url);
         if (typeof o === "string") return refusedOpen(ctx, u.g, "pcx_browser_navigate", o);
         if (o && (o.kind !== "web" || !/^https?:/i.test(o.target))) return refuse(W.NOT_A_PAGE);
+        if (o && isTaviAddress(o.target)) return refusedOpen(ctx, u.g, "pcx_browser_navigate", W.TAVI_PAGES);
         const record = o ? o.record : "a blank page";
+        // Wherever it ends up (a redirect may lead anywhere), the tab is unchecked until a fresh read shows it.
+        u.s.know.sent(a.tab_id);
         return act(ctx, u, { name: "pcx_browser_navigate", driver: "browser_navigate", kind: "hands", args: pick({ ...a, url: o ? o.target : a.url }, ["target_id", "tab_id", "url"]),
           before: `Going to ${record}`, done: `Went to ${record}` });
       })),
     tool("pcx_browser_click", "Second hands: click a page element (ref) or x,y on the page, in a bound tab, without bringing the browser forward.",
       { ...browserTab, ref: pageRef.optional(), x: z.number().finite().optional(), y: z.number().finite().optional(), delivery_mode: deliveryArg.optional(), input_route: z.enum(["trusted", "dom_event"]).optional() },
       run<{ target_id: string; tab_id: string; ref?: string; x?: number; y?: number; delivery_mode?: string; input_route?: string }>(async (a, u) => {
-        if (u.s.know.taviTabs.has(a.tab_id)) return refused(ctx, u.g, "pcx_browser_click", "tavi", W.TAVI_TAB);
+        const no = tabNo(u, "pcx_browser_click", a.tab_id);
+        if (no) return no;
         const at = pageWhere(u.s, a.ref, a.x, a.y);
         return act(ctx, u, { name: "pcx_browser_click", driver: "browser_click", kind: "hands", args: pick(a, ["target_id", "tab_id", "ref", "x", "y", "delivery_mode", "input_route"]),
           before: `Clicking ${at}`, done: `Clicked ${at}` });
@@ -560,7 +611,8 @@ export const pcCuaTools: PcTools = (ctx) => {
     tool("pcx_browser_type", "Second hands: type into a page field (ref) in a bound tab; replace true sets the field instead of adding to it; a final new line presses Enter. Never a password field.",
       { ...browserTab, ref: pageRef, text: z.string().max(5000), replace: z.boolean().optional(), mode: z.enum(["insert_text", "keystrokes"]).optional() },
       run<{ target_id: string; tab_id: string; ref: string; text: string; replace?: boolean; mode?: string }>(async (a, u) => {
-        if (u.s.know.taviTabs.has(a.tab_id)) return refused(ctx, u.g, "pcx_browser_type", "tavi", W.TAVI_TAB);
+        const no = tabNo(u, "pcx_browser_type", a.tab_id);
+        if (no) return no;
         if (u.s.know.passwordRefs.has(a.ref)) return refused(ctx, u.g, "pcx_browser_type", "password", W.PAGE_PASSWORD);
         const n = W.characters(Array.from(a.text).length), at = pageWhere(u.s, a.ref);
         return act(ctx, u, { name: "pcx_browser_type", driver: "browser_type", kind: "hands", args: pick(a, ["target_id", "tab_id", "ref", "text", "replace", "mode"]),
@@ -571,7 +623,8 @@ export const pcCuaTools: PcTools = (ctx) => {
         to_x: z.number().finite().optional(), to_y: z.number().finite().optional(), destination_ref: pageRef.optional(), delta_x: z.number().finite().optional(), delta_y: z.number().finite().optional(),
         delivery_mode: deliveryArg.optional(), input_route: z.enum(["trusted", "dom_event"]).optional() },
       run<{ target_id: string; tab_id: string; action: string; ref?: string; x?: number; y?: number }>(async (a, u) => {
-        if (u.s.know.taviTabs.has(a.tab_id)) return refused(ctx, u.g, "pcx_browser_pointer", "tavi", W.TAVI_TAB);
+        const no = tabNo(u, "pcx_browser_pointer", a.tab_id);
+        if (no) return no;
         const at = pageWhere(u.s, a.ref, a.x, a.y), verb = a.action.replace("_", " ");
         return act(ctx, u, { name: "pcx_browser_pointer", driver: "browser_pointer", kind: "hands",
           args: pick(a as Record<string, unknown>, ["target_id", "tab_id", "action", "ref", "x", "y", "to_x", "to_y", "destination_ref", "delta_x", "delta_y", "delivery_mode", "input_route"]),
@@ -580,7 +633,8 @@ export const pcCuaTools: PcTools = (ctx) => {
     tool("pcx_browser_select", "Second hands: choose an option of a drop-down list (select ref) on a page, by its label or value.",
       { ...browserTab, ref: pageRef, label: z.string().max(300).optional(), value: z.string().max(300).optional() },
       run<{ target_id: string; tab_id: string; ref: string; label?: string; value?: string }>(async (a, u) => {
-        if (u.s.know.taviTabs.has(a.tab_id)) return refused(ctx, u.g, "pcx_browser_select", "tavi", W.TAVI_TAB);
+        const no = tabNo(u, "pcx_browser_select", a.tab_id);
+        if (no) return no;
         if ((a.label === undefined) === (a.value === undefined)) return refuse("Give exactly one of label or value. Nothing was chosen.");
         const choice = W.labelWords(a.label ?? a.value) || "an option", at = pageWhere(u.s, a.ref);
         return act(ctx, u, { name: "pcx_browser_select", driver: "browser_select", kind: "hands", args: pick(a, ["target_id", "tab_id", "ref", "label", "value"]),
@@ -589,7 +643,8 @@ export const pcCuaTools: PcTools = (ctx) => {
     tool("pcx_browser_dialog", "Second hands: see (inspect) or answer (accept, dismiss) a page's own pop-up question in a bound tab; prompt_text answers a prompt.",
       { ...browserTab, action: z.enum(["inspect", "accept", "dismiss"]), dialog_id: z.string().max(120).optional(), prompt_text: z.string().max(1000).optional(), delivery_mode: deliveryArg.optional() },
       run<{ target_id: string; tab_id: string; action: string; dialog_id?: string; prompt_text?: string; delivery_mode?: string }>(async (a, u) => {
-        if (u.s.know.taviTabs.has(a.tab_id)) return refused(ctx, u.g, "pcx_browser_dialog", "tavi", W.TAVI_TAB);
+        const no = tabNo(u, "pcx_browser_dialog", a.tab_id);
+        if (no) return no;
         const words = a.action === "inspect" ? "Looking at a page's question" : `Answering a page's question (${a.action}${a.prompt_text !== undefined ? `, ${W.characters(Array.from(a.prompt_text).length)}` : ""})`;
         return act(ctx, u, { name: "pcx_browser_dialog", driver: "browser_dialog", kind: a.action === "inspect" ? "look" : "hands",
           args: pick(a, ["target_id", "tab_id", "action", "dialog_id", "prompt_text", "delivery_mode"]), before: words, done: words.replace(/^Looking/, "Looked").replace(/^Answering/, "Answered"), read: a.action === "inspect" });
@@ -597,7 +652,8 @@ export const pcCuaTools: PcTools = (ctx) => {
     tool("pcx_browser_set_input_files", "Second hands: attach files from his PC (full paths) to a page's file field (ref), as if he picked them. It sends nothing by itself.",
       { ...browserTab, ref: pageRef, files: z.array(z.string().min(3).max(1000)).min(1).max(32) },
       run<{ target_id: string; tab_id: string; ref: string; files: string[] }>(async (a, u) => {
-        if (u.s.know.taviTabs.has(a.tab_id)) return refused(ctx, u.g, "pcx_browser_set_input_files", "tavi", W.TAVI_TAB);
+        const no = tabNo(u, "pcx_browser_set_input_files", a.tab_id);
+        if (no) return no;
         const real: string[] = [], named: string[] = [];
         for (const f of a.files) {
           const o = fileTarget(f);
@@ -612,7 +668,7 @@ export const pcCuaTools: PcTools = (ctx) => {
     tool("pcx_get_guide", "Second hands: the driver's own guide on a topic (overview, drag, browser, permissions, batching, menus). Its tool names are these without pcx_.",
       { topic: z.enum(["overview", "drag", "browser", "permissions", "batching", "menus"]).optional() },
       run<{ topic?: string }>(async (a, u) => act(ctx, u, { name: "pcx_get_guide", driver: "get_guide", kind: "look", args: pick(a, ["topic"]),
-        before: "Reading the driver's guide", done: "Read the driver's guide", extra: () => "(In Tavi these tools are named pcx_ followed by the names above. run_script and the recording, setting and update tools are not offered.)" }))),
+        before: "Reading the driver's guide", done: "Read the driver's guide", extra: () => "(In Tavi these tools are named pcx_ followed by the names above. run_script, move_cursor, clipboard reading, actions at a point on the whole screen, and the recording, setting and update tools are not offered.)" }))),
   ];
 };
 
@@ -626,20 +682,47 @@ function fileTarget(p: string): OpenTarget | string {
   return o.kind === "file" ? o : "Give the file's full path, starting with the drive (like C:\\). Nothing was done.";
 }
 
-/** What launch_app may start: the same rules as pc_open, for every name, path, address and argument that names a place. */
+/**
+ * Programs that run commands or scripts: shells, script hosts, interpreters and the system's command tools. Started with
+ * arguments, they would do work outside pc_run, with no time limit, still going after access closes; so only bare.
+ */
+const RUNS_COMMANDS = new Set(["cmd", "command", "powershell", "powershell_ise", "pwsh", "wsl", "wslg", "bash", "sh", "zsh", "wt", "conhost", "openconsole",
+  "wscript", "cscript", "mshta", "rundll32", "regsvr32", "regsvcs", "regasm", "msiexec", "msbuild", "installutil", "cmstp", "schtasks", "at", "sc", "reg",
+  "wmic", "netsh", "forfiles", "certutil", "bitsadmin", "curl", "wget", "ssh", "git", "python", "python3", "pythonw", "py", "pyw", "node", "deno", "bun",
+  "npm", "npx", "ruby", "perl", "php", "lua", "java", "javaw", "dotnet"]);
+/** The same, as packaged apps (by family name): Windows Terminal, PowerShell, Python, the Linux distributions. */
+const RUNS_COMMANDS_FAMILY = /windowsterminal|powershell|python|nodejs|ubuntu|debian|kali|opensuse|suse|fedora|alpine|archlinux|\bwsl/i;
+/** Files Windows runs as scripts, follows as shortcuts, or installs: never started by these hands. */
+export const SCRIPT_FILE = /\.(bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|hta|lnk|url|pif|scr|reg|inf|cpl|msi|msp|py|pyw|appref-ms|settingcontent-ms|scf)$/i;
+const programKey = (p: string) => path.win32.basename(p.trim()).toLowerCase().replace(/\.(exe|com)$/, "");
+
+/**
+ * What launch_app may start: the same rules as pc_open, for every name, path, address and argument that names a place;
+ * a program that runs commands only without arguments; no script or shortcut file; none of Tavi's own addresses.
+ */
 export function launchCheck(a: { name?: string; path?: string; aumid?: string; launch_path?: string; urls?: string[]; additional_arguments?: string[] }):
   { args: Record<string, unknown>; record: string } | string {
   if (!a.name && !a.path && !a.aumid && !a.launch_path && !a.urls?.length) return "Say what to open: a name, a path, a launch_path or aumid from pcx_list_apps, or urls. Nothing was opened.";
   const args: Record<string, unknown> = { ...a };
   const shown: string[] = [];
+  const extra = (a.additional_arguments?.length ?? 0) > 0 || (a.urls?.length ?? 0) > 0;
   const packaged = (id: string): string | null => {
     const family = id.replace(/^shell:appsfolder\\/i, "").split("!")[0].replace(/_[a-z0-9]{8,}$/i, "");
     if (/\btavi\b/i.test(family)) return "Tavi is already open; the hands keep off its window. Nothing was opened.";
+    if (extra && RUNS_COMMANDS_FAMILY.test(family)) return W.RUNS_COMMANDS;
     const o = openTarget(family.slice(0, 64).replace(/[^A-Za-z0-9 ._+-]/g, "") || "app");
     return typeof o === "string" ? o : null;
   };
-  if (a.name) { const o = openTarget(a.name); if (typeof o === "string") return o; if (o.kind !== "program") return "Give a program's name (like notepad), or its full path as path. Nothing was opened."; shown.push(o.record); }
-  if (a.path) { const o = fileTarget(a.path); if (typeof o === "string") return o; args.path = o.target; shown.push(o.record); }
+  /** A program by its file: never a script or shortcut, and a command runner only bare. */
+  const program = (file: string, own = ""): string | null =>
+    SCRIPT_FILE.test(file) ? W.SCRIPT_FILE : RUNS_COMMANDS.has(programKey(file)) && (extra || own.trim() !== "") ? W.RUNS_COMMANDS : null;
+  if (a.name) {
+    const o = openTarget(a.name); if (typeof o === "string") return o;
+    if (o.kind !== "program") return "Give a program's name (like notepad), or its full path as path. Nothing was opened.";
+    const no = program(a.name); if (no) return no;
+    shown.push(o.record);
+  }
+  if (a.path) { const o = fileTarget(a.path); if (typeof o === "string") return o; const no = program(o.target); if (no) return no; args.path = o.target; shown.push(o.record); }
   if (a.aumid) {
     if (!/^[A-Za-z0-9._-]+![A-Za-z0-9._-]+$/.test(a.aumid)) return "That aumid is not in the right form (Family_id!App, from pcx_list_apps). Nothing was opened.";
     const no = packaged(a.aumid); if (no) return no; shown.push(a.aumid.split("!")[0].replace(/_[a-z0-9]{8,}$/i, ""));
@@ -651,6 +734,7 @@ export function launchCheck(a: { name?: string; path?: string; aumid?: string; l
       const m = /^"([^"]+)"\s*(.*)$/.exec(lp) ?? /^(\S+\.exe)\s*(.*)$/i.exec(lp) ?? /^(.+?\.exe)\s*(.*)$/i.exec(lp);
       if (!m) return "That launch_path is not a program's path. Use the launch_path from pcx_list_apps as it is. Nothing was opened.";
       const o = fileTarget(m[1]); if (typeof o === "string") return o;
+      const no = program(o.target, m[2]); if (no) return no;
       const rest = argumentCheck(m[2]); if (rest) return rest;
       shown.push(o.record);
     }
@@ -662,14 +746,19 @@ export function launchCheck(a: { name?: string; path?: string; aumid?: string; l
       const o = openTarget(u);
       if (typeof o === "string") return o;
       if (o.kind !== "web" || !/^https?:/i.test(o.target)) return W.NOT_A_PAGE;
+      if (isTaviAddress(o.target)) return W.TAVI_PAGES;
       urls.push(o.target); shown.push(o.record);
     }
     args.urls = urls;
   }
   return { args, record: shown.join(", ").slice(0, 300) || "a program" };
 }
-/** An argument that names a place on his PC (a drive path, a network path, a file address) is asked of the protected places. */
+/**
+ * An argument that names a script or shortcut file is refused (a program handed one may run it); one that names a place
+ * on his PC (a drive path, a network path, a file address) is asked of the protected places.
+ */
 function argumentCheck(arg: string): string | null {
+  if (arg.split(/[\s"'=,;()]+/).some((part) => SCRIPT_FILE.test(part))) return W.SCRIPT_FILE;
   if (/(^|[\s="'(,])\\\\/.test(arg)) return "Network and device paths stay closed to the hands. Nothing was opened.";
   if (/%[^%\s]+%/.test(arg)) return "Arguments with %names% are refused: give the full path instead. Nothing was opened.";
   for (const m of arg.matchAll(/[a-z]:[\\/][^"'<>|*?\r\n]*/gi)) {
@@ -696,6 +785,8 @@ type Step = { tool: StepTool; args?: Record<string, unknown>; wait_for?: Record<
 type RunSteps = { steps: Step[]; pid?: number; window_id?: number; app?: string; window?: string; delay_ms?: number; delivery_mode?: string; foreground_fallback?: boolean;
   observe?: Record<string, unknown> & { pid?: number; window_id?: number } };
 const STEP_SHAPES: Record<StepTool, z.ZodObject> = Object.fromEntries(STEP_TOOLS.map((t) => [t, z.object({ ...shapes[t], ...nameShape, timeout_ms: z.number().int().min(0).max(10_000).optional() })])) as unknown as Record<StepTool, z.ZodObject>;
+/** A step's own arguments (besides naming its target by role and name), for checking against the driver's own list. */
+export const stepArgNames = (t: StepTool) => Object.keys(shapes[t]);
 /** A step's refusal: "Step 2: <why>. Nothing was done." (nothing in the batch is sent). */
 export const stepWords = (n: number, why: string) => `Step ${n}: ${why.replace(/\s*Nothing was (done|typed( there)?)\.$/, "").replace(/\.$/, "")}. Nothing was done.`;
 const STEP_VERBS: Record<StepTool, string> = { click: "clicking", double_click: "double-clicking", right_click: "right-clicking", set_value: "setting", type_text: "typing", press_key: "pressing", hotkey: "pressing", scroll: "scrolling", drag: "dragging" };

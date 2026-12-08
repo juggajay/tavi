@@ -34,11 +34,16 @@ export type JointKind =
 
 /**
  * A fixing part (a bolt, a peg, a dowel, a screw; and what holds a splice together, Stage 19.8: a key, a folding wedge,
- * a fishplate): its kind, diameter (or thickness) and length; w, its width; steel, a steel one.
+ * a fishplate; and a loose piece let into both members across where they meet: a slip or loose tenon, a spline, a
+ * biscuit): its kind, diameter (or thickness) and length; w, its width; steel, a steel one; label, what it's called on
+ * the drawing (a loose piece's own name, "SLIP TENON").
  */
-export type Fixing = { part: number; mark: number; kind: "bolt" | "rod" | "screw" | "dowel" | "peg" | "nail" | "pin" | "key" | "wedge" | "plate"; d: number; len: number; w?: number; steel?: boolean; threaded?: boolean };
+export type Fixing = { part: number; mark: number; kind: "bolt" | "rod" | "screw" | "dowel" | "peg" | "nail" | "pin" | "key" | "wedge" | "plate" | "tenon" | "spline" | "biscuit"; d: number; len: number; w?: number; steel?: boolean; threaded?: boolean; label?: string };
 /** The round ones (a section can go through them along their length). */
-export const roundFixing = (f: Fixing) => f.kind !== "key" && f.kind !== "wedge" && f.kind !== "plate";
+export const roundFixing = (f: Fixing) => f.kind !== "key" && f.kind !== "wedge" && f.kind !== "plate" && !looseInsert(f);
+/** A loose piece let into both members (a slip tenon, a spline, a biscuit): the joint's own reinforcement, not a fixing
+ *  bought or driven in. */
+export const looseInsert = (f: Fixing) => f.kind === "tenon" || f.kind === "spline" || f.kind === "biscuit";
 
 /** One joint: where these parts meet. host: the part let into (a leg, a cabinet side); guests: the parts that go in. */
 export type JointInst = {
@@ -84,6 +89,52 @@ export type JointInst = {
   across?: number;
   /** A scarf whose ends are not cut square (under-squinted, or a post foot's bevelled shoulders): each such end. */
   squint?: Squint[];
+  /** A mitre: how it is set out (its face, its angle, the loose piece across it and where that goes). */
+  mitre?: MitreSetOut;
+  /** A birdsmouth (a level seat and a plumb cut in a member at a slope): how it is set out. */
+  seat?: SeatSetOut;
+  /** What each cut in it is, where its own kind would mislead (a mitre's cut, the housing for its slip tenon): by part,
+   *  by feature index. */
+  roles?: Map<number, Map<number, "mitre" | "housing">>;
+};
+
+/** A station of a set-out chain: a point in the model it's measured to, and what is there ("SLIP TENON"). */
+export type SetOutStation = { p: V3; what: string };
+/** A chain of sizes along a model direction, its stations in order along it. */
+export type SetOutChain = { dir: V3; st: SetOutStation[] };
+/**
+ * A mitre, set out as a maker sets it out (December 2026: a mitre with a slip tenon was measured along the model's axes,
+ * 84.9 and 90 across a 45 degree cut, sizes no one could place). face: the mitre face's normal, from the host into the
+ * guest; normal: square to both members (a section through the mitre and its loose piece is drawn square to it); the
+ * mitre's two ends, at the outside corner and the inside corner; each member's cut, degrees off square (the host's,
+ * the guest's); the loose piece let into both (a slip tenon, a spline, dowels), with its own sides' directions in the
+ * section (along the mitre first, then across it, pointing from the host to the guest); and the chains a detail must
+ * give: in the section, along the mitre (from the outside corner) and across it (the housing in each member, square to
+ * the mitre face when the piece is), and through the members' depth (the piece's thickness and where it sits).
+ */
+export type MitreSetOut = {
+  face: V3;
+  normal: V3;
+  outer: V3;
+  inner: V3;
+  angles: [number, number];
+  insert?: { part: number; axes: [V3, V3] };
+  chains: SetOutChain[];
+  depth: SetOutChain | null;
+};
+/**
+ * A notch with level and plumb faces in a member set at a slope (a rafter's birdsmouth on its plate), set out as it's cut:
+ * the section square to the member's thickness (normal), the seat measured level from the plumb cut, the plumb cut's
+ * depth from the seat, and the member's pitch written. (Measured along the model's axes it gave the box of a pitched
+ * cut, a size no line of any section gives, and the recipe's own set was refused.)
+ */
+export type SeatSetOut = { normal: V3; chains: SetOutChain[]; pitch: number; along: V3 };
+/** The sizes a chain gives, from each station to the next. */
+export const chainSizes = (c: SetOutChain) => c.st.slice(1).map((s, i) => Math.abs(dot(s.p, c.dir) - dot(c.st[i].p, c.dir)));
+/** A mitre's angle as the drawing writes it: one figure when both members are cut alike. */
+export const mitreWords = (mt: MitreSetOut, host: string, guest: string) => {
+  const [a, b] = mt.angles.map((x) => fmt(x));
+  return a === b ? `${a}° MITRE` : `MITRE ${a}° ON ${host}, ${b}° ON ${guest}`;
 };
 
 /**
@@ -309,6 +360,10 @@ function fixingOf(p: PartInfo, name: string): Fixing["kind"] | null {
   if (/\bbolts?\b|coach|\bnuts?\b|washer/.test(n)) return "bolt";
   if (/\bscrews?\b/.test(n)) return "screw";
   if (/\bnails?\b|brad/.test(n)) return "nail";
+  // (a loose piece housed in both members: a slip, loose or floating tenon, a domino; a spline or feather; a biscuit)
+  if (/\b(slip|loose|floating|false|free|fish)[ -]?tenons?\b|\bdominos?\b/.test(n)) return "tenon";
+  if (/\bsplines?\b|\bfeathers?\b|\bloose tongues?\b/.test(n)) return "spline";
+  if (/\bbiscuits?\b/.test(n)) return "biscuit";
   if (/\bpegs?\b|\bpins?\b|treenail|trenail/.test(n)) return "peg";
   if (/\bdowels?\b/.test(n)) return "dowel";
   if (/\bkeys?\b/.test(n)) return "key";
@@ -318,6 +373,23 @@ function fixingOf(p: PartInfo, name: string): Fixing["kind"] | null {
   if (p.material === "steel" && Math.max(p.T, p.W) <= 30 && p.L <= 400) return "pin";
   return null;
 }
+/** A name for more than one: "SLIP TENONS". */
+export const plural = (s: string, many = true) => (!many || /S$/.test(s) ? s : `${s}S`);
+/** What a loose piece is called on the drawing: its own name where that says what it is ("SLIP TENON"), else its kind. */
+function insertLabel(p: PartInfo, k: Fixing["kind"]): string {
+  const said = /TENON|SPLINE|FEATHER|TONGUE|BISCUIT|DOMINO/.test(p.label) ? p.label.replace(/ [A-Z]$/, "") : "";
+  return said || (k === "spline" ? "SPLINE" : k === "biscuit" ? "BISCUIT" : "LOOSE TENON");
+}
+/** A part's whole surface area (its faces). */
+function surfaceArea(polys: Poly[]): number {
+  let t = 0;
+  for (const p of polys) {
+    const [u, v] = basis(p.p.n);
+    t += Math.abs(area2d(p.v.map((x): P2 => [dot(x, u), dot(x, v)])));
+  }
+  return t;
+}
+
 /**
  * A fixing that's bought rather than made, with no cuts of its own: a bolt (with its nut and washers, threaded rod, plain
  * round steel up to 30 across), a screw or a nail. The parts schedule and the joint details say what it is and its size;
@@ -408,9 +480,10 @@ export function materialIn(polys: Poly[], box: Box3): Box3 | null {
 export function findAllJoints(m: ModelPayload, built: BuiltModel, parts: PartInfo[], marks: Mark[]): JointSet {
   const live = parts.filter((p) => built.parts[p.index].polys.length);
   const fix = new Map<number, Fixing>();
+  const fixingFor = (p: PartInfo, k: Fixing["kind"]): Fixing => ({ part: p.index, mark: p.mark, kind: k, d: Math.min(p.T, p.W), len: p.L, w: Math.max(p.T, p.W), ...(p.material === "steel" ? { steel: true } : {}), ...(k === "rod" && /thread/i.test(m.parts[p.index].name) ? { threaded: true } : {}), ...(k === "tenon" || k === "spline" || k === "biscuit" ? { label: insertLabel(p, k) } : {}) });
   for (const p of live) {
     const k = fixingOf(p, m.parts[p.index].name);
-    if (k) fix.set(p.index, { part: p.index, mark: p.mark, kind: k, d: Math.min(p.T, p.W), len: p.L, w: Math.max(p.T, p.W), ...(p.material === "steel" ? { steel: true } : {}), ...(k === "rod" && /thread/i.test(m.parts[p.index].name) ? { threaded: true } : {}) });
+    if (k) fix.set(p.index, fixingFor(p, k));
   }
   // panels and alike slats (a lattice's layers): where one unit's parts lie on each other, that's the panel, not a joint
   const unit = panelUnits(live.filter((p) => !fix.has(p.index)), built);
@@ -433,6 +506,20 @@ export function findAllJoints(m: ModelPayload, built: BuiltModel, parts: PartInf
       if (!c && !deep) continue;
       pairs.push({ a: A.index, b: B.index, c, overlap: c ? null : deep });
     }
+  // a loose piece whatever it's called: a small part with no cuts of its own, let into exactly two members and lying
+  // against them nearly all over (a slip tenon in a mitre, a spline): it's that joint's reinforcement, one place of
+  // one joint, not two joints of its own (a mitred corner came out as a halving and a slip tenon "housing", 8 places)
+  for (const p of live) {
+    if (fix.has(p.index) || unit.has(p.index) || p.features.length || panelLike(p)) continue;
+    const touching = pairs.filter((q) => (q.a === p.index || q.b === p.index) && q.c);
+    const others = touching.map((q) => (q.a === p.index ? q.b : q.a));
+    if (others.length !== 2 || others.some((o) => fix.has(o) || unit.has(o))) continue;
+    const vol = built.parts[p.index].volume;
+    if (others.some((o) => built.parts[o].volume < 4 * vol)) continue;
+    const held = touching.reduce((t, q) => t + q.c!.area, 0);
+    if (held < 0.8 * surfaceArea(built.parts[p.index].polys)) continue;
+    fix.set(p.index, fixingFor(p, p.round ? "dowel" : p.L >= 4 * p.W && p.T * 3 <= p.W ? "spline" : "tenon"));
+  }
   const isFix = (i: number) => fix.has(i);
   const pairOf = new Map<string, Pair>();
   for (const p of pairs) pairOf.set(`${Math.min(p.a, p.b)}|${Math.max(p.a, p.b)}`, p);
@@ -624,6 +711,10 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
       sb = broad(PB, allFaces(b));
     host = sa > sb + 1e-6 ? a : sb > sa + 1e-6 ? b : vol(a) >= vol(b) ? a : b;
   }
+  // a mitre: the members meet on one slanted face; whatever is cut for a loose piece across it, the larger member is the
+  // host (one way at every corner, so the corners are one joint type)
+  const mf = mitreFace(c, PA, PB);
+  if (mf) host = vol(a) >= vol(b) ? a : b;
   const guest = host === a ? b : a;
   const H = parts[host],
     G = parts[guest];
@@ -680,6 +771,12 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
       d = [0, 0, 0];
       d[k] = Math.sign(away[k]) || 1;
     }
+    // a mitre: the guest runs away from the corner along its own length (its slanted face blocks every way square)
+    const gl = drawAxis(G, 0);
+    if (mf && axisOf(gl) >= 0) {
+      const s = Math.sign(dot(away as V3, gl)) || 1;
+      d = [gl[0] * s, gl[1] * s, gl[2] * s].map((x) => Math.round(x)) as V3;
+    }
   }
   const di = axisOf(d);
   const cross2 = [0, 1, 2].filter((i) => i !== di);
@@ -690,6 +787,9 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
   const members = m.parts.filter((p, i) => !fixingOf(parts[i], p.name)).length;
   // two members of one section in line, each cut away for the other: a splice, whatever made it (19.8)
   if (spliced(built, H, G)) kind = "scarf";
+  // two members meeting on one slanted face: a mitre, whatever is cut for a loose piece across it (December 2026: the
+  // housings for a slip tenon made a mitre read as a halving)
+  else if (mf) kind = "mitre";
   else if (recipe && RECIPE_KIND[recipe] && members <= 2) kind = RECIPE_KIND[recipe];
   else if (gk.includes("tenon") && hk.includes("mortise")) kind = "mortise and tenon";
   else if (gk.includes("tenon") && hk.includes("slot")) kind = "bridle";
@@ -796,6 +896,52 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
     region = boxUnion(contact, contact);
     for (const f of fixings) region = boxUnion(region, built.parts[f.part].bbox);
   }
+  // a mitre: its sizes are the ones it's set out by (its angle, the loose piece's place along it and its housing in
+  // each member square to the mitre face), not the model's axes across a slanted cut
+  let mitre: MitreSetOut | undefined;
+  let roles: JointInst["roles"];
+  if (kind === "mitre" && c) {
+    const face = mf;
+    if (face) {
+      mitre = mitreSetOut(built, H, G, c, face, host === a, fixings, parts);
+      for (const k of Object.keys(sizes)) delete sizes[k];
+      const [ah, ag] = mitre.angles;
+      if (Math.abs(ah - ag) < 0.05) sizes.mitre = ah;
+      else ((sizes.mitreH = ah), (sizes.mitreG = ag));
+      mitre.chains.forEach((ch, i) => chainSizes(ch).forEach((v, k) => (sizes[`${i ? "x" : "a"}${k}`] = v)));
+      if (mitre.depth) chainSizes(mitre.depth).forEach((v, k) => (sizes[`t${k}`] = v));
+      // which of its cuts is the mitre and which a housing for the loose piece (the one the piece's box holds)
+      const ins = mitre.insert ? built.parts[mitre.insert.part].bbox : null;
+      roles = new Map();
+      for (const [p, fs] of [[H, hf], [G, gf]] as const) {
+        const m = new Map<number, "mitre" | "housing">();
+        for (const i of fs) {
+          if (p.features[i].hole) continue;
+          const mb = toModelBox(p, p.features[i].box);
+          m.set(i, ins && [0, 1, 2].every((k) => mb.min[k] >= ins.min[k] - 0.5 && mb.max[k] <= ins.max[k] + 0.5) ? "housing" : "mitre");
+        }
+        roles.set(p.index, m);
+      }
+    }
+  }
+  // dowelled: how deep each member's holes go, along the dowels (the dowels' own length is in the fixing's words)
+  if (kind === "dowelled" && di >= 0) {
+    const holeDepth = (p: PartInfo, fs: number[]) => Math.max(0, ...fs.map((i) => p.features[i]).filter((f) => f.hole && axisOf(drawAxis(p, f.hole.axis)) === di).map((f) => ext(toModelBox(p, f.box), di)));
+    const hd = holeDepth(H, hf),
+      gd = holeDepth(G, gf);
+    if (hd > 0.5) sizes.holeH = hd;
+    if (gd > 0.5) sizes.holeG = gd;
+  }
+  // a birdsmouth (a notch in a member at a slope, cut level and plumb): its seat, its plumb cut's depth, its pitch
+  let seat: SeatSetOut | null = null;
+  if ((kind === "birdsmouth" || kind === "notch") && c) {
+    seat = seatSetOut(H, c, host === a);
+    if (seat) {
+      for (const k of Object.keys(sizes)) delete sizes[k];
+      sizes.pitch = seat.pitch;
+      seat.chains.forEach((ch, i) => chainSizes(ch).forEach((v, k) => (sizes[`${i ? "p" : "s"}${k}`] = v)));
+    }
+  }
   // the words: its kind as drawn, its key sizes, how it's held
   let name = KIND_NAME[kind];
   if (scarf) {
@@ -806,6 +952,14 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
     if (fixings.some((f) => f.kind === "wedge")) name += ", WEDGED";
     if (fixings.some((f) => f.kind === "bolt")) name += ", BOLTED";
     else if (fixings.some((f) => f.kind === "rod")) name += ", WITH RODS";
+  } else if (kind === "mitre") {
+    // with what crosses it: its loose piece by name ("MITRE, SLIP TENON"), else dowels, bolts, screws
+    const ins = fixings.find((f) => looseInsert(f));
+    if (ins) name += ins.kind === "spline" ? ", SPLINED" : ins.kind === "biscuit" ? ", BISCUITED" : `, ${ins.label ?? "LOOSE TENON"}`;
+    else if (fixings.some((f) => f.kind === "dowel")) name += ", DOWELLED";
+    else if (fixings.some((f) => f.kind === "peg")) name += ", PEGGED";
+    else if (fixings.some((f) => f.kind === "bolt")) name += ", BOLTED";
+    else if (fixings.some((f) => f.kind === "screw" || f.kind === "nail")) name += fixings.some((f) => f.kind === "screw") ? ", SCREWED" : ", NAILED";
   } else {
     if (kind === "mortise and tenon") name = `${haunched ? "HAUNCHED " : ""}${through ? "THROUGH " : ""}MORTISE AND TENON`;
     if (kind === "halving" && lapAtEnd(H, hf) && lapAtEnd(G, gf)) name = "CORNER HALF LAP";
@@ -820,11 +974,18 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
   const tw = [sizes.inU, sizes.inV].filter((x) => x !== undefined).sort((x, y) => x - y);
   let sizesText = "";
   if (kind === "mortise and tenon" || kind === "bridle") sizesText = `TENON ${tw.map(fmt).join(" x ")} x ${fmt(sizes.len ?? 0)} LONG${sizes.gap ? `, ${fmt(sizes.gap)} CLEAR` : ""}${haunched ? `, HAUNCH ${fmt(sizes.haunch!)}${sizes.haunchW ? ` x ${fmt(sizes.haunchW)}` : ""}` : ""}`;
+  else if (seat) sizesText = `SEAT ${fmt(chainSizes(seat.chains[0])[0] ?? 0)}, ${fmt(chainSizes(seat.chains[1])[0] ?? 0)} DEEP AT THE PLUMB CUT, ${fmt(seat.pitch)}° PITCH`;
   else if (kind === "housing" || kind === "slot" || kind === "groove" || kind === "rebate" || kind === "notch" || kind === "birdsmouth" || kind === "tongue and groove") {
     const w = hc ? Math.min(...cross2.map((i) => ext(hc, i))) : 0;
     sizesText = `${KIND_NAME[kind]} ${fmt(w)} x ${fmt(sizes.depth ?? 0)} DEEP${sizes.gap ? `, ${fmt(sizes.gap)} CLEAR` : ""}`;
   } else if (kind === "halving") sizesText = `LAP ${fmt(sizes.len ?? 0)} DEEP`;
   else if (scarf) sizesText = scarf.text;
+  else if (mitre) {
+    // its angle, and the housing each side when the loose piece is square to the mitre (its depth square to the face)
+    const across = mitre.chains[1];
+    const deep = across && across.st.some((s) => s.what.includes("MITRE")) ? chainSizes(across) : [];
+    sizesText = `${mitreWords(mitre, H.label, G.label)}${deep.length === 2 ? (Math.abs(deep[0] - deep[1]) < 0.05 ? `, HOUSED ${fmt(deep[0])} EACH SIDE` : `, HOUSED ${fmt(deep[0])} AND ${fmt(deep[1])}`) : ""}`;
+  }
   // which faces meet (a butt): the guest's end, edge or face on the host's
   const faceName = (p: PartInfo, n: V3) => (Math.abs(dot(n, drawAxis(p, 0))) > 0.99 ? "END" : Math.abs(dot(n, drawAxis(p, 1))) > 0.99 ? "FACE" : "EDGE");
   let faces: string | undefined;
@@ -850,7 +1011,7 @@ function describe(m: ModelPayload, built: BuiltModel, parts: PartInfo[], a: numb
     [guest, gf],
   ]);
   for (const f of fixings) feats.set(f.part, []);
-  return { index, host, guests: [guest], fixings, parts: [host, guest, ...fixings.map((f) => f.part)], kind, name, contact, region, d, feats, sizes, sizesText, fixNote, ...(what ? { what } : {}), ...(faces ? { faces } : {}), through, haunched, hostCut: hc, hostRuns: runs, type: -1, ...(turns?.length ? { turns } : {}), ...(scarf ? { across: scarf.across } : {}), ...(scarf?.squint.length ? { squint: scarf.squint } : {}) };
+  return { index, host, guests: [guest], fixings, parts: [host, guest, ...fixings.map((f) => f.part)], kind, name, contact, region, d, feats, sizes, sizesText, fixNote, ...(what ? { what } : {}), ...(faces ? { faces } : {}), through, haunched, hostCut: hc, hostRuns: runs, type: -1, ...(turns?.length ? { turns } : {}), ...(scarf ? { across: scarf.across } : {}), ...(scarf?.squint.length ? { squint: scarf.squint } : {}), ...(mitre ? { mitre } : {}), ...(seat ? { seat } : {}), ...(roles ? { roles } : {}) };
 }
 
 /** Holes in both parts at the joint, on one line: a bolt or a dowel with no part for it in the model. */
@@ -874,6 +1035,166 @@ function spliced(built: BuiltModel, A: PartInfo, B: PartInfo) {
   for (let i = 0; i < 3; i++) if (i !== L && (Math.abs(ba.min[i] - bb.min[i]) > 1 || Math.abs(ba.max[i] - bb.max[i]) > 1)) return false;
   const ov = Math.min(ba.max[L], bb.max[L]) - Math.max(ba.min[L], bb.min[L]);
   return ov > 1 && ov < Math.min(ba.max[L] - ba.min[L], bb.max[L] - bb.min[L]) - 1;
+}
+
+/** A box's extent along a direction (its eight corners'). */
+function boxSpan(b: Box3, e: V3): [number, number] {
+  let lo = Infinity,
+    hi = -Infinity;
+  for (const i of [0, 1]) for (const j of [0, 1]) for (const k of [0, 1]) {
+    const s = dot([i ? b.max[0] : b.min[0], j ? b.max[1] : b.min[1], k ? b.max[2] : b.min[2]], e);
+    lo = Math.min(lo, s);
+    hi = Math.max(hi, s);
+  }
+  return [lo, hi];
+}
+
+/**
+ * A mitre's face: two members at an angle to each other whose faces meet on one plane, slanted to both their lengths
+ * (neither square to one nor along it): its normal (a's side), else null. A halving's or a tenon's faces lie square or
+ * along, a splice's members are in line: neither is a mitre.
+ */
+function mitreFace(c: Contact | null, A: PartInfo, B: PartInfo): V3 | null {
+  if (!c) return null;
+  const la = drawAxis(A, 0),
+    lb = drawAxis(B, 0);
+  if (Math.abs(dot(la, lb)) > 0.98) return null;
+  const total = c.faces.reduce((t, f) => t + f.area, 0);
+  const by = new Map<string, { n: V3; area: number }>();
+  for (const f of c.faces) {
+    const k = f.n.map((x) => Math.round(x * 1000)).join(",");
+    const e = by.get(k) ?? { n: f.n, area: 0 };
+    e.area += f.area;
+    by.set(k, e);
+  }
+  const top = [...by.values()].sort((x, y) => y.area - x.area)[0];
+  if (!top || top.area < 0.95 * total) return null;
+  const ca = Math.abs(dot(top.n, la)),
+    cb = Math.abs(dot(top.n, lb));
+  return ca > 0.05 && ca < 0.995 && cb > 0.05 && cb < 0.995 ? top.n : null;
+}
+
+/**
+ * How a mitre is set out (see MitreSetOut), from the model: the mitre's line from its contact, the loose piece's own
+ * sides from its faces, every station a point on the parts, so a detail can dimension each chain from what it draws.
+ */
+function mitreSetOut(built: BuiltModel, H: PartInfo, G: PartInfo, c: Contact, faceA: V3, hostIsA: boolean, fixings: Fixing[], parts: PartInfo[]): MitreSetOut {
+  const face: V3 = hostIsA ? faceA : [-faceA[0], -faceA[1], -faceA[2]];
+  const lh = drawAxis(H, 0),
+    lg = drawAxis(G, 0);
+  let N = norm(cross(lh, lg));
+  // (one way round whichever member is which, so like corners give like chains: its largest part positive)
+  const big = [0, 1, 2].reduce((i, k) => (Math.abs(N[k]) > Math.abs(N[i]) ? k : i), 0);
+  if (N[big] < 0) N = [-N[0], -N[1], -N[2]];
+  const t = norm(cross(N, face));
+  const pts = c.faces.flatMap((f) => f.pts ?? []);
+  const hb = built.parts[H.index].bbox,
+    gb = built.parts[G.index].bbox;
+  const ins = fixings.find((f) => looseInsert(f)) ?? fixings.find((f) => f.kind === "dowel" || f.kind === "peg");
+  const ib = ins ? built.parts[ins.part].bbox : null;
+  // the section's level: through the loose piece's middle, else the middle of the mitre
+  const level = ib ? dot(centre(ib), N) : (Math.min(...pts.map((p) => dot(p, N))) + Math.max(...pts.map((p) => dot(p, N)))) / 2;
+  const onLevel = (p: V3): V3 => {
+    const k = level - dot(p, N);
+    return [p[0] + N[0] * k, p[1] + N[1] * k, p[2] + N[2] * k];
+  };
+  const lo = pts.reduce((a, p) => (dot(p, t) < dot(a, t) ? p : a)),
+    hi = pts.reduce((a, p) => (dot(p, t) > dot(a, t) ? p : a));
+  // the inside corner is the end nearer both members (between their middles); the outside one the other
+  const mid = [0, 1, 2].map((k) => (centre(hb)[k] + centre(gb)[k]) / 2) as V3;
+  const flat = (p: V3) => {
+    const q = [p[0] - mid[0], p[1] - mid[1], p[2] - mid[2]] as V3;
+    const k = dot(q, N);
+    return Math.hypot(q[0] - N[0] * k, q[1] - N[1] * k, q[2] - N[2] * k);
+  };
+  const [outer, inner] = flat(lo) >= flat(hi) ? [onLevel(lo), onLevel(hi)] : [onLevel(hi), onLevel(lo)];
+  const offSquare = (l: V3) => (Math.acos(Math.min(1, Math.abs(dot(face, l)))) * 180) / Math.PI;
+  const out: MitreSetOut = { face, normal: N, outer, inner, angles: [offSquare(lh), offSquare(lg)], chains: [], depth: null };
+  if (!ins || !ib) return out;
+  // the loose piece's own sides in the section: its faces square to it (a turned tenon's sides, not its box)
+  const polys = built.parts[ins.part].polys;
+  const dirs = new Map<string, { n: V3; area: number }>();
+  for (const p of polys) {
+    if (Math.abs(dot(p.p.n, N)) > 0.01) continue;
+    const n: V3 = p.p.n[[0, 1, 2].reduce((i, k) => (Math.abs(p.p.n[k]) > Math.abs(p.p.n[i]) ? k : i), 0)] < 0 ? [-p.p.n[0], -p.p.n[1], -p.p.n[2]] : p.p.n;
+    const k = n.map((x) => Math.round(x * 200)).join(",");
+    const [u, v] = basis(p.p.n);
+    const e = dirs.get(k) ?? { n, area: 0 };
+    e.area += Math.abs(area2d(p.v.map((x): P2 => [dot(x, u), dot(x, v)])));
+    dirs.set(k, e);
+  }
+  // (a round piece, a dowel across the mitre: its own length is one of them)
+  const round = roundFixing(ins);
+  let e1: V3 = round ? drawAxis(parts[ins.part], 0) : ([...dirs.values()].sort((x, y) => y.area - x.area)[0]?.n ?? face);
+  if (Math.abs(dot(e1, N)) > 0.01) e1 = face;
+  const e2 = norm(cross(N, e1));
+  // along the mitre first (the one nearer its line), pointing from the outside corner in; across it from host to guest
+  const tl = norm([inner[0] - outer[0], inner[1] - outer[1], inner[2] - outer[2]]);
+  let [along, across] = Math.abs(Math.abs(dot(e1, tl)) - Math.abs(dot(e2, tl))) > 1e-6 ? (Math.abs(dot(e1, tl)) > Math.abs(dot(e2, tl)) ? [e1, e2] : [e2, e1]) : Math.abs(dot(e1, lh)) >= Math.abs(dot(e2, lh)) ? [e1, e2] : [e2, e1];
+  if (dot(along, tl) < 0) along = [-along[0], -along[1], -along[2]];
+  if (dot(across, face) < 0 || (Math.abs(dot(across, face)) < 1e-6 && dot(across, lh) < 0)) across = [-across[0], -across[1], -across[2]];
+  out.insert = { part: ins.part, axes: [along, across] };
+  const vs = polys.flatMap((p) => p.v);
+  const ic = onLevel(centre(ib));
+  const span = (e: V3) => [Math.min(...vs.map((v) => dot(v, e))), Math.max(...vs.map((v) => dot(v, e)))];
+  const at = (e: V3, s: number): V3 => {
+    const k = s - dot(ic, e);
+    return [ic[0] + e[0] * k, ic[1] + e[1] * k, ic[2] + e[2] * k];
+  };
+  const word = ins.label ?? (ins.kind === "dowel" ? "DOWEL" : "PEG");
+  const chain = (e: V3, extra: SetOutStation[]): SetOutChain => {
+    const st: SetOutStation[] = [...span(e).map((s) => ({ p: at(e, s), what: word })), ...extra].sort((x, y) => dot(x.p, e) - dot(y.p, e));
+    const kept: SetOutStation[] = [];
+    for (const s of st) {
+      const last = kept[kept.length - 1];
+      if (last && Math.abs(dot(s.p, e) - dot(last.p, e)) < 0.05) {
+        if (!last.what.includes(s.what)) last.what = `${last.what}, ${s.what}`;
+        continue;
+      }
+      kept.push({ ...s });
+    }
+    return { dir: e, st: kept };
+  };
+  const corners = (e: V3): SetOutStation[] => (Math.abs(dot(outer, e) - dot(inner, e)) < 0.05 ? [{ p: outer, what: "MITRE" }] : [{ p: outer, what: "OUTSIDE CORNER" }, { p: inner, what: "INSIDE CORNER" }]);
+  out.chains = [chain(along, corners(along)), chain(across, corners(across))];
+  // through the depth: the members' faces that way, and the piece in them
+  const faces: SetOutStation[] = [hb, gb].flatMap((b) => boxSpan(b, N)).map((s, i) => ({ p: at(N, s), what: i % 2 ? "BACK FACE" : "FRONT FACE" }));
+  out.depth = chain(N, faces);
+  return out;
+}
+
+/**
+ * A birdsmouth's set-out (see SeatSetOut), from the faces where the member at a slope sits on the other: the level ones
+ * (the seat) and the plumb ones square to the section (the plumb cut). Null when the member isn't at a slope, the section
+ * isn't square to a model axis, or it has no seat and plumb cut.
+ */
+function seatSetOut(H: PartInfo, c: Contact, hostIsA: boolean): SeatSetOut | null {
+  const L = drawAxis(H, 0),
+    N = drawAxis(H, 1);
+  const Z: V3 = [0, 0, 1];
+  if (axisOf(L) >= 0 || axisOf(N) < 0 || Math.abs(N[2]) > 0.01) return null;
+  const faces = c.faces.map((f) => ({ ...f, n: (hostIsA ? f.n : [-f.n[0], -f.n[1], -f.n[2]]) as V3 }));
+  const seat = faces.filter((f) => f.n[2] < -0.99 && f.pts?.length).flatMap((f) => f.pts!);
+  const plumb = faces.filter((f) => Math.abs(f.n[2]) < 0.01 && Math.abs(dot(f.n, N)) < 0.01 && f.pts?.length).flatMap((f) => f.pts!);
+  if (!seat.length || !plumb.length) return null;
+  let e = norm(cross(N, Z));
+  const at = plumb[0];
+  // level, from the plumb cut towards the seat's far end; plumb, from the seat down the plumb cut
+  if (seat.reduce((t, p) => t + dot(p, e), 0) / seat.length < dot(at, e)) e = [-e[0], -e[1], -e[2]];
+  const end = seat.reduce((m, p) => (dot(p, e) > dot(m, e) ? p : m));
+  const level = seat[0][2];
+  const bottom = plumb.reduce((m, p) => (Math.abs(p[2] - level) > Math.abs(m[2] - level) ? p : m));
+  const pitch = (Math.asin(Math.min(1, Math.abs(L[2]))) * 180) / Math.PI;
+  const along: V3 = dot(L, e) >= 0 ? L : [-L[0], -L[1], -L[2]];
+  return {
+    normal: N[[0, 1, 2].reduce((i, k) => (Math.abs(N[k]) > Math.abs(N[i]) ? k : i), 0)] < 0 ? [-N[0], -N[1], -N[2]] : N,
+    chains: [
+      { dir: e, st: [{ p: at, what: "PLUMB CUT" }, { p: end, what: "END OF SEAT" }] },
+      { dir: Z, st: [{ p: bottom, what: "FOOT OF PLUMB CUT" }, { p: seat[0], what: "SEAT" }].sort((x, y) => x.p[2] - y.p[2]) },
+    ],
+    pitch,
+    along,
+  };
 }
 
 /**
@@ -1004,7 +1325,7 @@ function fixingNote(fixings: Fixing[], kind: JointKind, note: string, H: PartInf
   if (fixings.length) {
     const groups = new Map<string, { f: Fixing; n: number }>();
     for (const f of fixings) {
-      const k = `${f.kind}|${r1(f.d)}|${r1(f.len)}|${r1(f.w ?? 0)}|${f.steel ? 1 : 0}`;
+      const k = `${f.kind}|${r1(f.d)}|${r1(f.len)}|${r1(f.w ?? 0)}|${f.steel ? 1 : 0}|${f.label ?? ""}`;
       const g = groups.get(k);
       if (g) g.n++;
       else groups.set(k, { f, n: 1 });
@@ -1023,6 +1344,10 @@ function fixingNote(fixings: Fixing[], kind: JointKind, note: string, H: PartInf
           key: many ? "KEYS" : "KEY",
           wedge: many ? "FOLDING WEDGES" : "WEDGE",
           plate: f.steel ? (many ? "STEEL PLATES" : "STEEL PLATE") : many ? "FISHPLATES" : "FISHPLATE",
+          // (a loose piece by its own name: "SLIP TENON", "SPLINE")
+          tenon: plural(f.label ?? "LOOSE TENON", many),
+          spline: plural(f.label ?? "SPLINE", many),
+          biscuit: plural(f.label ?? "BISCUIT", many),
         }[f.kind];
         const size = f.kind === "bolt" || (f.kind === "rod" && f.steel) ? `M${fmt(f.d)} x ${fmt(f.len)}` : roundFixing(f) ? `Ø${fmt(f.d)} x ${fmt(f.len)}` : `${fmt(f.d)} x ${fmt(f.w ?? f.d)} x ${fmt(f.len)}`;
         return `${n} / ${size} ${what}`;
@@ -1228,15 +1553,41 @@ export function applyDesign(js: JointSet, design: ModelDesign | undefined, m: Mo
       for (const j of t.insts) j.fixNote = said;
     }
     // what it's called, as the record names it (the owner's or the bot's word over the code's guess), everywhere it's said
+    // (but never a size the model hasn't got: a record's "20 SLIP TENON 50 X 70" over a slip tenon 20 x 84.9 x 84.9 gave
+    // the title a size no part has; then the model's own words say what it is, with its loose piece's size)
     if (rec?.name) {
-      const nm = rec.name.trim().toUpperCase().slice(0, 40);
+      const own = ownWords(t);
+      const nm = sizesHeld(rec.name, t, parts) ? rec.name.trim().toUpperCase().slice(0, 40) : t.name;
       t.name = nm;
       for (const j of t.insts) j.name = nm;
       // (and its few words on what it is, unless they only say the name again)
-      const words = rec.kind?.trim().toUpperCase().slice(0, 60);
+      const said = rec.kind?.trim().toUpperCase().slice(0, 60);
+      const words = said && sizesHeld(said, t, parts) ? said : own;
       if (words && words !== nm) t.words = words;
     }
   }
+}
+
+/** A joint's own words, from the model: its name, and the size of the loose piece across it ("MITRE, 20 x 84.9 x 84.9
+ *  SLIP TENON"). */
+function ownWords(t: JointType): string {
+  const ins = t.insts[0].fixings.find((f) => looseInsert(f));
+  return ins ? `${t.name.replace(/, [^,]*$/, "")}, ${fmt(ins.d)} x ${fmt(ins.w ?? ins.d)} x ${fmt(ins.len)} ${ins.label ?? "LOOSE TENON"}` : t.name;
+}
+
+/** Every figure in words a record gives is one the joint has (a size of its own, of a part in it, of its loose piece or
+ *  fixing, its angle), to the tenth it's written to. */
+function sizesHeld(words: string, t: JointType, parts: PartInfo[]): boolean {
+  const said = [...words.matchAll(/\d+(?:\.\d+)?/g)].map((x) => Number(x[0]));
+  if (!said.length) return true;
+  const has = new Set<number>();
+  for (const j of t.insts) {
+    for (const v of Object.values(j.sizes)) has.add(r1(v));
+    for (const i of j.parts) for (const v of [parts[i].T, parts[i].W, parts[i].L]) has.add(r1(v));
+    for (const f of j.fixings) for (const v of [f.d, f.len, f.w ?? f.d]) has.add(r1(v));
+    for (const a of j.mitre?.angles ?? []) has.add(r1(a));
+  }
+  return said.every((v) => [...has].some((h) => Math.abs(h - v) <= 0.05 + (Number.isInteger(v) ? 0.5 : 0)));
 }
 
 /**
@@ -1263,6 +1614,53 @@ export function followsRule(id: string, t: JointType, parts: PartInfo[]): boolea
       return t.kind === "scarf" && j.sizes.slope !== undefined && j.sizes.slope >= 12 - 0.05;
   }
   return null;
+}
+
+/**
+ * What a joint's detail must give (check A23), each size with what it is, and the words it must write (an angle): ONE
+ * list, read by the detail that draws them (details.ts) and the check that looks for them (checks.ts), so the two can't
+ * disagree (December 2026: the check asked a mitre's detail for a depth along the model's axes that its section had no
+ * line to measure from, and every issue was refused). A plain butt gives nothing of its own. A scarf: its splice, nibs,
+ * table, lap and its ends' set-back. A mitre: its angle written, and with a loose piece across it each chain it's set
+ * out by (along the mitre from the outside corner, across it: the housing in each member, and through the depth).
+ * Anything else: the depth of the host's cut and the length of what goes in.
+ */
+export function jointMust(inst: JointInst, butt = inst.kind === "butt"): { sizes: { what: string; value: number }[]; words: { what: string; re: RegExp; value: string }[] } {
+  const s = inst.sizes;
+  if (butt) return { sizes: [], words: [] };
+  if (inst.kind === "scarf")
+    return {
+      sizes: [
+        ["the splice's length", s.splice],
+        ["the nibs", s.nib],
+        ["the table", s.table],
+        ["the lap", s.lap],
+        // (ends that are not square, under-squinted or bevelled: how far each is set back along the members)
+        ["the ends' set-back", s.back],
+      ].flatMap(([what, v]) => (typeof v === "number" && v > 0.5 ? [{ what: what as string, value: v }] : [])),
+      words: [],
+    };
+  if (inst.kind === "mitre" && inst.mitre) {
+    const mt = inst.mitre;
+    const named = ["along the mitre", "across the mitre (the housing each side)"];
+    const sizes = [...mt.chains.map((c, i) => ({ c, what: named[i] })), ...(mt.depth ? [{ c: mt.depth, what: "through the depth" }] : [])].flatMap(({ c, what }) => chainSizes(c).flatMap((v, k) => (v > 0.5 ? [{ what: `${what}, ${c.st[k].what.toLowerCase()} to ${c.st[k + 1].what.toLowerCase()}`, value: v }] : [])));
+    const ang = mt.angles.map((a) => fmt(a));
+    return { sizes, words: [{ what: "the mitre's angle", re: /(\d+(?:\.\d+)?)° (?:MITRE|ON )/g, value: ang[0] === ang[1] ? ang[0] : ang.join(" and ") }] };
+  }
+  if (inst.seat) {
+    const named = ["the seat, from the plumb cut", "the plumb cut's depth, from the seat"];
+    return { sizes: inst.seat.chains.flatMap((c, i) => chainSizes(c).flatMap((v) => (v > 0.5 ? [{ what: named[i], value: v }] : []))), words: [{ what: "the pitch", re: /(\d+(?:\.\d+)?)° PITCH/g, value: fmt(inst.seat.pitch) }] };
+  }
+  return {
+    sizes: [
+      ["the depth of the cut", s.depth],
+      ["what goes in", s.len],
+      // (a dowelled joint: each member's holes, along the dowels)
+      ["the dowel holes' depth in the part they go into", s.holeH],
+      ["the dowel holes' depth in the part that goes on", s.holeG],
+    ].flatMap(([what, v]) => (typeof v === "number" && v > 0.5 ? [{ what: what as string, value: v }] : [])),
+    words: [],
+  };
 }
 
 /** The joint types' count of places, for the schedule. */

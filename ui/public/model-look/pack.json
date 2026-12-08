@@ -1,0 +1,90 @@
+{
+ "version": 1,
+ "made": "scripts/bake-model-look.mjs from Poly Haven textures (CC0 1.0); see CREDITS.md",
+ "tiles": {
+  "oak": [
+   3380,
+   335
+  ],
+  "walnut": [
+   1000,
+   1000
+  ],
+  "pine": [
+   1050,
+   218
+  ],
+  "hardwood": [
+   1000,
+   1000
+  ],
+  "ply": [
+   500,
+   500
+  ],
+  "concrete": [
+   2000,
+   2000
+  ]
+ },
+ "sizes": {
+  "desktop": {
+   "total": 2543210,
+   "files": {
+    "oak-color.webp": 92288,
+    "oak-normal.webp": 3862,
+    "oak-rough.webp": 15688,
+    "walnut-color.webp": 222126,
+    "walnut-normal.webp": 73122,
+    "walnut-rough.webp": 380934,
+    "pine-color.webp": 89812,
+    "pine-normal.webp": 10626,
+    "pine-rough.webp": 1626,
+    "hardwood-color.webp": 424644,
+    "hardwood-normal.webp": 72918,
+    "hardwood-rough.webp": 213908,
+    "ply-color.webp": 422812,
+    "ply-normal.webp": 64038,
+    "ply-rough.webp": 135142,
+    "concrete-color.webp": 88476,
+    "concrete-normal.webp": 36254,
+    "concrete-rough.webp": 66852,
+    "oak-end-color.webp": 36658,
+    "walnut-end-color.webp": 18574,
+    "pine-end-color.webp": 31894,
+    "hardwood-end-color.webp": 25260,
+    "ply-edge-color.webp": 8910,
+    "mdf-color.webp": 6786
+   }
+  },
+  "phone": {
+   "total": 694964,
+   "files": {
+    "oak-color.webp": 31136,
+    "oak-normal.webp": 1152,
+    "oak-rough.webp": 4210,
+    "walnut-color.webp": 52424,
+    "walnut-normal.webp": 10828,
+    "walnut-rough.webp": 79624,
+    "pine-color.webp": 25880,
+    "pine-normal.webp": 3390,
+    "pine-rough.webp": 812,
+    "hardwood-color.webp": 74108,
+    "hardwood-normal.webp": 15506,
+    "hardwood-rough.webp": 30740,
+    "ply-color.webp": 205520,
+    "ply-normal.webp": 22604,
+    "ply-rough.webp": 48578,
+    "concrete-color.webp": 24526,
+    "concrete-normal.webp": 3030,
+    "concrete-rough.webp": 13566,
+    "oak-end-color.webp": 12966,
+    "walnut-end-color.webp": 6504,
+    "pine-end-color.webp": 12850,
+    "hardwood-end-color.webp": 7874,
+    "ply-edge-color.webp": 3876,
+    "mdf-color.webp": 3260
+   }
+  }
+ }
+}

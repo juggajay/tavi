@@ -5,6 +5,9 @@ import { modelViewOptions } from "./options";
 // turns it, two pinch and pan, with a glide; double-tap fits it back. Two controls: Pull apart and Sizes. It draws only
 // when something changes, at most once a screen frame, and softens a little while moving if that's what it takes to stay
 // smooth (9.8). It also draws pictures for the assistant (look_at_model) and makes files (save_model).
+// The everyday look (real-look.ts): once the model is on screen in the drawn look above, and unless the setting
+// ui.model_real_look is off, the real look's own chunk and the pictures this model's materials use are fetched, and the
+// parts change over to real wood (and stone and steel) in one frame. If they can't be had it stays as it is, quietly.
 import "./viewer.css";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -18,8 +21,25 @@ import { clientId } from "../gateway";
 import { supportsRoom, roomFile } from "./room";
 import { openRoomSheet } from "./room-sheet";
 import { makeButton, type MakeOpts } from "./make-menu";
+import type { RealLook, RestShade } from "./real-look";
 
 export const MODEL_FOOT = "Model only. Check every size before you make it.";
+
+/** Whether the real look is wanted: the setting ui.model_real_look, on unless he turned it off. A screen that can't ask
+ *  (an older gateway, a test server) keeps it on; the pack itself failing is handled where it's fetched. */
+async function realLookWanted() {
+  try {
+    const r = await fetch("/api/settings", { cache: "no-store" });
+    if (!r.ok) return true;
+    const j = (await r.json()) as Record<string, unknown> & { values?: Record<string, unknown> };
+    return (j.values ?? j)["ui.model_real_look"] !== false;
+  } catch {
+    return true;
+  }
+}
+/** The drawn look's light (as it has been since Stage 9.4); the real look's is STAGE in real-look.ts. */
+const DRAWN = { exposure: 0.92, key: 1.75, keyDir: [-0.5, -0.62, 1.9] as P3, fill: 0.25, env: 0.75 };
+type Stage = { toneMapping: number; exposure: number; key: number; keyDir: P3; fill: number; env: number; shadowRadius: number; shadowSamples: number; floor: number };
 
 /** The viewer in a host, or null with a plain line in its place when this screen can't do 3D (no WebGL). */
 export function open(host: HTMLElement, payload: ModelPayload, opts: ViewerOpts = {}): Viewer3D | null {
@@ -34,7 +54,8 @@ export function open(host: HTMLElement, payload: ModelPayload, opts: ViewerOpts 
 export type CamState = { pos: [number, number, number]; target: [number, number, number] };
 /** actions: more buttons for the row under the model (the desktop's Open project space); onReady: the viewer, once drawn;
  *  make: the item and the app's way of sending, for Make… on the row (make-menu.ts). */
-export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean; actions?: HTMLElement[]; onReady?: (v: Viewer3D) => void; onError?: (message: string) => void; make?: MakeOpts };
+/** realLook: false keeps the drawn look whatever the setting says. */
+export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean; actions?: HTMLElement[]; onReady?: (v: Viewer3D) => void; onError?: (message: string) => void; make?: MakeOpts; realLook?: boolean };
 type P3 = [number, number, number];
 /** What the project space asks to see: parts lit (picked), one under the pointer, and parts hidden; the rest dim while any are lit. */
 /** marks: a change drawn before it is saved: parts that would be new, changed, and removed (those as ghosts), each in its colour. */
@@ -60,7 +81,9 @@ const ICON_APART =
 const ICON_SIZES = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 13h14M3 10.5v5M17 10.5v5M6 13v-1.5M9 13v-2.5M12 13v-1.5M15 13v-2.5"/></svg>';
 const ICON_ROOM = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.6 15.6 5.8v6.3L10 15.3 4.4 12.1V5.8Z"/><path d="M4.4 5.8 10 9l5.6-3.2M10 9v6.3M2.5 17.5h15"/></svg>';
 
-type PartView = { group: THREE.Group; mesh: THREE.Mesh; apart: THREE.Vector3; id: string; name: string };
+/** plain: the drawn look's materials (kept for flat colour, files and when the real look isn't there); real: the real
+ *  look's, once it has arrived. index: its place in the model's list; tint: its own slight shade. */
+type PartView = { group: THREE.Group; mesh: THREE.Mesh; apart: THREE.Vector3; id: string; name: string; index: number; tint: number; plain: THREE.Material[]; real?: THREE.Material[] };
 /** Frame times while it moves: the average of the last few frames, and the whole movement's for the meter. */
 type Motion = { n: number; sum: number; worst: number; last: number; recent: number[] };
 /** Slower than this on average over the last RECENT frames while moving (about 45 a second): draw it softer. */
@@ -117,6 +140,18 @@ export class Viewer3D {
   /** Each part's view by its place in the model's list (a part cut away to nothing has none). */
   private byIndex: (PartView | undefined)[] = [];
   private edgeMat!: THREE.LineBasicMaterial;
+  private fill: THREE.HemisphereLight;
+  private lightAt!: { centre: THREE.Vector3; R: number };
+  /** The real look, once it is on (its pictures and materials), and its soft shading at rest. */
+  private realLook: RealLook | null = null;
+  private shade: RestShade | null = null;
+  /** Settles once the real look is on, or won't be (off, or its pictures couldn't be had). Pictures wait for it. */
+  readonly lookReady: Promise<void>;
+  /** Parts faded to see-through (a part asked for by its number) or ghosts (a part a change would take away): the
+   *  soft shading is left out then, as it would show through them. */
+  private faded = false;
+  private ghosts = false;
+  private lastLook: SpaceLook | null = null;
 
   constructor(
     host: HTMLElement,
@@ -196,7 +231,7 @@ export class Viewer3D {
       for (const gr of p.mesh.groups) g.addGroup(gr.start, gr.count, gr.mat);
       g.computeBoundingSphere();
       const tint = 0.93 + 0.1 * (((i * 7919 + p.id.length * 31) % 17) / 16);
-      const mats = materialsFor(p.material, tint, this.tex);
+      const mats: THREE.Material[] = materialsFor(p.material, tint, this.tex);
       const mesh = new THREE.Mesh(g, mats);
       mesh.name = p.name;
       mesh.castShadow = true;
@@ -214,7 +249,7 @@ export class Viewer3D {
       }
       this.disposables.push(g, ...new Set(mats));
       this.model.add(group);
-      this.parts.push({ group, mesh, apart: V(p.apart), id: p.id, name: p.name });
+      this.parts.push({ group, mesh, apart: V(p.apart), id: p.id, name: p.name, index: i, tint, plain: mats });
       this.byIndex[i] = this.parts[this.parts.length - 1];
     });
     this.edgeMat = edgeMat;
@@ -225,8 +260,9 @@ export class Viewer3D {
     const size = all.getSize(new THREE.Vector3());
     const centre = all.getCenter(new THREE.Vector3());
     const R = Math.max(size.x, size.y, size.z, 1);
-    this.key = new THREE.DirectionalLight(0xfff8ee, 1.75);
-    this.key.position.copy(centre).add(new THREE.Vector3(-0.5, -0.62, 1.9).multiplyScalar(R * 1.6));
+    this.key = new THREE.DirectionalLight(0xfff8ee, DRAWN.key);
+    this.lightAt = { centre: centre.clone(), R };
+    this.key.position.copy(centre).add(V(DRAWN.keyDir).multiplyScalar(R * 1.6));
     this.key.target.position.copy(centre);
     this.key.castShadow = true;
     const sm = opts.phone ? 1024 : 2048;
@@ -241,7 +277,7 @@ export class Viewer3D {
     this.key.shadow.radius = 6;
     this.scene.add(this.key, this.key.target);
     this.renderer.shadowMap.needsUpdate = true; // drawn with the first frame
-    const fill = new THREE.HemisphereLight(0xfff6ea, 0x8a8478, 0.25);
+    const fill = (this.fill = new THREE.HemisphereLight(0xfff6ea, 0x8a8478, DRAWN.fill));
     fill.position.set(0, 0, 1);
     this.scene.add(fill);
     const floorGeo = new THREE.PlaneGeometry(R * 12, R * 12);
@@ -324,18 +360,108 @@ export class Viewer3D {
     const make = opts.make ? makeButton(opts.make) : null;
     if (make) (this.stage.querySelector(".m3-bar")!.append(make.button), this.disposables.push({ dispose: make.off }));
     if (opts.actions?.length) this.stage.querySelector(".m3-bar")!.append(...opts.actions);
+    host.dataset.realLook = "drawn";
+    this.lookReady = opts.realLook === false ? Promise.resolve() : this.startLook().catch(() => { if (!this.dead) this.root.dataset.realLook = "drawn"; });
+    // the checks (a page opened with ?test) reach the newest viewer here, to read its materials and time its frames
+    if (/[?&]test(?:[&=]|$)/.test(location.search)) (window as unknown as { __m3?: Viewer3D }).__m3 = this;
     opts.onState?.();
     opts.onReady?.(this);
   }
 
+  /* ---------- the real look: fetched after the model is on screen, swapped in in one frame ---------- */
+  /** Every material a part has (the drawn look's and the real look's), for changes that apply to both. */
+  private mats(v: PartView) {
+    return [...new Set([...v.plain, ...(v.real ?? [])])];
+  }
+  /** The light, tone and shadow for the drawn look or the real one (real: STAGE from real-look.ts). */
+  private stageFor(real: Stage | null, lightsToo = true) {
+    const r = this.renderer;
+    r.toneMapping = real ? real.toneMapping : THREE.ACESFilmicToneMapping;
+    r.toneMappingExposure = real ? real.exposure : DRAWN.exposure;
+    r.shadowMap.type = real ? THREE.VSMShadowMap : THREE.PCFShadowMap;
+    if (!lightsToo) return;
+    this.key.intensity = real ? real.key : DRAWN.key;
+    // the same distance away, from its own direction (the real look's comes more from the front, so fronts aren't dark)
+    const { centre, R } = this.lightAt;
+    this.key.position.copy(centre).add(V(real ? real.keyDir : DRAWN.keyDir).normalize().multiplyScalar(R * 1.6 * V(DRAWN.keyDir).length()));
+    (this.floor.material as THREE.Material).opacity = real ? real.floor : 0.17;
+    this.key.shadow.radius = real ? real.shadowRadius : 6;
+    this.key.shadow.blurSamples = real ? real.shadowSamples : 8;
+    this.fill.intensity = real ? real.fill : DRAWN.fill;
+    this.scene.environmentIntensity = real ? real.env : DRAWN.env;
+  }
+  private async startLook() {
+    if (!(await realLookWanted())) return void (this.root.dataset.realLook = "off");
+    if (this.dead) return;
+    this.root.dataset.realLook = "loading";
+    const mod = await import("./real-look");
+    if (this.dead) return;
+    const phone = !!this.opts.phone;
+    const look = new mod.RealLook(this.renderer, phone ? "phone" : "desktop", Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
+    const used = [...new Set(this.parts.map((v) => this.built.parts[v.index].material))];
+    if (!(await look.load(used)) || this.dead) {
+      look.dispose();
+      if (!this.dead) this.root.dataset.realLook = "drawn"; // the pack couldn't be had: the drawn look stays, nothing said
+      return;
+    }
+    // the new materials (each part's state copied over: faded, cut), eased edges on the shapes, and everything the first
+    // frame will draw compiled while the drawn look stays on screen, so the change is one frame with no stall
+    const temp = new THREE.Group();
+    for (const v of this.parts) {
+      const p = this.built.parts[v.index];
+      mod.easeGeometry(v.mesh.geometry, p.mesh!.positions, p.mesh!.normals);
+      v.real = look.materials(p.material, v.tint);
+      v.real.forEach((m, k) => {
+        const from = v.plain[k] ?? v.plain[0];
+        m.transparent = from.transparent;
+        m.opacity = from.opacity;
+        m.depthWrite = from.depthWrite;
+        m.clippingPlanes = from.clippingPlanes;
+        m.clipShadows = from.clipShadows;
+      });
+      temp.add(new THREE.Mesh(v.mesh.geometry, v.real), new THREE.Mesh(v.mesh.geometry, v.plain));
+    }
+    temp.add(new THREE.Mesh(this.floor.geometry, this.floor.material));
+    const lines = this.parts.flatMap((v) => v.group.children.filter((c) => c !== v.mesh))[0] as THREE.LineSegments | undefined;
+    if (lines) for (const m of [this.edgeMat, ...(this.edgeDim ? [this.edgeDim] : [])]) temp.add(new THREE.LineSegments(lines.geometry, m));
+    look.upload();
+    this.stageFor(mod.STAGE, false);
+    const compiled = this.renderer.compileAsync(temp, this.camera, this.scene);
+    this.stageFor(null, false); // back as it was until the swap: a frame drawn meanwhile needs nothing new
+    await compiled;
+    if (this.dead) return look.dispose();
+    this.realLook = look;
+    const size = this.built.bbox.max.map((v, i) => v - this.built.bbox.min[i]);
+    this.shade = new mod.RestShade(this.scene, this.camera, Math.max(...size, 1), phone);
+    this.stageFor(mod.STAGE);
+    for (const v of this.parts) v.mesh.material = v.real!;
+    if (this.lastLook) {
+      this.lookKey = ""; // marks, steps and a picked part go back to flat colour on the parts that have them
+      this.setLook(this.lastLook);
+    }
+    this.renderer.shadowMap.needsUpdate = true;
+    this.root.dataset.realLook = "real";
+    this.root.dataset.realLookFiles = String(look.files.length);
+    // for the checks: how many of the parts' materials now carry a picture, and how many of those a normal map too
+    const real = new Set(this.parts.flatMap((v) => v.real!)) as Set<THREE.MeshStandardMaterial>;
+    this.root.dataset.realLookMaps = `${[...real].filter((m) => m.map).length},${[...real].filter((m) => m.normalMap).length},${real.size}`;
+    this.request();
+  }
+  /** Pictures wait for the real look to settle (a few seconds at most), so the assistant sees what he sees. */
+  private settled() {
+    return Promise.race([this.lookReady, new Promise<void>((r) => setTimeout(r, 4000))]);
+  }
+
   private lightParts(lights: (n: number) => boolean) {
     const lit: string[] = [];
+    this.faded = false;
     this.parts.forEach((p, n) => {
       const on = lights(n);
       if (on) lit.push(p.id);
+      else this.faded = true;
       p.mesh.castShadow = on;
       p.mesh.receiveShadow = on;
-      for (const material of Array.isArray(p.mesh.material) ? p.mesh.material : [p.mesh.material]) {
+      for (const material of this.mats(p)) {
         material.transparent = !on; material.opacity = on ? 1 : 0.12; material.depthWrite = on; material.needsUpdate = true;
       }
       for (const edge of p.group.children) if (edge !== p.mesh) edge.visible = on;
@@ -684,8 +810,17 @@ export class Viewer3D {
     this.parts.forEach((p, i) => p.group.position.copy(p.apart).multiplyScalar(this.opts.assembly && i < this.assemblyStep ? 0 : this.apartT));
     this.renderer.shadowMap.needsUpdate = true;
   }
+  /** The real look's soft shading: only at rest, and not through see-through parts or a cut. */
+  private shadeOn() {
+    return !!this.shade && !this.faded && !this.ghosts && !this.clipPlane && this.floor.visible;
+  }
   private draw() {
     this.renderer.render(this.scene, this.camera);
+    if (this.shadeOn() && !this.motion && !this.interacting && !this.camAnim && !this.apartAnim) {
+      const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+      const k = this.opts.phone ? 0.5 : 1; // the phone works it out at half size; it's soft anyway
+      this.shade!.draw(this.renderer, Math.max(1, Math.round(size.x * k)), Math.max(1, Math.round(size.y * k)));
+    }
     for (const f of this.frameHooks) f();
     // the sizes: drawn each frame only while they're on; cleared and hidden once when they go off
     // Part numbers belong where they are used: the assembly view (they match the cut list and the labels) and a part
@@ -858,6 +993,7 @@ export class Viewer3D {
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(w, h, false);
     this.renderer.render(this.scene, cam);
+    if (this.shadeOn()) this.shade!.draw(this.renderer, w, h);
     const out = document.createElement("canvas");
     out.width = w;
     out.height = h;
@@ -887,17 +1023,20 @@ export class Viewer3D {
   }
   /** Pictures for the assistant, 1024 px square, sizes shown when the model has them. */
   async pictures(views: ModelShot[]): Promise<Blob[]> {
+    await this.settled();
     const out: Blob[] = [];
     for (const v of views) out.push(await this.blob(this.shoot(1024, 1024, v, true)));
     return out;
   }
   /** The view on screen as a picture to keep: twice the screen's size, at most 2048 on its long side. */
   async picture(): Promise<Blob> {
+    await this.settled();
     const r = this.stage.getBoundingClientRect();
     const k = Math.min(2048 / Math.max(r.width, r.height, 1), 2);
     return this.blob(this.shoot(Math.round(r.width * k), Math.round(r.height * k), null, this.sizesOn));
   }
-  /** The model put together, its meshes only, for a 3D file. glb: metres and y up, as glTF wants; stl: millimetres, z up. */
+  /** The model put together, its meshes only, for a 3D file. glb: metres and y up, as glTF wants; stl: millimetres, z up.
+   *  The files keep the drawn look's materials, as before the real look. */
   private exportRoot(gltf: boolean) {
     const root = new THREE.Group();
     root.name = this.opts.title ?? "Model";
@@ -910,7 +1049,13 @@ export class Viewer3D {
     for (const p of this.parts) {
       const mesh = p.group.children.find((c) => (c as THREE.Mesh).isMesh) as THREE.Mesh | undefined;
       if (!mesh) continue;
-      const m = new THREE.Mesh(mesh.geometry, mesh.material);
+      // the shape's own attributes only (the real look's eased-edge ones stay out of the file)
+      const src = this.built.parts[p.index].mesh!, g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(src.positions, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(src.normals, 3));
+      g.setAttribute("uv", new THREE.BufferAttribute(src.uvs, 2));
+      for (const gr of src.groups) g.addGroup(gr.start, gr.count, gr.mat);
+      const m = new THREE.Mesh(g, p.plain);
       m.name = p.name;
       holder.add(m);
     }
@@ -1080,6 +1225,7 @@ export class Viewer3D {
    * the paper while any are lit. Only parts whose look changed are touched; colours only, so no drawing code changes.
    */
   setLook(look: SpaceLook) {
+    this.lastLook = look;
     const lit = new Set(look.lit ?? []), hidden = new Set(look.hidden ?? []);
     const pick = new THREE.Color(look.pick ?? "#2E7FD6"), paper = new THREE.Color(look.paper ?? "#F5EEE5"), dim = look.dim ?? 0.35;
     const m = look.marks, marked = m ? [new Set(m.added), new Set(m.changed), new Set(m.removed)] : null, tints = m ? m.colours.map((c) => new THREE.Color(c)) : [];
@@ -1100,6 +1246,7 @@ export class Viewer3D {
       this.paint(v, state, state >= 4 ? tints[state - 4] : pick, paper, dim);
     });
     this.hiddenSet = hidden;
+    this.ghosts = this.looks!.includes(6);
     if (shadows) this.renderer.shadowMap.needsUpdate = true;
     this.root.dataset.lit = [...lit].map((n) => this.byIndex[n]?.id).filter(Boolean).join(",");
     this.root.dataset.hidden = String(hidden.size);
@@ -1108,6 +1255,12 @@ export class Viewer3D {
     this.redraw();
   }
   private paint(v: PartView, state: number, pick: THREE.Color, paper: THREE.Color, dim: number) {
+    // with the real look on, a picked part, marks and steps (and ghosts) are drawn in the drawn look's flat colour as
+    // before, so they read clearly; hovered and dimmed parts keep their real wood
+    if (v.real) {
+      const want = state === 2 || state >= 4 ? v.plain : v.real;
+      if (v.mesh.material !== want) (v.mesh.material = want), (v.mesh.castShadow = state !== 6);
+    }
     const mats = new Set(Array.isArray(v.mesh.material) ? v.mesh.material : [v.mesh.material]) as Set<THREE.MeshStandardMaterial>;
     for (const m of mats) {
       const base = (m.userData.base ??= m.color.clone()) as THREE.Color;
@@ -1141,12 +1294,86 @@ export class Viewer3D {
       this.renderer.localClippingEnabled = !!clip;
       const planes = clip ? [this.clipPlane!] : null;
       const all = new Set<THREE.Material>([this.edgeMat, ...(this.edgeDim ? [this.edgeDim] : [])]);
-      for (const v of this.parts) for (const m of Array.isArray(v.mesh.material) ? v.mesh.material : [v.mesh.material]) all.add(m);
+      for (const v of this.parts) for (const m of this.mats(v)) all.add(m);
       for (const m of all) (m.clippingPlanes = planes), (m.clipShadows = true), (m.needsUpdate = true);
     }
     this.renderer.shadowMap.needsUpdate = true;
     this.root.dataset.clip = clip ? `${"xyz"[clip.axis]},${Math.round(clip.at)},${clip.keep}` : "";
     this.redraw();
+  }
+  /** Turning and panning with the pointer on or off (the project space's Shift-drag box takes the drag instead). */
+  setOrbit(on: boolean) {
+    this.controls.enabled = on;
+  }
+  private idTarget: THREE.WebGLRenderTarget | null = null;
+  private idMats: THREE.MeshBasicMaterial[] = [];
+  /**
+   * The parts that can be seen inside a box on the screen (client px), for the project space's box pick: the model is
+   * drawn once more, off screen, each part in a flat colour of its own and nothing else (no light, edges, floor or
+   * shadow), as large as the canvas; then every `step`th pixel of the box each way is read, as a grid of lines of sight,
+   * and a part met by at least `min` of them counts (a sliver showing past another part counts; one wholly behind
+   * another never does). Hidden parts and the side a cut hides aren't drawn, so they are never found. Pulled apart, the
+   * parts are found where they are on the screen. Most seen first.
+   */
+  partsIn(rect: { left: number; top: number; right: number; bottom: number }, step = 2, min = 2): { index: number; id: string; seen: number }[] {
+    const c = this.canvas,
+      r = c.getBoundingClientRect();
+    const W = Math.max(1, c.clientWidth),
+      H = Math.max(1, c.clientHeight);
+    const x0 = Math.max(0, Math.floor(rect.left - r.left)),
+      x1 = Math.min(W, Math.ceil(rect.right - r.left));
+    const y0 = Math.max(0, Math.floor(rect.top - r.top)),
+      y1 = Math.min(H, Math.ceil(rect.bottom - r.top));
+    if (x1 - x0 < 1 || y1 - y0 < 1) return [];
+    const target = (this.idTarget ??= new THREE.WebGLRenderTarget(W, H));
+    target.setSize(W, H);
+    // each part in its own colour: its place in the model's list plus one, in the red, green and blue bytes (0: nothing)
+    const swapped: [PartView, THREE.Material | THREE.Material[]][] = [];
+    const lines: THREE.Object3D[] = [];
+    for (const v of this.parts) {
+      if (!v.group.visible) continue;
+      let m = this.idMats[v.index];
+      if (!m) {
+        const k = v.index + 1;
+        m = this.idMats[v.index] = new THREE.MeshBasicMaterial({ color: new THREE.Color(((k >> 16) & 255) / 255, ((k >> 8) & 255) / 255, (k & 255) / 255), toneMapped: false });
+        this.disposables.push(m);
+      }
+      const planes = this.clipPlane ? [this.clipPlane] : null;
+      if (!!m.clippingPlanes !== !!planes) (m.clippingPlanes = planes), (m.needsUpdate = true);
+      swapped.push([v, v.mesh.material]);
+      v.mesh.material = m;
+      for (const e of v.group.children) if (e !== v.mesh && e.visible) (e.visible = false), lines.push(e);
+    }
+    const floor = this.floor.visible,
+      shadows = this.renderer.shadowMap.needsUpdate;
+    this.floor.visible = false;
+    this.renderer.shadowMap.needsUpdate = false;
+    const w = x1 - x0,
+      h = y1 - y0,
+      px = new Uint8Array(w * h * 4);
+    try {
+      this.renderer.setRenderTarget(target);
+      this.renderer.render(this.scene, this.camera);
+      // (a picture's rows run from the bottom up)
+      this.renderer.readRenderTargetPixels(target, x0, H - y1, w, h, px);
+    } finally {
+      this.renderer.setRenderTarget(null);
+      for (const [v, m] of swapped) v.mesh.material = m;
+      for (const e of lines) e.visible = true;
+      this.floor.visible = floor;
+      this.renderer.shadowMap.needsUpdate = shadows;
+    }
+    const seen = new Map<number, number>();
+    for (let y = Math.floor(step / 2); y < h; y += step)
+      for (let x = Math.floor(step / 2); x < w; x += step) {
+        const k = (y * w + x) * 4,
+          id = (px[k] << 16) | (px[k + 1] << 8) | px[k + 2];
+        if (id) seen.set(id - 1, (seen.get(id - 1) ?? 0) + 1);
+      }
+    return [...seen]
+      .filter(([n, s]) => s >= min && this.byIndex[n])
+      .sort((a, b) => b[1] - a[1])
+      .map(([n, s]) => ({ index: n, id: this.byIndex[n]!.id, seen: s }));
   }
   /** Glide to a camera place kept earlier (a saved view), and hold it there. */
   glideTo(s: CamState) {
@@ -1165,6 +1392,9 @@ export class Viewer3D {
     this.ro.disconnect();
     this.controls.dispose();
     for (const d of this.disposables) d.dispose();
+    this.realLook?.dispose();
+    this.shade?.dispose();
+    this.idTarget?.dispose();
     this.tex.dispose();
     this.env.dispose();
     this.key.shadow.map?.dispose();

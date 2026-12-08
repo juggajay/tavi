@@ -20,7 +20,8 @@ export const desktopMake: MakeHost = {
     if (!bot) throw new Error("There's no bot to ask yet. Add one first.");
     const name = useStore.getState().bots.find((b) => b.id === bot)?.name ?? "That bot";
     try {
-      await request(`/bots/${encodeURIComponent(bot)}/messages`, "POST", { text, client_id: socketId() });
+      // the menu's words, marked as the app's (by_app): his request, but never his own words for his PC
+      await request(`/bots/${encodeURIComponent(bot)}/messages`, "POST", { text, client_id: socketId(), by_app: true });
     } catch (e) {
       const status = e instanceof RequestError ? e.status : 0;
       if (status === 401 || status === 403) throw new Error(`You can't ask ${name} from this screen.`);

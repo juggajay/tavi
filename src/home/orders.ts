@@ -96,11 +96,13 @@ const squash = (text: string) => text.replace(/\s+/g, " ").trim();
 /** Words as speech or typing gives them, made plain: small letters, no punctuation or double quotes. An apostrophe inside a word is kept. */
 const plain = (text: string) => squash(text.toLowerCase().replace(/[’‘]/g, "'").replace(/["“”]/g, " ").replace(/[,.!?;:…—–-]+/g, " ")).replace(/^'+|'+$/g, "");
 const PLAIN_YES = "(?:yes|yeah|yep|yup)";
-const YES_WORD = "(?:yes|yeah|yep|yup|ok|okay|sure|alright|right|righto|great|perfect|lovely|cool|sounds good|looks good|all good)";
+const YES_WORD = "(?:yes|yeah|yep|yup|ok|okay|sure|alright|right|righto|great|perfect|lovely|cool|sweet|sweet as|nice|good|fine|awesome|excellent|brilliant|sounds good|looks good|all good|(?:that's|thats|that is) (?:fine|good|great|perfect|right))";
 const POLITE = "(?:please|thanks|thank you|thankyou|cheers|ta|mate)";
 const THING = "(?:it|that|this|them|the groceries|(?:the|that|this|my) (?:grocery )?order)";
-const PLACE = `(?:order(?: (?:it|that|this|them|the groceries))?|place ${THING}|go ahead(?: and (?:order(?: ${THING})?|place ${THING}))?|go for it|do it|put ${THING} (?:through|in)|send ${THING}(?: (?:through|off|in))?)`;
+const PLACE = `(?:order(?: (?:it|that|this|them|the groceries))?|place ${THING}|go ahead(?: and (?:order(?: ${THING})?|place ${THING}))?|go for it|go on(?: then)?|do it|put ${THING} (?:through|in)|send ${THING}(?: (?:through|off|in))?)`;
 const ASKING = "(?:(?:can|could|would) you (?:please )?|you (?:can|could|may) )";
+/** Yes-words (and "mate") before the ordering words: "yeah mate, go for it", "sweet, place it", "that's fine, order it". */
+const LEAD = `(?:(?:${YES_WORD}|mate) )*`;
 /**
  * The owner's words that clearly say "place it", and nothing else. Two kinds, each the whole of what he said:
  * - a plain yes to the order question: "yes", "yeah", "yep", "yup", with polite words after ("yes please", "yeah
@@ -111,19 +113,54 @@ const ASKING = "(?:(?:can|could|would) you (?:please )?|you (?:can|could|may) )"
  *   now", "you can place the order", "yes you can order it", "yep, do it".
  * A question, a condition ("yes but…", "order it tomorrow") or anything added ("…and add rice") is not one. Speech
  * arrives with its own punctuation and capitals, so those are ignored; an apostrophe is kept, so "don't order it" can
- * never match.
+ * never match. Words said as a question ("Yes?", "Order it?", "Go ahead?") are asking, not approving: with a "?" only the
+ * asking-to-order kind counts ("can you place the order?", "could you place it now?").
  */
-const YES = new RegExp(`^(?:(?:um|uh|erm) )?(?:(?:${YES_WORD} )*(?:please )?${ASKING}?${PLACE}(?: (?:now|for me|${POLITE}))*|(?:${YES_WORD} )*${PLAIN_YES}(?: ${POLITE})*)$`);
-export const clearYes = (text: string) => YES.test(plain(text));
+const YES = new RegExp(`^(?:(?:um|uh|erm) )?(?:${LEAD}(?:please )?${ASKING}?(?:${PLACE} )?${PLACE}(?: (?:now|for me|${POLITE}))*|${LEAD}${PLAIN_YES}(?: ${POLITE})*)$`);
+const ASKED_YES = new RegExp(`^(?:(?:um|uh|erm) )?${LEAD}(?:please )?${ASKING}(?:${PLACE} )?${PLACE}(?: (?:now|for me|${POLITE}))*$`);
+export const clearYes = (text: string) => (/[?？]/.test(text) ? ASKED_YES : YES).test(plain(text));
+/** The words that may come in an earlier piece of his answer, besides a clear yes: yes-words, fillers and "I know". */
+const FILLER_WORDS = new Set(["yes", "yeah", "yep", "yup", "ok", "okay", "sure", "alright", "right", "righto", "great", "perfect", "lovely", "cool", "sweet", "nice", "good", "fine",
+  "um", "uh", "erm", "so", "look", "well", "mate", "thanks", "please", "cheers", "ta"]);
+const FILLER_PHRASES = /(?<= )(?:thank you|sounds good|looks good|all good|i know|you (?:just )?told me(?: that)?)(?= )/g;
+/**
+ * Whether an earlier piece of his answer holds nothing but yes: itself a clear yes, or only yes-words, fillers (um, okay,
+ * so, right, look, well, mate, thanks, please), the bot's name and "I know" / "you told me (that)". Anything else ("Ditch
+ * the coffee", "Light milk please", "And a dozen eggs") may be a change he asked for, and holds the order back.
+ */
+export function onlyYes(text: string, name = "") {
+  if (clearYes(text)) return true;
+  if (/[?？]/.test(text)) return false;
+  const named = new Set(plain(name).split(" ").filter(Boolean));
+  return ` ${plain(text)} `.replace(FILLER_PHRASES, " ").split(" ").filter(Boolean).every(word => FILLER_WORDS.has(word) || named.has(word));
+}
+// A yes-word may come first ("yeah okay", "yep sweet"), and "sweet as" is "sweet".
+const AGREE = /^(?:(?:yes|yeah|yep|yup) )*(?:sure|ok|okay|sweet as|sweet|righto|alright|all right|sounds good)(?: (.+))?$/;
+/**
+ * Plain agreement as his whole answer (every piece together): sure, ok, okay, sweet, righto, alright, all right or
+ * sounds good, alone or followed by a clear yes ("ok yep", "sure, go for it"), with nothing else besides um, uh, erm,
+ * thanks, cheers, ta, mate, please and the bot's name. Counted only in answer to a question that asked only whether to
+ * place the order (`heard` checks that first). Not with a "?", and not with anything after it ("ok but", "okay so", "ok
+ * and the milk"). "All good", "no worries", "fine" and "whatever" are not agreement here: they can mean "leave it".
+ */
+export function agrees(pieces: string[], name = "") {
+  if (pieces.some(piece => /[?？]/.test(piece))) return false;
+  const dropped = new Set(["um", "uh", "erm", "thanks", "cheers", "ta", "mate", "please", ...plain(name).split(" ").filter(Boolean)]);
+  const words = ` ${plain(pieces.join(" "))} `.replace(/(?<= )thank you(?= )/g, " ").split(" ").filter(word => word && !dropped.has(word)).join(" ");
+  const found = AGREE.exec(words);
+  return !!found && (!found[1] || clearYes(found[1]));
+}
 /** A word that can mean no, stop, wait, a condition, a change, a time other than now or a doubt. When in doubt, it holds the order back. */
 const HOLDS = /\b(?:no|nah|nope|not|don't|dont|didn't|doesn't|isn't|can't|cant|cannot|won't|wont|wouldn't|shouldn't|never|stop|wait|hold|hang|pause|cancel|but|except|unless|if|instead|rather|change|changed|add|remove|take|swap|replace|without|only|more|less|extra|another|other|different|too|also|plus|tomorrow|tonight|later|next|after|afterwards|before|first|then|until|till|soon|yesterday|maybe|perhaps|probably|might|think|guess|suppose|actually|hm+|check|forgot|forget|missing|wrong|want|need|get|make|minute|moment|sec|second)\b/;
 const ASKS = /^(?:what|what's|whats|how|how's|hows|why|when|where|which|who|whose|is|isn't|are|aren't|was|were|do|does|did|can|could|would|will|should|shall|have|has|may|am)\b/;
 /**
  * What in one piece of his speech holds the order back, or null: a word from HOLDS, a number, or a question that is
  * not the ordering request itself ("can you place the order?" is the request; "how much is delivery?" is a question).
- * Each part of the piece between punctuation is looked at; a part that is itself a clear yes holds nothing back.
+ * Each part of the piece between punctuation is looked at; a part that is itself a clear yes holds nothing back, and so
+ * does a piece that is a clear yes as a whole ("Go on, then.").
  */
 export function heldBack(text: string): string | null {
+  if (clearYes(text)) return null;
   for (const part of text.toLowerCase().replace(/[’‘]/g, "'").split(/(?<=[.!?;,:\n…—–])/)) {
     const words = plain(part);
     if (!words || clearYes(part)) continue;
@@ -143,12 +180,52 @@ export function amountsIn(text: string) {
   }
   return found;
 }
-/** Whether the text states this total exactly, to the cent. */
-export const statesTotal = (text: string, total: number) => amountsIn(text).includes(Math.round(total * 100));
-/** Whether the text ends by asking about ordering: it ends with a question, and that last sentence speaks of the order. */
+// An amount named as a part of the total, not a figure to pay: "fees $7", "less your $20 voucher", "$7 delivery", "$3 off".
+const PART_BEFORE = /\b(?:fees?|delivery|service|bags?|savings?|saved|discount|voucher|credit|coupon|less|minus)(?:\s+(?:fee|fees|charge|of|is|are|was|your|a|the))*\s*:?\s*$/i;
+const PART_AFTER = /^\s*(?:(?:in|of|for|as)\s+)?(?:(?:a|the|your)\s+)?(?:fees?|delivery|service|bags?|savings?|discount|voucher|credit|coupon|off)\b/i;
+/**
+ * The amounts of money a text names, in cents and in order: after "$" or "A$", or right after the word "total" ("total
+ * 129.66"). A count ("14 things") is not money. `part` marks an amount named as fees, delivery, savings, a voucher or
+ * the like, which is a part of the total rather than what he will pay.
+ */
+export function moneyIn(text: string) {
+  const found: { cents: number; part: boolean }[] = [];
+  for (const m of text.matchAll(/(?:(?<total>\btotal(?:\s+is)?[\s:]*)(?:A?\$)?\s?|(?<![\p{L}\p{N}])A?\$\s?)(?<whole>\d{1,3}(?:,\d{3})+|\d+)(?:\.(?<cents>\d+))?(?!\d|[.,]\d)/giu)) {
+    const cents = m.groups!.cents ?? "";
+    if (/[^0]/.test(cents.slice(2))) continue; // a fraction of a cent is no amount of money
+    const part = !m.groups!.total && (PART_BEFORE.test(text.slice(0, m.index)) || PART_AFTER.test(text.slice(m.index! + m[0].length)));
+    found.push({ cents: Number(m.groups!.whole.replace(/,/g, "")) * 100 + Number(cents.slice(0, 2).padEnd(2, "0")), part });
+  }
+  return found;
+}
+/**
+ * Whether the text states this total exactly, to the cent, as the figure he will pay: the last amount of money in it
+ * (leaving out fees, savings and the like) is the total. "Groceries $142.16, less your $20 voucher, so $122.16" does not
+ * state $142.16, and "14 things" does not state $14.00.
+ */
+export const statesTotal = (text: string, total: number) => moneyIn(text).filter(amount => !amount.part).at(-1)?.cents === Math.round(total * 100);
+/** The question the review ends with, in the app's own words. */
+const ORDER_QUESTION = "Shall I place this grocery order?";
+/** A sentence as it is compared: plain words, with each amount of money as "amount" and markdown left out. */
+const askForm = (sentence: string) => plain(sentence.replace(/(?:A?\$\s?)\d[\d,]*(?:\.\d+)?/gi, " amount ").replace(/[*_`#>]+/g, " "));
+/** A question that asks only whether to place the order: "Shall I place the order?", "Want me to put the order through?", "Order it now?" */
+const PLEASE_ORDER = /^(?:(?:so|ok|okay|right|alright|all right|great|now|and) )*(?:(?:shall|should|can|may) (?:i|we) |(?:do you want|would you like|want) me to |(?:are you )?(?:ok|okay|happy|good|right|alright|all right|ready) (?:for me )?to |(?:is it|is that) (?:ok|okay|alright|all right|fine) (?:for me )?to )?(?:go ahead and )?(?:place|order|send|submit|put|go ahead)\b/;
+/** Words that make the question about something besides placing this order now: a choice, a change, a wait or a doubt. */
+const OTHER_THAN_ORDER = /\b(?:or|anything|else|before|change|changes|swap|swaps|hold|wait|instead|not|first|add|remove|more|another|also|too|later|tomorrow|without|except|but|if|cancel|don't|dont|rather)\b/;
+/**
+ * Whether the text ends by asking only whether to place the order, so a yes answers that and nothing else: it ends with a
+ * question, and that last sentence is one of the app's own ("Shall I place this grocery order?", the say-or-tap and
+ * tap-only sentences) or asks to place the order in plain form ("shall I / do you want me to / happy for me to … place,
+ * order, send, submit or go ahead … order?"). A question that offers a choice or asks about anything else is not one:
+ * "Anything else before I place the order?", "Do you want to hold off on the order?", "Shall I place the order, or swap
+ * the buns first?".
+ */
 export function asksToOrder(text: string) {
   const t = text.trim().replace(/[\s*_"'“”‘’)\]»]+$/u, "");
-  return t.endsWith("?") && /\border/i.test(t.split(/(?<=[.!?])\s+|\n+/).at(-1) ?? "");
+  if (!t.endsWith("?")) return false;
+  const words = askForm(t.split(/(?<=[.!?])\s+|\n+/).at(-1) ?? "");
+  if ([ORDER_QUESTION, sayOrTap(0), tapOnly(0, null), tapOnly(0, 0)].map(askForm).includes(words)) return true;
+  return /\border/.test(words) && PLEASE_ORDER.test(words) && !OTHER_THAN_ORDER.test(words);
 }
 /** The shop's everyday name from its site address ("https://www.example-basket.test" is "Example Basket"), or the host name. */
 export function shopName(site: string) {
@@ -164,11 +241,20 @@ function reviewWords(cart: Cart) {
   const end = (text: string) => text.trim().replace(/[\s.;,]+$/, ""), n = cart.lines.length, c = cart.changes.length;
   const changes = !c ? "No swaps or missing things." : c <= 2 && cart.changes.every(text => end(text).length <= 60)
     ? `${c === 1 ? "Change" : "Changes"}: ${cart.changes.map(end).join("; ")}.` : `${c} ${c === 1 ? "change" : "changes"}, shown on the card.`;
-  return `${n} ${n === 1 ? "thing" : "things"} from ${shopName(cart.shop)}. ${changes} ${end(cart.time)}. Fees ${money(cart.fees)}${cart.savings ? `, savings ${money(cart.savings)}` : ""}; total ${money(cart.total)}. Shall I place this grocery order?`;
+  return `${n} ${n === 1 ? "thing" : "things"} from ${shopName(cart.shop)}. ${changes} ${end(cart.time)}. Fees ${money(cart.fees)}${cart.savings ? `, savings ${money(cart.savings)}` : ""}; total ${money(cart.total)}. ${ORDER_QUESTION}`;
 }
 /** The one sentence a bot says after a refusal while the review is still good. It states the total and asks about the order, so his answer to it counts. */
 export const sayOrTap = (total: number) => `To place this ${money(total)} order, can you say "yes, place the order", or tap Approve on the grocery review on your screen?`;
-const tapOnly = (total: number) => `To place this ${money(total)} order, can you tap Approve on the grocery review on your screen?`;
+/**
+ * The one sentence when only his tap can approve, saying plainly why his word will not do: ordering on his word is
+ * switched off (`limit` null), or this order is over his limit for it. The total is its last amount, as in every question.
+ */
+export const tapOnly = (total: number, limit: number | null) => `${limit === null ? "Ordering on your word is switched off in Grocery settings" : `This order is over your ${money(limit)} limit for ordering on your word`}, so to place this ${money(total)} order, can you tap Approve on the grocery review on your screen?`;
+/** The one sentence to ask him with, as his settings stand now: say yes or tap, or only the tap. */
+export function orderSentence(total: number) {
+  const settings = getSettings();
+  return !settings["home.word"] ? tapOnly(total, null) : total > settings["home.limit"] ? tapOnly(total, settings["home.limit"]) : sayOrTap(total);
+}
 /** A refusal: a short code the bot cannot misread, what to do, and the one sentence to say when there is one. */
 class No extends Error {
   constructor(readonly code: string, words: string, readonly ask?: string) { super(ask ? `${words} Say only this one sentence, then wait for his answer: ${ask}` : words); }
@@ -252,14 +338,29 @@ function heard(r: Review, job: string | null, total: number) {
   const pieces = question ? rows.filter(row => said(row) && row.seq > question.seq && row.seq <= last.seq) : [];
   const allowed = (row: Row) => row.body.kind === "step" || reviewCard(row, r.id) || (row.body.kind === "notice" && row.body.tone === "info" && row.body.text === "Stopped.")
     || (row.body.kind === "message" && row.body.from === "bot" && !row.body.streaming && statesTotal(row.body.text, total));
+  // His words must come after the question's words were written. A rewrite that only marked the message finished (the
+  // turn's last one) leaves its words as they were, so a yes he typed while the turn finished still comes after them.
+  const written = question?.body.kind === "message" ? question.body.textRev ?? question.rev : 0;
   const answers = (a: Ask) => question?.body.kind === "message" && !question.body.streaming && question.rev > a.revision && statesTotal(question.body.text, total) && asksToOrder(question.body.text)
-    && pieces.every(piece => piece.seq > a.boundary && piece.rev > question.rev && piece.body.kind === "message" && OWN.includes(piece.body.via ?? ""))
+    && pieces.every(piece => piece.seq > a.boundary && piece.rev > written && piece.body.kind === "message" && OWN.includes(piece.body.via ?? ""))
     && rows.every(row => row.seq <= a.boundary || row.seq > last.seq || row === question || pieces.includes(row) || allowed(row));
-  if (!rows.some(row => row.seq > r.boundary && reviewCard(row, r.id)) || !asks(r).some(answers)) throw again("not-this-review", "Not placed: his words did not answer this review's question. The question must state the total exactly and end by asking whether to place the order, and nothing else may come between it and his answer.");
-  const words = pieces.map(piece => piece.body.kind === "message" ? piece.body.text : "");
+  if (!rows.some(row => row.seq > r.boundary && reviewCard(row, r.id)) || !asks(r).some(answers)) {
+    const unclear = question?.body.kind === "message" && !question.body.streaming && statesTotal(question.body.text, total) && !asksToOrder(question.body.text);
+    throw again("not-this-review", unclear
+      ? "Not placed: your last question did not ask only whether to place this order (a question that offers a choice or asks about anything else cannot be answered with a yes)."
+      : "Not placed: his words did not answer this review's question. The question must state the total exactly and end by asking whether to place the order, and nothing else may come between it and his answer.");
+  }
+  // The bot's name said to it ("Pebble, yes") is no part of his answer.
+  const name = getBot(r.bot)?.name ?? "", spelled = name.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const called = spelled ? new RegExp(`^\\s*${spelled}(?![\\p{L}\\p{N}])[\\s,.!]*|[\\s,]+${spelled}[\\s.!]*$`, "giu") : null;
+  const words = pieces.map(piece => piece.body.kind === "message" ? (called ? piece.body.text.replace(called, "") : piece.body.text) : "");
   const held = words.map(heldBack).find(Boolean);
   if (held) throw again("not-yes", `Not placed: his words hold "${held}", which can mean no, wait, a change or a question. Do not order. If he asked for a change, make it and review the changed cart.`);
-  if (!clearYes(words.at(-1)!)) throw again("not-a-yes", `Not placed: "${squash(words.at(-1)!)}" is not a clear yes to ordering.`);
+  // Plain agreement ("okay", "sure", "sweet") counts as his whole answer, all pieces together.
+  const agreed = agrees(words, name);
+  if (!agreed && !clearYes(words.at(-1)!)) throw again("not-a-yes", `Not placed: "${squash(words.at(-1)!)}" is not a clear yes to ordering.`);
+  const extra = agreed ? undefined : words.slice(0, -1).find(text => !onlyYes(text, name));
+  if (extra !== undefined) throw again("not-a-yes", `Not placed: with his yes he also said "${squash(extra)}", which may be a change he wants. Do not order. If he asked for a change, make it and review the changed cart.`);
 }
 export function orderYes(ctx: TurnCtx, input: { review: string; cart: CartIn }) {
   let refused: No, method = "";
@@ -277,8 +378,8 @@ export function orderYes(ctx: TurnCtx, input: { review: string; cart: CartIn }) 
     if (!settings["home.shop"] || cart.shop !== settings["home.shop"]) throw new No("other-shop", "Not placed: this is not his chosen shop in Grocery settings. Tell him so in one short sentence.");
     if (r.tapped) method = "tap";
     else {
-      if (!settings["home.word"]) throw new No("tap-only", "Not placed: ordering on his word is switched off in Grocery settings, so only his tap can approve. The review is still good: do not review again.", tapOnly(cart.total));
-      if (cart.total > settings["home.limit"]) throw new No("over-limit", `Not placed: this order is over his ${money(settings["home.limit"])} limit for ordering on his word, so only his tap can approve it. The review is still good: do not review again.`, tapOnly(cart.total));
+      if (!settings["home.word"]) throw new No("tap-only", "Not placed: ordering on his word is switched off in Grocery settings, so only his tap can approve. The review is still good: do not review again.", tapOnly(cart.total, null));
+      if (cart.total > settings["home.limit"]) throw new No("over-limit", `Not placed: this order is over his ${money(settings["home.limit"])} limit for ordering on his word, so only his tap can approve it. The review is still good: do not review again.`, tapOnly(cart.total, settings["home.limit"]));
       heard(r, ctx.turn.job_id, cart.total);
       method = "word";
     }

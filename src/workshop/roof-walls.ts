@@ -4,8 +4,9 @@
 // thickness. Walls in one straight line at one height are one edge; at two heights, two edges with a step between. The
 // walls inside the outline are left out of it, and said. Worked on a grid of the walls' own faces in a frame square to
 // them (the plan's own axes when the walls are square to the plan), so the outline's corners are exact; the site's
-// origin and dir put that frame on the plan. Whatever keeps the walls from closing one right-angled outline is refused
-// in a sentence saying what to give instead.
+// origin and dir put that frame on the plan. Walls not all square to one another (a splayed corner, a bay) are read
+// from the lines of their outside faces instead (angledSite). Whatever keeps the walls from closing one outline is
+// refused in a sentence saying what to give instead.
 import type { TurnInfo } from "../brain/turn.js";
 import type { Item } from "../shared/protocol.js";
 import { getItem } from "../store/items.js";
@@ -50,6 +51,109 @@ function edgesSaid(v: unknown, tag: string): Record<string, WallEdge> | undefine
     out[name.trim()] = got.data!;
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+type Read = { name: string; D: number; z: number; turn: number; plan: P2[] };
+/**
+ * A hip roof's site on walls that aren't all square to one another (a splayed corner, a bay, a hexagon end): the walls in
+ * order round the building (walls.around, else the set's walls when they make one ring, each meeting the next), each
+ * edge the line of its walls' outside faces (walls in one line one edge), each corner where two edges' lines cross, as on
+ * a square corner where one frame runs through and the other butts it. One plate height and one wall thickness so far;
+ * walls inside the outline are left out by naming the others in walls.around.
+ */
+function angledSite(tag: string, title: string, item: string, read: Read[], around: string[], others: string[], said: Record<string, WallEdge> | undefined, orName: string): HipSite {
+  const sub = (a: P2, b: P2): P2 => [a[0] - b[0], a[1] - b[1]], cross = (a: P2, b: P2) => a[0] * b[1] - a[1] * b[0], dot = (a: P2, b: P2) => a[0] * b[0] + a[1] * b[1];
+  const unit = (a: P2): P2 => { const l = Math.hypot(a[0], a[1]); return [a[0] / l, a[1] / l]; };
+  const where = (p: P2) => `(${r1(p[0])}, ${r1(p[1])})`;
+  const meet = (a: Read, b: Read) => gapOf(a.plan, b.plan) <= TOUCH;
+  // the walls in order round the building
+  let ring: Read[];
+  if (around.length) ring = around.map((nm) => read.find((w) => w.name.toLowerCase() === nm.toLowerCase())!);
+  else {
+    const near = read.map((w) => read.filter((o) => o !== w && meet(o, w)));
+    // (a wall meeting fewer than two others: a gap, said with the nearest wall it doesn't meet)
+    const lonely = read.find((_, i) => near[i].length < 2);
+    if (lonely) {
+      const by = read.filter((o) => o !== lonely && !meet(o, lonely)).sort((a, b) => gapOf(a.plan, lonely.plan) - gapOf(b.plan, lonely.plan))[0];
+      fail(`${tag}: the walls don't close into one outline${by ? `: ${lonely.name} and ${by.name} are ${r1(gapOf(lonely.plan, by.plan))} apart` : ""}. Move or lengthen the walls so they meet, then read them again${orName}.`);
+    }
+    const odd = read.filter((_, i) => near[i].length > 2);
+    if (odd.length) fail(`${tag}: the walls aren't all square to one another, and ${words(odd.map((w) => w.name))} ${odd.length > 1 ? "meet" : "meets"} more than two others, so the walls round the roof can't be told from any inside: name them in order round the building with walls.around.`);
+    ring = [read[0]];
+    for (let prev = read[0], cur = near[0][0]; cur !== read[0]; ) {
+      ring.push(cur);
+      const next = near[read.indexOf(cur)].find((o) => o !== prev)!;
+      prev = cur;
+      cur = next;
+      if (ring.length > read.length) break;
+    }
+    if (ring.length !== read.length) fail(`${tag}: the walls make more than one ring (${words(ring.map((w) => w.name))} close on their own); a roof goes on one, and a roof round a courtyard isn't built: name the walls of the one it goes on in order with walls.around.`);
+  }
+  ring.forEach((w, i) => {
+    const v = ring[(i + 1) % ring.length];
+    if (!meet(w, v)) fail(`${tag}: the walls don't close into one outline: ${w.name} and ${v.name} are ${r1(gapOf(w.plan, v.plan))} apart. Move or lengthen the walls so they meet, then read them again${orName}.`);
+  });
+  // each wall's centre line, walls in one line one edge
+  const line = (w: Read) => { const c: P2 = [(w.plan[0][0] + w.plan[3][0]) / 2, (w.plan[0][1] + w.plan[3][1]) / 2], e: P2 = [(w.plan[1][0] + w.plan[2][0]) / 2, (w.plan[1][1] + w.plan[2][1]) / 2]; return { c, u: unit(sub(e, c)) }; };
+  const inLine = (a: Read, b: Read) => { const p = line(a), q = line(b); return Math.abs(cross(p.u, q.u)) < 1e-6 && Math.abs(cross(p.u, sub(q.c, p.c))) < 0.5; };
+  const start = ring.findIndex((w, i) => !inLine(ring[(i + ring.length - 1) % ring.length], w));
+  if (start < 0) fail(`${tag}: the walls are all in one line, so they close nothing.`);
+  const turned = [...ring.slice(start), ...ring.slice(0, start)];
+  const runs: Read[][] = [];
+  for (const w of turned) (runs.length && inLine(runs.at(-1)![0], w) ? runs.at(-1)!.push(w) : runs.push([w]));
+  if (runs.length > 24) fail(`${tag}: the walls' outline has ${runs.length} edges; a hip roof takes 24 at most.`);
+  const zs = [...new Set(read.filter((w) => ring.includes(w)).map((w) => r3(w.z)))];
+  if (zs.length > 1) fail(`${tag}: the walls aren't all square to one another, and their tops are at ${words(zs.map(String))}; a roof on walls like these is built at one plate height so far: make the walls one height, or give the roof as an outline polygon.`);
+  const Ds = [...new Set(ring.map((w) => r3(w.D)))];
+  if (Ds.length > 1) fail(`${tag}: the walls under the roof's edges aren't one thickness: ${Ds.map((d) => `${words(ring.filter((w) => r3(w.D) === d).map((w) => w.name))} ${ring.filter((w) => r3(w.D) === d).length > 1 ? "are" : "is"} ${d}`).join(", ")}. A hip roof bears on one plate width, so make them one thickness, or give the roof as an outline polygon.`);
+  const D = ring[0].D;
+  // the centre lines' corners, the way round, and each edge's outside face D/2 out from its centre line
+  const cross2 = (p: P2, d: P2, q: P2, e: P2): P2 | null => { const k = cross(d, e); if (Math.abs(k) < 1e-9) return null; const t = cross(sub(q, p), e) / k; return [p[0] + d[0] * t, p[1] + d[1] * t]; };
+  const lines = runs.map((r) => line(r[0]));
+  const corners = lines.map((l, k) => {
+    const prev = lines[(k + lines.length - 1) % lines.length], at = cross2(prev.c, prev.u, l.c, l.u);
+    if (!at) fail(`${tag}: ${words(runs[(k + runs.length - 1) % runs.length].map((w) => w.name))} and ${words(runs[k].map((w) => w.name))} are side by side, not at a corner: name the walls round the roof in order with walls.around${orName ? "" : ", leaving out any inside"}.`);
+    return at!;
+  });
+  const area2 = corners.reduce((s, a, i) => s + cross(a, corners[(i + 1) % corners.length]), 0), sg = Math.sign(area2);
+  const faces = corners.map((a, k) => {
+    const d = unit(sub(corners[(k + 1) % corners.length], a)), out: P2 = [sg * d[1], -sg * d[0]];
+    return { p: [a[0] + (out[0] * D) / 2, a[1] + (out[1] * D) / 2] as P2, d };
+  });
+  const outline = faces.map((f, k) => cross2(faces[(k + faces.length - 1) % faces.length].p, faces[(k + faces.length - 1) % faces.length].d, f.p, f.d)!);
+  // (each wall within its edge's face: none standing out past the line of the outside)
+  runs.forEach((r, k) => {
+    for (const w of r) {
+      const n: P2 = [sg * faces[k].d[1], -sg * faces[k].d[0]], past = Math.max(...w.plan.map((q) => dot(sub(q, faces[k].p), n)));
+      if (past > 0.5) fail(`${tag}: ${w.name} stands ${r1(past)} out past the line of the walls' outside near ${where(w.plan[0])}; line it up with ${words(r.filter((o) => o !== w).map((o) => o.name)) || "its neighbours"}, then read the walls again${orName}.`);
+    }
+  });
+  // the frame: along the first wall; anticlockwise unless walls.around goes the other way
+  const th = (ring[0].turn * Math.PI) / 180, dir: P2 = [Math.cos(th), Math.sin(th)], nn: P2 = [-dir[1], dir[0]];
+  const local = (p: P2): P2 => [Math.round(dot(p, dir) * 1e6) / 1e6, Math.round(dot(p, nn) * 1e6) / 1e6];
+  let edges = runs.map((r, k) => ({ walls: r.map((w) => w.name), from: outline[k] }));
+  const first = around.length ? ring[0].name : read[0].name;
+  if (!around.length && sg < 0) edges = [...edges].reverse().map((e, k) => ({ walls: [...e.walls].reverse(), from: outline[(runs.length - k) % runs.length] }));
+  const at0 = edges.findIndex((e) => e.walls.includes(first));
+  edges = [...edges.slice(at0), ...edges.slice(0, at0)];
+  const outer = ring.map((w) => w.name);
+  for (const nm of Object.keys(said ?? {})) {
+    if (outer.some((x) => x.toLowerCase() === nm.toLowerCase())) continue;
+    if (others.some((x) => x.toLowerCase() === nm.toLowerCase())) fail(`${tag}: ${nm} isn't named in walls.around, so it's no edge of this roof; give an edge's own values on the walls in around.`);
+    fail(`${tag}: there's no wall "${nm}" under the roof's edges; they are ${words(outer)}.`);
+  }
+  const asked = { ...(around.length ? { around } : {}), ...(said ? { edges: said } : {}) };
+  return {
+    arrangement: title,
+    item,
+    origin: [0, 0],
+    dir,
+    points: edges.map((e) => local(e.from)),
+    sides: edges.map((e) => ({ walls: e.walls, z: r3(ring[0].z), width: r3(D) })),
+    inside: [],
+    ...(others.length ? { others } : {}),
+    ...(Object.keys(asked).length ? { walls: asked } : {}),
+  };
 }
 
 /**
@@ -110,13 +214,8 @@ export function hipSiteOf(turn: TurnInfo, ref: string, given: HipWallsArg | unde
   const local = (p: P2): P2 => [snap(p[0] * dir[0] + p[1] * dir[1]), snap(p[0] * nn[0] + p[1] * nn[1])];
   const plan = (p: P2): P2 => [r1(dir[0] * p[0] + nn[0] * p[1]), r1(dir[1] * p[0] + nn[1] * p[1])];
   const at = (p: P2) => `(${plan(p).join(", ")})`;
-  for (const w of read) {
-    const off = (((w.turn - phi) % 90) + 90) % 90, by = Math.min(off, 90 - off);
-    if (by <= 1e-6) continue;
-    const by2 = read.find((o) => o !== w && gapOf(o.plan, w.plan) <= TOUCH && Math.min((((o.turn - w.turn) % 90) + 90) % 90, 90 - ((((o.turn - w.turn) % 90) + 90) % 90)) > 1e-6) ?? read[0];
-    const off2 = (((w.turn - by2.turn) % 90) + 90) % 90;
-    fail(`${tag}: the corner between ${by2.name} and ${w.name} isn't a right angle (${w.name} is ${r1(Math.min(off2, 90 - off2))} degrees off square to ${by2.name}); a hip roof on walls is built on right-angled walls only. Square the walls up, or give the roof as an outline polygon.`);
-  }
+  // (walls not all square to one another: their outline is read from the lines of their outside faces, below)
+  if (read.some((w) => { const off = (((w.turn - phi) % 90) + 90) % 90; return Math.min(off, 90 - off) > 1e-6; })) return angledSite(tag, arr.title, arr.id, read, around, others, said, orName);
   // their footprints in that frame, the coordinates of faces that meet made one
   const raw = read.map((w) => {
     const pts = w.plan.map(local), c = Math.cos(((w.turn - phi) * Math.PI) / 180);

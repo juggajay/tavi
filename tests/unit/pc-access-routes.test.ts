@@ -7,7 +7,7 @@ import { TEST_DIR } from "../isolate.js";
 import { rig, until } from "./hq-api-fixture.test.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { WebSocket } from "ws";
 import type { Engine } from "../../src/hq/contract.js";
@@ -216,7 +216,13 @@ try {
   const { secondHandsRule } = await import("../../src/hq/pc/words.js");
   assert.equal(getSettings()["pc.hands"], "both", "both, unless changed in code or the settings file");
   assert.deepEqual([(await r.request("/pc-access")).data.cuaReady, (await r.request("/pc-access")).data.handsMode], [false, "tavi"], "Tavi's own until Cua Driver is set up");
+  // Its place must be cua-driver.exe inside Tavi's own data folder: anywhere else it counts as not set up.
   updateSettings({ "pc.cua.path": "C:\\Tools\\Cua\\cua-driver.exe" }, "local");
+  assert.deepEqual([(await r.request("/pc-access")).data.cuaReady, (await r.request("/pc-access")).data.handsMode], [false, "tavi"], "a copy outside Tavi's data is not used");
+  const driver = path.join(TEST_DIR, "cua", "cua-driver.exe");
+  mkdirSync(path.dirname(driver), { recursive: true });
+  writeFileSync(driver, ""); // a made-up copy: never started
+  updateSettings({ "pc.cua.path": driver }, "local");
   for (const hands of ["cua", "tavi", "both"]) {
     const refused = await openWith(PIN, { hands }, true);
     assert.deepEqual([refused.status, refused.data.error], [400, "That cannot be set here."], `no choice of hands from an app (${hands})`);

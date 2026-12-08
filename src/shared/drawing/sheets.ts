@@ -14,7 +14,7 @@ import { type Box3, type V3, apply, dot, emptyBox, grow, invert } from "../model
 import { solidPolys } from "../model3d/solids.js";
 import { ISO, VIEWS, type ViewDir, type ViewLines, drawSection, drawView, partEdges, prepare, viewFrom } from "./hlr.js";
 import { type Feature, type Mark, type PartInfo, analyseParts } from "./parts.js";
-import { type JointInst, type JointSet, type JointType, applyDesign, boughtFixing, findAllJoints } from "./joints.js";
+import { type JointInst, type JointSet, type JointType, applyDesign, boughtFixing, findAllJoints, looseInsert, plural } from "./joints.js";
 import { type SlatFamily, endCuts, panelView, slatFamilies, slatSchedule, stripsOf } from "./slats.js";
 import { scheduleLabel } from "../model3d/designRules.js";
 import { type ExtraView, type JointDetail, type MarkerPlan, FROM, detailPages, detailedFeatures, hatchStyles, jointBetween, jointMarkers, jointSchedule, jointVariants, partsNamed, planJointDetails, planMarkers, planOne } from "./details.js";
@@ -136,9 +136,13 @@ const axesOf = (p: PartInfo): V3[] => [0, 1, 2].map((i) => [p.modelToDraw.r[i * 
  * A feature's kind as its joint names it (19.2): a cut in a lap is a LAP, a recess a shelf's end is housed in is a
  * HOUSING whatever its shape is called on its own (a square post's second face reads as a notch). Else its own kind.
  */
-type WorkKind = Feature["kind"] | "lap" | "scarf";
+type WorkKind = Feature["kind"] | "lap" | "scarf" | "mitre" | "insert";
 function kindIn(ctx: Ctx | null, p: PartInfo, i: number): WorkKind {
   const f = p.features[i];
+  // a mitre's cut is its mitre, and the cut for a loose piece across it is that piece's housing, whatever each cut's shape
+  // alone reads as (a mitre's slanted end read as a tenon, its slip tenon's housings as laps)
+  const role = ctx?.jroles.get(p.index)?.get(i);
+  if (role) return role === "mitre" ? "mitre" : "insert";
   const letter = ctx?.jfeats.get(p.index)?.get(i);
   const t = letter ? ctx!.joints.types.find((x) => x.letter === letter) : undefined;
   if (t?.kind === "halving" && !f.hole) return "lap";
@@ -148,12 +152,52 @@ function kindIn(ctx: Ctx | null, p: PartInfo, i: number): WorkKind {
   return f.kind;
 }
 
+/**
+ * What the joints say each cut is, where a joint knows better than the cut's shape (a mitre's cut; the housing for its
+ * loose piece, and that piece's name), for the part drawn for each part number: matched to that part's own cuts by
+ * kind and place, as the details' features are.
+ */
+function jointRoles(js: JointSet, parts: PartInfo[], marks: Mark[]): Pick<Ctx, "jroles" | "jinsert"> {
+  const jroles = new Map<number, Map<number, "mitre" | "housing">>(),
+    jinsert = new Map<number, Map<number, string>>();
+  for (const j of js.insts) {
+    if (!j.roles) continue;
+    const name = j.fixings.find((f) => f.label)?.label ?? "LOOSE TENON";
+    for (const [pi, m] of j.roles) {
+      const p = parts[pi];
+      const first = marks[p.mark - 1]?.first;
+      if (!first) continue;
+      const r = jroles.get(first.index) ?? new Map<number, "mitre" | "housing">(),
+        w = jinsert.get(first.index) ?? new Map<number, string>();
+      for (const [fi, role] of m) {
+        const f = p.features[fi];
+        const k = first.index === pi ? fi : first.features.findIndex((g) => g.kind === f.kind && [0, 1, 2].every((i) => Math.abs(g.box.min[i] - f.box.min[i]) < 0.6 && Math.abs(g.box.max[i] - f.box.max[i]) < 0.6));
+        if (k < 0 || r.has(k)) continue;
+        r.set(k, role);
+        if (role === "housing") w.set(k, name);
+      }
+      jroles.set(first.index, r);
+      jinsert.set(first.index, w);
+    }
+  }
+  return { jroles, jinsert };
+}
+
 /** A short description of a part's work for the schedule ("2 MORTISES", "TENON BOTH ENDS", "4 HOLES Ø12"). */
 function workNote(p: PartInfo, ctx: Ctx | null = null): string {
   const out: string[] = [];
   const count = (k: WorkKind) => p.features.filter((_, i) => kindIn(ctx, p, i) === k).length;
+  // mitred at an end (or both): where its mitres are, whether the mitre is a cut or its stock's own outline
+  const mitred = new Set((ctx?.joints.insts ?? []).filter((j) => j.kind === "mitre" && (j.host === p.index || j.guests.includes(p.index))).map((j) => (apply(p.modelToDraw, [(j.contact.min[0] + j.contact.max[0]) / 2, (j.contact.min[1] + j.contact.max[1]) / 2, (j.contact.min[2] + j.contact.max[2]) / 2])[0] < p.L / 2 ? "a" : "b")));
+  if (mitred.size) out.push(mitred.size === 2 ? "MITRE BOTH ENDS" : "MITRE ONE END");
   const ends = new Set(p.features.filter((f, i) => f.kind === "tenon" && kindIn(ctx, p, i) === "tenon").map((f) => (f.lo[0] ? "a" : "b")));
   if (ends.size) out.push(ends.size === 2 ? "TENON BOTH ENDS" : "TENON ONE END");
+  // housings for loose pieces (a slip tenon each), by the piece's name
+  const held = p.features.flatMap((_, i) => (kindIn(ctx, p, i) === "insert" ? [ctx?.jinsert.get(p.index)?.get(i) ?? "LOOSE TENON"] : []));
+  for (const name of [...new Set(held)]) {
+    const n = held.filter((x) => x === name).length;
+    out.push(n === 1 ? `HOUSING FOR ${name}` : `${n} HOUSINGS FOR ${plural(name)}`);
+  }
   // a scarf at an end (or both), its cuts reaching that end
   const scarfEnds = new Set(p.features.filter((f, i) => kindIn(ctx, p, i) === "scarf").map((f) => (f.lo[0] ? "a" : f.hi[0] ? "b" : "m")));
   if (scarfEnds.size) out.push(scarfEnds.has("a") && scarfEnds.has("b") ? "SCARF BOTH ENDS" : "SCARF ONE END");
@@ -250,6 +294,10 @@ type Ctx = {
    *  sizes the details give (part frames), and each detailed feature's extent, so a part view brackets them. */
   jds: JointDetail[];
   jfeats: Map<number, Map<number, string>>;
+  /** Cuts whose joint says what they are (a mitre's cut, a loose piece's housing), and that piece's name: by part
+   *  drawn (a mark's first part) and its feature index. */
+  jroles: Map<number, Map<number, "mitre" | "housing">>;
+  jinsert: Map<number, Map<number, string>>;
   jkeys: Set<string>;
   markerPlan?: MarkerPlan;
   /** The pulled-apart views' sub-assemblies (19.4): the whole piece, or the carcass, the drawers... */
@@ -268,6 +316,8 @@ type Ctx = {
   families: SlatFamily[];
   /** A word for a part's schedule row beyond its work (a panel's slats that aren't separate parts). */
   partNotes: Map<number, string>;
+  /** Loose pieces let into a joint (a slip tenon): part number to the joint detail it's numbered on, not the arrangement. */
+  inserts: Map<number, string>;
 };
 /** Linework doesn't depend on the scale: worked out once per view. */
 const cached = (ctx: Ctx, key: string, make: () => ViewLines) => ctx.cache.get(key) ?? (ctx.cache.set(key, make()), ctx.cache.get(key)!);
@@ -605,6 +655,8 @@ function balloonGroups(ctx: Ctx): { marks: number[]; text: string }[] {
   const seen = new Set<SlatFamily>();
   for (const mk of ctx.marks) {
     const f = fam.get(mk.mark);
+    // (a loose piece in a joint is numbered on that joint's detail)
+    if (ctx.inserts.has(mk.mark)) continue;
     if (f) {
       if (!seen.has(f)) (seen.add(f), made.push({ marks: f.marks, text: groupId(f.marks.map((m) => ctx.marks[m - 1])) }));
       continue;
@@ -783,13 +835,23 @@ type PartPlan = { mk: Mark; group: Mark[]; scale: number; views: ViewBuild[]; ta
 /** "BOTTOM, SHELF & TOP" */
 const andList = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} & ${xs[xs.length - 1]}` : (xs[0] ?? ""));
 /** A part view's identifier: its part number, or the run of them ("2-4", "2,5"). */
+// (numbers that aren't one run are written as runs, "7-17, 19, 20": every number in a list ran a balloon and a schedule
+// cell across the lines round them)
 const groupId = (g: Mark[]) => {
-  const ns = g.map((m) => m.mark).sort((a, b) => a - b);
-  return ns.length === 1 ? String(ns[0]) : ns.every((n, i) => !i || n === ns[i - 1] + 1) ? `${ns[0]}-${ns[ns.length - 1]}` : ns.join(",");
+  const ns = [...new Set(g.map((m) => m.mark))].sort((a, b) => a - b);
+  if (ns.length > 1 && ns.every((n, i) => !i || n === ns[i - 1] + 1)) return `${ns[0]}-${ns[ns.length - 1]}`;
+  const out: string[] = [];
+  for (let i = 0; i < ns.length; ) {
+    let j = i;
+    while (j + 1 < ns.length && ns[j + 1] === ns[j] + 1) j++;
+    out.push(j - i >= 2 ? `${ns[i]}-${ns[j]}` : ns.slice(i, j + 1).join(", "));
+    i = j + 1;
+  }
+  return out.join(", ");
 };
 
 
-const kindName = (k: WorkKind) => ({ mortise: "MORTISE", slot: "SLOT", tenon: "TENON", housing: "HOUSING", rebate: "REBATE", groove: "GROOVE", notch: "NOTCH", hole: "HOLE", pocket: "POCKET", end: "END", lap: "LAP", scarf: "SCARF" })[k];
+const kindName = (k: WorkKind) => ({ mortise: "MORTISE", slot: "SLOT", tenon: "TENON", housing: "HOUSING", rebate: "REBATE", groove: "GROOVE", notch: "NOTCH", hole: "HOLE", pocket: "POCKET", end: "END", lap: "LAP", scarf: "SCARF", mitre: "MITRE", insert: "HOUSING" })[k];
 
 /** The plan for one part's views at a scale, or null if it won't go across the sheet even broken. */
 function partPlan(ctx: Ctx, mk: Mark, scale: number, maxW: number, group: Mark[] = [mk]): PartPlan | null {
@@ -1704,7 +1766,7 @@ export function makeSet(inp: SetInput): DrawingSet {
   const spec = (p: PartInfo) => materialOf(inp.materials, p);
   const specs = [...new Set(marks.map((mk) => spec(mk.first)))];
   const code = new Map<string, string>(specs.length > 1 ? specs.map((x, i) => [x, `M${i + 1}`]) : []);
-  const ctx: Ctx = { m: inp.model, built, parts, marks, joints, bbox, details: [], jds: [], jfeats: new Map(), jkeys: new Set(), keepHidden: stockEdges(inp.model, built), cache: new Map(), spec, code, notDrawn: new Map(), families: [], partNotes: new Map() };
+  const ctx: Ctx = { m: inp.model, built, parts, marks, joints, bbox, details: [], jds: [], jfeats: new Map(), ...jointRoles(joints, parts, marks), jkeys: new Set(), keepHidden: stockEdges(inp.model, built), cache: new Map(), spec, code, notDrawn: new Map(), families: [], partNotes: new Map(), inserts: new Map() };
   ctx.jds = planJointDetails(ctx);
   ctx.jfeats = detailedFeatures(ctx, ctx.jds);
   for (const jd of ctx.jds) jd.keys.forEach((k) => ctx.jkeys.add(k));
@@ -1731,6 +1793,13 @@ export function makeSet(inp: SetInput): DrawingSet {
     const st = familyOf.has(mk.mark) ? null : stripsOf(mk.first);
     if (st) ctx.partNotes.set(mk.mark, `${st.count} SLATS ${mm(st.width)} WIDE AT ${mm(st.spacing)} CRS, ${mm(st.angle)}° TO ITS LENGTH; ONE PART IN THE MODEL, SO SLAT LENGTHS AREN'T LISTED`);
   }
+  // a loose piece let into a joint (a slip tenon in a mitre, hidden in the arrangement): numbered on its joint's detail,
+  // pulled apart where it's seen, and its schedule row says which
+  for (const t of joints.types) {
+    if (!t.letter) continue;
+    for (const j of t.insts) for (const f of j.fixings) if (looseInsert(f) && !ctx.inserts.has(f.mark)) ctx.inserts.set(f.mark, t.letter);
+  }
+  for (const [mark, letter] of ctx.inserts) ctx.partNotes.set(mark, [ctx.partNotes.get(mark), `NUMBERED ON DETAIL ${letter}`].filter(Boolean).join(", "));
   for (const [fi, f] of ctx.families.entries()) {
     const pv = panelView(built, parts, f, `S${fi + 1}`, `${f.label}, ${f.layers.length === 2 ? "TWO LAYERS" : "ONE LAYER"}`, areaW, areaH * 0.9, [5, 10, 20, 50, BIG_SCALE]);
     if (pv) partItems.push({ blocks: [pv], base: 0 });
@@ -2143,9 +2212,10 @@ export function makeSet(inp: SetInput): DrawingSet {
       mb.legend.forEach((x) => legend.add(x));
     }
     const scales = [...new Set(meta.views.map((v) => v.scale))].sort((a, b) => a - b);
-    // the main scale: the one most of the drawing is at (the 3D view doesn't count)
+    // the main scale: the one most of the drawing is at (the 3D view doesn't count, nor a joint's pulled-apart view, not
+    // dimensioned and its scale under it: the bar said 1:2 on a sheet whose detail titles said 1:1)
     const area = new Map<number, number>();
-    for (const v of meta.views) if (v.kind !== "iso") area.set(v.scale, (area.get(v.scale) ?? 0) + (v.box[2] - v.box[0]) * (v.box[3] - v.box[1]));
+    for (const v of meta.views) if (v.kind !== "iso" && v.role !== "apart") area.set(v.scale, (area.get(v.scale) ?? 0) + (v.box[2] - v.box[0]) * (v.box[3] - v.box[1]));
     const main = [...area.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? scales[0] ?? 1;
     // (a sheet of tables only, the joint schedule on its own: no scale to claim, and no scale bar)
     meta.scaleText = !scales.length ? "N/A" : scales.length === 1 ? `1:${scales[0]}` : "AS SHOWN";

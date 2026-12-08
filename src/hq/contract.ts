@@ -106,7 +106,8 @@ export type Row = {
 };
 export type RowKind = "message" | "step" | "card" | "notice";
 export type RowBody =
-  | { kind: "message"; from: "owner" | "bot" | "other-bot" | "system"; who?: string; text: string; via?: "typed" | "voice" | "siri" | "routine" | "bot"; streaming?: boolean; images?: string[]; engine?: EngineChoice }
+  /** `textRev`: set only by rows.ts, the revision at which the words were last written, when a later rewrite left them as they were. */
+  | { kind: "message"; from: "owner" | "bot" | "other-bot" | "system"; who?: string; text: string; via?: "typed" | "voice" | "siri" | "routine" | "bot"; streaming?: boolean; images?: string[]; engine?: EngineChoice; textRev?: number }
   /** Something it did while working: shown as "Reading sheet A-201" and folded into "Worked for 2m, 7 steps". */
   | { kind: "step"; id: string; tool: string; label: string; state: "running" | "ok" | "failed"; ms?: number; job?: string; jobTitle?: string; jobSince?: string; jobEndedAt?: string }
   /** Something put on the owner's screen during the turn: an item (drawing, model, sheet…) or a request for his tap. */

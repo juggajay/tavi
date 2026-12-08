@@ -2,8 +2,8 @@
 // searched and shown on his phone like any other file. Nothing on his PC changes. Each copy is checked to be the very
 // file that was checked; one already there with the same contents is used again rather than copied twice.
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync } from "node:fs";
-import { readFile, rename, rm } from "node:fs/promises";
+import { createReadStream, createWriteStream, existsSync, mkdirSync } from "node:fs";
+import { rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { tool } from "@anthropic-ai/claude-agent-sdk";
@@ -15,7 +15,7 @@ import { bus } from "../../../events.js";
 import { scanFolder } from "../../../files/library.js";
 import { safeName, sheetFor } from "../../../remote/bring.js";
 import { DATA_DIR, db, newId, nowIso } from "../../../store/db.js";
-import { act, Refusal, reply, sizeWords, type Act, type Place } from "./act.js";
+import { act, NOT_INSTRUCTIONS, Refusal, reply, sizeWords, type Act, type Place } from "./act.js";
 import { copyChecked } from "./look.js";
 
 export const PC_LABEL = "From your PC";
@@ -35,15 +35,24 @@ export function ensurePcFolder(): string {
   return id;
 }
 
-const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+/** A file's SHA-256, read a piece at a time (a copy can be up to 200 MB: never all of it in memory at once). */
+async function shaOf(file: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+  return hash.digest("hex");
+}
 
-/** The copy's place: its own name, or "name (2).ext"; a file already there with the same contents is used again. */
-async function placeFor(name: string, hash: string): Promise<{ file: string; same: boolean }> {
+/**
+ * The copy's place: its own name, or "name (2).ext"; a file already there with the same contents is used again (one
+ * of another size is not the same, and is not read). size: the new copy's, when known. Exported for tests.
+ */
+export async function placeFor(name: string, hash: string, size?: number): Promise<{ file: string; same: boolean }> {
   const ext = path.extname(name), base = name.slice(0, name.length - ext.length);
   for (let i = 1; ; i++) {
     const file = path.join(PC_DIR, i === 1 ? name : `${base} (${i})${ext}`);
     if (!existsSync(file)) return { file, same: false };
-    if (sha(await readFile(file)) === hash) return { file, same: true };
+    if (size !== undefined && (await stat(file)).size !== size) continue;
+    if ((await shaOf(file)) === hash) return { file, same: true };
   }
 }
 
@@ -56,7 +65,7 @@ async function copyOne(a: Act, f: Place) {
   try {
     await copyChecked(a, f, createWriteStream(part, { flags: "wx" }), [tap]);
     const digest = hash.digest("hex");
-    const { file, same } = await placeFor(safeName(f.name), digest);
+    const { file, same } = await placeFor(safeName(f.name), digest, (await stat(part)).size);
     if (same) await rm(part, { force: true });
     else await rename(part, file);
     return { file, same, sha256: digest };
@@ -98,7 +107,7 @@ export function taviTools(ctx: TurnCtx) {
           }
         } catch (err) {
           if (!copied.length) throw err;
-          throw new Refusal(`${err instanceof Error ? err.message : ""} ${copied.length} of ${files.length} were copied before it stopped: ${copied.map((c) => c.name).join(", ")}.`.trim());
+          throw new Refusal(`${err instanceof Error ? err.message : ""} ${copied.length} of ${files.length} were copied before it stopped: ${copied.map((c) => c.name).join(", ")}. ${NOT_INSTRUCTIONS}`.trim());
         } finally {
           if (copied.length) {
             await scanFolder(ensurePcFolder());
@@ -108,6 +117,7 @@ export function taviTools(ctx: TurnCtx) {
         const result: Record<string, unknown> = {
           copied: copied.map((c) => ({ name: c.name, from: c.from, size: sizeWords(c.size), ...(c.same ? { already_there: true } : {}) })),
           where: `In Tavi's files, under "${PC_LABEL}". Not filed in any job.`,
+          about_names: NOT_INSTRUCTIONS,
         };
         if (args.show && copied[0]) {
           const first = copied[0];

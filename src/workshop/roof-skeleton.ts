@@ -3,6 +3,7 @@
 // planes, the finite edges retain re-entrant corners and therefore valleys. Gable ends are stationary boundaries.
 import { type P2, type Plane, RAD, dot2, uOf, setOutZ } from "./roof-planes.js";
 import type { Vec3 } from "../shared/protocol.js";
+import { OutlineRefusal, angledSkeleton, needsAngled } from "./roof-angled.js";
 
 const E = 1e-7;
 /** A hip end finished in a Dutch gable (a gablet), as he gives it on its wall's edge: by the gable's width, its setback
@@ -119,8 +120,18 @@ export function clip(p: P2[], n: P2, d: number): P2[] {
   }
   return out.filter((q, i) => !i || Math.hypot(q[0] - out[i - 1][0], q[1] - out[i - 1][1]) > E);
 }
+/** A corner within this many degrees of a right angle, of straight on or of turning back is refused (outlineError). */
+const NEAR = 0.5;
+/** Do segments ab and uv cross, or come within E of each other? */
+function segmentsMeet(a: P2, b: P2, u: P2, v: P2): boolean {
+  const o = (p: P2, q: P2, r: P2) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  if (o(a, b, u) * o(a, b, v) < 0 && o(u, v, a) * o(u, v, b) < 0) return true;
+  const to = (q: P2, p: P2, r: P2) => { const d: P2 = [r[0] - p[0], r[1] - p[1]], l2 = d[0] * d[0] + d[1] * d[1], t = l2 ? Math.max(0, Math.min(1, ((q[0] - p[0]) * d[0] + (q[1] - p[1]) * d[1]) / l2)) : 0; return Math.hypot(q[0] - p[0] - t * d[0], q[1] - p[1] - t * d[1]); };
+  return Math.min(to(a, u, v), to(b, u, v), to(u, a, b), to(v, a, b)) <= E;
+}
 /** heights: each edge's plate height; where they're given, two eaves in one line at different heights (a step) may
- *  meet at a straight corner. */
+ *  meet at a straight corner. An outline whose corners aren't all square is taken (roof-angled.ts builds it); one
+ *  nearly square, nearly straight or nearly turned back is refused. */
 export function outlineError(points: P2[], edges: RoofEdge[], heights?: number[]): string | null {
   if (points.length < 4 || points.length > 24 || edges.length !== points.length) return "give four to 24 corners and one eave or gable value for each edge";
   if (Math.abs(area(points)) < 1) return "the outline needs an area";
@@ -137,12 +148,24 @@ export function outlineError(points: P2[], edges: RoofEdge[], heights?: number[]
     // Subtracting nearby coordinates also costs precision: include that error
     // for short edges in a large outline before normalising their directions.
     const angularRoundoff = 32 * Number.EPSILON * (1 + coordinateScale / length + coordinateScale / nextLength);
-    if (length < 1 || nextLength < 1 || (!step && Math.abs(dx / length * (ex / nextLength) + dy / length * (ey / nextLength)) > angularRoundoff) || (Math.abs(dx) > E && Math.abs(dy) > E)) return "only right-angled outlines are built";
+    if (length < 1 || nextLength < 1) return "every edge must be 1 mm long at least";
+    // A corner that isn't square goes to the weighted skeleton (roof-angled.ts). One that is nearly square, nearly
+    // straight or nearly turned back on itself is refused: its lines would run off a hair from where they are meant.
+    const cos = dx / length * (ex / nextLength) + dy / length * (ey / nextLength), sin = dx / length * (ey / nextLength) - dy / length * (ex / nextLength);
+    if (!step && Math.abs(cos) > angularRoundoff) {
+      const turn = Math.atan2(Math.abs(sin), cos) / RAD, at = `corner ${next + 1}`, say = (v: number) => (v >= 0.1 ? `${Math.round(v * 10) / 10}` : `${Number(v.toPrecision(2))}`);
+      if (Math.abs(sin) <= angularRoundoff) return cos > 0 ? `${at} is straight: edges ${i + 1} and ${next + 1} run on in one line at one height, so they are one edge; leave that corner out` : "the outline must not cross or touch itself";
+      if (turn < NEAR) return `${at} turns only ${say(turn)} degrees: give edges ${i + 1} and ${next + 1} in one line (leave that corner out), or turn it ${NEAR} degrees at least`;
+      if (turn > 180 - NEAR) return `${at} is too sharp (${say(180 - turn)} degrees between its walls): open it to ${NEAR} degrees at least`;
+      if (Math.abs(turn - 90) < NEAR) return `${at} is ${say(Math.abs(turn - 90))} degrees off a right angle: give it right-angled if its walls are square, or ${NEAR} degrees off at least`;
+    }
+    const axis = (p: P2, q: P2) => Math.abs(p[0] - q[0]) <= E || Math.abs(p[1] - q[1]) <= E;
     for (let j = i + 2; j < points.length; j++) {
       if ((j + 1) % points.length === i) continue;
       const u = points[j], v = points[(j + 1) % points.length];
-      if (Math.max(Math.min(a[0], b[0]), Math.min(u[0], v[0])) <= Math.min(Math.max(a[0], b[0]), Math.max(u[0], v[0])) + E &&
-          Math.max(Math.min(a[1], b[1]), Math.min(u[1], v[1])) <= Math.min(Math.max(a[1], b[1]), Math.max(u[1], v[1])) + E) return "the outline must not cross or touch itself";
+      // (two edges along the axes: their boxes; any other two, whether they cross or come within E)
+      if (axis(a, b) && axis(u, v) ? Math.max(Math.min(a[0], b[0]), Math.min(u[0], v[0])) <= Math.min(Math.max(a[0], b[0]), Math.max(u[0], v[0])) + E &&
+          Math.max(Math.min(a[1], b[1]), Math.min(u[1], v[1])) <= Math.min(Math.max(a[1], b[1]), Math.max(u[1], v[1])) + E : segmentsMeet(a, b, u, v)) return "the outline must not cross or touch itself: give one ring round the outside of the walls (a roof round a courtyard isn't built)";
     }
     // A stationary end is supported by the two continuing side planes.
     const nextEdge = edges[(i + 1) % edges.length];
@@ -171,6 +194,14 @@ export function eaveOutline(points: P2[], edges: RoofEdge[], overhang: number | 
     const a = move(before, p, each[(i + edges.length - 1) % edges.length]), b = move(p, after, each[i]);
     // (a step between two plate heights in one wall line: one eave line, both edges' overhang the same)
     if (straightCorner(points, i)) return [p[0] + b[0], p[1] + b[1]];
+    // (a corner that isn't square: where the two moved lines cross, a . x = |a|^2 and b . x = |b|^2 from the corner)
+    const axis = (u: P2, v: P2) => Math.abs(u[0] - v[0]) < E || Math.abs(u[1] - v[1]) < E;
+    if (!axis(before, p) || !axis(p, after)) {
+      const d1 = Math.hypot(p[0] - before[0], p[1] - before[1]), d2 = Math.hypot(after[0] - p[0], after[1] - p[1]);
+      const m1: P2 = [sign * (p[1] - before[1]) / d1, -sign * (p[0] - before[0]) / d1], m2: P2 = [sign * (after[1] - p[1]) / d2, -sign * (after[0] - p[0]) / d2];
+      const o1 = each[(i + edges.length - 1) % edges.length], o2 = each[i], det = m1[0] * m2[1] - m1[1] * m2[0];
+      if (Math.abs(det) > 1e-12) return [p[0] + (o1 * m2[1] - m1[1] * o2) / det, p[1] + (m1[0] * o2 - o1 * m2[0]) / det];
+    }
     return [p[0] + a[0] + b[0], p[1] + a[1] + b[1]];
   });
 }
@@ -182,6 +213,13 @@ export function eaveOutline(points: P2[], edges: RoofEdge[], overhang: number | 
  * wall with no eave the other wall's strip runs up to that wall's outside face.
  */
 export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, plates: number | number[], overhang: number | number[] = 0, dutch: DutchAt[] = []): RoofSkeleton {
+  // (an edge off the plan's axes, or an eave at a pitch of its own: the weighted straight skeleton, roof-angled.ts)
+  if (needsAngled(points, edges, pitch)) {
+    const heights = typeof plates === "number" ? [plates] : plates.filter((_, i) => edges[i].kind === "eave");
+    if (heights.some(h => Math.abs(h - heights[0]) > E)) throw new OutlineRefusal("a roof whose corners aren't all right angles, or whose pitches differ, is built at one plate height so far: give every edge the same plate height");
+    if (dutch.length) throw new OutlineRefusal("a Dutch gable isn't built on a roof whose corners aren't all right angles, or whose pitches differ, yet: leave dutch_gable out");
+    return angledSkeleton(points, edges, pitch, heights[0] ?? (typeof plates === "number" ? plates : plates[0]), overhang);
+  }
   // (each edge's own plate height: where the eaves' differ, roofSkeletonHeights; one height all round, as it always was)
   let plate = typeof plates === "number" ? plates : plates[0];
   if (typeof plates !== "number") {
@@ -310,8 +348,9 @@ export function roofSkeleton(points: P2[], edges: RoofEdge[], pitch: number, pla
   return { outline: boundary, edges, planes: unique, faces, lines: sorted, ...(dutch.length ? { dutch: dutchOf(sorted, unique, dutch) } : {}) };
 }
 
-/** Merge the pieces of each meeting line between two planes into lines with 3D ends (both roofSkeleton paths). */
-function mergeLines(groups: Map<string, { kind: RoofLine["kind"]; planes: [string, string]; segments: [P2, P2][] }>, planes: Plane[]): RoofLine[] {
+/** Merge the pieces of each meeting line between two planes into lines with 3D ends (both roofSkeleton paths, and
+ *  roof-angled.ts). */
+export function mergeLines(groups: Map<string, { kind: RoofLine["kind"]; planes: [string, string]; segments: [P2, P2][] }>, planes: Plane[]): RoofLine[] {
   const result: RoofLine[] = [];
   for (const [id, g] of groups) {
     const [a, b] = g.segments[0], len = Math.hypot(b[0] - a[0], b[1] - a[1]), dir: P2 = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];

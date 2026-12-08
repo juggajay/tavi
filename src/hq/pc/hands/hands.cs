@@ -85,6 +85,7 @@ namespace TaviHands
         [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr hwnd, int index);
         [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
@@ -274,6 +275,9 @@ namespace TaviHands
         static Regex taviTitle;
         static Sign sign;
 
+        // What the hands hold down from one input to the next (a drag's left button), to let go of on the way out.
+        static readonly List<INPUT> holding = new List<INPUT>();
+
         // ---------------- the pure parts (the self-test runs these on made-up numbers) ----------------
 
         /** A picture size Tavi asks for: within the limits, and never larger than the area it shows. */
@@ -429,6 +433,8 @@ namespace TaviHands
                 reply["id"] = id;
                 Write(reply);
             }
+            // "bye", or Tavi gone (its input closed): nothing is left held down, then it ends. Tavi gives it half a second.
+            LetGo();
             if (hookThreadId != 0) Native.PostThreadMessageW(hookThreadId, 0x0012, IntPtr.Zero, IntPtr.Zero);
             if (sign != null) sign.Close();
             return 0;
@@ -463,7 +469,9 @@ namespace TaviHands
             var tavi = req.TryGetValue("tavi", out t) ? t as Dictionary<string, object> : null;
             if (tavi != null) SetTaviRule(Strings(tavi, "programs"), Strings(tavi, "browsers"), Str(tavi, "title"));
             var r = Screens();
-            r["watch"] = watchMode; r["alive"] = WatchAlive(); r["locked"] = Locked(); r["seq"] = ownerSeq; r["dpi"] = dpiOk;
+            // Tavi starts afresh at hello (a move while the helper was starting is not a takeover of anything), and so
+            // does the helper: otherwise it would refuse every input while Tavi offered no Hand back.
+            r["watch"] = watchMode; r["alive"] = WatchAlive(); r["locked"] = Locked(); r["seq"] = ForgetOwner(); r["dpi"] = dpiOk;
             return r;
         }
 
@@ -648,14 +656,26 @@ namespace TaviHands
             }
         }
 
-        static Dictionary<string, object> HandBack()
+        /**
+         * Forgets his takeover. The anchor and the count are taken first and his takeover cleared last: while it is still
+         * his, a move changes nothing; once cleared, a move is a new takeover with a new count, which Tavi hears and offers
+         * Hand back for. (Cleared first, a move in the gap was taken again under the count Tavi was told was handed back,
+         * and Tavi ignored it: the hands stayed paused with no Hand back.) Returns the count forgotten.
+         */
+        static int ForgetOwner()
         {
-            ownerControl = false;
-            reportedSeq = ownerSeq;
             POINT p;
             if (Native.GetCursorPos(out p)) { anchorX = p.X; anchorY = p.Y; }
             lastOwnTick = Environment.TickCount;
-            var r = Ok(); r["seq"] = ownerSeq;
+            int seq = ownerSeq;
+            reportedSeq = seq;
+            ownerControl = false;
+            return seq;
+        }
+
+        static Dictionary<string, object> HandBack()
+        {
+            var r = Ok(); r["seq"] = ForgetOwner();
             return r;
         }
 
@@ -703,6 +723,18 @@ namespace TaviHands
                 if (i.type == 1 ? (i.u.ki.dwFlags & KEYEVENTF_KEYUP) == 0 : (i.u.mi.dwFlags & (LEFTUP | RIGHTUP | MIDDLEUP)) == 0) return;
             Native.SendInput((uint)ups.Length, ups, Marshal.SizeOf(typeof(INPUT)));
             lastOwnTick = Environment.TickCount;
+        }
+
+        /** Notes what will need letting go of (key-ups and button-ups) before it is pressed. */
+        static void Hold(params INPUT[] ups) { lock (holding) holding.AddRange(ups); }
+        /** Let go of: nothing is held any more. */
+        static void Held() { lock (holding) holding.Clear(); }
+        /** On the way out: lets go of anything still held, so no button or key is ever left down. */
+        static void LetGo()
+        {
+            INPUT[] ups;
+            lock (holding) { ups = holding.ToArray(); holding.Clear(); }
+            if (ups.Length > 0) Release(ups);
         }
 
         /** Puts the mouse at a real point (never while he has it), and checks it got there. */
@@ -826,8 +858,30 @@ namespace TaviHands
             return list;
         }
 
-        /** The window a click at a real point lands on: the first one in front, from the top of the pile. */
+        /**
+         * The window a click at a real point lands on: Windows' own hit test (which, as a click does, goes through
+         * click-through and see-through windows and follows a window's real shape), then its top-level window. Only if
+         * that is one of the helper's own (never: its sign lets clicks through) the top window whose rectangle holds it.
+         */
         static IntPtr WindowAt(int x, int y)
+        {
+            POINT p; p.X = x; p.Y = y;
+            IntPtr hit = Root(Native.WindowFromPoint(p));
+            if (hit != IntPtr.Zero)
+            {
+                uint pid;
+                Native.GetWindowThreadProcessId(hit, out pid);
+                if (pid != (uint)ownPid) return hit;
+            }
+            return TopAt(x, y);
+        }
+
+        /** Tavi's own window under the point by the other look too: the top window whose rectangle holds it. A click is
+         *  refused when either look finds Tavi's window there. */
+        static bool TaviNear(int x, int y) { return TaviAt(TopAt(x, y)); }
+
+        /** The first window in front whose rectangle holds a real point, from the top of the pile. */
+        static IntPtr TopAt(int x, int y)
         {
             IntPtr found = IntPtr.Zero;
             Native.EnumWindows(delegate(IntPtr h, IntPtr data)
@@ -855,6 +909,8 @@ namespace TaviHands
             if (!SizeOk(width, height, pw, ph)) return Fail("size");
             if (Locked()) return Fail("locked");
             string jpeg;
+            // Where Tavi's own windows are, just before and just after the capture (one that moved is covered at both).
+            List<Rectangle> taviBefore = TaviRects();
             bool hidden = sign != null && !sign.Excluded && sign.HideForCapture();
             try
             {
@@ -863,6 +919,7 @@ namespace TaviHands
                     using (Graphics g = Graphics.FromImage(shot))
                     {
                         g.CopyFromScreen(left, top, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+                        CoverTavi(g, left, top, width, height, taviBefore);
                         DrawCursor(g, left, top);
                     }
                     if (hidden) { sign.ShowAfterCapture(); hidden = false; }
@@ -876,6 +933,64 @@ namespace TaviHands
             if (Native.GetCursorPos(out c)) { var p = new Dictionary<string, object>(); p["x"] = c.X; p["y"] = c.Y; r["cursor"] = p; }
             r["windows"] = ListWindows(40);
             return r;
+        }
+
+        /** The parts of windows inside a picture of the area at (left, top), in the picture's own pixels. Pure: the
+         *  self-test runs it on made-up rectangles. */
+        public static List<Rectangle> CoverRects(List<Rectangle> windows, int left, int top, int width, int height)
+        {
+            var area = new Rectangle(left, top, width, height);
+            var parts = new List<Rectangle>();
+            foreach (Rectangle w in windows)
+            {
+                Rectangle part = Rectangle.Intersect(area, w);
+                if (part.Width <= 0 || part.Height <= 0) continue;
+                part.Offset(-left, -top);
+                parts.Add(part);
+            }
+            return parts;
+        }
+
+        /** Tavi's own windows on his screens now, in real pixels: its program, a browser showing Tavi, and anything they
+         *  own (a drop-down is judged by its owner). Minimized and hidden ones are not on screen. */
+        static List<Rectangle> TaviRects()
+        {
+            var found = new List<Rectangle>();
+            var names = new Dictionary<uint, string>();
+            Native.EnumWindows(delegate(IntPtr h, IntPtr data)
+            {
+                if (!Listable(h, false) || Native.IsIconic(h)) return true;
+                if (!IsTavi(Program(h, names), TitleForTavi(h, Title(h)))) return true;
+                RECT r;
+                if (Native.GetWindowRect(h, out r) && r.Right > r.Left && r.Bottom > r.Top) found.Add(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        /**
+         * Covers Tavi's own windows in a picture with a flat colour and the words "Tavi (hidden)", before it is made into
+         * the JPEG: other bots' conversations and his own photos there never reach the model. A window over part of
+         * Tavi's is covered there too (more hidden, never less). If they cannot be found, no picture is given.
+         */
+        static void CoverTavi(Graphics g, int left, int top, int width, int height, List<Rectangle> before)
+        {
+            var windows = new List<Rectangle>(before);
+            windows.AddRange(TaviRects());
+            List<Rectangle> parts = CoverRects(windows, left, top, width, height);
+            if (parts.Count == 0) return;
+            using (var fill = new SolidBrush(Color.FromArgb(46, 47, 54)))
+            using (var words = new StringFormat())
+            {
+                words.Alignment = StringAlignment.Center; words.LineAlignment = StringAlignment.Center;
+                foreach (Rectangle part in parts)
+                {
+                    g.FillRectangle(fill, part);
+                    float size = Math.Max(10f, Math.Min(48f, Math.Min(part.Width / 8f, part.Height / 3f)));
+                    using (var font = new Font("Segoe UI", size, GraphicsUnit.Pixel))
+                        g.DrawString("Tavi (hidden)", font, Brushes.White, part, words);
+                }
+            }
         }
 
         static void DrawCursor(Graphics g, int left, int top)
@@ -947,7 +1062,7 @@ namespace TaviHands
             var check = InputCheck(); if (check != null) return check;
             IntPtr target = WindowAt(x, y);
             var info = WindowInfo(target);
-            if (TaviAt(target)) return Fail("tavi", info);
+            if (TaviAt(target) || TaviNear(x, y)) return Fail("tavi", info);
             if (!MoveTo(x, y)) return ownerControl ? Owner() : Fail("move", info);
             var inputs = new List<INPUT>();
             for (int i = 0; i < count; i++) { inputs.Add(Mouse(down, 0, OURS)); inputs.Add(Mouse(up, 0, OURS)); }
@@ -963,7 +1078,7 @@ namespace TaviHands
             var check = InputCheck(); if (check != null) return check;
             IntPtr target = WindowAt(x, y);
             var info = WindowInfo(target);
-            if (TaviAt(target)) return Fail("tavi", info);
+            if (TaviAt(target) || TaviNear(x, y)) return Fail("tavi", info);
             if (!MoveTo(x, y)) return ownerControl ? Owner() : Fail("move", info);
             Send(new INPUT[] { Mouse(MOUSEEVENTF_MOVE, 0, OURS) });
             var r = Ok(); r["window"] = info;
@@ -977,10 +1092,12 @@ namespace TaviHands
             var check = InputCheck(); if (check != null) return check;
             IntPtr from = WindowAt(x, y), to = WindowAt(x2, y2);
             var info = WindowInfo(from);
-            if (TaviAt(from)) return Fail("tavi", info);
-            if (TaviAt(to)) return Fail("tavi", WindowInfo(to));
+            if (TaviAt(from) || TaviNear(x, y)) return Fail("tavi", info);
+            if (TaviAt(to) || TaviNear(x2, y2)) return Fail("tavi", WindowInfo(to));
             if (!MoveTo(x, y)) return ownerControl ? Owner() : Fail("move", info);
-            if (!Send(new INPUT[] { Mouse(LEFTDOWN, 0, OURS) })) return ownerControl ? Owner() : Fail("blocked", info);
+            // Held from here until the finally below lets go; if the helper is told to go meanwhile, it lets go first.
+            Hold(Mouse(LEFTUP, 0, OURS));
+            if (!Send(new INPUT[] { Mouse(LEFTDOWN, 0, OURS) })) { Held(); return ownerControl ? Owner() : Fail("blocked", info); }
             bool stopped = false;
             try
             {
@@ -993,7 +1110,7 @@ namespace TaviHands
                 }
                 Thread.Sleep(30);
             }
-            finally { Release(new INPUT[] { Mouse(LEFTUP, 0, OURS) }); }
+            finally { Release(new INPUT[] { Mouse(LEFTUP, 0, OURS) }); Held(); }
             if (stopped) return ownerControl ? Owner() : Fail("move", info);
             var r = Ok(); r["window"] = info;
             return r;
@@ -1007,7 +1124,7 @@ namespace TaviHands
             var check = InputCheck(); if (check != null) return check;
             IntPtr target = WindowAt(x, y);
             var info = WindowInfo(target);
-            if (TaviAt(target)) return Fail("tavi", info);
+            if (TaviAt(target) || TaviNear(x, y)) return Fail("tavi", info);
             if (!MoveTo(x, y)) return ownerControl ? Owner() : Fail("move", info);
             var inputs = new List<INPUT>();
             if (dy != 0) inputs.Add(Mouse(WHEEL, unchecked((uint)(dy * 120)), OURS));
@@ -1036,16 +1153,25 @@ namespace TaviHands
             return result;
         }
 
-        /** Before typing or keys: not into Tavi's own window, and not into a password box. */
-        static Dictionary<string, object> KeyboardCheck(out Dictionary<string, object> info)
+        /** Before typing or keys: not into Tavi's own window, and not into a password box. front: the window checked. */
+        static Dictionary<string, object> KeyboardCheck(out Dictionary<string, object> info, out IntPtr front)
         {
-            IntPtr front = Root(Native.GetForegroundWindow());
+            front = Root(Native.GetForegroundWindow());
             info = WindowInfo(front);
             if (TaviAt(front)) return Fail("tavi", info);
             int password = PasswordFocus();
             if (password == 1) return Fail("password", info);
             if (password < 0) return Fail("unsure", info);
             return null;
+        }
+
+        /** Right before the keys go: the window in front is still the one checked (the password-box check can take a
+         *  moment and another window can come forward meanwhile), and so still not Tavi's. */
+        static Dictionary<string, object> StillInFront(IntPtr front, Dictionary<string, object> info)
+        {
+            IntPtr now = Root(Native.GetForegroundWindow());
+            if (now == front) return null;
+            return TaviAt(now) ? Fail("tavi", WindowInfo(now)) : Fail("unsure", info);
         }
 
         /** Up to 20 characters, as typed keys. Tavi sends text in pieces this size so his own key press stops it part-way. */
@@ -1055,7 +1181,8 @@ namespace TaviHands
             if (string.IsNullOrEmpty(text) || CodePoints(text) > 20) return Fail("bad");
             var check = InputCheck(); if (check != null) return check;
             Dictionary<string, object> info;
-            var refused = KeyboardCheck(out info); if (refused != null) return refused;
+            IntPtr front;
+            var refused = KeyboardCheck(out info, out front); if (refused != null) return refused;
             var inputs = new List<INPUT>();
             foreach (char c in text)
             {
@@ -1064,6 +1191,7 @@ namespace TaviHands
                 else if (c == '\t') { inputs.Add(Key(0x09, false)); inputs.Add(Key(0x09, true)); }
                 else { inputs.Add(Unicode(c, false)); inputs.Add(Unicode(c, true)); }
             }
+            var moved = StillInFront(front, info); if (moved != null) return moved;
             if (!Send(inputs.ToArray())) return ownerControl ? Owner() : Fail("blocked", info);
             var r = Ok(); r["window"] = info;
             return r;
@@ -1079,12 +1207,18 @@ namespace TaviHands
             foreach (object n in names) { int vk = KeyCode(n as string); if (vk < 0) return Fail("key"); codes.Add(vk); }
             var check = InputCheck(); if (check != null) return check;
             Dictionary<string, object> info;
-            var refused = KeyboardCheck(out info); if (refused != null) return refused;
+            IntPtr front;
+            var refused = KeyboardCheck(out info, out front); if (refused != null) return refused;
             var inputs = new List<INPUT>();
             var ups = new List<INPUT>();
             foreach (int vk in codes) inputs.Add(Key(vk, false));
             for (int i = codes.Count - 1; i >= 0; i--) { inputs.Add(Key(codes[i], true)); ups.Add(Key(codes[i], true)); }
-            if (!Send(inputs.ToArray())) { Release(ups.ToArray()); return ownerControl ? Owner() : Fail("blocked", info); }
+            var moved = StillInFront(front, info); if (moved != null) return moved;
+            Hold(ups.ToArray());
+            bool sent = Send(inputs.ToArray());
+            if (!sent) Release(ups.ToArray());
+            Held();
+            if (!sent) return ownerControl ? Owner() : Fail("blocked", info);
             var r = Ok(); r["window"] = info;
             return r;
         }
@@ -1277,6 +1411,14 @@ namespace TaviHands
             check("not Tavi", !IsTavi("chrome", "Octavian's notes - Google Chrome") && !IsTavi("notepad", "Tavi.txt - Notepad") && !IsTavi("", ""));
 
             check("characters counted, not halves", CodePoints("ab😀") == 3 && CodePoints("") == 0);
+
+            // Tavi's own windows covered in pictures: made-up windows against a made-up picture area.
+            List<Rectangle> parts = CoverRects(new List<Rectangle> { new Rectangle(100, 100, 300, 200), new Rectangle(5000, 0, 100, 100), new Rectangle(-50, 700, 200, 200) }, 0, 0, 1920, 800);
+            check("Tavi's window covered where it is in the picture", parts.Count == 2 && parts[0] == new Rectangle(100, 100, 300, 200));
+            check("Tavi's window off the picture is not covered", CoverRects(new List<Rectangle> { new Rectangle(5000, 0, 100, 100) }, 0, 0, 1920, 800).Count == 0);
+            check("Tavi's window across the picture's edge is cut to it", parts.Count == 2 && parts[1] == new Rectangle(0, 700, 150, 100));
+            List<Rectangle> left = CoverRects(new List<Rectangle> { new Rectangle(-1800, -200, 400, 300) }, -1920, -300, 1920, 1080);
+            check("Tavi's window on a screen left of and above the main one", left.Count == 1 && left[0] == new Rectangle(120, 100, 400, 300));
 
             var report = new Dictionary<string, object>();
             report["selftest"] = all ? "ok" : "failed";

@@ -32,6 +32,8 @@ export class CuaSession {
   client!: CuaClient;
   know = new Know();
   tools = new Set<string>();
+  /** Each tool's argument names, from the driver's own list (null: its list did not say, so none is refused here). */
+  args = new Map<string, Set<string> | null>();
   version = "";
   stopped: string | null = null;
   /** It answered who it is and what tools it has: a death after this counts towards giving up. */
@@ -61,9 +63,21 @@ export class CuaSession {
     this.client.notify("notifications/initialized");
     const list = await this.client.request("tools/list", {}, cuaTiming.startMs);
     if (!list.ok || this.stopped || !Array.isArray(list.result.tools)) { this.stop("failed"); return W.NO_START; }
-    for (const t of list.result.tools) if (t && typeof t === "object" && typeof (t as { name?: unknown }).name === "string") this.tools.add((t as { name: string }).name);
+    for (const t of list.result.tools) {
+      if (!t || typeof t !== "object" || typeof (t as { name?: unknown }).name !== "string") continue;
+      const { name, inputSchema } = t as { name: string; inputSchema?: { properties?: unknown } };
+      this.tools.add(name);
+      const props = inputSchema?.properties;
+      this.args.set(name, props && typeof props === "object" && !Array.isArray(props) ? new Set(Object.keys(props)) : null);
+    }
     this.started = true;
     return null;
+  }
+
+  /** Does this copy's tool take that argument? (An older copy lacks some; its own list says which.) */
+  knows(tool: string, arg: string): boolean {
+    const a = this.args.get(tool);
+    return !a || a.has(arg);
   }
 
   /** May this request carry on here? Asked before a call is sent, after anything that waited. */
@@ -84,6 +98,8 @@ export class CuaSession {
     const stop = this.stopWhy(ctx);
     if (stop) return { ok: false, ...stop };
     if (!this.tools.has(name)) return { ok: false, code: "missing", words: W.MISSING(name) };
+    const unknown = Object.keys(args).filter((k) => !this.knows(name, k));
+    if (unknown.length) return { ok: false, code: "missing", words: W.OLD_COPY(name, unknown, this.version) };
     let cut: "turn" | "closed" | null = null;
     const watch = setInterval(() => {
       if (this.stopped) return;

@@ -30,6 +30,7 @@ import { ROOF_DETAIL_SCALES, ROOF_PLAN_SCALES, ROOF_SECTION_SCALES, type RoofCtx
 import { layFlat } from "./stair-sheets.js";
 import type { RoofMember } from "../../workshop/roof-frame.js";
 import type { Plane } from "../../workshop/roof-planes.js";
+import { needsAngled } from "../../workshop/roof-angled.js";
 
 const r1 = (v: number) => Math.round(v * 10) / 10;
 const deg = (v: number) => `${r1(v)}°`;
@@ -75,10 +76,13 @@ export function platesSaid(R: RoofInfo): string | null {
 }
 /** A plane's rafter centres: every member on it that is set out along its eave, as a distance from its set-out corner. */
 export const planeCentres = (R: RoofInfo, plane: string) => uniq(R.members.filter((x) => x.m.plane === plane && x.m.centre !== undefined).map((x) => x.m.centre!));
+/** Where a member's top is trimmed to another roof plane (a roof-plane cut, normal in its own axes), the line that
+ *  makes across its top edge: its angle off square, as a cheek cut's. */
+const trimAngle = (q: { normal: number[] }) => (Math.atan2(Math.abs(q.normal[1]), Math.abs(q.normal[0])) * 180) / Math.PI;
 /** Every angle a hip roof's members are cut to, to one place: its sheets write no other. */
 export function hipAngles(R: RoofInfo): number[] {
   const out = new Set<number>([90, 45]);
-  for (const c of R.made.facts.cutting ?? []) for (const v of [c.pitch_deg, c.plumb_to_edge_deg, ...c.edge_cuts.flatMap((e) => [e.off_square_deg, e.to_side_deg])]) out.add(r1(v));
+  for (const c of R.made.facts.cutting ?? []) for (const v of [c.pitch_deg, c.plumb_to_edge_deg, ...c.edge_cuts.flatMap((e) => [e.off_square_deg, e.to_side_deg]), ...(c.roof_plane_cuts ?? []).map(trimAngle)]) out.add(r1(v));
   // (and each hip's and valley's backing bevel, measured from its solid and the two planes over it)
   for (const x of R.members) for (const q of backingOf(R, x)?.sides ?? []) out.add(r1(q.angle));
   return [...out];
@@ -89,7 +93,12 @@ export function hipAngles(R: RoofInfo): number[] {
 /** Where a size's line can start on the eave line: its furthest point that way at a place along the other axis. */
 function reach(eave: P2[], at: number, side: "above" | "left"): number {
   const i = side === "above" ? 0 : 1, j = 1 - i, vs: number[] = [];
-  for (const [a, c] of ring(eave)) if (Math.min(a[i], c[i]) - 0.05 <= at && at <= Math.max(a[i], c[i]) + 0.05) vs.push(a[j], c[j]);
+  for (const [a, c] of ring(eave)) {
+    if (!(Math.min(a[i], c[i]) - 0.05 <= at && at <= Math.max(a[i], c[i]) + 0.05)) continue;
+    // (an eave at an angle to the plan's axes: where it is at that place, not its ends)
+    if (Math.abs(c[i] - a[i]) > 0.05 && Math.abs(c[j] - a[j]) > 0.05) vs.push(a[j] + ((c[j] - a[j]) * Math.min(1, Math.max(0, (at - a[i]) / (c[i] - a[i])))));
+    else vs.push(a[j], c[j]);
+  }
   return side === "above" ? Math.max(...vs) : Math.min(...vs);
 }
 
@@ -207,7 +216,7 @@ export function hipPlan(R: RoofInfo, scale: number, view: string, free = false, 
   for (const plane of g.planes) {
     const mine = R.members.filter((x) => x.m.plane === plane.id && x.m.centre !== undefined).sort((a, c) => a.m.centre! - c.m.centre!);
     const runOf = (x: Mem) => Math.max(...x.m.plan.map((q) => (q[0] - plane.a[0]) * plane.up[0] + (q[1] - plane.a[1]) * plane.up[1]));
-    const s = scale > 50 ? `${plane.id} ${deg(R.pitch)}` : `${plane.id} ${deg(R.pitch)} PITCH`, vert = Math.abs(plane.up[1]) > 0.5;
+    const s = scale > 50 ? `${plane.id} ${deg(plane.pitch)}` : `${plane.id} ${deg(plane.pitch)} PITCH`, vert = Math.abs(plane.up[1]) > 0.5;
     const bays = mine.slice(1).map((x, j) => ({ c: (mine[j].m.centre! + x.m.centre!) / 2, run: Math.min(runOf(mine[j]), runOf(x)), gap: x.m.centre! - mine[j].m.centre! })).sort((a, c) => c.run - a.run);
     let done = false;
     for (const bay of bays) {
@@ -700,7 +709,10 @@ export function cheekView(R: RoofInfo, parts: PartInfo[], x: Mem, C: Cheek, scal
     const tip = toPage(pl, [(c.a[0] + c.b[0]) / 2, (c.a[1] + c.b[1]) / 2]), sgn = hiEnd ? -1 : 1, up = i % 2 ? -1 : 1, both = C.cuts.filter((o) => Math.abs(o.angle - c.angle) < 0.05).length > 1;
     note(b, occ, tip, `${deg(c.angle)} OFF SQUARE${both ? ", BOTH CUTS" : ""}`, view, [[tip[0] + sgn * 9, vm.box[3] + 5 + i * 4.2], [tip[0] + sgn * 9, vm.box[1] - 5 - i * 4.2], [tip[0] + sgn * 12, tip[1] + up * 10]]);
   });
-  const said = (x.m.cutting?.edge_cuts ?? []).filter((e) => e.end === C.end).map((e) => `${deg(e.off_square_deg)} AGAINST ${e.against.toUpperCase()}`);
+  // (on a roof whose corners aren't all square, or whose pitches differ, its top can be trimmed to another plane at an
+  // angle of its own: said with the cuts)
+  const sk = R.made.geom.skeleton!, trims = needsAngled(sk.outline, sk.edges, R.pitch) ? (x.m.cutting?.roof_plane_cuts ?? []).filter((q) => q.end === C.end && Math.abs(q.normal[1]) > 1e-6).map((q) => `${deg(trimAngle(q))} WHERE ITS TOP IS TRIMMED TO PLANE ${q.plane}`) : [];
+  const said = [...(x.m.cutting?.edge_cuts ?? []).filter((e) => e.end === C.end).map((e) => `${deg(e.off_square_deg)} AGAINST ${e.against.toUpperCase()}`), ...trims];
   const sub = [
     `ITS TOP EDGE SEEN SQUARE ON FROM ABOVE, ${mm(T)} THICK: THE LINE OF THE CHEEK CUT ACROSS IT`,
     `LONG POINT ${C.cuts.map((c) => mm(c.offset)).filter((s, i, a) => a.indexOf(s) === i).join(" AND ")} PAST THE SHORT POINT ALONG THE EDGE${said.length ? `. THE MAKER'S CUTS: ${said.join("; ")}` : ""}`,
@@ -748,8 +760,15 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
   const sheet = (kind: FrameSheet["kind"], extra: Partial<FrameSheet> = {}): FrameSheet => ({ kind, roof: R.tag, ...extra });
   const v = (s: string) => `${R.tag}${s}`;
   const has = (kd: string) => R.members.some((x) => x.m.kind === kd);
+  // (planes at their own pitches: each pitch with its planes, its cuts and its rise)
+  const byPitch = new Map<number, string[]>();
+  for (const q of g.planes) byPitch.set(q.pitch, [...(byPitch.get(q.pitch) ?? []), q.id]);
+  const and = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} AND ${xs.at(-1)}` : xs[0]);
+  const pitches = byPitch.size > 1 ? [...byPitch].sort((a, c) => a[0] - c[0]).map(([q, ids]) => `${and(ids)} ${deg(q)} (PLUMB CUTS ${deg(90 - q)} TO THE EDGE, SEAT CUTS ${deg(q)}, ${Math.round(Math.tan((q * Math.PI) / 180) * 1000)} RISE IN 1000 RUN)`).join("; ") : "";
   const common = [
-    `${r.kind === "hip" ? "HIP" : "HIP AND VALLEY"} ROOF ${R.tag}, STICK FRAMED (CUT ON SITE). PITCH ${deg(p)}: COMMON RAFTERS' PLUMB CUTS ${deg(90 - p)} TO THE EDGE, SEAT CUTS ${deg(p)} TO THE EDGE, ${per} RISE IN 1000 RUN. HIPS AND VALLEYS HAVE THEIR OWN PITCH: SEE THE CUTTING LIST.`,
+    byPitch.size > 1
+      ? `${r.kind === "hip" ? "HIP" : "HIP AND VALLEY"} ROOF ${R.tag}, STICK FRAMED (CUT ON SITE). EACH PLANE AT ITS OWN PITCH: ${pitches}. HIPS AND VALLEYS HAVE THEIR OWN PITCH AND DIFFERENT CHEEK CUTS EACH SIDE: SEE THE CUTTING LIST.`
+      : `${r.kind === "hip" ? "HIP" : "HIP AND VALLEY"} ROOF ${R.tag}, STICK FRAMED (CUT ON SITE). PITCH ${deg(p)}: COMMON RAFTERS' PLUMB CUTS ${deg(90 - p)} TO THE EDGE, SEAT CUTS ${deg(p)} TO THE EDGE, ${per} RISE IN 1000 RUN. HIPS AND VALLEYS HAVE THEIR OWN PITCH: SEE THE CUTTING LIST.`,
     "LENGTHS ARE LONG POINT TO LONG POINT. A BIRDSMOUTH'S HEEL SITS ON THE OUTSIDE TOP CORNER OF ITS PLATE.",
     ...(ctx.inArrangement ? [`PART MARKS ARE THE 3D MODEL'S PART NUMBERS IN ${ctx.title.toUpperCase()}.`] : ["PART MARKS ARE THE 3D MODEL'S PART NUMBERS."]),
   ];
@@ -762,7 +781,7 @@ export function hipPages(R: RoofInfo, ctx: RoofCtx): Page[] {
   // (on the plan's own sheet if it goes there with the plan, else on the cutting list's)
   const dutchNote = (f.dutch_gables ?? []).map((d) => `DUTCH GABLE ON ${d.plane}: ${mm(d.width_mm)} WIDE, ITS FACE ${mm(d.setback_mm)} IN FROM THAT WALL, ${mm(d.height_mm)} HIGH; BARGES ${mm(d.barge_mm)} FOOT TO RIDGE. GABLE RAFTERS ON ITS LINE; WALING PLATE ALONG ITS FOOT. GABLE STUDS NOT DRAWN; NO BARGE OVERHANG.`);
   let dutchOnPlan = dutchNote.length > 0;
-  const planOwn = (inner: boolean, missing: boolean, next = false, crowded: string[] = []) => [...common, ...heightNote, ...(dutchOnPlan ? dutchNote : []), `PLAN FROM ABOVE: WALL PLATES DASHED; THE THIN LINE IS THE LINE OF THE EAVES${each ? `, EACH OUT FROM ITS WALL BY ITS OWN OVERHANG: ${each}` : r.eave > 0 ? `, ${mm(r.eave)} OUT` : ""}. EVERY PLANE AT ${deg(p)} PITCH; ARROWS POINT DOWN THE SLOPE.`, `RAFTER CENTRES ARE RUNNING SIZES ALONG EACH PLANE'S EAVE FROM ITS SET-OUT CORNER (THE CIRCLE WITH ITS NAME).${inner ? ` AN INNER PLANE'S ARE IN THE TABLE${next ? " ON THE NEXT SHEET" : ""}${crowded.length ? ` (AND ${crowded.join(", ")}'S, WITH NO ROOM ALONG ${crowded.length > 1 ? "THEIR EAVES" : "ITS EAVE"} AT THIS SCALE)` : ""}: THE CIRCLE ON ITS PLATE'S CORNER IS ITS SET-OUT CORNER, ITS ARROW THE WAY THEY RUN.` : ""}${missing ? " NOT EVERY CREEPER'S MARK HAS ROOM AT THIS SCALE: FIND IT IN THE CUTTING LIST BY ITS PLANES AND LENGTH." : ""}`];
+  const planOwn = (inner: boolean, missing: boolean, next = false, crowded: string[] = []) => [...common, ...heightNote, ...(dutchOnPlan ? dutchNote : []), `PLAN FROM ABOVE: WALL PLATES DASHED; THE THIN LINE IS THE LINE OF THE EAVES${each ? `, EACH OUT FROM ITS WALL BY ITS OWN OVERHANG: ${each}` : r.eave > 0 ? `, ${mm(r.eave)} OUT` : ""}. ${byPitch.size > 1 ? `EACH PLANE AT ITS OWN PITCH (${[...byPitch].sort((a, c) => a[0] - c[0]).map(([q, ids]) => `${and(ids)} ${deg(q)} PITCH`).join(", ")}), WRITTEN ON IT` : `EVERY PLANE AT ${deg(p)} PITCH`}; ARROWS POINT DOWN THE SLOPE.`, `RAFTER CENTRES ARE RUNNING SIZES ALONG EACH PLANE'S EAVE FROM ITS SET-OUT CORNER (THE CIRCLE WITH ITS NAME).${inner ? ` AN INNER PLANE'S ARE IN THE TABLE${next ? " ON THE NEXT SHEET" : ""}${crowded.length ? ` (AND ${crowded.join(", ")}'S, WITH NO ROOM ALONG ${crowded.length > 1 ? "THEIR EAVES" : "ITS EAVE"} AT THIS SCALE)` : ""}: THE CIRCLE ON ITS PLATE'S CORNER IS ITS SET-OUT CORNER, ITS ARROW THE WAY THEY RUN.` : ""}${missing ? " NOT EVERY CREEPER'S MARK HAS ROOM AT THIS SCALE: FIND IT IN THE CUTTING LIST BY ITS PLANES AND LENGTH." : ""}`];
   let planPage: Page | null = null, setOutPage: Page | null = null;
   // (a sheet's column for a plan whose own notes don't all go in it: the standing notes and as many of its own as go
   // with them (and with also), tried in turn: the two on reading the plan (its last two), the plate heights and Dutch

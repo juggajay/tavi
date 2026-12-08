@@ -37,8 +37,9 @@ export class RestClock {
   private last: number;
   /** When the voice's speech so far finishes playing (wall clock). */
   private saidUntil = 0;
-  /** His words since the voice last spoke. */
-  private line: { text: string; at: number } | null = null;
+  /** His words since the voice last spoke, and how many answers there had been when they began (a bot's answer that
+   * comes while he is still talking, and whose reading is what finishes his line, is still one after his words). */
+  private line: { text: string; at: number; answers: number } | null = null;
   /** He signed off: what he said, when, whether the voice has replied, and how many answers there had been. */
   private signOff: { text: string; at: number; replied: boolean; answers: number } | null = null;
 
@@ -55,11 +56,12 @@ export class RestClock {
       // more of the same sign-off ("thanks Pebble" ... "that's all"), or he carried on talking: then it's off
       const more = this.signOff.text + text;
       if (signsOff(more, this.o.names(), [], this.view().question)) { this.signOff.text = more; this.signOff.at = now; return; }
+      const answers = this.signOff.answers;
       this.signOff = null;
-      this.line = { text: more, at: now };
+      this.line = { text: more, at: now, answers };
       return;
     }
-    this.line = { text: (this.line?.text ?? "") + text, at: now };
+    this.line = { text: (this.line?.text ?? "") + text, at: now, answers: this.line?.answers ?? this.view().answers };
   }
 
   /** A piece of the voice's speech, playing until `until` (wall clock). Its reply finishes his line. */
@@ -94,7 +96,7 @@ export class RestClock {
     const l = this.line!;
     this.line = null;
     const v = this.view();
-    if (signsOff(l.text, this.o.names(), [], v.question)) this.signOff = { text: l.text, at: l.at, replied: false, answers: v.answers };
+    if (signsOff(l.text, this.o.names(), [], v.question)) this.signOff = { text: l.text, at: l.at, replied: false, answers: l.answers };
   }
 
   /** Whether to rest now, and why (then the caller rests the call and tells the clock). */

@@ -93,6 +93,9 @@ async function call(bot: string, name: string, lane: "chat" | "work" = "chat", g
   return text(await runTool(bot, "pc", name, given ?? args(name), () => "open", lane));
 }
 const refusedLines = () => (db.prepare("SELECT tool, words FROM pc_access_log WHERE kind = 'refused' ORDER BY id").all() as { tool: string; words: string }[]);
+// The same refusal again in one request is one line with a count ("... (27 times)", record.ts): refusals are counted.
+const times = (lines: { words: string }[], match: (words: string) => boolean) =>
+  lines.reduce((n, l) => { const m = / \((\d+) times\)$/.exec(l.words); return match(m ? l.words.slice(0, m.index) : l.words) ? n + Number(m?.[1] ?? 1) : n; }, 0);
 
 try {
   // Every tool of the three parts is listed in the pc group, whatever the access.
@@ -121,7 +124,7 @@ try {
   // A level 1 or 2 grant (only from code: the apps open all of it): refusals of tools above it are in the record, in the
   // switch's words, which do not name levels.
   const lines = refusedLines();
-  assert.equal(lines.filter((l) => l.words === "Refused: it needs more than was opened").length, GATED.filter((n) => LEVEL[n] > 1).length + GATED.filter((n) => LEVEL[n] > 2).length, JSON.stringify(lines));
+  assert.equal(times(lines, (w) => w === "Refused: it needs more than was opened"), GATED.filter((n) => LEVEL[n] > 1).length + GATED.filter((n) => LEVEL[n] > 2).length, JSON.stringify(lines));
 
   // A routine and a quiet look refuse every tool, even at Full hands; so does another bot's turn.
   s.open({ bot: "pebble", level: 3, minutes: 15, from: "pc" });
@@ -138,8 +141,9 @@ try {
   endBotTurn("tim");
   // The file, command and hands tools' refusals reach the record the same way.
   const after = refusedLines().slice(before);
-  assert.equal(after.filter((l) => l.words.startsWith("Refused: not his own request")).length, GATED.length * 2);
-  assert.equal(after.filter((l) => l.words === "Refused: access is open for another bot").length, GATED.length);
+  assert.equal(times(after, (w) => w.startsWith("Refused: not his own request")), GATED.length * 2);
+  assert.equal(times(after, (w) => w === "Refused: access is open for another bot"), GATED.length);
+  assert.ok(after.length <= 3, "one line for each request's repeated refusal, counted, not a line each");
   s.close("owner");
 
   // pc_open asks the protected places (the real gate this time, and the made-up helper behind it).

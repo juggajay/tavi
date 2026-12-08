@@ -214,7 +214,7 @@ export function resolveRoof(w: RoofInput): { r: Resolved; missing: string[] } {
   }
   if (hipSite(w)) refuse(`${tag}: its walls were read for a hip roof's outline; read them again for a ${kind} with change_roof_frame walls, naming ${kind === "gable" ? "the two walls its eaves bear on" : "its low and high walls"}.`);
   if (w.outline?.points || w.outline?.edges) refuse(`${tag}: give a hip or hip-and-valley kind for an outline polygon.`);
-  if (w.pitches?.some(p => p !== w.pitch)) refuse(`${tag}: unequal pitches aren't built yet.`);
+  if (w.pitches?.some(p => p !== w.pitch)) refuse(`${tag}: a ${kind} takes one pitch; for unequal pitches give it as kind hip with outline points and edges such as [{ "kind": "eave", "pitch": 25 }, "gable", { "kind": "eave", "pitch": 35 }, "gable"] (each eave its own pitch, every eave at one height; no verge framing or gable studs there yet).`);
   if (w.plate_heights?.some(h => h !== w.plate_height)) refuse(`${tag}: different plate heights aren't built for this roof.`);
   const st = w.style?.roof, styleWord = w.style ? `style ${w.style.name}` : "";
   const missing: string[] = [],

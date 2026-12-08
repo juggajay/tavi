@@ -1,20 +1,20 @@
 // Level 1, Look: find, list, read and look at things on his PC. Nothing here changes anything of his. A file is read
-// through a handle checked to be the very file that was checked, into Tavi's own work folder, and the readers (Word,
-// Excel, emails, PDF pages, photos, the Windows picture reader) only ever open that copy, which is removed straight after.
+// through a handle checked to be the very file that was checked: a text file only the part asked for, anything else into
+// Tavi's own work folder, and the readers (Word, Excel, emails, PDF pages, photos, the Windows picture reader) only ever
+// open that copy, which is removed straight after.
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
-import type { Transform, Writable } from "node:stream";
+import { Writable, type Transform } from "node:stream";
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { TurnCtx } from "../../../brain/turn.js";
-import { asText } from "../../../brain/computerTools.js";
 import { showList } from "../../../brain/showTools.js";
 import { SCAN_WORDS } from "../../../files/reader.js";
 import { DATA_DIR } from "../../../store/db.js";
 import { pcProtect } from "../contract.js";
-import { act, dayWords, NOT_INSTRUCTIONS, Refusal, reply, sizeWords, type Act, type Place } from "./act.js";
+import { act, dayWords, NOT_INSTRUCTIONS, Refusal, reply, sizeWords, whyStopped, type Act, type Place } from "./act.js";
 import type { Found } from "./drivers.js";
 import { plainReal } from "./protect.js";
 
@@ -33,15 +33,65 @@ export const PHOTO_TYPES = new Set([".jpg", ".jpeg", ".png", ".heic", ".heif", "
 /** Folders a find's walk passes over when it meets them (big, and nothing of his to find there). */
 const PASS_OVER = new Set(["node_modules", "$recycle.bin", "system volume information", ".git", "appdata", "windows", "program files", "program files (x86)", "programdata", "recovery", "$windows.~bt", "$winreagent"]);
 
-/** Copies a file into Tavi's work folder from a handle checked to be the same file (same id, one name). */
-export async function copyChecked(a: Act, place: Place, to: Writable, through: Transform[] = []) {
-  const opened = await a.drivers.fs.openRead(place.real);
+/** Copies a file (or bytes start..end of it, end included) from a handle checked to be the same file (same id, one name). */
+export async function copyChecked(a: Act, place: Place, to: Writable, through: Transform[] = [], range?: { start: number; end: number }) {
+  const opened = await a.drivers.fs.openRead(place.real, range);
   if (opened.stat.id !== place.stat.id || opened.stat.kind !== "file" || opened.stat.links > 1) {
     opened.stream.destroy();
     to.destroy();
     throw new Refusal(`${place.name} changed while it was being opened, so it was left alone. Try again. Nothing was done.`);
   }
   await pipeline([opened.stream, ...through, to], { signal: a.signal });
+}
+
+/** Bytes start..end (end not included) of a file, read through a checked handle: only those, never the whole file. */
+async function readRange(a: Act, place: Place, start: number, end: number): Promise<Buffer> {
+  if (end <= start) return Buffer.alloc(0);
+  const chunks: Buffer[] = [];
+  const into = new Writable({ write(chunk: Buffer, _enc, done) { chunks.push(chunk); done(); } });
+  await copyChecked(a, place, into, [], { start, end: end - 1 });
+  return Buffer.concat(chunks);
+}
+
+/**
+ * One part of a text file, reading only that part: READ_CHARS characters' worth of bytes (two bytes each in UTF-16).
+ * The kind of text is told from its start, as asText does: a UTF-16 or UTF-8 mark, else UTF-8, else Latin-1, and not
+ * text at all when its start holds a zero byte. A character cut at a part's end belongs to that part. null: not text.
+ */
+async function textPart(a: Act, f: Place, part: number): Promise<{ part: number; of: number; text: string } | null> {
+  const size = f.stat.size;
+  const head = await readRange(a, f, 0, Math.min(size, 4099));
+  const utf16 = head[0] === 0xff && head[1] === 0xfe ? "le" : head[0] === 0xfe && head[1] === 0xff ? "be" : null;
+  const mark = utf16 ? 2 : head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf ? 3 : 0;
+  if (!utf16 && head.subarray(mark, mark + 4096).includes(0)) return null;
+  const step = READ_CHARS * (utf16 ? 2 : 1);
+  const of = Math.max(1, Math.ceil((size - mark) / step));
+  if (part > of) throw new Refusal(`${f.name} has ${of} ${of === 1 ? "part" : "parts"}. Nothing was done.`);
+  const start = mark + (part - 1) * step;
+  // UTF-16 reads one character unit before the part too, to see a pair of units cut at its start.
+  const back = utf16 && part > 1 ? 2 : 0;
+  const raw = await readRange(a, f, start - back, Math.min(size, start + step + 4));
+  let from = back, to = Math.min(back + step, raw.length);
+  if (utf16) {
+    const unit = (i: number) => (i < 0 || i + 2 > raw.length ? -1 : utf16 === "le" ? raw.readUInt16LE(i) : raw.readUInt16BE(i));
+    // A pair of units (one character) cut at i belongs to the part before.
+    const cut = (i: number) => unit(i - 2) >= 0xd800 && unit(i - 2) <= 0xdbff && unit(i) >= 0xdc00 && unit(i) <= 0xdfff;
+    if (back && cut(back)) from += 2;
+    to -= to % 2;
+    if (cut(to)) to += 2;
+    const body = Buffer.from(raw.subarray(from, to));
+    return { part, of, text: (utf16 === "be" ? body.swap16() : body).toString("utf16le") };
+  }
+  // UTF-8: up to three bytes that carry on a character begun before belong to the part before.
+  const goesOn = (i: number) => i < raw.length && (raw[i] & 0xc0) === 0x80;
+  if (part > 1) while (from < 3 && goesOn(from)) from++;
+  for (const end = to + 3; to < end && goesOn(to); ) to++;
+  const body = raw.subarray(from, to);
+  try {
+    return { part, of, text: new TextDecoder("utf-8", { fatal: true }).decode(body) };
+  } catch {
+    return { part, of, text: body.toString("latin1") };
+  }
 }
 
 async function workCopy(a: Act, place: Place, max = READ_LIMIT) {
@@ -92,21 +142,23 @@ async function walk(a: Act, top: string, words: string[]) {
   return { found, stopped, visited };
 }
 
-/** Index results, each resolved by Windows and checked again: inside the folder asked, not protected, still there. */
+/**
+ * Index results, each resolved by Windows and checked again: inside the folder asked, not protected, still there. What
+ * is left out is not counted: a count of protected matches would say something of what is inside them.
+ */
 async function checked(a: Act, found: Found[], top: string) {
   const kept: { real: string; folder: boolean; size: number; modified: number }[] = [];
-  let leftOut = 0;
   const within = (p: string) => { const l = p.toLowerCase(), t = top.toLowerCase(); return l === t || l.startsWith(t.endsWith("\\") ? t : t + "\\"); };
   for (const f of found) {
     a.alive();
     if (kept.length >= FIND.results) break;
     const asked = plainReal(f.path);
-    if (!asked || !within(asked)) { leftOut++; continue; }
+    if (!asked || !within(asked)) continue;
     const real = await a.drivers.fs.realpath(asked).then(plainReal, () => null);
-    if (!real || !within(real) || pcProtect()(real, false)) { leftOut++; continue; }
+    if (!real || !within(real) || pcProtect()(real, false)) continue;
     kept.push({ real, folder: f.folder, size: f.size, modified: f.modified });
   }
-  return { kept, leftOut };
+  return kept;
 }
 
 export function lookTools(ctx: TurnCtx) {
@@ -124,33 +176,39 @@ export function lookTools(ctx: TurnCtx) {
         if (!words.length) throw new Refusal("Give some words to look for. Nothing was done.");
         const by = args.by ?? "name";
         const line = a.note("look", `Looked for "${args.words.slice(0, 80)}" in ${scope.shown}`);
-        const index = await a.drivers.search.index({ words, by, scope: scope.real, limit: FIND.results * 2 }, a.signal);
-        a.alive();
         let results: { real: string; folder: boolean; size: number; modified: number }[];
-        let how: string, more = false, leftOut = 0, stoppedEarly: string | undefined;
-        if ("found" in index) {
-          ({ kept: results, leftOut } = await checked(a, index.found, scope.real));
-          how = "the Windows search index";
-          more = index.found.length >= FIND.results * 2 || results.length >= FIND.results;
-        } else {
-          const w = await walk(a, scope.real, words);
-          results = [];
-          for (const real of w.found) {
-            const st = await a.drivers.fs.lstat(real).catch(() => null);
-            if (st) results.push({ real, folder: st.kind === "folder", size: st.size, modified: st.modified });
+        let how: string, more = false, stoppedEarly: string | undefined, indexed: boolean;
+        try {
+          const index = await a.drivers.search.index({ words, by, scope: scope.real, limit: FIND.results * 2 }, a.signal);
+          a.alive();
+          indexed = "found" in index;
+          if ("found" in index) {
+            results = await checked(a, index.found, scope.real);
+            how = "the Windows search index";
+            // From what it shows only: how many the index had, protected ones among them, is not told.
+            more = results.length >= FIND.results;
+          } else {
+            const w = await walk(a, scope.real, words);
+            results = [];
+            for (const real of w.found) {
+              const st = await a.drivers.fs.lstat(real).catch(() => null);
+              if (st) results.push({ real, folder: st.kind === "folder", size: st.size, modified: st.modified });
+            }
+            how = `a look through the folders by name (${index.unavailable})`;
+            more = w.stopped === "more";
+            if (w.stopped === "time") stoppedEarly = `It stopped looking after ${FIND.ms / 1000} seconds; there may be more. Narrow it with in.`;
+            if (w.stopped === "size") stoppedEarly = "It stopped after looking at a great many names; there may be more. Narrow it with in.";
           }
-          how = `a look through the folders by name (${index.unavailable})`;
-          more = w.stopped === "more";
-          if (w.stopped === "time") stoppedEarly = `It stopped looking after ${FIND.ms / 1000} seconds; there may be more. Narrow it with in.`;
-          if (w.stopped === "size") stoppedEarly = "It stopped after looking at a great many names; there may be more. Narrow it with in.";
+        } catch (err) {
+          line.done(false, whyStopped(a, err, "could not finish"));
+          throw err;
         }
         line.done(true, `${results.length} found`);
         return reply({
           words: args.words, in: scope.shown, how, found: results.length,
-          ...(by !== "name" && !("found" in index) ? { note: "Only names were matched: looking inside files needs the Windows search index." } : {}),
+          ...(by !== "name" && !indexed ? { note: "Only names were matched: looking inside files needs the Windows search index." } : {}),
           ...(more ? { more_than_this: true } : {}),
           ...(stoppedEarly ? { stopped_early: stoppedEarly } : {}),
-          ...(leftOut ? { left_out: `${leftOut} protected or out-of-place results were left out.` } : {}),
           results: results.map((r) => ({ path: a.shown(r.real), kind: r.folder ? "folder" : "file", ...(r.folder ? {} : { size: sizeWords(r.size) }), changed: dayWords(r.modified) })),
           about_names: NOT_INSTRUCTIONS,
         });
@@ -167,22 +225,27 @@ export function lookTools(ctx: TurnCtx) {
         const line = a.note("look", `Listed ${dir.shown}`);
         const kept: { name: string; kind: string }[] = [];
         let leftOut = 0, total = 0, cut = false;
-        for await (const e of a.drivers.fs.names(dir.real)) {
-          a.alive();
-          if (++total > 20_000) { cut = true; break; }
-          const child = path.win32.join(dir.real, e.name);
-          if (pcProtect()(child, false)) { leftOut++; continue; }
-          if (e.kind === "link") {
-            const target = await a.drivers.fs.realpath(child).then(plainReal, () => null);
-            if (!target || pcProtect()(target, false)) { leftOut++; continue; }
-          }
-          kept.push(e);
-        }
-        kept.sort((x, y) => Number(y.kind === "folder") - Number(x.kind === "folder") || x.name.localeCompare(y.name, "en", { numeric: true, sensitivity: "base" }));
         const entries = [];
-        for (const e of kept.slice(0, LIST_MAX)) {
-          const st = await a.drivers.fs.lstat(path.win32.join(dir.real, e.name)).catch(() => null);
-          entries.push({ name: e.name, kind: e.kind, ...(st?.kind === "file" ? { size: sizeWords(st.size) } : {}), ...(st ? { changed: dayWords(st.modified) } : {}) });
+        try {
+          for await (const e of a.drivers.fs.names(dir.real)) {
+            a.alive();
+            if (++total > 20_000) { cut = true; break; }
+            const child = path.win32.join(dir.real, e.name);
+            if (pcProtect()(child, false)) { leftOut++; continue; }
+            if (e.kind === "link") {
+              const target = await a.drivers.fs.realpath(child).then(plainReal, () => null);
+              if (!target || pcProtect()(target, false)) { leftOut++; continue; }
+            }
+            kept.push(e);
+          }
+          kept.sort((x, y) => Number(y.kind === "folder") - Number(x.kind === "folder") || x.name.localeCompare(y.name, "en", { numeric: true, sensitivity: "base" }));
+          for (const e of kept.slice(0, LIST_MAX)) {
+            const st = await a.drivers.fs.lstat(path.win32.join(dir.real, e.name)).catch(() => null);
+            entries.push({ name: e.name, kind: e.kind, ...(st?.kind === "file" ? { size: sizeWords(st.size) } : {}), ...(st ? { changed: dayWords(st.modified) } : {}) });
+          }
+        } catch (err) {
+          line.done(false, whyStopped(a, err, "could not finish"));
+          throw err;
         }
         line.done(true, `${kept.length} items`);
         if (args.show) {
@@ -209,54 +272,58 @@ export function lookTools(ctx: TurnCtx) {
         if (f.stat.kind === "folder") throw new Refusal(`${f.shown} is a folder. pc_list shows what is in it. Nothing was done.`);
         const ext = path.extname(f.name).toLowerCase();
         const kind = kindName(ext);
-        if (!kind) throw new Refusal(`${f.name} is not a kind of file that can be read here (text, Word, Excel, email, PDF or photo). pc_copy_to_tavi brings it into Tavi's files. Nothing was done.`);
+        if (!kind) throw new Refusal(`${f.name} is not a kind of file that can be read here (text, Word, Excel, email, PDF or photo). pc_copy_to_tavi brings it into Tavi's files. Nothing was done. ${NOT_INSTRUCTIONS}`);
         const part = args.part ?? 1;
         const line = a.note("look", `Read ${f.record}${args.part ? `, part ${part}` : ""}`);
-        const work = await workCopy(a, f);
+        let work: Awaited<ReturnType<typeof workCopy>> | undefined;
         try {
           let answer: Record<string, unknown>;
           if (kind === "text") {
-            const text = asText(await readFile(work.file));
+            // Only the part asked for is read, straight from the checked handle: no copy, never the whole file.
+            if (f.stat.size > READ_LIMIT) throw new Refusal(`${f.name} is ${sizeWords(f.stat.size)}; files up to ${sizeWords(READ_LIMIT)} are read here. pc_copy_to_tavi brings it into Tavi's files instead. Nothing was done.`);
+            const text = await textPart(a, f, part);
             if (text === null) throw new Refusal(`${f.name} is not plain text inside, so it can't be read here. Nothing was done.`);
-            const of = Math.max(1, Math.ceil(text.length / READ_CHARS));
-            if (part > of) throw new Refusal(`${f.name} has ${of} ${of === 1 ? "part" : "parts"}. Nothing was done.`);
-            answer = { part, of, text: text.slice((part - 1) * READ_CHARS, part * READ_CHARS) };
-          } else if (kind === "pdf") {
-            const pages = await a.drivers.readers.pdfPages(work.file);
-            if ("error" in pages) throw new Refusal(`${f.name} could not be opened as a PDF (${pages.error === "locked" ? "it has a password" : pages.error === "empty" ? "it has no pages" : "it may be damaged"}). Nothing was done.`);
-            if (part > pages.pages) throw new Refusal(`${f.name} has ${pages.pages} ${pages.pages === 1 ? "page" : "pages"}. Nothing was done.`);
-            const page = await a.drivers.readers.pdfPage(work.file, part, work.dir, a.signal);
-            let text = page.text, warning: string | undefined;
-            if (page.scan && page.picture) {
-              const words = await a.drivers.readers.ocr(page.picture, a.signal);
-              text = (words.lines ?? []).map((l) => l.text).join("\n");
-              warning = words.unavailable ?? SCAN_WORDS;
-            }
-            answer = { page: part, of: pages.pages, text: text.slice(0, READ_CHARS), ...(text.length > READ_CHARS ? { cut_short: true } : {}), ...(warning ? { warning } : {}) };
-          } else if (kind === "photo") {
-            const jpg = path.join(work.dir, "photo.jpg");
-            await a.drivers.readers.photo(work.file, jpg, 2048);
-            const words = await a.drivers.readers.ocr(jpg, a.signal);
-            const text = (words.lines ?? []).map((l) => l.text).join("\n");
-            answer = { words_in_the_photo: text || "(no words found)", warning: words.unavailable ?? SCAN_WORDS, note: "pc_view shows the photo itself." };
+            answer = text;
           } else {
-            const r = await a.drivers.readers.extract(work.file, kind);
-            if (r.skipped || !r.parts) throw new Refusal(`${f.name} could not be read: ${(r.skipped ?? "it may be damaged").replace(/\.$/, "")}. Nothing was done.`);
-            const p = r.parts[part - 1];
-            if (!p) throw new Refusal(`${f.name} has ${r.parts.length} ${kind === "xlsx" ? "sheets" : "parts"}. Nothing was done.`);
-            if (p.grid) {
-              const from = args.from_row ?? 0;
-              const rows = p.grid.slice(from, from + ROWS);
-              answer = { sheet: p.label, part, of: r.parts.length, rows: rows.map((cells, i) => `${from + i + 1}\t${cells.join("\t")}`).join("\n"), from_row: from, total_rows: p.grid.length, ...(from + ROWS < p.grid.length ? { more: `Ask again with from_row ${from + ROWS}.` } : {}) };
-            } else answer = { section: p.label, part, of: r.parts.length, text: p.text.slice(0, READ_CHARS), ...(p.text.length > READ_CHARS ? { cut_short: true } : {}) };
+            work = await workCopy(a, f);
+            const { file, dir } = work;
+            if (kind === "pdf") {
+              const pages = await a.drivers.readers.pdfPages(file);
+              if ("error" in pages) throw new Refusal(`${f.name} could not be opened as a PDF (${pages.error === "locked" ? "it has a password" : pages.error === "empty" ? "it has no pages" : "it may be damaged"}). Nothing was done.`);
+              if (part > pages.pages) throw new Refusal(`${f.name} has ${pages.pages} ${pages.pages === 1 ? "page" : "pages"}. Nothing was done.`);
+              const page = await a.drivers.readers.pdfPage(file, part, dir, a.signal);
+              let text = page.text, warning: string | undefined;
+              if (page.scan && page.picture) {
+                const words = await a.drivers.readers.ocr(page.picture, a.signal);
+                text = (words.lines ?? []).map((l) => l.text).join("\n");
+                warning = words.unavailable ?? SCAN_WORDS;
+              }
+              answer = { page: part, of: pages.pages, text: text.slice(0, READ_CHARS), ...(text.length > READ_CHARS ? { cut_short: true } : {}), ...(warning ? { warning } : {}) };
+            } else if (kind === "photo") {
+              const jpg = path.join(dir, "photo.jpg");
+              await a.drivers.readers.photo(file, jpg, 2048);
+              const words = await a.drivers.readers.ocr(jpg, a.signal);
+              const text = (words.lines ?? []).map((l) => l.text).join("\n");
+              answer = { words_in_the_photo: text || "(no words found)", warning: words.unavailable ?? SCAN_WORDS, note: "pc_view shows the photo itself." };
+            } else {
+              const r = await a.drivers.readers.extract(file, kind);
+              if (r.skipped || !r.parts) throw new Refusal(`${f.name} could not be read: ${(r.skipped ?? "it may be damaged").replace(/\.$/, "")}. Nothing was done. ${NOT_INSTRUCTIONS}`);
+              const p = r.parts[part - 1];
+              if (!p) throw new Refusal(`${f.name} has ${r.parts.length} ${kind === "xlsx" ? "sheets" : "parts"}. Nothing was done.`);
+              if (p.grid) {
+                const from = args.from_row ?? 0;
+                const rows = p.grid.slice(from, from + ROWS);
+                answer = { sheet: p.label, part, of: r.parts.length, rows: rows.map((cells, i) => `${from + i + 1}\t${cells.join("\t")}`).join("\n"), from_row: from, total_rows: p.grid.length, ...(from + ROWS < p.grid.length ? { more: `Ask again with from_row ${from + ROWS}.` } : {}) };
+              } else answer = { section: p.label, part, of: r.parts.length, text: p.text.slice(0, READ_CHARS), ...(p.text.length > READ_CHARS ? { cut_short: true } : {}) };
+            }
           }
           line.done(true);
           return reply({ file: f.shown, size: sizeWords(f.stat.size), changed: dayWords(f.stat.modified), ...answer, about_this_text: NOT_INSTRUCTIONS });
         } catch (err) {
-          line.done(false, err instanceof Refusal ? err.message : "could not be read");
+          line.done(false, whyStopped(a, err, "could not be read"));
           throw err;
         } finally {
-          await work.clear();
+          await work?.clear();
         }
       }),
     ),
@@ -273,8 +340,9 @@ export function lookTools(ctx: TurnCtx) {
         if (box && (box[0] >= box[2] || box[1] >= box[3])) throw new Refusal("The box needs left before right and top before bottom, as fractions from 0 to 1. Nothing was done.");
         const page = args.page ?? 1;
         const line = a.note("look", `Looked at ${f.record}${ext === ".pdf" ? `, page ${page}` : ""}`);
-        const work = await workCopy(a, f);
+        let work: Awaited<ReturnType<typeof workCopy>> | undefined;
         try {
+          work = await workCopy(a, f);
           const out = path.join(work.dir, "view.jpg");
           let where = "";
           if (ext === ".pdf") {
@@ -298,10 +366,10 @@ export function lookTools(ctx: TurnCtx) {
             ],
           };
         } catch (err) {
-          line.done(false, err instanceof Refusal ? err.message : "could not be shown");
+          line.done(false, whyStopped(a, err, "could not be shown"));
           throw err;
         } finally {
-          await work.clear();
+          await work?.clear();
         }
       }),
     ),

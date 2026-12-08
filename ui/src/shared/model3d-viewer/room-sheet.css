@@ -29,13 +29,9 @@
 .rs-plan svg{display:block;width:100%;height:auto}
 .rs-plan figcaption{margin:2px 2px 0;text-align:center}
 .rs-part-shape{fill:color-mix(in srgb,var(--ink-3) 28%,transparent);stroke:var(--ink-2);stroke-width:.8;stroke-linejoin:round}
-.rs-part-dot{fill:var(--ink-2)}
 .rs-ground{fill:none;stroke:var(--ink-3);stroke-width:1;stroke-dasharray:4 3}
-.rs-tap{fill:none;stroke:var(--rs-blue);stroke-width:2}
-.rs-gap{stroke:var(--ink-3);stroke-width:1;stroke-dasharray:3 3}
 .rs-you{fill:var(--accent)}
-.rs-gap-words,.rs-you-words{font:600 10px var(--f-ui);fill:var(--ink-2)}
-.rs-you-words{text-anchor:middle}
+.rs-you-words{font:600 10px var(--f-ui);fill:var(--ink-2);text-anchor:middle}
 .rs-turns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .rs-look,.rs-turn{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:38px;margin:0;padding:0 8px;border:0;border-radius:12px;background:var(--rs-fill);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font:500 13.5px/17px var(--f-ui);font-variant-numeric:tabular-nums;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:background-color .15s,box-shadow .15s,color .15s}
 .rs-look{grid-column:1/-1;min-height:44px;padding:6px 10px;text-align:center}

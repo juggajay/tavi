@@ -2,7 +2,9 @@
 // ever written over: a new file, folder, move or copy refuses when something is already at its place (and Windows
 // itself is asked in a way that refuses too, not only checked beforehand). Replacing a file's text sends the old copy to
 // the Recycle Bin first. Deleting only ever goes to the Recycle Bin; what Windows cannot recycle is refused and left.
-// A folder is moved or deleted only when nothing inside it is protected and nothing inside it is a link.
+// A folder is moved or deleted only when nothing inside it is protected and nothing inside it is a link. A file moved
+// or copied keeps its ending (text files may change between text endings), and nothing is written, moved or copied
+// into a place that runs code by itself (git's hooks and settings, start-up files, a Startup folder).
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -10,10 +12,10 @@ import { tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { TurnCtx } from "../../../brain/turn.js";
 import { pcProtect } from "../contract.js";
-import { act, Refusal, reply, sizeWords, type Act, type Place } from "./act.js";
+import { act, NOT_INSTRUCTIONS, Refusal, reply, sizeWords, type Act, type Place } from "./act.js";
 import { copyChecked } from "./look.js";
 import { askedPath } from "./paths.js";
-import { plainReal } from "./protect.js";
+import { plainReal, runsCode } from "./protect.js";
 
 /** Text files only: a written file never becomes a program, a shortcut or a script. */
 export const WRITE_TYPES = new Set([".txt", ".md", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".yaml", ".yml", ".log", ".ini"]);
@@ -34,11 +36,29 @@ const inUse = (err: unknown, name: string) => {
 
 function textOnly(name: string) {
   const ext = path.extname(name).toLowerCase();
-  if (!WRITE_TYPES.has(ext)) throw new Refusal(`Only text files can be written (${[...WRITE_TYPES].join(", ")}), so ${name} was not. Nothing was done.`);
+  if (!WRITE_TYPES.has(ext)) throw new Refusal(`Only text files can be written (${[...WRITE_TYPES].join(", ")}), so ${name} was not. Nothing was done. ${NOT_INSTRUCTIONS}`);
 }
 
-/** Refuses a folder with anything protected or any link inside it (a link's far end would go with it). */
-async function nothingProtectedInside(a: Act, top: Place, write: boolean) {
+/**
+ * A file moved or copied keeps its ending, unless both endings are text ones: otherwise text written as a .txt could be
+ * given any ending (a script, a shortcut, a git hook with none) and so become something that runs.
+ */
+function sameKind(from: Place, dest: string) {
+  if (from.stat.kind !== "file") return;
+  const name = path.win32.basename(dest);
+  const was = path.extname(from.name).toLowerCase(), now = path.extname(name).toLowerCase();
+  if (was === now || (WRITE_TYPES.has(was) && WRITE_TYPES.has(now))) return;
+  throw new Refusal(`Moving or copying can't change ${from.name} into ${name}: a file given a new ending can become a program or script that ` +
+    `runs code by itself; he can do that himself. ${was ? `Keep the ending ${was}` : "Keep it without an ending"} (text files may change between ` +
+    `${[...WRITE_TYPES].join(", ")}). Nothing was done. ${NOT_INSTRUCTIONS}`);
+}
+
+/**
+ * Refuses a folder with anything protected or any link inside it (a link's far end would go with it). to: where a moved
+ * folder goes; what inside it would land in a place that runs code by itself (and was not in one already) is refused.
+ * A place that runs code by itself already inside it (a repository's own hooks) moves or goes with the folder.
+ */
+async function nothingProtectedInside(a: Act, top: Place, write: boolean, to?: string) {
   const deadline = Date.now() + INSIDE.ms;
   let seen = 0;
   const queue = [top.real];
@@ -52,6 +72,11 @@ async function nothingProtectedInside(a: Act, top: Place, write: boolean) {
         a.note("refused", `Refused: ${why}`).done(false);
         throw new Refusal(`${top.shown} holds something protected: ${why} Nothing was done.`);
       }
+      const lands = to ? runsCode(to + child.slice(top.real.length)) : null;
+      if (lands && !runsCode(child)) {
+        a.note("refused", `Refused: ${lands}`).done(false);
+        throw new Refusal(`${top.shown} holds something that would land where it runs code by itself: ${lands} Nothing was done.`);
+      }
       if (e.kind === "link") throw new Refusal(`${top.shown} holds a link to another place (${a.shown(child)}), so it is left as it is. Nothing was done.`);
       if (e.kind === "folder") queue.push(child);
     }
@@ -62,11 +87,17 @@ async function nothingProtectedInside(a: Act, top: Place, write: boolean) {
 async function destination(a: Act, to: string, from: Place): Promise<string> {
   const asked = askedPath(to, a.drivers.home);
   if ("why" in asked) throw new Refusal(asked.why);
+  a.checkAsked(asked.full);
   const real = await a.drivers.fs.realpath(asked.full).then(plainReal, (err) => (code(err) === "ENOENT" ? null : undefined));
-  if (real === undefined) throw new Refusal(`${a.shown(asked.full)} could not be reached. Nothing was done.`);
+  if (real === undefined) {
+    await a.checkNearest(asked.full);
+    throw new Refusal(`${a.shown(asked.full)} could not be reached. Nothing was done.`);
+  }
   let dest: string;
   if (real) {
-    a.check(real, true);
+    // The folder it goes into is only looked at (Documents itself may not change as a whole, but a file may go into it);
+    // where it lands is checked as a change just below.
+    a.check(real, false);
     if ((await a.drivers.fs.lstat(real)).kind !== "folder") throw new Refusal(`Something is already at ${a.shown(real)}, and nothing is ever written over. Choose a new name. Nothing was done.`);
     dest = path.win32.join(real, from.name);
     if (await a.drivers.fs.lstat(dest).then(() => true, () => false)) throw new Refusal(`${a.shown(real)} already has a ${from.name}, and nothing is ever written over. Choose a new name. Nothing was done.`);
@@ -74,6 +105,7 @@ async function destination(a: Act, to: string, from: Place): Promise<string> {
   } else dest = (await a.fresh(to)).real;
   const low = dest.toLowerCase(), src = from.real.toLowerCase();
   if (low === src || low.startsWith(src + "\\")) throw new Refusal(`${from.shown} can't go inside itself. Nothing was done.`);
+  sameKind(from, dest);
   return dest;
 }
 
@@ -82,7 +114,8 @@ async function copyTree(a: Act, src: string, dst: string, n: { files: number; by
   for await (const e of a.drivers.fs.names(src)) {
     a.alive();
     const s = path.win32.join(src, e.name), d = path.win32.join(dst, e.name);
-    if (e.kind === "link" || e.kind === "other" || pcProtect()(s, false) || pcProtect()(d, true)) { n.skipped.push(a.shown(s)); continue; }
+    // Left out too: what would land in a place that runs code by itself when it was not in one already.
+    if (e.kind === "link" || e.kind === "other" || pcProtect()(s, false) || pcProtect()(d, true) || (runsCode(d) && !runsCode(s))) { n.skipped.push(a.shown(s)); continue; }
     if (e.kind === "folder") { await copyTree(a, s, d, n); continue; }
     const stat = await a.drivers.fs.lstat(s);
     if (stat.links > 1) { n.skipped.push(a.shown(s)); continue; }
@@ -150,7 +183,16 @@ export function changeTools(ctx: TurnCtx) {
           return reply({ added_to: f.shown, added: sizeWords(more.length) });
         }
         const line = a.note("change", `Replaced the text of ${f.record}; the old copy went to the Recycle Bin`);
-        const [old] = await a.drivers.recycle.recycle([f.real], a.signal);
+        let old;
+        try {
+          [old] = await a.drivers.recycle.recycle([f.real], a.signal);
+        } catch {
+          // The helper may have moved the old copy before it stopped: say so, and where to look.
+          line.done(false, "stopped; check the Recycle Bin");
+          throw new Refusal(`${a.signal.aborted ? "It stopped" : "Windows' Recycle Bin did not answer"} while the old copy of ${f.name} was going to the Recycle Bin, ` +
+            `so it is not known whether it went. The new text was not written. Check the Recycle Bin and ${a.shown(path.win32.dirname(f.real))}: if ${f.name} ` +
+            "is no longer there, he can put the old copy back from the Recycle Bin.");
+        }
         if (!old.ok) {
           line.done(false, old.why);
           throw new Refusal(`${old.why} So ${f.name} was not changed. Writing a new file (how: new) works instead.`);
@@ -198,7 +240,7 @@ export function changeTools(ctx: TurnCtx) {
         const from = await a.existing(args.from, { write: true });
         const dest = await destination(a, args.to, from);
         if (dest.slice(0, 2).toLowerCase() !== from.real.slice(0, 2).toLowerCase()) throw new Refusal(`${from.name} can't be moved to another drive. Copy it with pc_copy, then delete the original. Nothing was done.`);
-        if (from.stat.kind === "folder") await nothingProtectedInside(a, from, true);
+        if (from.stat.kind === "folder") await nothingProtectedInside(a, from, true, dest);
         const line = a.note("change", `Moved ${from.record} to ${a.shown(dest)}`);
         try {
           await a.drivers.fs.move(from.real, dest);
@@ -207,7 +249,7 @@ export function changeTools(ctx: TurnCtx) {
           throw inUse(err, from.name) ?? err;
         }
         line.done(true);
-        return reply({ moved: from.shown, to: a.shown(dest) });
+        return reply({ moved: from.shown, to: a.shown(dest), about_names: NOT_INSTRUCTIONS });
       }),
     ),
     tool(
@@ -231,7 +273,7 @@ export function changeTools(ctx: TurnCtx) {
             throw inUse(err, from.name) ?? err;
           }
           line.done(true, sizeWords(from.stat.size));
-          return reply({ copied: from.shown, to: a.shown(dest), size: sizeWords(from.stat.size) });
+          return reply({ copied: from.shown, to: a.shown(dest), size: sizeWords(from.stat.size), about_names: NOT_INSTRUCTIONS });
         }
         if (from.stat.kind !== "folder") throw new Refusal(`${from.shown} is not a file or folder that can be copied. Nothing was done.`);
         const line = a.note("change", `Copied the folder ${from.record} to ${a.shown(dest)}`);
@@ -244,7 +286,7 @@ export function changeTools(ctx: TurnCtx) {
           throw new Refusal(`${why} ${n.files} ${n.files === 1 ? "file was" : "files were"} copied into ${a.shown(dest)} before it stopped.`);
         }
         line.done(true, `${n.files} files, ${sizeWords(n.bytes)}`);
-        return reply({ copied: from.shown, to: a.shown(dest), files: n.files, size: sizeWords(n.bytes), ...(n.skipped.length ? { left_out: n.skipped.slice(0, 20), left_out_count: n.skipped.length, why_left_out: "Links and protected places are never copied." } : {}) });
+        return reply({ copied: from.shown, to: a.shown(dest), files: n.files, size: sizeWords(n.bytes), ...(n.skipped.length ? { left_out: n.skipped.slice(0, 20), left_out_count: n.skipped.length, why_left_out: "Links, protected places and what would land where code runs by itself are never copied." } : {}), about_names: NOT_INSTRUCTIONS });
       }),
     ),
     tool(
@@ -279,7 +321,7 @@ export function changeTools(ctx: TurnCtx) {
         results.forEach((r, i) => lines[i].done(r.ok, r.ok ? undefined : r.why));
         const recycled = items.filter((_, i) => results[i].ok).map((f) => f.shown);
         const notRecycled = [...items.flatMap((f, i) => (results[i].ok ? [] : [{ path: f.shown, why: (results[i] as { why: string }).why }])), ...refused];
-        return { ...reply({ recycled, ...(notRecycled.length ? { not_deleted: notRecycled } : {}), note: "Things in the Recycle Bin can be put back from there." }), ...(recycled.length ? {} : { isError: true }) };
+        return { ...reply({ recycled, ...(notRecycled.length ? { not_deleted: notRecycled } : {}), note: "Things in the Recycle Bin can be put back from there.", about_names: NOT_INSTRUCTIONS }), ...(recycled.length ? {} : { isError: true }) };
       }),
     ),
   ];

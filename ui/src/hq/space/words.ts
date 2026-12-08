@@ -4,9 +4,14 @@
 // tells the bot again from the saved item).
 import type { ModelPayload, ScreenPick, Vec3 } from "../../../../src/shared/protocol.js";
 import { mm, pieceOfPart, sizeWords, spotOn } from "../../../../src/shared/model3d/spot.js";
+import { JOINT_MAX, lower, partLabels, placesOf, plural as pluralLabel, touchWords, type Half, type Meet } from "../../../../src/shared/model3d/meet.js";
 
-/** What is picked, by part ids (they last when the bot makes a newer version of the model). */
-export type Picked = { kind: "part" | "piece" | "spot"; ids: string[]; piece?: string; at?: Vec3 };
+/**
+ * What is picked, by part ids (they last when the bot makes a newer version of the model). joint: parts picked together
+ * (a box, or Shift-click), taken as the joint where they meet; several: picked that way (a box or Shift-click), so the
+ * card offers the joint or just the parts; focus: the box he drew, as half-spaces (where they meet is found inside it).
+ */
+export type Picked = { kind: "part" | "piece" | "spot" | "joint"; ids: string[]; piece?: string; at?: Vec3; several?: boolean; focus?: Half[] };
 export type PieceEntry = { key: string; name: string; sub: string; ids: string[]; wall: boolean; base: boolean };
 export type PartFacts = { size: Vec3; min: Vec3; max: Vec3 };
 
@@ -123,9 +128,99 @@ export function spotWords(payload: ModelPayload, id: string, at: Vec3) {
   return `at x ${w(at[0])}, y ${w(at[1])}, z ${w(at[2])}`;
 }
 
+/* ---------- several parts picked together (a box, or Shift-click), and the joint where they meet ---------- */
+
+const and = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : (xs[0] ?? ""));
+/** The same label more than once is counted: [["Top plate (W1)", 2], ["Stud", 1]]. */
+function counted(labels: string[]) {
+  const m = new Map<string, number>();
+  for (const l of labels) m.set(l, (m.get(l) ?? 0) + 1);
+  return [...m];
+}
+/** Parts as the card lists them: "Top plate (W1), Top plate (W2), Stud"; "2 top plates (W1)". */
+export const listWords = (labels: string[]) => counted(labels).map(([l, n]) => (n === 1 ? l : `${n} ${lower(pluralLabel(l, n))}`)).join(", ");
+/** Parts as the chip says them: "Top plate (W1), Top plate (W2) and a stud". */
+function chipList(labels: string[]) {
+  return and(counted(labels).map(([l, n]) => (n > 1 ? `${n} ${lower(pluralLabel(l, n))}` : / \(/.test(l) ? l : `${/^[aeiou]/i.test(l) ? "an" : "a"} ${lower(l)}`)));
+}
+/** The parts of a pick that meet in its main place, and those that touch none of the others. */
+function meeting(meet: Meet) {
+  const touched = new Set(meet.touches.flatMap((t) => [t.a, t.b]));
+  return { inJoint: meet.ids.filter((_, i) => touched.has(i)), loose: meet.loose.map((i) => meet.ids[i]) };
+}
+
+/**
+ * Where parts meet, in his terms: "Corner of W1 and W2, 2655 up"; "Where W2 meets W1, 2400 from its start, 1200 up";
+ * "Wall W1, 4500 from its start, 2400 up"; on a wall on its own "4500 along the wall, 2400 up"; else x, y and z.
+ */
+export function meetWhere(payload: ModelPayload, ids: string[], at: Vec3): string {
+  const places = placesOf(payload, ids, at);
+  const up = (u: number) => `${w(u)} up`;
+  if (places.length >= 2) {
+    const names = places.map((p) => p.piece), mid = places.filter((p) => !p.end), ends = places.filter((p) => p.end).map((p) => p.piece);
+    if (!mid.length) return places.length === 2 ? `Corner of ${names[0]} and ${names[1]}, ${up(places[0].up)}` : `Where ${and(names)} meet, ${up(places[0].up)}`;
+    if (mid.length === 1 && ends.length) return `Where ${and(ends)} ${ends.length > 1 ? "meet" : "meets"} ${mid[0].piece}, ${w(mid[0].along)} from its start, ${up(mid[0].up)}`;
+    return `Where ${and(names)} cross, ${up(places[0].up)}`;
+  }
+  if (places.length === 1) {
+    const pl = places[0], piece = pieceByName(payload, pl.piece);
+    return piece?.wall ? `${pieceWords(piece)}, ${w(pl.along)} from its start, ${up(pl.up)}` : `${w(pl.along)} along ${pl.piece}, ${up(pl.up)}`;
+  }
+  if (isWallModel(payload)) return `${w(at[0])} along the wall, ${up(at[2])}`;
+  return `At x ${w(at[0])}, y ${w(at[1])}, z ${w(at[2])}`;
+}
+const firstUp = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * The card for parts picked together: where they meet and how ("3 parts meet here": the parts, how two of them touch,
+ * where, and the joint there now), just the parts, or that they don't touch. meets: whether The joint can be offered.
+ */
+export function severalCard(payload: ModelPayload, picked: Picked, meet: Meet | null): { title: string; line: string; meets: boolean } {
+  const n = picked.ids.length, labels = partLabels(payload, picked.ids);
+  // all in one piece: it is said first ("Wall W2: 2 studs.")
+  const pieces = [...new Set(picked.ids.map((id) => pieceOfPart(payload, id)?.piece.name))];
+  const one = pieces.length === 1 && pieces[0] ? pieceByName(payload, pieces[0]) : null, inOne = one ? `${pieceWords(one)}: ` : "";
+  if (n > JOINT_MAX) return { title: `${n} parts`, line: `${inOne}${listWords(labels)}. Too many to work out one joint: box a smaller area.`, meets: false };
+  if (!meet?.touches.length) return { title: `These ${n} parts don't touch`, line: `${inOne}${listWords(labels)}.`, meets: false };
+  if (picked.kind !== "joint") return { title: `${n} parts`, line: `${inOne}${listWords(labels)}.`, meets: true };
+  const { inJoint, loose } = meeting(meet), names = partLabels(payload, meet.ids);
+  const how = inJoint.length === 2 && meet.touches.length === 1 ? `${firstUp(touchWords(meet.touches[0], names))}. ` : "";
+  const where = meet.at ? `${meetWhere(payload, meet.ids, meet.at)}. ` : "";
+  const joints = [...new Set(meet.touches.map((t) => t.joint.words))];
+  const kinds = joints.length > 2 ? `${joints.slice(0, 2).join("; ")}; and others` : joints.join("; ");
+  const by = new Map(meet.ids.map((id, i) => [id, names[i]]));
+  const apart = loose.length ? ` ${and(loose.map((id) => by.get(id)!))} ${loose.length === 1 ? "touches" : "touch"} none of the others.` : "";
+  const places = meet.places > 1 ? ` They meet in ${meet.places} places; this is the biggest.` : "";
+  return { title: `${inJoint.length} parts meet here`, line: `${inOne && !/^Wall /.test(where) ? inOne : ""}${listWords(inJoint.map((id) => by.get(id)!))}. ${how}${where}${kinds}.${apart}${places}`, meets: true };
+}
+
+/** The chip for parts picked together: "the joint where Top plate (W1), Top plate (W2) and a stud meet", or the parts. */
+function severalChip(payload: ModelPayload, picked: Picked, meet: Meet | null): string {
+  const pieces = [...new Set(picked.ids.map((id) => pieceOfPart(payload, id)?.piece.name))];
+  const inOne = pieces.length === 1 && pieces[0] ? ` in ${pieces[0]}` : "";
+  if (picked.kind === "joint" && meet?.touches.length) {
+    const { inJoint } = meeting(meet), labels = partLabels(payload, inJoint);
+    if (counted(labels).length <= CHIP_ITEMS) return `the joint where ${chipList(labels)} meet${inOne}`;
+    // (many parts: where it is first, so it still says something when the box cuts it short)
+    return meet.at ? `the joint ${placeChip(meetWhere(payload, meet.ids, meet.at))} (${inJoint.length} parts)` : `the joint where ${inJoint.length} parts meet${inOne}`;
+  }
+  const labels = partLabels(payload, picked.ids), named = pieces.filter((x): x is string => !!x);
+  return counted(labels).length <= CHIP_ITEMS ? `${chipList(labels)}${inOne}` : `${picked.ids.length} parts${named.length ? ` in ${and(named)}` : ""}`;
+}
+/** The chip names the parts when they are this many kinds at most; more, and it says where and how many. */
+const CHIP_ITEMS = 3;
+/** A place said after "the joint": "at the corner of W1 and W2, ...", "where W2 meets W1, ...", "in wall W1, ...". */
+function placeChip(where: string) {
+  if (/^Corner /.test(where)) return `at the ${lower(where)}`;
+  if (/^(Where|At) /.test(where)) return lower(where);
+  if (/^Wall /.test(where)) return `in ${lower(where)}`;
+  return `at ${where}`;
+}
+
 /** The chip's words in the message box: "Stud in W1", "Studs in W1 (7)", "Wall W1", "a spot on W4, 1310 along, 1200 up". */
-export function chipFor(payload: ModelPayload, picked: Picked): string {
+export function chipFor(payload: ModelPayload, picked: Picked, meet: Meet | null = null): string {
   const byId = new Map(payload.parts.map((p) => [p.id, p]));
+  if (picked.kind === "joint" || (picked.several && picked.ids.length > 1)) return severalChip(payload, picked, meet);
   const first = picked.ids[0], piece = picked.piece ? pieceByName(payload, picked.piece) : first ? pieceFor(payload, first) : null;
   if (picked.kind === "piece") return piece ? pieceWords(piece) : "the whole model";
   if (picked.kind === "spot" && picked.at && first) {
@@ -138,8 +233,19 @@ export function chipFor(payload: ModelPayload, picked: Picked): string {
   return `${label}${piece ? ` in ${piece.name}` : ""}${picked.ids.length > 1 ? ` (${picked.ids.length})` : ""}`;
 }
 
-/** The pick that goes with the next message: the chip's words, where it is, and the parts, piece and point. */
-export function pickFor(itemId: string, title: string, payload: ModelPayload, picked: Picked): ScreenPick {
+/**
+ * The pick that goes with the next message: the chip's words, where it is, and the parts, piece and point. Parts picked
+ * together name a piece only when they are all in it; a joint carries the point where they meet (the gateway works the
+ * rest out again from the saved item).
+ */
+export function pickFor(itemId: string, title: string, payload: ModelPayload, picked: Picked, meet: Meet | null = null): ScreenPick {
+  if (picked.kind === "joint" || (picked.several && picked.ids.length > 1)) {
+    const pieces = [...new Set(picked.ids.map((id) => pieceOfPart(payload, id)?.piece.name))];
+    const one = pieces.length === 1 ? pieces[0] : undefined, named = pieces.filter((x): x is string => !!x);
+    const text = chipFor(payload, picked, meet), where = named.length ? `${title}, ${and(named)}` : title;
+    const at = picked.kind === "joint" && meet?.at ? { at: round(meet.at) } : {};
+    return { item_id: itemId, kind: picked.kind === "joint" ? "joint" : "part", text, where, model: { parts: [...picked.ids], ...(one ? { piece: one } : {}), ...at } };
+  }
   const first = picked.ids[0], piece = picked.piece ?? (first ? pieceFor(payload, first)?.name : undefined);
   const text = chipFor(payload, picked), where = piece ? `${title}, ${piece}` : title;
   if (picked.kind === "piece") return { item_id: itemId, kind: "piece", text, where, model: { parts: [], ...(piece ? { piece } : {}) } };

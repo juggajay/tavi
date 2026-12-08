@@ -62,12 +62,13 @@ function only(data: Record<string, unknown>, keys: string[]) {
   if (Object.keys(data).some((k) => !keys.includes(k))) throw new Error("That setting cannot be changed here.");
 }
 function message(data: Record<string, unknown>) {
-  only(data, ["text", "images", "test", "client_id"]);
+  only(data, ["text", "images", "test", "client_id", "by_app"]);
   if (typeof data.text !== "string" || !data.text.trim() || data.text.length > 50000) throw new Error("Write a message of up to 50000 letters.");
   if (data.test !== undefined && typeof data.test !== "boolean") throw new Error("The test setting must be true or false.");
   if (data.images !== undefined && (!Array.isArray(data.images) || data.images.length > 4 || data.images.some((s) => typeof s !== "string" || !/^(?:https:\/\/|data:image\/(?:png|jpeg|webp);base64,)/i.test(s))))
     throw new Error("Send up to four pictures as secure addresses or picture data.");
-  return { text: data.text.trim(), images: data.images as string[] | undefined, test: data.test === true };
+  // by_app: words a button wrote (a work line's Quick version, Make…), not his own typing: never his own words for his PC
+  return { text: data.text.trim(), images: data.images as string[] | undefined, test: data.test === true, ...(data.by_app === true ? { byApp: true } : {}) };
 }
 export async function handleHq(req: IncomingMessage, res: ServerResponse, url: URL, hq: Hq | undefined, helpers: Helpers, relay: RelayOptions = {}): Promise<boolean> {
   if (!url.pathname.startsWith("/api/hq/") && url.pathname !== "/api/hq") return false;

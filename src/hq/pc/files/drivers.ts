@@ -27,8 +27,8 @@ export interface PcFs {
   lstat(p: string): Promise<Stat>;
   /** A folder's entries, one at a time, with their kinds (a junction or link is "link"). */
   names(dir: string): AsyncIterable<{ name: string; kind: Kind }>;
-  /** Opens a file for reading, sharing it with other programs; stat is of the open handle. */
-  openRead(file: string): Promise<Opened>;
+  /** Opens a file for reading, sharing it with other programs; stat is of the open handle. range: only bytes start..end (end included). */
+  openRead(file: string, range?: { start: number; end: number }): Promise<Opened>;
   /** A new file, never over anything already there. */
   createNew(file: string): Promise<Writable>;
   /** Adds to the end of a file that is already there (never makes one). */
@@ -82,17 +82,30 @@ const kindOf = (s: { isSymbolicLink(): boolean; isDirectory(): boolean; isFile()
 type BigStat = Awaited<ReturnType<typeof lstat>> & { dev: bigint; ino: bigint; size: bigint; nlink: bigint; mtimeMs: bigint };
 const statOf = (s: BigStat): Stat => ({ kind: kindOf(s), size: Number(s.size), modified: Number(s.mtimeMs), links: Number(s.nlink), id: `${s.dev}:${s.ino}` });
 
+type Entry = { name: string; isSymbolicLink(): boolean; isDirectory(): boolean; isFile(): boolean };
+type OpenDir = (dir: string, o: { bufferSize: number }) => Promise<AsyncIterable<Entry>>;
+/**
+ * A folder's entries with their kinds. A folder listing calls every reparse point a link, OneDrive's cloud files and
+ * folders among them; so when it says "link", the entry itself is asked (lstat, which calls only a symbolic link or a
+ * junction a link) and it stays a link only then, or when it can't be asked. open: tests pass a made-up listing.
+ */
+export async function* namesIn(dir: string, openDir: OpenDir = opendir): AsyncIterable<{ name: string; kind: Kind }> {
+  for await (const e of await openDir(dir, { bufferSize: 64 })) {
+    let kind = kindOf(e);
+    if (kind === "link") kind = await lstat(path.win32.join(dir, e.name)).then(kindOf, () => "link" as const);
+    yield { name: e.name, kind };
+  }
+}
+
 export const realFs: PcFs = {
   realpath: (p) => realpath(p),
   lstat: async (p) => statOf((await lstat(p, { bigint: true })) as unknown as BigStat),
-  async *names(dir) {
-    for await (const e of await opendir(dir, { bufferSize: 64 })) yield { name: e.name, kind: kindOf(e) };
-  },
-  async openRead(file) {
+  names: (dir) => namesIn(dir),
+  async openRead(file, range) {
     const handle = await open(file, "r");
     try {
       const stat = statOf((await handle.stat({ bigint: true })) as unknown as BigStat);
-      return { stat, stream: handle.createReadStream() };
+      return { stat, stream: handle.createReadStream(range ? { start: range.start, end: range.end } : undefined) };
     } catch (err) {
       await handle.close();
       throw err;
@@ -249,7 +262,7 @@ export function fencedFs(inner: PcFs, root: string, log?: (op: string, p: string
     },
     lstat: async (p) => (fence("lstat", p), inner.lstat(p)),
     names(dir) { fence("names", dir); return inner.names(dir); },
-    openRead: async (f) => (fence("openRead", f), inner.openRead(f)),
+    openRead: async (f, r) => (fence("openRead", f), inner.openRead(f, r)),
     createNew: async (f) => (fence("createNew", f), inner.createNew(f)),
     append: async (f, d) => (fence("append", f), inner.append(f, d)),
     makeFolder: async (d) => (fence("makeFolder", d), inner.makeFolder(d)),

@@ -1,9 +1,17 @@
 // What pc_open may open: a file or folder by its full path (its real path asked of the protected places first), a
 // program by name, or a web address. Tavi's own pages, network and device paths, hidden parts of files, environment
 // variables and password managers stay closed. The real-path finder is replaced: nothing outside this test is looked at.
+// Scripts and shortcuts, and a shell or interpreter given words to run, go to pc_run instead, where they stop when
+// access closes. This PC's own Tailscale name and addresses and the gateway's real port are made up.
+import "../isolate.js";
 import assert from "node:assert/strict";
 import { setPcProtect } from "../../src/hq/pc/contract.js";
 import { openDeps, openTarget, placeWords } from "../../src/hq/pc/hands/open.js";
+import { ownDeps, setTailnet } from "../../src/hq/pc/own.js";
+
+ownDeps.gatewayPort = () => 3456;
+ownDeps.interfaces = () => ({});
+setTailnet({ names: ["made-up-pc.example-tail.ts.net", "made-up-pc"], addresses: ["100.71.2.3"] });
 
 const asked: { real: string; write: boolean }[] = [];
 setPcProtect((real, write) => {
@@ -17,6 +25,9 @@ const made: Record<string, string> = {
   "C:\\Users\\you\\Desktop\\keys": "C:\\Users\\you\\.ssh",
   "C:\\Users\\you\\Desktop\\share": "\\\\server\\share",
   "C:\\Windows\\notepad.exe": "C:\\Windows\\notepad.exe",
+  "C:\\Users\\you\\Desktop\\Plans": "C:\\Users\\you\\Desktop\\Plans",
+  "C:\\Users\\you\\Desktop\\notes.txt": "C:\\Users\\you\\Desktop\\tool.bat",
+  ...Object.fromEntries(["run.bat", "Start.CMD", "go.vbs", "go.vbe", "go.js", "go.jse", "go.wsf", "go.hta", "go.ps1", "Quote.lnk", "Site.url"].map((n) => [`C:\\Users\\you\\Desktop\\${n}`, `C:\\Users\\you\\Desktop\\${n}`])),
 };
 const realBefore = openDeps.real;
 openDeps.real = (p) => { const r = made[p]; if (!r) throw Object.assign(new Error("no such file"), { code: "ENOENT" }); return r; };
@@ -62,6 +73,26 @@ refused("bitwarden", /^Password managers stay closed/);
 refused("1Password.exe", /^Password managers stay closed/);
 refused("notepad & calc", /^I can open a file or folder by its full path/);
 
+/* ---------------- scripts, shortcuts and shells given words to run: pc_run instead (finding 3) ---------------- */
+const TO_RUN = /Use pc_run for that, so it stops when access closes\. Nothing was opened\.$/;
+for (const n of ["run.bat", "Start.CMD", "go.vbs", "go.vbe", "go.js", "go.jse", "go.wsf", "go.hta", "go.ps1", "Quote.lnk", "Site.url"]) {
+  refused(`C:\\Users\\you\\Desktop\\${n}`, TO_RUN);
+  refused(`C:\\Users\\you\\Desktop\\${n}`, /is a script or a shortcut/);
+}
+refused("C:\\Users\\you\\Desktop\\notes.txt", TO_RUN); // a link whose real file is a script
+refused("file:///C:/Users/you/Desktop/run.bat", TO_RUN);
+refused("run.bat", TO_RUN);
+refused("setup.cmd", TO_RUN);
+for (const shell of ["powershell -NoProfile -Command calc", "powershell.exe -c calc", "pwsh -c calc", "cmd /c calc", "cmd.exe /k dir", "wsl ls", "bash -c ls", "wscript go", "cscript go",
+  "mshta go", "python -m http.server", "py -3 x", "node -e 1"]) {
+  refused(shell, TO_RUN);
+  refused(shell, /with words after its name runs a command/);
+}
+for (const fine of ["powershell", "cmd.exe", "python", "pwsh", "wsl", "notepad", "excel.exe", "Microsoft Edge", "Windows Terminal"]) assert.equal(target(fine).kind, "program", `${fine} still opens`);
+assert.equal(target("C:\\Users\\you\\Documents\\Quote.docx").kind, "file", "documents still open");
+assert.equal(target("C:\\Windows\\notepad.exe").kind, "file", "a program by its path still opens");
+assert.equal(target("C:\\Users\\you\\Desktop\\Plans").kind, "file", "folders still open");
+
 /* ---------------- web addresses, email, settings ---------------- */
 t = target("https://example.com/quotes?id=42&token=made-up-secret");
 assert.equal(t.kind, "web");
@@ -69,6 +100,11 @@ assert.equal(t.target, "https://example.com/quotes?id=42&token=made-up-secret", 
 assert.equal(t.record, "https://example.com/quotes", "the record keeps no question part (it can hold a sign-in token)");
 for (const own of ["http://localhost:3100/", "http://127.0.0.1:3100/approve", "http://[::1]:3091/", "https://100.64.0.0:3100/", "http://tavi.example.com:3090/", "http://0.0.0.0/", "http://app.localhost/"])
   refused(own, /^Tavi's own pages stay closed to the hands, even with access open\. Nothing was opened\.$/);
+// Finding 4: a trailing dot, loopback inside IPv6, the gateway's real port, and this PC's own Tailscale name and addresses.
+for (const own of ["http://localhost.:3456/", "http://app.localhost.:8080/", "http://[::ffff:127.0.0.1]:8080/", "http://[0:0:0:0:0:0:0:1]:8080/", "http://example.com:3456/",
+  "https://made-up-pc.example-tail.ts.net/api/hq/pc-access/hand-back", "https://MADE-UP-PC.example-tail.ts.net./", "http://made-up-pc/", "http://100.71.2.3/", "http://2130706433:8080/"])
+  refused(own, /^Tavi's own pages stay closed to the hands, even with access open\. Nothing was opened\.$/);
+for (const other of ["https://other-pc.example-tail.ts.net/", "http://192.168.50.7:8080/", "http://100.71.2.4/"]) assert.equal(target(other).kind, "web", `${other} is not Tavi`);
 assert.equal(target("mailto:someone@example.com?subject=Quote").record, "a new email", "the record keeps no address or words");
 assert.equal(target("ms-settings:display").shown, "Windows settings (display)");
 refused("javascript:alert(1)", /not javascript: addresses/);

@@ -53,6 +53,8 @@ export const LONGER_PIN = "A PIN of 8 digits or more is safer.";
 // The refusals the gate gives. Each says why and what will work.
 export const CLOSED = "Access to his PC is closed. If he asked for something there, call pc_ask_for_access and say why. Nothing was done.";
 export const NOT_HIS = "This is not his own request (a routine, a quiet look, a test or another bot), so his PC stays out of reach. It works only in a request he makes himself. Nothing was done.";
+/** Work started before Tavi kept whether he asked for it himself (toolbox/turns.ts startedBeforeOwnerAsked). */
+export const OLD_WORK = "This work was started before Tavi kept whether he asked for it himself, so his PC stays out of reach for it. Tell him exactly this: \"Ask me again to start this work, then the PC tools will run.\" Nothing was done.";
 export const tooLow = (open: Level, need: Level) =>
   `Access is open only at ${LEVEL_NAMES[open]}; this needs ${LEVEL_NAMES[need]}. Ask with pc_ask_for_access: he opens all of it. Nothing was done.`;
 export const safetyOn = (level: string) =>

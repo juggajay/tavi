@@ -37,8 +37,20 @@ function transaction<T>(o: RowOptions, fn: () => T): T {
 }
 type Stored = Omit<Row, "body"> & { body_json: string };
 const read = ({ body_json, ...r }: Stored): Row => ({ ...r, body: JSON.parse(body_json) as RowBody });
+/**
+ * A message's `textRev` is set here only: the revision at which its words were last written, kept when a rewrite leaves
+ * the words as they were (a finished answer losing its "streaming" mark). Words he typed while a bot's turn was finishing
+ * then still count as written after its question (src/home/orders.ts). A caller's own value is never kept.
+ */
+function wordsRevision(body: RowBody, old?: Row): RowBody {
+  if (body.kind !== "message") return body;
+  const { textRev: _given, ...rest } = body;
+  const kept = old?.body.kind === "message" && old.body.text === body.text ? old.body.textRev ?? old.rev : undefined;
+  return kept === undefined ? rest : { ...rest, textRev: kept };
+}
 
-export function appendRow(bot: string, generation: number, body: RowBody, o: RowOptions = {}): Row {
+export function appendRow(bot: string, generation: number, given: RowBody, o: RowOptions = {}): Row {
+  const body = wordsRevision(given);
   return transaction(o, () => {
     const previous = o.test ? Math.max(0, ...(temporary.get(key(bot, o)) ?? []).filter((r) => r.generation === generation).map((r) => r.seq))
       : Number((db.prepare("SELECT MAX(seq) n FROM bot_rows WHERE bot = ? AND generation = ?").get(bot, generation) as { n: number | null }).n ?? 0);
@@ -50,11 +62,12 @@ export function appendRow(bot: string, generation: number, body: RowBody, o: Row
   });
 }
 
-export function rewriteRow(bot: string, generation: number, seq: number, body: RowBody, o: RowOptions = {}): Row {
+export function rewriteRow(bot: string, generation: number, seq: number, given: RowBody, o: RowOptions = {}): Row {
   return transaction(o, () => {
     const old = o.test ? temporary.get(key(bot, o))?.find((r) => r.generation === generation && r.seq === seq)
       : (() => { const r = db.prepare("SELECT * FROM bot_rows WHERE bot = ? AND generation = ? AND seq = ?").get(bot, generation, seq) as Stored | undefined; return r && read(r); })();
     if (!old) throw new Error("That conversation line could not be found.");
+    const body = wordsRevision(given, old);
     const row: Row = { ...old, rev: revision(bot, o), kind: body.kind, body: copy(body) };
     if (o.test) temporary.set(key(bot, o), temporary.get(key(bot, o))!.map((r) => r === old ? row : r));
     else db.prepare("UPDATE bot_rows SET rev = ?, kind = ?, body_json = ? WHERE bot = ? AND generation = ? AND seq = ?").run(row.rev, row.kind, JSON.stringify(body), bot, generation, seq);

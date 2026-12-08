@@ -37,6 +37,26 @@ let phoneBase: () => Promise<string | null> = async () => null;
 export function usePhoneBase(fn: () => Promise<string | null>) {
   phoneBase = fn;
 }
+/** Said on the PC when there is no address for the phone: Tailscale isn't up, or its name couldn't be read. */
+export const NO_TAILSCALE = "Tavi couldn't read this PC's Tailscale address. Is Tailscale running?";
+
+/**
+ * A lookup that can fail for now (Tailscale not up yet when Tavi starts): an answer is kept for good; a failure (null,
+ * or an error) isn't, so the next ask looks again. Asks at the same moment share one lookup.
+ */
+export function keepFound(look: () => Promise<string | null>): () => Promise<string | null> {
+  let found: string | null = null;
+  let going: Promise<string | null> | null = null;
+  return () => {
+    if (found !== null) return Promise.resolve(found);
+    going ??= look().catch(() => null).then((v) => {
+      going = null;
+      if (v) found = v;
+      return v || null;
+    });
+    return going;
+  };
+}
 
 type Ticket = { ref: string; host: string; expires: number };
 const tickets = new Map<string, Ticket>();
@@ -88,6 +108,14 @@ export function deviceName(v: unknown): string | null {
   return length >= 1 && length <= 40 ? n : null;
 }
 
+/** The name the app sent, made one the contract allows rather than refused (a refusal spends the ticket for nothing):
+ * control characters dropped (a line break as a space), spaces closed up, cut to 40 characters; nothing left, or no
+ * name at all, is "iPhone". */
+export function cleanDeviceName(v: unknown): string {
+  const n = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f-\u009f]/g, (c) => (/\s/.test(c) ? " " : "")).replace(/\s+/g, " ").trim() : "";
+  return [...n].slice(0, 40).join("").trim() || "iPhone";
+}
+
 /* ---------------- keys ---------------- */
 
 const hashOf = (key: string) => Buffer.from(sha(key), "hex");
@@ -117,7 +145,8 @@ export function removeApp(id: string): boolean {
   return r.changes > 0;
 }
 
-/** A new key for a device the ticket was for. Linking a device of the same name again replaces its older key. */
+/** A new key for a device the ticket was for. Linking a device of the same name again replaces its older key (older:
+ * the apps replaced, whose live call must end: their key can no longer close it). */
 function linkApp(name: string, now = nowIso()) {
   const key = randomBytes(32).toString("hex");
   const id = `app_${randomBytes(8).toString("hex")}`;
@@ -125,7 +154,7 @@ function linkApp(name: string, now = nowIso()) {
   db.prepare("UPDATE app_links SET removed_at = ? WHERE name = ? AND removed_at IS NULL").run(now, name);
   db.prepare("INSERT INTO app_links (id, name, key_hash, made_at) VALUES (?, ?, ?, ?)").run(id, name, sha(key), now);
   audit("user", "app.linked", id, { name, ...(older.length ? { replaces: older.map((o) => o.id) } : {}) }); // the name only, never the key
-  return { id, key };
+  return { id, key, older: older.map((o) => o.id) };
 }
 
 /* ---------------- bad tries, by address ---------------- */
@@ -188,9 +217,10 @@ export async function admitApp(req: IncomingMessage, res: ServerResponse): Promi
 
 /**
  * POST /api/app/link/<ticket>, from the app with { name }: 201 { key, base, bots, contract }, the ticket used up. Any
- * other outcome is 404 { error: "This link can't be used." } and nothing more. True when it answered.
+ * other outcome is 404 { error: "This link can't be used." } and nothing more. True when it answered. on.removed: an
+ * app whose key this link replaced (the same device name), so its live call can be ended.
  */
-export async function handleAppLink(req: IncomingMessage, res: ServerResponse, url: URL, bots: () => BotLine[], now = Date.now()): Promise<boolean> {
+export async function handleAppLink(req: IncomingMessage, res: ServerResponse, url: URL, bots: () => BotLine[], on: { removed?(id: string): void } = {}, now = Date.now()): Promise<boolean> {
   const m = /^\/api\/app\/link\/([^/]*)$/.exec(url.pathname);
   if (!m) return false;
   const refuse = async (why: string | null) => {
@@ -208,15 +238,16 @@ export async function handleAppLink(req: IncomingMessage, res: ServerResponse, u
   if (!h || !t) return refuse("unknown or ended ticket");
   tickets.delete(h); // one use, whatever comes next
   const raw = await readSmall(req, 4096).catch(() => null);
-  let name: string | null = null;
-  try { name = raw === null ? null : deviceName((JSON.parse(raw) as { name?: unknown })?.name); } catch { name = null; }
-  if (!name) {
-    audit("system", "app.link_failed", t.ref, { why: "no device name" });
+  if (raw === null) {
+    audit("system", "app.link_failed", t.ref, { why: "the body was too big or broken" });
     return refuse(null); // the ticket was right: not a guess, so not counted
   }
-  const { id, key } = linkApp(name);
+  let sent: unknown;
+  try { sent = (JSON.parse(raw) as { name?: unknown } | null)?.name; } catch { sent = undefined; }
+  const { id, key, older } = linkApp(cleanDeviceName(sent));
   json(res, 201, { key, base: `https://${t.host}`, bots: bots(), contract: CONTRACT });
   audit("user", "app.ticket_used", t.ref, { app: id });
+  for (const o of older) on.removed?.(o);
   return true;
 }
 
@@ -238,6 +269,7 @@ export async function handleLinkSetup(req: IncomingMessage, res: ServerResponse,
     if (!ownPage || (!local && !reachable(req))) return json(res, 403, { error: "Make the link from Tavi's own app." }), true;
     req.resume();
     const host = local ? hostOf(await phoneBase().catch(() => null)) : String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "");
+    if (local && !host) return json(res, 400, { error: NO_TAILSCALE }), true;
     try {
       return json(res, 200, makeLinkTicket({ host })), true;
     } catch (e) {
