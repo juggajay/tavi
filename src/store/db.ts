@@ -689,6 +689,34 @@ export const MIGRATIONS: string[] = [
     removed_at TEXT                     -- set when he removes it (or links that device again); the key stops working at once
   );
   `,
+  `
+  -- 39: access to his PC (src/hq/pc). Each time he opened it with his PIN, and why it closed; and what the bot did while
+  -- it was open, each line written before the action. This is the record only: the access itself lives in the gateway's
+  -- memory and is never read back from here. A row still open when Tavi starts is closed as "restart". No pictures.
+  CREATE TABLE pc_access (
+    id TEXT PRIMARY KEY,                -- acc_<16 hex>
+    bot TEXT NOT NULL,
+    level INTEGER NOT NULL,             -- 1 look, 2 look and change files, 3 full hands
+    opened_at TEXT NOT NULL,
+    until TEXT,                         -- when it closes by itself; null: until he closes it
+    opened_from TEXT NOT NULL,          -- pc | phone
+    closed_at TEXT,
+    closed_why TEXT                     -- owner | bot | timer | restart | safety | replaced | bot-gone
+  );
+  CREATE TABLE pc_access_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    access TEXT NOT NULL REFERENCES pc_access(id),
+    ts TEXT NOT NULL,
+    bot TEXT NOT NULL,
+    job TEXT,
+    tool TEXT NOT NULL,
+    kind TEXT NOT NULL,                 -- look | change | run | hands | refused
+    words TEXT NOT NULL,                -- what it did, in plain words: "Read Quote v2.docx (Documents)"
+    state TEXT NOT NULL,                -- running | done | failed
+    ms INTEGER
+  );
+  CREATE INDEX pc_access_log_access ON pc_access_log(access, id);
+  `,
 ];
 
 function migrate() {

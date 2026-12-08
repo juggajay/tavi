@@ -50,6 +50,9 @@ export function SafetySwitch() {
         {([ ["paused", "Pause", "Everything stops where it is", "pause"], ["walled", "Wall off", "Bots cut off from this PC; chat only", "wall"], ["killed", "Kill", "Everything off, sign-ins withdrawn", "kill"] ] as const).map(([level, title, text, icon]) => <button className={`safety-choice is-${level}`} key={level} disabled={busy} onClick={() => void change(level)}><Icon name={icon} size={23} /><span><b>{title}</b><small>{text}</small></span></button>)}
         {(["paused", "walled"] as string[]).includes(safety.level) && <div className="safety-time"><span>Keep it this way</span><div>{[[30, "30 min"], [120, "2 h"], [0, "Until I say"]].map(([minutes, label]) => <button className="btn btn--secondary btn--sm" disabled={busy} key={label} onClick={() => void change(safety.level, Number(minutes))}>{label}</button>)}</div></div>}
         {safety.level !== "open" && <button className="btn btn--primary" disabled={busy || guard === "down"} onClick={() => { setError(null); showPin(true); }}>Switch back on</button>}
+        {/* Access to this PC (AccessBand.tsx): opened only with his PIN, only while everything is on. */}
+        {safety.level === "open" && guard === "up" && <button className="safety-choice is-access" onClick={() => { show(false); set({ accessSheet: {} }); }}><Icon name="monitor" size={23} /><span><b>Open access to this PC</b><small>Let one bot use your whole PC for a set time</small></span></button>}
+        <button className="link-btn" onClick={() => { show(false); set({ accessRecord: "recent" }); }}>What bots did on this PC</button>
         {error && <p role="alert" className="error">{error}</p>}
         <button className="link-btn" onClick={() => show(false)}>Close switch</button>
       </section>}

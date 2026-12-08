@@ -45,6 +45,7 @@ Recipes, instructions, plans and comparisons open as pages with a cover, quick f
 - [Everyday use](#everyday-use)
 - [The parts and how they fit](#the-parts-and-how-they-fit)
 - [The safety switch and your PIN](#the-safety-switch-and-your-pin)
+- [Access to your PC](#access-to-your-pc)
 - [Voice and the phone](#voice-and-the-phone)
 - [Your information: where it lives, backing up, wiping](#your-information-where-it-lives-backing-up-wiping)
 - [Everyday commands](#everyday-commands)
@@ -192,7 +193,8 @@ Any time later: "get to know me better", "what do you know about me?" and "forge
 - **Keep talking while it works.** A bot has one lane for conversation and another for longer
   jobs, so you can ask how it is going, or ask something else.
 - **Approve what matters.** Sending, booking, deleting and changing things outside your PC appear
-  as a card for your tap. Nothing of that kind happens without it.
+  as a card for your tap. Nothing of that kind happens without it, except through your own PC
+  while you have opened access to it (see [Access to your PC](#access-to-your-pc)).
 - **Ask for a new bot** when an area of work deserves its own: "I'd like a bot that keeps an eye on
   my reading group's schedule." Your main bot drafts a job card, tries it on a made-up example, and
   shows you the card before anything is created.
@@ -260,6 +262,45 @@ folder: `npm run guard -- state` shows the level and `npm run guard -- kill` sto
 
 Words a bot reads on a web page, in a file, in a message or from another bot are information.
 They cannot change what it is allowed to do.
+
+## Access to your PC
+
+A bot can also work on the Windows PC itself, not only on its own Linux computer. This is off
+until you open it. It needs a PIN: until you have chosen one (on the PC), nothing opens.
+
+- **Opening it.** From the shield on either app choose **Open access to this PC**: how long (15
+  minutes, an hour, or until you close it), your PIN, and **Open access**. If more than one bot has
+  the **This PC** tool group, choose which (the one you are talking to is chosen already). The
+  safety switch checks the PIN with its own limit on wrong tries. A bot can ask you to open it; you
+  answer **Open** or **No**.
+- **All of it, or nothing.** Opening it lets the bot find, read and change files (and copy them
+  into Tavi), run commands, see the screen and use the mouse and keyboard. Deleting goes to the
+  Recycle Bin, and nothing is written over.
+- **Only for you.** It works only for requests you make yourself. Routines, a bot's own looks for
+  finds, trials and other bots are refused. While open, the bot does what you asked without a tap
+  for each step; it is told to ask before anything you did not ask for that sends, buys, posts,
+  books or deletes.
+- **What stays closed.** Tavi's own data and the safety switch, browsers' saved passwords and
+  cookies, password managers, sign-in keys (such as `.ssh`), AI apps' sign-ins and Windows' saved
+  passwords. Windows, Program Files, Tavi's program and Startup can be read but not changed. No
+  bot types a password, PIN or card number.
+- **It is not a wall.** Commands run as you: one could read Tavi's own files, try to guess a short
+  PIN, or change Tavi. Some words are refused, but that is a speed bump. Open it only for a job you
+  are watching, with a PIN of 8 digits or more (`npm run guard -- pin` changes it).
+- **Closing and taking over.** A band at the top of both apps shows who has access and the time
+  left, with **Close**. It also closes when its time is up, when Tavi restarts, when the safety
+  switch is used, when you open it for another bot, and when the bot loses the tool group. Move
+  your mouse or press a key and the bot stops; **Hand back** lets it go on.
+- **The record.** **What it did** lists every action in plain words, including what was refused.
+  No pictures are kept.
+- **Optional second hands.** The bot can also use [Cua Driver](https://github.com/trycua/cua)
+  (MIT licence), which reads a window's own buttons and fields and works on them in the background
+  without moving your mouse. Tavi never downloads it: place a release you have checked on the PC
+  and set its full path in the setting `pc.cua.path` (on the PC only). Once set up, opening access
+  gives the bot both sets of hands, with nothing to choose. Tavi starts it only while access is
+  open, with its telemetry and update checks switched off for that process, and stops it when
+  access closes. Its screen picture covers the main monitor only. Moving your mouse pauses Tavi's
+  own hands but not Cua Driver's (the band says so); **Close** stops everything.
 
 ## Voice and the phone
 

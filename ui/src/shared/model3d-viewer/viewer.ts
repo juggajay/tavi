@@ -15,7 +15,8 @@ import type { ViewState } from "../sheet-viewer/viewer";
 import { TextureCache, materialsFor } from "./textures";
 import { analyseParts } from "../../../../src/shared/drawing/parts";
 import { clientId } from "../gateway";
-import { supportsRoom, roomFile, longest, SMALL_FROM } from "./room";
+import { supportsRoom, roomFile } from "./room";
+import { openRoomSheet } from "./room-sheet";
 import { makeButton, type MakeOpts } from "./make-menu";
 
 export const MODEL_FOOT = "Model only. Check every size before you make it.";
@@ -57,6 +58,7 @@ const DIRS: Record<"hero" | ModelSide, [number, number, number]> = {
 const ICON_APART =
   '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="6" height="6" rx="1"/><rect x="11.5" y="7" width="6" height="6" rx="1"/><path d="M8.5 4.5 6 2.5M11.5 4.5 14 2.5M8.5 15.5 6 17.5M11.5 15.5l2.5 2"/></svg>';
 const ICON_SIZES = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 13h14M3 10.5v5M17 10.5v5M6 13v-1.5M9 13v-2.5M12 13v-1.5M15 13v-2.5"/></svg>';
+const ICON_ROOM = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.6 15.6 5.8v6.3L10 15.3 4.4 12.1V5.8Z"/><path d="M4.4 5.8 10 9l5.6-3.2M10 9v6.3M2.5 17.5h15"/></svg>';
 
 type PartView = { group: THREE.Group; mesh: THREE.Mesh; apart: THREE.Vector3; id: string; name: string };
 /** Frame times while it moves: the average of the last few frames, and the whole movement's for the meter. */
@@ -110,7 +112,8 @@ export class Viewer3D {
   private css: { ink: string; bg: string; family: string } | null = null;
   private marks: number[] = [];
   private assemblyStep = 0;
-  private roomUrls: string[] = [];
+  private roomSheet: { close(): void } | null = null;
+  private roomSaved: Promise<void> | null = null;
   /** Each part's view by its place in the model's list (a part cut away to nothing has none). */
   private byIndex: (PartView | undefined)[] = [];
   private edgeMat!: THREE.LineBasicMaterial;
@@ -340,40 +343,41 @@ export class Viewer3D {
     this.root.dataset.lit = lit.join(","); this.renderer.shadowMap.needsUpdate = true; this.request();
   }
 
-  async usdz() { return roomFile(this.payload); }
+  /** The true-size room file, as it has always been made (the one saved on the PC). */
+  async usdz() { return roomFile(this.payload, {}, this.built); }
+  /** See it in the room: one button, which opens the sheet of choices (room-sheet.ts) with the link into Apple's viewer
+   *  at its foot. The first time it opens, the true-size file is saved on the PC and offered, as before the sheet. */
   private addRoomButton() {
     const button = document.createElement("button"); button.className = "m3-btn m3-room"; button.type = "button";
-    button.textContent = "See it in the room";
+    button.innerHTML = `${ICON_ROOM}<span>See it in the room</span>`;
+    button.setAttribute("aria-haspopup", "dialog"); button.setAttribute("aria-expanded", "false");
     if (this.opts.room) button.classList.add("m3-room-lit");
-    button.onclick = async () => {
-      button.disabled = true; button.textContent = "Preparing room view...";
-      try {
-        const blob = await this.usdz(), picture = await this.picture();
-        if (this.dead) return;
-        if (this.opts.itemId) {
-          const response = await fetch(`/api/v2/upload?as=model&item=${encodeURIComponent(this.opts.itemId)}&format=usdz`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: blob });
-          if (!response.ok) throw new Error("The room file could not be saved.");
-          const saved = await response.json() as { name: string };
-          this.offer(blob, saved.name);
-        }
-        if (this.dead) return;
-        const link = document.createElement("a"), img = document.createElement("img");
-        const fileUrl = URL.createObjectURL(blob), pictureUrl = URL.createObjectURL(picture); this.roomUrls.push(fileUrl, pictureUrl);
-        link.rel = "ar"; link.href = `${fileUrl}#allowsContentScaling=0`; link.className = "m3-btn m3-room m3-room-lit";
-        img.src = pictureUrl; img.alt = "See it in the room"; link.append(img, document.createTextNode("See it in the room"));
-        button.replaceWith(link);
-        // Something as long as a room also comes small, to walk around on a floor or a table; that one can be pinched.
-        if (longest(this.payload) >= SMALL_FROM) {
-          const small = document.createElement("a"), smallImg = document.createElement("img");
-          const smallUrl = URL.createObjectURL(await roomFile(this.payload, { small: true })); this.roomUrls.push(smallUrl);
-          if (this.dead) return;
-          small.rel = "ar"; small.href = smallUrl; small.className = "m3-btn m3-room m3-room-small";
-          smallImg.src = pictureUrl; smallImg.alt = "Table size"; small.append(smallImg, document.createTextNode("Table size"));
-          link.after(small);
-        }
-      } catch (e) { button.disabled = false; button.textContent = e instanceof Error ? e.message : "Room view could not be made. Tap to retry."; }
+    button.onclick = () => {
+      if (this.roomSheet) return this.roomSheet.close();
+      button.setAttribute("aria-expanded", "true");
+      this.roomSheet = openRoomSheet(this.root, {
+        payload: this.payload,
+        built: this.built,
+        looking: () => { const v = this.camera.position.clone().sub(this.controls.target); return [v.x, v.y]; },
+        picture: () => this.blob(this.shoot(192, 192, null, false)),
+        file: (o) => roomFile(this.payload, o, this.built),
+        save: () => (this.roomSaved ??= this.saveRoom().catch((e) => { this.roomSaved = null; throw e; })),
+      }, () => {
+        this.roomSheet = null;
+        button.setAttribute("aria-expanded", "false");
+        if (!this.dead && button.isConnected) button.focus({ preventScroll: true });
+      });
     };
     this.stage.querySelector(".m3-bar")!.append(button);
+  }
+  private async saveRoom() {
+    if (!this.opts.itemId) return;
+    const blob = await this.usdz();
+    if (this.dead) return;
+    const response = await fetch(`/api/v2/upload?as=model&item=${encodeURIComponent(this.opts.itemId)}&format=usdz`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: blob });
+    if (!response.ok) throw new Error("The room file could not be saved on the PC.");
+    const saved = (await response.json()) as { name: string };
+    if (!this.dead) this.offer(blob, saved.name);
   }
 
   /* ---------- size and fit ---------- */
@@ -1156,7 +1160,7 @@ export class Viewer3D {
     if (this.dead) return;
     this.dead = true;
     this.frameHooks.clear();
-    for (const url of this.roomUrls) URL.revokeObjectURL(url);
+    this.roomSheet?.close();
     if (this.raf) cancelAnimationFrame(this.raf);
     this.ro.disconnect();
     this.controls.dispose();

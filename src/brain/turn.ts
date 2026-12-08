@@ -54,6 +54,9 @@ const OUTSIDE: [RegExp, string][] = [
   [/^mcp__computers__(list_computer_folder|find_on_computer|read_from_computer|bring_from_computer)$/, "the other computer"],
   // Stage 16: The Brain's questions and what it wrote come from its agents, which read documents and the web
   [/^mcp__brainlink__(brain_jobs|brain_results)$/, "The Brain"],
+  // His PC: file names, files, pages, emails, windows, screen text and command output are other people's words too.
+  // Every pc tool but the switch's own two can bring some back, and so can the second hands' pcx_ tools (Cua Driver).
+  [/^mcp__pc__pcx?_(?!access$|ask_for_access$)[a-z_]+$/, "his PC"],
 ];
 
 /** Keep track of the kinds of outside words this request has read. */

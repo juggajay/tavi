@@ -28,6 +28,7 @@ export async function rig(engine?: Engine, options: Partial<HqOptions> = {}, sta
   const files = new Map<string, string>();
   let signInput = "";
   let spaceStarted = false, checksLeft = startChecks;
+  const access = { pin: "1357" as string | null, failures: 0 };
   const guardServer = createServer(async (req, res) => {
     const route = req.url ?? "";
     calls.push({ route, authorization: req.headers.authorization });
@@ -43,7 +44,7 @@ export async function rig(engine?: Engine, options: Partial<HqOptions> = {}, sta
     if (route === "/space/start") { spaceStarted = true; return json(200, { ok: true }); }
     if (route === "/state") {
       if (spaceStarted && checksLeft > 0) checksLeft--;
-      return json(200, { level, until, pinSet: true, ownerUbuntuRunning: false,
+      return json(200, { level, until, pinSet: access.pin !== null, ownerUbuntuRunning: false,
         probe: { ok: true, at: new Date().toISOString(), failed: [] }, bots: [], ready: checksLeft === 0, privateValue: "must stay inside" });
     }
     if (checksLeft > 0 && (route === "/team" || route.includes("/file/"))) return json(503, { error: "The space has not finished its checks." });
@@ -55,7 +56,20 @@ export async function rig(engine?: Engine, options: Partial<HqOptions> = {}, sta
       for (const stream of events) stream.write(`event: level\ndata: ${JSON.stringify({ level })}\n\n`);
       return json(200, { ok: true });
     }
-    if (route === "/pin") return json(req.headers.authorization === `Bearer ${localKey}` ? 200 : 403, { ok: true });
+    if (route === "/pin") {
+      if (req.headers.authorization !== `Bearer ${localKey}`) return json(403, { error: "Only this PC can change the PIN." });
+      if (typeof data.pin === "string" && /^\d{4,12}$/.test(data.pin) && access.pin === null) access.pin = data.pin;
+      return json(200, { ok: true });
+    }
+    // Access to his PC (src/hq/pc): the same PIN, nothing opens without one, and five wrong tries lock it, as the real one does.
+    if (route === "/access") {
+      if (data.action !== "open") return json(200, { ok: true });
+      if (access.pin === null) return json(409, { error: "Choose a PIN first. Access to this PC opens only with your PIN." });
+      if (level !== "open") return json(409, { error: "The safety switch is on. Switch it back on before opening access to this PC." });
+      if (access.failures >= 5) return json(429, { error: "PIN entry is locked for ten minutes. Raising the safety level still works." });
+      if (data.pin !== access.pin) { access.failures++; return json(access.failures >= 5 ? 429 : 403, { error: "The PIN was refused." }); }
+      access.failures = 0; return json(200, { ok: true });
+    }
     if (route === "/subscriptions/anthropic/sign-in") return json(200, { session: "signin-1" });
     if (route === "/sign-in/signin-1/input") { signInput = data.text; return json(200, { ok: true }); }
     if (route === "/sign-in/signin-1/events") { res.writeHead(200, { "Content-Type": "text/event-stream" }); res.end('event: line\ndata: "Please sign in"\n\nevent: ended\ndata: {}\n\n'); return; }
@@ -90,7 +104,7 @@ export async function rig(engine?: Engine, options: Partial<HqOptions> = {}, sta
     guardServer.closeAllConnections();
     if (guardServer.listening) await new Promise<void>((resolve) => guardServer.close(() => resolve()));
   };
-  return { hq, guard, gateway, request, base, calls, files, get input() { return signInput; }, stopGuard,
+  return { hq, guard, gateway, request, base, calls, files, access, get input() { return signInput; }, stopGuard,
     async close() { await stopHq(); await stopGuard(); await gateway.close(); server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); } };
 }
 export const until = async (ok: () => boolean, ms = 5000) => {

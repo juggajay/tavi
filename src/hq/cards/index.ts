@@ -2,7 +2,7 @@ import { z } from "zod";
 import { db, nowIso } from "../../store/db.js";
 import type { EngineChoice } from "../contract.js";
 
-export const CARD_SERVERS = ["site", "mail", "memory", "drawings", "actions", "show", "files", "reference", "calc", "model", "shop", "computers", "brainlink", "team", "home", "web", "connections", "body"] as const;
+export const CARD_SERVERS = ["site", "mail", "memory", "drawings", "actions", "show", "files", "reference", "calc", "model", "shop", "computers", "brainlink", "team", "home", "web", "connections", "body", "pc"] as const;
 export type JobCard = {
   version: number; purpose: string; notFor: string; handsBack: string; example: string | null;
   given: string; servers: string[]; stopAndAsk: string; choice: EngineChoice; fallbacks: EngineChoice[];

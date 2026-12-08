@@ -5,7 +5,7 @@
 import "../isolate.js"; // first
 import assert from "node:assert/strict";
 import type { WebSocket } from "ws";
-import { roomFile } from "../../ui/src/shared/model3d-viewer/room.js";
+import { roomFile, type RoomOpts } from "../../ui/src/shared/model3d-viewer/room.js";
 import { isRoomFile, noteRoomDevice, roomView } from "../../src/workshop/room.js";
 import { arrangeModels } from "../../src/workshop/arrange.js";
 import { newTurn } from "../../src/brain/turn.js";
@@ -21,7 +21,7 @@ function panel(length: number): ModelPayload {
   return { parts };
 }
 /** Each mesh in the file: its name, its points in metres (x across, y up, z towards you) and its colour. */
-async function read(payload: ModelPayload, opts: { small?: boolean } = {}) {
+async function read(payload: ModelPayload, opts: RoomOpts = {}) {
   const bytes = Buffer.from(await (await roomFile(payload, opts)).arrayBuffer());
   assert.equal(isRoomFile(bytes), true);
   const files = new Map<string, string>();
@@ -80,13 +80,18 @@ const handle = handles.flatMap((m) => m.points);
 near(room.extent(0, handle), [-1, 0.02]);
 near(room.extent(2, handle), [-0.02, 1]);
 for (const m of handles) assert.ok(m.colour[0] > 0.8 && m.colour[1] < 0.6 && m.colour[2] < 0.3, `orange: ${m.colour}`);
-// table size: the whole thing at 1:20 with its slab, held by its middle, no strips
-const small = await read(onBase.payload, { small: true });
-assert.equal(small.meshes.length, 2 * 10 + 1, "every part and the slab");
+// table size (the 1:20 choice): the whole thing at 1:20 with its slab, held by its middle; none of the setting-out
+// strips, only a thin strip round it on the floor (1.8 mm wide and 1 mm high as placed: 0.6% of its 300 mm)
+const small = await read(onBase.payload, { scale: 20 });
+assert.equal(small.meshes.length, 2 * 10 + 1 + 4, "every part, the slab and the four strips round it");
 assert.ok(!small.meshes.some(guide));
-near(small.extent(0), [-0.15, 0.15]);
-near(small.extent(2), [-0.1, 0.1]);
-near(small.extent(1), [0, 0.125]);
+const body = small.meshes.filter((m) => !/^Footprint/.test(m.name)).flatMap((m) => m.points), round = small.meshes.filter((m) => /^Footprint/.test(m.name)).flatMap((m) => m.points);
+near(small.extent(0, body), [-0.15, 0.15]);
+near(small.extent(2, body), [-0.1, 0.1]);
+near(small.extent(1, body), [0, 0.125]);
+near(small.extent(0, round), [-0.1518, 0.1518]);
+near(small.extent(2, round), [-0.1018, 0.1018]);
+near(small.extent(1, round), [0, 0.001]);
 // without a base it is as before: the lowest point on the floor, nothing extra
 const loose = getItem(arrangeModels(turn, { title: "Loose", pieces }).item) as Model;
 const plain = await read(loose.payload);

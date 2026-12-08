@@ -5,6 +5,7 @@ import { ALL_SERVERS, describeTool, listedTools } from "./tools.js";
 import { runTool, type SafetyLevel } from "./calls.js";
 import type { TurnLane } from "./lanes.js";
 import { bringInAddress, receiveBringIn } from "./bringIn.js";
+import { serveTakeOut, takeOutAddress } from "../pc/files/takeOut.js";
 
 export type ToolboxOptions = {
   host: string;
@@ -80,6 +81,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, o: ToolboxOptio
   const pathname = (req.url ?? "").split("?")[0];
   // A drawing a bot was given a one-time address for (bringIn.ts). Served only on this listener, never on the app's port.
   if (pathname.startsWith("/bring-in/")) return receiveBringIn(req, res, pathname, o);
+  if (pathname.startsWith("/take-out/")) return serveTakeOut(req, res, pathname, o); // a file from his PC (pc_send_to_computer)
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
     send(res, 405);
@@ -144,7 +146,7 @@ export async function startToolbox(o: ToolboxOptions) {
   });
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://${o.host}:${port}`;
-  const closeAddresses = bringInAddress(baseUrl);
+  const closeAddresses = ((a, b) => () => { a(); b(); })(bringInAddress(baseUrl), takeOutAddress(baseUrl));
   return {
     server,
     host: o.host,

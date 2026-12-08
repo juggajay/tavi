@@ -385,3 +385,34 @@ Health: body checks taken on the phone (the morning check, the alertness test, t
 | `log_measurements` | [src/hq/toolbox/body-measure.ts](../src/hq/toolbox/body-measure.ts) |
 | `read_measurements` | [src/hq/toolbox/body-measure.ts](../src/hq/toolbox/body-measure.ts) |
 | `read_scans` | [src/hq/toolbox/body-measure.ts](../src/hq/toolbox/body-measure.ts) |
+
+## pc
+
+The owner’s own Windows PC, only while he has opened access with his PIN for that bot, at the level and for the time he chose; every tool refuses while it is closed.
+
+| Tool | Definition |
+|---|---|
+| `pc_access` | [src/hq/pc/index.ts](../src/hq/pc/index.ts) |
+| `pc_ask_for_access` | [src/hq/pc/index.ts](../src/hq/pc/index.ts) |
+| `pc_write` | [src/hq/pc/files/change.ts](../src/hq/pc/files/change.ts) |
+| `pc_make_folder` | [src/hq/pc/files/change.ts](../src/hq/pc/files/change.ts) |
+| `pc_move` | [src/hq/pc/files/change.ts](../src/hq/pc/files/change.ts) |
+| `pc_copy` | [src/hq/pc/files/change.ts](../src/hq/pc/files/change.ts) |
+| `pc_delete` | [src/hq/pc/files/change.ts](../src/hq/pc/files/change.ts) |
+| `pc_find` | [src/hq/pc/files/look.ts](../src/hq/pc/files/look.ts) |
+| `pc_list` | [src/hq/pc/files/look.ts](../src/hq/pc/files/look.ts) |
+| `pc_read` | [src/hq/pc/files/look.ts](../src/hq/pc/files/look.ts) |
+| `pc_view` | [src/hq/pc/files/look.ts](../src/hq/pc/files/look.ts) |
+| `pc_send_to_computer` | [src/hq/pc/files/takeOut.ts](../src/hq/pc/files/takeOut.ts) |
+| `pc_copy_to_tavi` | [src/hq/pc/files/tavi.ts](../src/hq/pc/files/tavi.ts) |
+| `pc_run` | [src/hq/pc/run/index.ts](../src/hq/pc/run/index.ts) |
+| `pc_look` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
+| `pc_click` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
+| `pc_hover` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
+| `pc_drag` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
+| `pc_scroll` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
+| `pc_type` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
+| `pc_keys` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
+| `pc_windows` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
+| `pc_focus` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
+| `pc_open` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |

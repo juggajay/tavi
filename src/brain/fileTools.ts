@@ -270,12 +270,12 @@ export const fileTools = (ctx: TurnCtx) =>
       "show_files",
       "Open the owner's file viewer filtered, for 'show me my files', 'show me everything for the Example Lake job', 'find the Example Village " +
         "shop drawings', 'where are my photos'. It holds everything: drawings, shop drawings, 3D models, sketches, photos, documents, " +
-        "reference books and makers' guides, things you made, files from the other computer, uploads. On the PC it opens the viewer; " +
+        "reference books and makers' guides, things you made, files from the other computer, copies from his PC, uploads. On the PC it opens the viewer; " +
         "on the phone it puts up a list. Don't read the list out: say how many there are and that they're on screen.",
       {
         words: z.string().optional().describe("What to look for: in names, jobs and the text read from the files, e.g. 'Example Village shop drawings', 'decking'"),
         job: z.string().optional().describe("A job, e.g. 'Example Lake'"),
-        group: z.enum(["drawings", "shop", "models", "sketches", "photos", "documents", "books", "guides", "made", "remote", "uploads"]).optional().describe("One kind of thing (shop = shop drawings, made = things you made, remote = from the other computer)"),
+        group: z.enum(["drawings", "shop", "models", "sketches", "photos", "documents", "books", "guides", "made", "remote", "pc", "uploads"]).optional().describe("One kind of thing (shop = shop drawings, made = things you made, remote = from the other computer, pc = copied from his PC)"),
       },
       async ({ words, job, group }) => json(await showFiles(ctx.turn, { words, job, group })),
     ),
@@ -335,7 +335,7 @@ export async function showFiles(turn: TurnInfo, a: { words?: string; job?: strin
   const rows = list.entries.map((e) => {
     const sheet = e.id.startsWith("dwg_") ? (db.prepare("SELECT id FROM sheets WHERE file_hash = ? ORDER BY page LIMIT 1 OFFSET ?").get(e.id.slice(4), e.hit?.n ?? 0) as { id: string } | undefined)?.id : undefined;
     const kind = turn.bot ? e.kind.replace("Sketch I drew", "Sketch").replace("A file I made", "A made file") : e.kind;
-    return { cells: [e.name, [kind, e.job].filter(Boolean).join(" · ")], ...(sheet ? { sheet } : {}), ...(e.id.startsWith("itm_") ? { item_id: e.id } : {}) };
+    return { cells: [e.name, [kind, e.group === "pc" ? "From your PC" : e.job].filter(Boolean).join(" · ")], ...(sheet ? { sheet } : {}), ...(e.id.startsWith("itm_") ? { item_id: e.id } : {}) };
   });
   const heading = job ? `Everything for ${job}` : a.group ? (list.groups.find((g) => g.id === a.group)?.label ?? "Files") : q ? `Files: ${q}` : "Files";
   await showList(turn, { heading, sub: `${list.total} ${list.total === 1 ? "thing" : "things"}${list.total > 60 ? ", the newest 60" : ""}`, rows, source: "Files" });

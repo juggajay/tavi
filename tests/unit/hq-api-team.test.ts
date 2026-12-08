@@ -73,8 +73,9 @@ try {
   assert.equal((await r.request("/bots/travel/rows?job=missing")).data.rows.length, 0);
 
   const groups = await r.request("/tool-groups", "GET", undefined, true);
-  assert.equal(groups.status, 200); assert.equal(groups.data.length, 18);
+  assert.equal(groups.status, 200); assert.equal(groups.data.length, 19);
   assert.ok(groups.data.some((g: { id: string }) => g.id === "body"));
+  assert.match(groups.data.find((g: { id: string }) => g.id === "pc").what, /only while you open access with your PIN/);
   assert.ok(groups.data.some((g: { id: string }) => g.id === "home"));
   assert.ok(groups.data.some((g: { id: string }) => g.id === "web"));
   assert.match(groups.data.find((g: { id: string }) => g.id === "files").what, /folders you've allowed/);

@@ -1,0 +1,287 @@
+// One screen helper for each Full hands access, started on the bot's first use and stopped the moment access closes.
+// It knows what the helper has said: his screens, whether he has taken the mouse and keyboard, whether the PC is locked,
+// and when it last heard the heartbeat that proves his own input is being watched. It tells the rest of Tavi on
+// pcEvents "hands", and gives control back on pcEvents "hand-back" (his tap on Hand back, or his next own message).
+import type { TurnCtx } from "../../../brain/turn.js";
+import { getBot } from "../../bots.js";
+import { botTurn } from "../../toolbox/turns.js";
+import type { TurnLane } from "../../toolbox/lanes.js";
+import { pcAccess, pcEvents, type Grant } from "../contract.js";
+import { HelperClient, helperLaunch, realLaunch, type HelperEvent, type Reply } from "./helper.js";
+import { cleanMonitors, numberScreens, type Screen } from "./screens.js";
+import * as W from "./words.js";
+
+/** Timings, replaceable in tests. */
+export const handsTiming = {
+  now: () => Date.now(),
+  /** How long after an action its fresh picture is taken. */
+  settleMs: 400,
+  /** With no heartbeat for this long, the hands stay off. The helper beats every second. */
+  beatMs: 3_000,
+  /** Starting the helper compiles it first: allow for a slow PC. */
+  helloMs: 60_000,
+  requestMs: 20_000,
+  /** How often the sign's minutes are brought up to date. */
+  signMs: 30_000,
+};
+export const MAX_STARTS = 3;
+
+/** How Tavi's own windows are known: its desktop program, or a browser showing a page called Tavi. */
+export const TAVI_WINDOWS = {
+  programs: ["tavi"],
+  browsers: ["chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "chromium", "iexplore", "arc", "librewolf", "waterfox", "thorium"],
+  title: "\\bTavi\\b",
+};
+
+export type Stop = { code: string; words: string };
+const LANES: TurnLane[] = ["chat", "work", "finds"];
+/** The turn is still the bot's current one on some lane: it has not ended or been stopped. */
+export const turnAlive = (ctx: TurnCtx) => !!ctx.bot && LANES.some((lane) => botTurn(ctx.bot!, lane) === ctx);
+
+export class HandsSession {
+  readonly bot: string;
+  client!: HelperClient;
+  screens: Screen[] = [];
+  mark = "";
+  watch = "";
+  locked = false;
+  driving = false;
+  alive = false;
+  lastBeat = 0;
+  /** His takeovers, as the helper counts them, and the last one handed back. */
+  takenSeq = 0;
+  handedSeq = 0;
+  /** The screen last driven (the sign's frame goes round it), and the one last looked at. */
+  lastScreen: number | null = null;
+  lastLooked: number | null = null;
+  stopped: string | null = null;
+  private looked = new Set<string>();
+  private queue: Promise<unknown> = Promise.resolve();
+  private offClose: () => void = () => {};
+  private signTimer?: ReturnType<typeof setInterval>;
+  private published = "";
+
+  constructor(readonly grant: Grant) { this.bot = grant.bot; }
+
+  get ownerHasControl() { return this.takenSeq > this.handedSeq; }
+
+  /** One action at a time: a second waits for the first to finish. */
+  exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  request(req: Record<string, unknown>, ms = handsTiming.requestMs): Promise<Reply> {
+    if (this.stopped) return Promise.resolve({ ok: false, why: "dead" });
+    return this.client.request(req, ms);
+  }
+
+  // ---------------- what the helper says ----------------
+
+  hear(e: HelperEvent) {
+    if (this.stopped) return;
+    if (e.event === "beat") {
+      this.lastBeat = handsTiming.now();
+      this.alive = e.alive === true;
+      if (typeof e.watch === "string") this.watch = e.watch;
+      if (typeof e.seq === "number") this.took(e.seq);
+      this.setLocked(e.locked === true);
+    } else if (e.event === "owner" && typeof e.seq === "number") this.took(e.seq);
+    this.publish();
+  }
+
+  /** He has used his own mouse or keyboard: the helper counts each takeover. An old one already handed back is ignored. */
+  took(seq: number) {
+    if (seq <= this.takenSeq) return;
+    const had = this.ownerHasControl;
+    this.takenSeq = seq;
+    if (this.ownerHasControl !== had) { this.publish(); this.sign(); }
+  }
+
+  /** His tap on Hand back, or his next own message: the helper forgets his takeover, and the bot may carry on. */
+  async handBack() {
+    if (this.stopped) return;
+    this.handedSeq = Math.max(this.handedSeq, this.takenSeq);
+    this.publish();
+    this.sign();
+    const r = await this.request({ op: "hand-back" });
+    if (r.ok && typeof r.seq === "number") { this.handedSeq = Math.max(this.handedSeq, r.seq); this.takenSeq = Math.max(this.takenSeq, r.seq); }
+    this.publish();
+  }
+
+  setLocked(locked: boolean) { if (this.locked !== locked) { this.locked = locked; this.publish(); } }
+  setDriving(driving: boolean, screen?: number) {
+    if (screen !== undefined && screen !== this.lastScreen) { this.lastScreen = screen; this.sign(); }
+    if (this.driving !== driving) { this.driving = driving; this.publish(); }
+  }
+
+  /** The helper's screens and their mark. A changed layout forgets which screens the bot has looked at. */
+  layout(r: Reply) {
+    const monitors = cleanMonitors(r.monitors);
+    const mark = typeof r.mark === "string" ? r.mark : "";
+    if (mark !== this.mark || !this.screens.length) this.looked.clear();
+    this.mark = mark;
+    this.screens = numberScreens(monitors);
+  }
+  sawScreen(n: number) { this.looked.add(`${this.mark}#${n}`); }
+  hasLooked(n: number) { return this.looked.has(`${this.mark}#${n}`); }
+  screen(n: number): Screen | string {
+    return this.screens.find((s) => s.n === n) ?? W.noScreen(n, this.screens.length || 1);
+  }
+
+  fresh() { return this.alive && handsTiming.now() - this.lastBeat <= handsTiming.beatMs; }
+
+  /** Before anything: not stopped, he has not taken over, not locked; and before input, his own use is being watched. */
+  precheck(input: boolean): Stop | null {
+    if (this.stopped) return { code: "dead", words: W.DIED };
+    if (this.ownerHasControl) return { code: "owner", words: W.OWNER };
+    if (this.locked) return { code: "locked", words: W.LOCKED };
+    if (input && !this.fresh()) return { code: "watch", words: W.NO_WATCH };
+    return null;
+  }
+
+  /** Asked between steps of an action (each piece of typing): may it carry on? */
+  stopWhy(ctx: TurnCtx, input: boolean): Stop | null {
+    const gate = pcAccess().gate(ctx, 3);
+    if (!gate.ok) return { code: "closed", words: gate.why };
+    if (gate.grant.id !== this.grant.id) return { code: "closed", words: W.REOPENED };
+    if (!turnAlive(ctx)) return { code: "turn", words: W.TURN_ENDED };
+    return this.precheck(input);
+  }
+
+  /** A refusal from the helper, in words; what it says about him, the lock or the screens is kept. */
+  why(r: Reply): Stop {
+    switch (r.why) {
+      case "owner": this.took(typeof r.seq === "number" ? r.seq : this.takenSeq + 1); return { code: "owner", words: W.OWNER };
+      case "locked": this.setLocked(true); return { code: "locked", words: W.LOCKED };
+      case "watch": this.alive = false; return { code: "watch", words: W.NO_WATCH };
+      case "tavi": return { code: "tavi", words: W.TAVI };
+      case "password": return { code: "password", words: W.PASSWORD };
+      case "unsure": return { code: "unsure", words: W.UNSURE };
+      case "blocked": return { code: "blocked", words: W.BLOCKED };
+      case "layout": this.layout(r); return { code: "layout", words: W.LAYOUT };
+      case "dead": return { code: "dead", words: W.DIED };
+      default: return { code: String(r.why ?? "failed"), words: "" };
+    }
+  }
+
+  // ---------------- telling the rest of Tavi ----------------
+
+  publish() {
+    const state = { bot: this.bot, driving: !this.stopped && this.driving, ownerHasControl: !this.stopped && this.ownerHasControl, locked: !this.stopped && this.locked, watch: this.watch };
+    const key = JSON.stringify(state);
+    if (key === this.published) return;
+    this.published = key;
+    pcEvents.emit("hands", state);
+  }
+
+  /** The sign on his screen: on the screen last driven (or the main one), with a frame round it once the bot has used it. */
+  sign() {
+    if (this.stopped || !this.client) return;
+    const s = this.screens.find((x) => x.n === (this.lastScreen ?? 1)) ?? this.screens[0];
+    if (!s) return;
+    let name = this.bot;
+    try { name = getBot(this.bot)?.name ?? this.bot; } catch { /* the name is only for the sign */ }
+    const rect = { left: s.left, top: s.top, width: s.width, height: s.height, dpi: s.dpi };
+    void this.request({ op: "sign", text: W.signWords(name, this.grant.until, handsTiming.now(), this.ownerHasControl), at: rect, frame: this.lastScreen ? rect : null });
+  }
+
+  // ---------------- starting and stopping ----------------
+
+  async start(): Promise<string | null> {
+    let link;
+    try { link = helperLaunch()(); } catch { return W.NO_START; }
+    this.client = new HelperClient(link, (e) => this.hear(e), () => this.died());
+    this.offClose = pcAccess().onClose((g) => { if (g.id === this.grant.id) this.stop("closed"); });
+    const hello = await this.request({ op: "hello", tavi: TAVI_WINDOWS }, handsTiming.helloMs);
+    if (!hello.ok || this.stopped) { this.stop("dead"); return W.NO_START; }
+    this.layout(hello);
+    this.watch = typeof hello.watch === "string" ? hello.watch : "";
+    this.alive = hello.alive === true;
+    this.lastBeat = handsTiming.now();
+    if (typeof hello.seq === "number") { this.takenSeq = hello.seq; this.handedSeq = hello.seq; }
+    this.setLocked(hello.locked === true);
+    this.sign();
+    this.signTimer = setInterval(() => this.sign(), handsTiming.signMs);
+    this.signTimer.unref?.();
+    this.publish();
+    return null;
+  }
+
+  /** Access closed, another access opened, or Tavi is stopping: the helper is killed at once. */
+  stop(why: string) {
+    if (this.stopped) return;
+    this.stopped = why;
+    this.end();
+    this.client?.kill(why);
+  }
+  /** The helper ended by itself: it crashed, hung, or Windows stopped it. */
+  private died() {
+    if (this.stopped) return;
+    this.stopped = "dead";
+    this.end();
+  }
+  private end() {
+    this.offClose();
+    if (this.signTimer) clearInterval(this.signTimer);
+    if (sessions.get(this.grant.id) === this) sessions.delete(this.grant.id);
+    this.driving = false;
+    this.publish();
+  }
+}
+
+const sessions = new Map<string, HandsSession>();
+const starting = new Map<string, Promise<HandsSession | string>>();
+const starts = new Map<string, number>();
+let exitHook = false;
+
+/** The helper for this access, started if need be. Plain words when it cannot be had. */
+export async function handsFor(grant: Grant): Promise<HandsSession | string> {
+  for (const [id, s] of sessions) if (id !== grant.id) s.stop("replaced");
+  for (const id of starts.keys()) if (id !== grant.id) starts.delete(id);
+  const live = sessions.get(grant.id);
+  if (live && !live.stopped) return live;
+  const pending = starting.get(grant.id);
+  if (pending) return pending;
+  if (process.platform !== "win32" && helperLaunch() === realLaunch) return W.NO_WINDOWS;
+  const count = (starts.get(grant.id) ?? 0) + 1;
+  if (count > MAX_STARTS) return W.TOO_MANY_STARTS;
+  starts.set(grant.id, count);
+  if (!exitHook) { exitHook = true; process.once("exit", () => stopAllHands("restart")); }
+  const s = new HandsSession(grant);
+  const p = s.start().then((failed) => {
+    if (failed) return failed;
+    if (s.stopped) return W.DIED;
+    sessions.set(grant.id, s);
+    return s;
+  }).finally(() => starting.delete(grant.id));
+  starting.set(grant.id, p);
+  return p;
+}
+
+/** The running helper for a bot, if any (tests and the band). */
+export const handsSessionOf = (bot: string) => [...sessions.values()].find((s) => s.bot === bot) ?? null;
+
+/** Stop every helper: Tavi is stopping, or a test is done. */
+export function stopAllHands(why = "restart") {
+  for (const s of [...sessions.values()]) s.stop(why);
+  starts.clear();
+}
+
+pcEvents.on("hand-back", (e: { bot?: unknown } | undefined) => {
+  for (const s of sessions.values()) if (s.bot === e?.bot) void s.handBack();
+});
+
+/**
+ * For the switch, if it wants the sign up the moment he opens Full hands rather than at the bot's first use: watches
+ * the access and starts the helper for a Full hands grant. Returns the way to stop watching.
+ */
+export function watchForFullHands(everyMs = 2_000): () => void {
+  const timer = setInterval(() => {
+    const g = pcAccess().current();
+    if (g && g.level === 3 && !sessions.has(g.id) && !starting.has(g.id) && (starts.get(g.id) ?? 0) === 0) void handsFor(g);
+  }, everyMs);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}

@@ -158,6 +158,13 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       if (await (await import("../body/routes.js")).bodyRoute(route, method, url, (max) => body(req, max), (status, value) => send(res, status, value), photo, { stream: req, onPc: local, host: String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "") })) return true;
     }
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
+    // Access to his PC (pc/routes.ts): opened from either app with his PIN, which goes straight to the safety switch.
+    if (route === "/pc-access" || route.startsWith("/pc-access/")) {
+      if (method !== "GET") hq.seen();
+      await (await import("./pc/routes.js")).pcRoute({ route, method, url, local, hq, body: () => body(req), send: (status, value) => send(res, status, value),
+        guard: (data) => guardRequest("/access", "POST", data, relay) });
+      return true;
+    }
     if (await (await import("./screens/code-asks.js")).codeRoute(req, res, route)) return true;
     if (await (await import("./engines/approvals.js")).engineApprovalRoute(req, res, route)) return true;
     // the desktop project space: his answer to a checked change, a model's steps, and going back to one

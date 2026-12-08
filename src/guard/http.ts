@@ -133,6 +133,7 @@ export function createGuardServer(guard: Guard) {
         guard.audit("screen-control", who, `${data.botId}: ${data.control ? "The owner has taken the mouse and keyboard" : "The owner has handed back the mouse and keyboard"}`);
         json(res, 200, { ok: true }); return;
       }
+      if (method === "POST" && url.pathname === "/access") { const data = await body(req); json(res, 200, await guard.checkAccessPin(data, who)); return; }
       if (method === "PUT" && parts[0] === "team" && parts[1] === "file" && parts.length === 3) {
         const data = await body(req); await guard.writeTeamFile(parts[2], data.content); json(res, 200, { ok: true }); return;
       }

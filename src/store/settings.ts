@@ -112,6 +112,13 @@ const DEFS = {
   "guest.timeout_s": { schema: z.number().int().min(5).max(120), def: 25, raw: false },
   /** His speaking voice (the voice service's text-to-speech), plainly not the assistant's own. */
   "guest.voice": { schema: z.enum(["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"]), def: "cedar", raw: true },
+  /** The hands a bot has while access to his PC is open (src/hq/pc/cua/choice.ts): Tavi's own screen tools (pc_), Cua
+   *  Driver's (pcx_), or both; and the full path of cua-driver.exe (empty: the pcx_ tools are not listed). He opens all
+   *  of it or nothing, so pc.hands is "both" and nothing on screen changes it: with the path set he gets both sets, and
+   *  without it Tavi's own. Kept as a setting (read at each call, so a change needs no restart) for a later change of
+   *  mind; setting the path itself needs a restart. */
+  "pc.hands": { schema: z.enum(["tavi", "cua", "both"]), def: "both", raw: true },
+  "pc.cua.path": { schema: z.string().max(500).refine((p) => p === "" || /^[a-z]:\\.*\\cua-driver\.exe$/i.test(p.trim()), "Use the full path of cua-driver.exe, or leave it empty."), def: "", raw: true },
 } as const;
 
 type Defs = typeof DEFS;

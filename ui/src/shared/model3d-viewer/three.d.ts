@@ -137,6 +137,9 @@ declare module "three" {
     setAttribute(name: string, a: BufferAttribute): this;
     addGroup(start: number, count: number, materialIndex?: number): void;
     computeBoundingSphere(): void;
+    // the room file's flat marks (room.ts)
+    rotateX(angle: number): this;
+    translate(x: number, y: number, z: number): this;
     dispose(): void;
   }
   export class PlaneGeometry extends BufferGeometry {
@@ -268,4 +271,12 @@ declare module "three/addons/exporters/USDZExporter.js" {
   export class USDZExporter {
     parseAsync(input: Object3D, options?: { quickLookCompatible?: boolean }): Promise<Uint8Array<ArrayBuffer>>;
   }
+}
+
+// The zip library three ships (its USDZ exporter packs with it): the room file's trial opens and repacks one.
+declare module "three/addons/libs/fflate.module.js" {
+  export function unzipSync(data: Uint8Array): Record<string, Uint8Array>;
+  export function zipSync(data: Record<string, Uint8Array | [Uint8Array, { extra?: Record<number, Uint8Array> }]>, opts?: { level?: number; mtime?: Date }): Uint8Array<ArrayBuffer>;
+  export function strToU8(s: string): Uint8Array;
+  export function strFromU8(d: Uint8Array): string;
 }

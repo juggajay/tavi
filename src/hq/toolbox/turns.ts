@@ -1,5 +1,8 @@
 import { newTurn, newTurnCtx, type TurnCtx } from "../../brain/turn.js";
 import type { Origin } from "../../shared/protocol.js";
+import { db } from "../../store/db.js";
+import { jobBot } from "../../brain/tasks.js";
+import { ownerRequested } from "../turns/requester.js";
 import { laneKey, type TurnLane } from "./lanes.js";
 
 const turns = new Map<string, TurnCtx>();
@@ -33,6 +36,21 @@ export function botTurn(botId: string, lane: TurnLane = "chat"): TurnCtx | null 
  */
 export function ownerAsked(ctx: TurnCtx): boolean {
   return ctx.bot ? !ctx.unasked : !ctx.background;
+}
+
+/**
+ * Narrower than ownerAsked: only a request the owner made himself. His own typed, voice or Siri turn, or work he started
+ * from his conversation that is still running. Never a routine, a quiet look, a test, the system or another bot's
+ * message. Bringing a drawing in (bringIn.ts) and every action on his PC (src/hq/pc) need this.
+ */
+export function ownersOwnRequest(ctx: TurnCtx): boolean {
+  const job = ctx.turn.job_id;
+  if (!job || ctx.test || !ctx.turn.persist || ctx.unasked) return false;
+  const asked = ownerRequested(job);
+  if (asked !== undefined) return asked && !ctx.background && !ctx.turn.background;
+  const row = db.prepare("SELECT kind, status, summary FROM jobs WHERE id = ?").get(job) as { kind: string; status: string; summary: string | null } | undefined;
+  if (row?.kind !== "task" || row.status !== "running" || !ctx.bot || jobBot(job) !== ctx.bot) return false;
+  try { return !!(JSON.parse(row.summary ?? "{}") as { from_turn?: unknown }).from_turn; } catch { return false; }
 }
 
 /** Hermes' own tools can read outside words too. Unfamiliar tools get the same caution. */

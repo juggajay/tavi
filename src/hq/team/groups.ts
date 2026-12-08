@@ -17,4 +17,5 @@ export const toolGroups = [
   { id: "computers", name: "Other computers", what: "Find and read allowed files on your paired computers." },
   { id: "brainlink", name: "The Brain", what: "Ask The Brain questions and read its results." },
   { id: "team", name: "Team", what: "Set up bots, hand over jobs and return results." },
+  { id: "pc", name: "This PC", what: "Find, read and change your files, run commands and use the screen, mouse and keyboard on this PC, only while you open access with your PIN, for as long as you choose." },
 ];

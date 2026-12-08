@@ -34,6 +34,7 @@ import { progressTools } from "./progress.js";
 import { bodyWatchTools } from "./body-watch.js";
 import { eatingTools } from "./eating.js";
 import { bodyMeasureTools } from "./body-measure.js";
+import { pcTools } from "../pc/index.js";
 
 const factories = {
   site: siteTools,
@@ -54,6 +55,7 @@ const factories = {
   home: homeTools,
   connections: connectionTools,
   body: (ctx: TurnCtx) => [...bodyTools(ctx), ...trainingTools(ctx), ...progressTools(ctx), ...bodyWatchTools(ctx), ...eatingTools(ctx), ...bodyMeasureTools(ctx)],
+  pc: pcTools,
 };
 
 export const ALL_SERVERS = Object.freeze(Object.keys(factories));

@@ -7,7 +7,7 @@
 // about this" and "pin" make a real item, the way the assistant showing it would.
 import { statSync } from "node:fs";
 import path from "node:path";
-import { db, nowIso } from "../store/db.js";
+import { DATA_DIR, db, nowIso } from "../store/db.js";
 import { audit } from "../store/log.js";
 import { createItem, getItem, previewItem, touchItem } from "../store/items.js";
 import { allDrawings, getRevision, revisionsOf, setRevisionItem, type Drawing } from "../store/shopdrawings.js";
@@ -20,7 +20,7 @@ import { REMOTE_DIR } from "./library.js";
 import { readSourceSync, readState } from "./reader.js";
 import type { Item, ItemKind } from "../shared/protocol.js";
 
-export type GroupId = "drawings" | "shop" | "models" | "sketches" | "photos" | "documents" | "books" | "guides" | "made" | "remote" | "uploads";
+export type GroupId = "drawings" | "shop" | "models" | "sketches" | "photos" | "documents" | "books" | "guides" | "made" | "remote" | "pc" | "uploads";
 /** The groups, in the order the viewer shows them. Only those with something in them are listed. */
 export const GROUPS: { id: GroupId; label: string }[] = [
   { id: "drawings", label: "Drawings" },
@@ -33,8 +33,11 @@ export const GROUPS: { id: GroupId; label: string }[] = [
   { id: "guides", label: "Makers' guides" },
   { id: "made", label: "Things made" },
   { id: "remote", label: "From the other computer" },
+  // copies a bot made from his own PC while he had opened access (src/hq/pc/files/tavi.ts pc_copy_to_tavi)
+  { id: "pc", label: "From your PC" },
   { id: "uploads", label: "Uploads" },
 ];
+const PC_COPIES = path.join(DATA_DIR, "from-pc");
 const GROUP_IDS = new Set(GROUPS.map((g) => g.id));
 export const isGroup = (g: unknown): g is GroupId => typeof g === "string" && GROUP_IDS.has(g as GroupId);
 
@@ -121,7 +124,7 @@ const computerOf = (file: string) => path.relative(REMOTE_DIR, file).split(path.
 function build(): Built[] {
   const out: Built[] = [];
   const inbox = path.join(DRAWINGS_DIR, "inbox");
-  const where = (file: string, fkind: string | null): GroupId | null => (fkind === "remote" || under(file, REMOTE_DIR) ? "remote" : under(file, inbox) ? "uploads" : null);
+  const where = (file: string, fkind: string | null): GroupId | null => (fkind === "remote" || under(file, REMOTE_DIR) ? "remote" : under(file, inbox) ? "uploads" : under(file, PC_COPIES) ? "pc" : null);
 
   // Files it has read: Word, Excel, text, emails, photos, sketches drawn on the pad, and the files it made.
   const docs = db.prepare("SELECT d.id, d.folder_id, d.project, d.path, d.name, d.type, d.mtime, d.size, d.parts, d.meta_json, d.skipped_reason, d.indexed_at, f.kind AS fkind FROM docs d LEFT JOIN folders f ON f.id = d.folder_id").all() as DocRow[];
@@ -157,7 +160,8 @@ function build(): Built[] {
       name: d.name,
       kind,
       // photos/, sketches/ and models/ are the app's own folders, not jobs
-      job: place === "remote" ? computerOf(d.path) : d.fkind === "managed" && APP_FOLDERS.has((d.project ?? "").toLowerCase()) ? "" : (d.project ?? ""),
+      // (copies from his PC are in no job: their folder's label is the group's own name)
+      job: place === "remote" ? computerOf(d.path) : place === "pc" || d.fkind === "managed" && APP_FOLDERS.has((d.project ?? "").toLowerCase()) ? "" : (d.project ?? ""),
       at: iso(d.mtime, d.indexed_at),
       size: d.size,
       viewer,
@@ -187,7 +191,7 @@ function build(): Built[] {
       group: place ?? "drawings",
       name: f.name,
       kind: !ready ? "Drawing (PDF)" : f.sheets > 1 ? `Drawing set, ${f.sheets} sheets` : "Drawing",
-      job: place === "remote" ? computerOf(f.path) : f.project,
+      job: place === "remote" ? computerOf(f.path) : place === "pc" ? "" : f.project,
       at: iso(f.mtime, f.added_at),
       size: f.size ?? sizeOf(f.path),
       viewer: ready ? "sheet" : "plain",
@@ -528,7 +532,7 @@ function plainFor(e: Entry, fromModel?: string): Preview["plain"] {
   return {
     badge: (x || "FILE").slice(0, 5),
     what: why ?? solid ?? (e.group === "made" ? "A file I made. There's no viewer for this kind here." : "There's no viewer for this kind of file here."),
-    lines: [e.kind, [size, when].filter(Boolean).join(" · "), e.job ? `${e.group === "remote" ? "From" : e.group === "guides" ? "By" : "Job:"} ${e.job}` : ""].filter(Boolean),
+    lines: [e.kind, [size, when].filter(Boolean).join(" · "), e.group === "pc" ? "From your PC" : e.job ? `${e.group === "remote" ? "From" : e.group === "guides" ? "By" : "Job:"} ${e.job}` : ""].filter(Boolean),
   };
 }
 

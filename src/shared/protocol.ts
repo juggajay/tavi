@@ -467,10 +467,35 @@ export type HqEngine = {
     today: Partial<Record<import("../hq/contract.js").Provider, { input: number; output: number }>>;
     thisWeek: Partial<Record<import("../hq/contract.js").Provider, { input: number; output: number }>> };
 };
+/**
+ * Access to his PC (src/hq/pc), as both apps show it: who it is open for, at what level and until when (ms), a bot's ask
+ * waiting for Open or No, whether he has taken the mouse and keyboard, whether a PIN has been chosen, and how many record
+ * lines the open access has (so "What it did" can read again). Never a PIN.
+ */
+export type HqAccess = {
+  grant: { id: string; bot: string; level: 1 | 2 | 3; openedAt: number; until: number | null; from: "pc" | "phone" } | null;
+  asked: { id: string; bot: string; level: 1 | 2 | 3; minutes: 15 | 60 | null; why: string; at: number } | null;
+  hands: { driving: boolean; ownerHasControl: boolean; locked: boolean };
+  pinSet: boolean;
+  recorded: number;
+  /** How long it had left (ms) when this was sent, or null: the apps count down from this, not from their own clock. */
+  left: number | null;
+  /** Which hands a bot has while access is open (both whenever Cua Driver is set up), and whether Cua Driver is set up
+   *  and found: the band then says moving the mouse does not stop everything. */
+  handsMode: "tavi" | "cua" | "both";
+  cuaReady: boolean;
+};
+/** One time access was open, and what was done (GET /api/hq/pc-access/record). */
+export type HqAccessRecord = {
+  id: string; bot: string; botName: string; level: 1 | 2 | 3; openedAt: string; until: string | null; from: "pc" | "phone";
+  closedAt: string | null; closedWhy: string | null; closedWords: string | null;
+  lines: { id: number; ts: string; bot: string; tool: string; kind: "look" | "change" | "run" | "hands" | "refused"; words: string; state: "running" | "done" | "failed"; ms: number | null }[];
+};
 export type ServerHq =
   | { type: "hq_row"; row: import("../hq/contract.js").Row }
   | { type: "hq_row_dropped"; bot: string; generation: number; seq: number }
   | { type: "hq_live"; live: import("../hq/contract.js").Live }
   | { type: "hq_bots"; bots: Omit<import("../hq/contract.js").Bot, "box">[] }
   | { type: "hq_safety"; safety: HqSafety }
-  | { type: "hq_engine"; bot: string; engine: HqEngine };
+  | { type: "hq_engine"; bot: string; engine: HqEngine }
+  | { type: "hq_access"; access: HqAccess };

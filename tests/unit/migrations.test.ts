@@ -47,7 +47,9 @@ assert.ok(MIGRATIONS[16].includes("CREATE TABLE guide_updates") && MIGRATIONS[16
 assert.ok(MIGRATIONS[17].includes("CREATE TABLE shortcut_keys"), "Shortcut keys are the 18th (version 18)");
 assert.ok(MIGRATIONS[18].includes("CREATE TABLE bots"), "The bot team is the 19th (version 19)");
 assert.ok(MIGRATIONS[19].includes("CREATE TABLE bot_rows"), "The bots' conversations are the 20th (version 20)");
-assert.equal(MIGRATIONS.length, 38);
+assert.equal(MIGRATIONS.length, 39);
+assert.match(MIGRATIONS[38], /CREATE TABLE pc_access\b/); // the record of access to his PC
+assert.match(MIGRATIONS[38], /CREATE TABLE pc_access_log/);
 assert.match(MIGRATIONS[37], /CREATE TABLE app_links/); // the linked iPhone app
 assert.match(MIGRATIONS[36], /CREATE TABLE body_scans/); // body scans
 assert.match(MIGRATIONS[33], /CREATE TABLE eating_log/); // the food log
@@ -120,6 +122,13 @@ assert.equal(version(interrupted), 37);
 assert.ok(!interrupted.prepare("SELECT name FROM sqlite_master WHERE name='app_links'").get());
 interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[37]); interrupted.exec("PRAGMA user_version = 38"); interrupted.exec("COMMIT");
 assert.ok(interrupted.prepare("PRAGMA table_info(app_links)").all().some(c => c.name === "removed_at"));
+// Step 39 (the record of access to his PC) the same way: a stop part way leaves neither table and the version at 38.
+interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[38]); interrupted.exec("ROLLBACK");
+assert.equal(version(interrupted), 38);
+assert.ok(!interrupted.prepare("SELECT name FROM sqlite_master WHERE name IN ('pc_access','pc_access_log')").get());
+interrupted.exec("BEGIN"); interrupted.exec(MIGRATIONS[38]); interrupted.exec("PRAGMA user_version = 39"); interrupted.exec("COMMIT");
+assert.ok(interrupted.prepare("PRAGMA table_info(pc_access)").all().some(c => c.name === "closed_why"));
+assert.ok(interrupted.prepare("PRAGMA table_info(pc_access_log)").all().some(c => c.name === "words"));
 assert.deepEqual(schema(interrupted), schema(db));
 interrupted.close();
 assert.ok(MIGRATIONS[25].includes("CREATE TABLE workshop_stock") && MIGRATIONS[25].includes("CREATE TABLE workshop_layouts"), "Stock and cutting receipts are the 26th migration");

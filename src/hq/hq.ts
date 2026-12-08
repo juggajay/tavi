@@ -47,6 +47,9 @@ import { installWebLevel } from "../web/index.js";
 import { createQuietTurns } from "./turns/quiet.js";
 import { updateState } from "../updates/check.js";
 import { installBringIn } from "../drawings/bringIn.js";
+import { installPc } from "./pc/access.js";
+import { mayHaveAccess } from "./pc/routes.js";
+import { CLOSED_WORDS } from "./pc/words.js";
 
 export const publicBot = ({ box: _box, ...bot }: Bot) => bot;
 export type HqCall = { type: "hq_call"; bot: string };
@@ -154,6 +157,7 @@ export class Hq extends EventEmitter {
   private offWatches?: () => Promise<void>;
   private offWeb?: () => void;
   private offBringIn?: () => void;
+  private pc?: ReturnType<typeof installPc>;
   private booted = false;
   private spaceReady?: Promise<void>;
   private setups = new Map<string, Promise<void>>();
@@ -362,6 +366,7 @@ export class Hq extends EventEmitter {
       post: (bot, text) => { if (!this.closed) this.turns.post(bot, { kind: "notice", tone: "info", text }); },
       level: () => this.closed || this.stopped ? "killed" : this.guard.level(),
     });
+    this.installPc();
     await this.guard.state().then((s) => { this.state = s; }).catch(() => undefined);
     const host = this.options.toolboxHost === undefined ? wslHostAddress() : this.options.toolboxHost;
     if (host) {
@@ -431,6 +436,31 @@ export class Hq extends EventEmitter {
       this.offWatches = wireWatches(this, this.options.chat);
     }
     return this;
+  }
+  /**
+   * Access to his PC (src/hq/pc): the real switch, in memory only, so a restart starts closed. It closes itself when the
+   * safety switch leaves open (its own listener on the guard's events, beside the one above) and tells both apps.
+   */
+  private installPc() {
+    let publishing = false;
+    this.pc = installPc({
+      level: () => this.closed || this.stopped ? "killed" : this.guard.level(),
+      onLevel: (fn) => this.guard.events((event) => { if (event.event === "level") fn(); }),
+      allowed: mayHaveAccess,
+      pinSet: () => safetyOf(this.state).pinSet,
+      name: (bot) => getBot(bot)?.name ?? "The bot",
+      changed: () => {
+        if (publishing) return;
+        publishing = true;
+        queueMicrotask(() => { publishing = false; if (!this.closed && this.pc) this.publish({ type: "hq_access", access: this.pc.switch.view() }); });
+      },
+      notice: (bot, text) => { if (!this.closed) try { this.turns.post(bot, { kind: "notice", tone: "info", text }); } catch { /* the band still shows it */ } },
+      closed: (g, why) => {
+        if (!this.closed && why !== "replaced") try { this.turns.post(g.bot, { kind: "notice", tone: "info", text: `Access to your PC closed: ${CLOSED_WORDS[why].toLowerCase()}.` }); } catch { /* as above */ }
+        // The safety switch keeps its own record of opening and closing.
+        void import("./api.js").then((api) => api.guardRequest("/access", "POST", { action: "close", bot: g.bot, why }, { baseUrl: this.guard.baseUrl })).catch(() => undefined);
+      },
+    });
   }
   private hermesAddress?: string;
   private toolboxTarget(address: string): { bot: Bot; lane: TurnLane } | null {
@@ -557,7 +587,7 @@ export class Hq extends EventEmitter {
   publish(message: Record<string, unknown>) {
     for (const socket of this.sockets) if (socket.readyState === 1) socket.send(JSON.stringify(message));
   }
-  botsChanged() { this.publish({ type: "hq_bots", bots: this.members().map(publicBot) }); }
+  botsChanged() { this.pc?.switch.check(); this.publish({ type: "hq_bots", bots: this.members().map(publicBot) }); }
   callChanged(bot: string) { this.publish({ type: "hq_call", bot } satisfies HqCall); }
   pick(text: string, id?: string) {
     if (id !== undefined) {
@@ -588,6 +618,8 @@ export class Hq extends EventEmitter {
     if (this.stopped || this.closed) throw new Error("The team is stopped. Restart the server after checking the safety switch.");
     if (!ask.background && ask.via !== "routine" && ask.via !== "bot" && ask.from !== "system" && ask.from !== "other-bot") this.seen();
     if (!isActive(bot)) throw new Error("That bot is still waiting for its trials to pass.");
+    // His own next message to the bot gives back the mouse and keyboard he took on his PC.
+    if (!ask.test && (!ask.from || ask.from === "owner") && ["typed", "voice", "siri"].includes(ask.via)) this.pc?.switch.handBack(bot);
     const queued = this.turns.ask(bot, ask);
     if (ask.test) this.keepTest(bot, queued.job_id);
     return queued;
@@ -707,7 +739,7 @@ export class Hq extends EventEmitter {
   async snapshot() {
     await this.guard.state().then((s) => { this.state = s; }).catch(() => { this.state = undefined; });
     return { on: true as const, bots: this.members().map(publicBot), live: this.turns.liveAll().filter((l) => isActive(l.bot) && !!getBot(l.bot)), safety: safetyOf(this.state),
-      guard: this.guard.guardDown() ? "down" : "up", toolbox: this.toolbox ? "up" : "off", limits: limits(), update: updateState() };
+      guard: this.guard.guardDown() ? "down" : "up", toolbox: this.toolbox ? "up" : "off", limits: limits(), update: updateState(), access: this.pc?.switch.view() ?? null };
   }
   async refreshSafety() {
     await this.guard.state().then((state) => { this.state = state; }).catch(() => { this.state = undefined; });
@@ -932,6 +964,7 @@ export class Hq extends EventEmitter {
   }
   async emergencyStop() {
     this.stopped = true;
+    this.pc?.switch.close("safety");
     this.computers.close();
     await this.offFinds?.();
     await this.offWatches?.();
@@ -948,6 +981,7 @@ export class Hq extends EventEmitter {
     this.offWays();
     this.offLogins();
     this.closed = true; this.offGuard(); this.offTeam?.(); this.offProactive?.(); this.offBringIn?.();
+    this.pc?.close(); this.pc = undefined;
     await connectionsService().close();
     await this.emergencyStop();
     this.offWeb?.();

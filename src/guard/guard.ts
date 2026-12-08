@@ -490,6 +490,28 @@ export class Guard extends EventEmitter {
     if (!value) throw new GuardError(409, "The screen has no saved access key.");
     this.store.hide(value); return value;
   }
+  /**
+   * Access to his PC (src/hq/pc): opening it needs his PIN, checked here with the same lockout as switching back on, and
+   * nothing opens while no PIN has been chosen (checkPin itself lets anything through then). Opening and closing are
+   * both recorded. The access itself is kept by the app, in memory only.
+   */
+  async checkAccessPin(body: { action?: unknown; pin?: unknown; bot?: unknown; level?: unknown; minutes?: unknown; why?: unknown }, who: Who) {
+    if (typeof body.pin === "string") this.store.hide(body.pin);
+    if (typeof body.bot !== "string" || !/^[a-z0-9][a-z0-9-]{0,24}$/.test(body.bot)) throw new GuardError(400, "Choose a bot.");
+    if (body.action === "close") {
+      const why = typeof body.why === "string" && /^[a-z-]{1,20}$/.test(body.why) ? body.why : "closed";
+      this.audit("pc-access-close", who, `${body.bot}: ${why}`); return { ok: true };
+    }
+    if (body.action !== "open") throw new GuardError(400, "Choose open or close.");
+    if (body.level !== 1 && body.level !== 2 && body.level !== 3) throw new GuardError(400, "Choose Look, Look and change files, or Full hands.");
+    if (body.minutes !== null && body.minutes !== 15 && body.minutes !== 60) throw new GuardError(400, "Choose 15 minutes, an hour, or until it is closed.");
+    if (this.saved.level !== "open") throw new GuardError(409, "The safety switch is on. Switch it back on before opening access to this PC.");
+    if (!this.store.pin && !this.store.pinBroken) throw new GuardError(409, "Choose a PIN first. Access to this PC opens only with your PIN.");
+    await this.onePin(() => this.store.checkPin(body.pin, this.clock.now()));
+    if (this.saved.level !== "open") throw new GuardError(409, "The safety switch is on. Switch it back on before opening access to this PC.");
+    this.audit("pc-access-open", who, `${body.bot}: level ${body.level}, ${body.minutes ? `${body.minutes} minutes` : "until closed"}`);
+    return { ok: true };
+  }
   private checkFile(name: unknown, content: unknown, team = false): asserts name is string {
     if (typeof name !== "string" || !(team ? ["config.yaml", ".env"] : ["config.yaml", ".env", "SOUL.md"]).includes(name)) throw new GuardError(400, "That file cannot be written here.");
     if (typeof content !== "string" || Buffer.byteLength(content) > 256 * 1024) throw new GuardError(400, "The file must be text, no more than 256 KB.");

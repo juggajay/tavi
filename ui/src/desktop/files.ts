@@ -46,6 +46,8 @@ const ICONS: Record<string, string> = {
   guides: s20('<rect x="4.5" y="2.5" width="11" height="15" rx="1.5"/><path d="M7.5 6.5h5M7.5 9.5h5M7.5 12.5h3"/>'),
   made: s20('<path d="M10 3.2l1.5 4.6 4.6 1.5-4.6 1.5L10 15.4l-1.5-4.6L3.9 9.3l4.6-1.5z"/><path d="M15.5 13.5v3M14 15h3"/>'),
   remote: s20('<rect x="2.5" y="3.5" width="15" height="10" rx="1.5"/><path d="M7 16.5h6M10 13.5v3"/>'),
+  // copies from his own PC: the screen with an arrow coming out of it
+  pc: s20('<rect x="2.5" y="3.5" width="15" height="10" rx="1.5"/><path d="M7 16.5h6M10 13.5v3M10 6v4.5M8 8.5l2 2 2-2"/>'),
   uploads: s20('<path d="M10 13V4M6.5 7.5 10 4l3.5 3.5M4 13.5v2A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5v-2"/>'),
 };
 const SEARCH_IC = s20('<circle cx="9" cy="9" r="5"/><path d="m13 13 3.5 3.5"/>');

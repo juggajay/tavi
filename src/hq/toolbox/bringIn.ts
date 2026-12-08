@@ -21,8 +21,7 @@ import { db } from "../../store/db.js";
 import { audit } from "../../store/log.js";
 import { askOwner, BRING_IN_LIMIT, checkHeld, cleanFileName, findSet, heldFor, PER_BOT, receive, Refused, sourceOf, TOO_BIG, type Received, type SetChoice, type Source } from "../../drawings/bringIn.js";
 import { getBot } from "../bots.js";
-import { ownerRequested } from "../turns/requester.js";
-import { botTurn } from "./turns.js";
+import { botTurn, ownersOwnRequest } from "./turns.js";
 import type { TurnLane } from "./lanes.js";
 import type { SafetyLevel } from "./calls.js";
 
@@ -75,20 +74,6 @@ async function whileArriving<T>(bot: string, work: () => Promise<T>): Promise<T>
 }
 /** Everything of this bot's waiting: open addresses, files arriving, and files waiting for the owner. */
 const waitingFor = (bot: string) => { expire(); return slots.filter((s) => s.bot === bot).length + (arriving.get(bot) ?? 0) + heldFor(bot); };
-
-/**
- * Only on a request the owner made: his own turn, or work he started from his conversation that is still running. Never
- * a routine, a quiet look, a test or another bot's message.
- */
-function ownersRequest(ctx: TurnCtx): boolean {
-  const job = ctx.turn.job_id;
-  if (!job || ctx.test || !ctx.turn.persist) return false;
-  const asked = ownerRequested(job);
-  if (asked !== undefined) return asked && !ctx.background && !ctx.turn.background;
-  const row = db.prepare("SELECT kind, status, summary FROM jobs WHERE id = ?").get(job) as { kind: string; status: string; summary: string | null } | undefined;
-  if (row?.kind !== "task" || row.status !== "running" || !ctx.bot || jobBot(job) !== ctx.bot) return false;
-  try { return !!(JSON.parse(row.summary ?? "{}") as { from_turn?: unknown }).from_turn; } catch { return false; }
-}
 
 const reply = (value: unknown, isError = false) => ({ isError, content: [{ type: "text" as const, text: JSON.stringify(value) }] });
 const sizeWords = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`);
@@ -150,7 +135,8 @@ export function bringInTools(ctx: TurnCtx) {
       try {
         const bot = getBot(ctx.bot ?? "");
         if (!bot) throw new Refused(403, "Only a bot on the team can bring a drawing in.");
-        if (!ownersRequest(ctx)) throw new Refused(403, "Bring a drawing in only when the owner has asked for it, on his own request.");
+        // Only on a request the owner made himself (toolbox/turns.ts ownersOwnRequest).
+        if (!ownersOwnRequest(ctx)) throw new Refused(403, "Bring a drawing in only when the owner has asked for it, on his own request.");
         const source = sourceOf(a);
         const kept = KEEP_OUT.find((k) => k.host.test(source.host));
         if (kept) throw new Refused(403, `${kept.who} asks robots and AI tools not to fetch from it (${kept.why}), so nothing from it is brought in; the owner can download it himself.`);

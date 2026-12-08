@@ -33,8 +33,8 @@ export async function roomView(turn: TurnInfo, ref?: string): Promise<{ item?: s
   if (ready && await ready !== true) return { message: "See it in the room needs a working model viewer on an iPhone or iPad." };
   // An arrangement is one file, so it goes down as one object: slide and turn it until it sits where it should.
   const arranged = model.payload.arrangement;
-  if (arranged) return { item: item.id, message: `Tap See it in the room and then its picture link; point at the floor and tap to place. It goes down as one object: ${arranged.base ? "the orange cross on the floor marks its first corner, and each edge carries on a metre past its corners. Slide and turn it until the outline and those lines sit on the real edges" : "slide and turn it until it sits where it should"}. Pinching does not resize it. Table size, beside it, is the whole thing small enough to walk around.` };
-  return { item: item.id, message: "Tap See it in the room and then its picture link; point at the floor and tap to place, and pinching does not resize it." };
+  if (arranged) return { item: item.id, message: `Tap See it in the room, choose its size, how far back it stands and which way it faces, then tap the link at the bottom; point at the floor and tap to place. It goes down as one object: ${arranged.base ? "at full size the orange cross on the floor marks its first corner, and each edge carries on a metre past its corners. Slide and turn it until the outline and those lines sit on the real edges" : "slide and turn it until it sits where it should"}. At full size pinching does not resize it. 1:20 is the whole thing small enough to walk around.` };
+  return { item: item.id, message: "Tap See it in the room, choose its size, how far back it stands and which way it faces, then tap the link at the bottom; point at the floor and tap to place. At full size pinching does not resize it." };
 }
 
 // A USDZ is an uncompressed ZIP with 64-byte aligned entries and a USD scene.
