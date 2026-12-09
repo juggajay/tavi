@@ -278,8 +278,9 @@ function trialDiscs(t: Trial, m: { x: number; z: number; near: number; back: num
   // A row of six down on the floor, tilted to face someone standing, well clear of the model: past the spot he taps
   // when it stands back, or a metre in front of its near side when it goes down where he taps. On the floor and nearer
   // him, they show below the model on his screen and never across it (they were at bench height, 0.6 m in front, and
-  // sat over a small table). Real size whatever the model's size.
-  const buttons = new THREE.Group(); buttons.name = `${T}Buttons`; t.root.add(buttons);
+  // sat over a small table). Real size whatever the model's size. They ride with the model when it is moved back or
+  // closer (they are inside Push), so it never comes over them; turning and sizing leave them where they are.
+  const buttons = new THREE.Group(); buttons.name = `${T}Buttons`; t.push.add(buttons);
   const z = m.back > 0 ? -Math.min(0.9, m.back / 2) : m.near + TRIAL_CLEAR, white = material(0xfff7ef);
   TRIAL.forEach((d, i) => {
     const b = new THREE.Group(); b.name = `${T}${d.id}`; b.position.set((i - 2.5) * 0.19, TRIAL_HEIGHT, z); b.rotation.x = -Math.PI / 4; buttons.add(b);
@@ -307,7 +308,7 @@ export function trialBehaviours(): string {
     return [
       `def Preliminary_Behavior "${T}${d.id}Tap"`, "{",
       `\trel triggers = ${list([`${at}/Tap`])}`, `\trel actions = ${list([`${at}/Entry`])}`, "\tuniform bool exclusive = false", "",
-      '\tdef Preliminary_Trigger "Tap"', "\t{", '\t\tuniform token info:id = "TapGesture"', `\t\trel affectedObjects = ${list([`${ROOM}/${T}Buttons/${T}${d.id}`])}`, "\t}", "",
+      '\tdef Preliminary_Trigger "Tap"', "\t{", '\t\tuniform token info:id = "TapGesture"', `\t\trel affectedObjects = ${list([`${AFFECTS.push}/${T}Buttons/${T}${d.id}`])}`, "\t}", "",
       '\tdef Preliminary_Action "Entry"', "\t{", '\t\tuniform token info:id = "Group"', '\t\tuniform token type = "serial"', "\t\tuniform bool loops = false", "\t\tuniform uint performCount = 1", `\t\trel actions = ${list([`${at}/Move`])}`, "\t}", "",
       '\tdef Preliminary_Action "Move"', "\t{", '\t\tuniform token info:id = "Transform"', `\t\trel affectedObjects = ${list([AFFECTS[d.acts]])}`,
       `\t\trel xformTarget = <${ROOM}/${T}Targets/${T}${d.id}By>`, '\t\tuniform token type = "relative"', "\t\tuniform double duration = 0.3", '\t\tuniform token easeType = "inout"', "\t}",
