@@ -197,6 +197,9 @@ export const TRIAL = [
 ] as const;
 /** Each tap: 15 degrees, 2 metres, or a quarter bigger (and back). */
 export const TRIAL_STEP = { turn: 15, move: 2, grow: 1.25 };
+/** Where the discs sit: their middles this high off the floor (metres; a tilted disc just clears it), and this far in
+ *  front of the model's near side when it goes down where he taps. */
+export const TRIAL_HEIGHT = 0.09, TRIAL_CLEAR = 1;
 function sign(id: (typeof TRIAL)[number]["id"]): Poly[] {
   const turn = (dir: 1 | -1) => {
     // a band most of the way round, and its arrowhead pointing the way it turns
@@ -272,12 +275,14 @@ function trialFrame(root: THREE.Group): Trial {
 function trialDiscs(t: Trial, m: { x: number; z: number; near: number; back: number }, material: (c: number) => THREE.Material, add: (into: THREE.Object3D, g: THREE.BufferGeometry, m: THREE.Material, name: string) => unknown) {
   t.centre.position.set(m.x, 0, m.z);
   t.model.position.set(-m.x, 0, -m.z);
-  // A row of six just off the floor, tilted to face someone standing: past the spot he taps when it stands back, or
-  // 0.6 m in front of its near side when it goes down where he taps. Real size whatever the model's size.
+  // A row of six down on the floor, tilted to face someone standing, well clear of the model: past the spot he taps
+  // when it stands back, or a metre in front of its near side when it goes down where he taps. On the floor and nearer
+  // him, they show below the model on his screen and never across it (they were at bench height, 0.6 m in front, and
+  // sat over a small table). Real size whatever the model's size.
   const buttons = new THREE.Group(); buttons.name = `${T}Buttons`; t.root.add(buttons);
-  const z = m.back > 0 ? -Math.min(0.9, m.back / 2) : m.near + 0.6, white = material(0xfff7ef);
+  const z = m.back > 0 ? -Math.min(0.9, m.back / 2) : m.near + TRIAL_CLEAR, white = material(0xfff7ef);
   TRIAL.forEach((d, i) => {
-    const b = new THREE.Group(); b.name = `${T}${d.id}`; b.position.set((i - 2.5) * 0.19, 0.55, z); b.rotation.x = -Math.PI / 4; buttons.add(b);
+    const b = new THREE.Group(); b.name = `${T}${d.id}`; b.position.set((i - 2.5) * 0.19, TRIAL_HEIGHT, z); b.rotation.x = -Math.PI / 4; buttons.add(b);
     add(b, disc(0.075, 0.02), material(d.colour), `${T}${d.id}Disc`);
     add(b, flat(sign(d.id), 0.0115), white, `${T}${d.id}Sign`);
   });
