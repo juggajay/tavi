@@ -152,8 +152,14 @@ exec curl -s -m 3 -o /dev/null "http://127.0.0.1:$port/json/activate/$id"
   // The space's boot script runs alongside the first command after a start, so wait for it to finish (found on the real space).
   boot: "set -eu\ntest -f /opt/lh/probe.sh\nfor attempt in {1..60}; do grep -q 'boot done' /var/log/lh-boot.log 2>/dev/null && break; sleep 0.5; done\ngrep -q 'boot done' /var/log/lh-boot.log\niptables -C OUTPUT -m owner --gid-owner lhbots -j LHBOTS\niptables -S LHBOTS | grep -q -- '-j REJECT'\n",
   makeTeam: "exec bash /opt/lh/make-team.sh\n",
-  makeProfile: "exec bash /opt/lh/make-profile.sh \"$1\"\n",
-  signOut: "set -eu\nexport HERMES_HOME=/srv/lh/team\ncd /srv/lh/team\ncase \"$1\" in openai-codex|anthropic) ;; *) exit 2;; esac\n# Ask the installed command which sign-out form it supports.\nhelp=$(/opt/hermes/.local/bin/hermes auth --help)\nif printf '%s' \"$help\" | grep -Eq '(^|[[:space:]])remove([[:space:]]|$)'; then\n  exec /opt/hermes/.local/bin/hermes auth remove \"$1\"\nfi\n# Try logout only if it offers a provider choice.\nhelp=$(/opt/hermes/.local/bin/hermes auth logout --help)\nprintf '%s' \"$help\" | grep -q -- '--provider'\nexec /opt/hermes/.local/bin/hermes auth logout --provider \"$1\"\n",
+  // A new profile is made with the engine's installs from the internet switched off: the next version (1.0) installs its
+  // default plugin into each new profile otherwise. Both versions read this switch (hermes_cli/default_plugins.py).
+  makeProfile: "export HERMES_DISABLE_LAZY_INSTALLS=1\nexec bash /opt/lh/make-profile.sh \"$1\"\n",
+  // The engine's own sign-out, in the one form 0.23.5 and 1.0 both take (hermes_cli/subcommands/auth.py): `auth logout
+  // <provider>` clears the provider's saved sign-in and pooled credentials in the team's auth.json, which every bot's
+  // profile reads. (`auth remove` needs a second word, which saved sign-in, and `logout --provider` is in neither.) The
+  // team's settings file names no model, so the engine leaves it as it is.
+  signOut: "set -eu\nexport HERMES_HOME=/srv/lh/team\ncd /srv/lh/team\ncase \"$1\" in openai-codex|anthropic) ;; *) exit 2;; esac\nexec /opt/hermes/.local/bin/hermes auth logout \"$1\"\n",
   make: 'exec bash /opt/lh/make-bot.sh "$1"\n',
   write: "set -eu\numask 077\ncd /srv/lh/team\ntest ! -L profiles\nif [ -n \"$1\" ]; then test ! -L \"profiles/$1\"; cd \"profiles/$1\"; fi\ntest ! -L \"$2\"\nrm -f -- \"$2\"\nexec sh -c 'cat > \"$1\"' sh \"$2\"\n",
   read: "set -eu\ncd /srv/lh/team\ntest ! -L profiles\nif [ -n \"$1\" ]; then test ! -L \"profiles/$1\"; cd \"profiles/$1\"; fi\ntest ! -L \"$2\"\nexec cat -- \"$2\"\n",

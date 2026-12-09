@@ -118,6 +118,8 @@ declare module "three" {
     bottom: number;
     near: number;
     far: number;
+    /** The light's shadow reach, fitted to the floor (viewer.ts fitShadow). */
+    updateProjectionMatrix(): void;
   }
 
   export class Texture {
@@ -129,6 +131,9 @@ declare module "three" {
     repeat: Vector2;
     offset: Vector2;
     needsUpdate: boolean;
+    /** Its tile as a 3 x 3 matrix (offset and repeat), for a shader that samples it itself (grain-blend.ts). */
+    matrix: unknown;
+    updateMatrix(): void;
     constructor(image?: HTMLImageElement | HTMLCanvasElement | ImageBitmap);
     dispose(): void;
   }
@@ -186,6 +191,10 @@ declare module "three" {
     emissive: Color;
     map: Texture | null;
     normalMap: Texture | null;
+    // what a part's other material learns of it (grain-blend.ts)
+    normalScale: Vector2;
+    roughnessMap: Texture | null;
+    roughness: number;
     constructor(p?: MeshStandardMaterialParameters);
   }
   export class LineBasicMaterial extends Material {
@@ -218,7 +227,7 @@ declare module "three" {
   }
   export class DirectionalLight extends Light {
     target: Object3D;
-    shadow: { mapSize: Vector2; camera: Camera; bias: number; normalBias: number; radius: number; blurSamples: number; map: { dispose(): void } | null };
+    shadow: { mapSize: Vector2; camera: Camera; bias: number; normalBias: number; radius: number; blurSamples: number; map: { dispose(): void } | null; updateMatrices(light: Light): void };
     constructor(color?: Color | string | number, intensity?: number);
   }
   export class HemisphereLight extends Light {

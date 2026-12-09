@@ -101,9 +101,13 @@ async function handle(req: IncomingMessage, res: ServerResponse, o: ToolboxOptio
   // Fixed-size hashes keep the comparison constant time even for different token lengths.
   const digest = (text: string) => createHash("sha256").update(text).digest();
   const same = timingSafeEqual(digest(supplied), digest(token ?? ""));
+  // Only a key that is truly wrong or missing (or an address nobody has) is 401: the engine's next version parks a tool
+  // server that answers 401 or 403 until its key changes or it restarts. Everything that is only about now answers so
+  // it tries again: the right key for a profile not in use just now is 503 with why; the safety switch and no open
+  // request are refused at each tool call (calls.ts), with the tools still listed.
   if (!token || !supplied || !same) return send(res, 401);
   const target = o.resolveAddress ? o.resolveAddress(botId) : { bot: botId, lane: "chat" as const };
-  if (!target) return send(res, 404);
+  if (!target) return send(res, 503, rpcError(null, -32000, "These tools are not in use just now for this bot, so nothing was done. They come back once it is in use again."));
   const servers = o.serversFor?.(botId) ?? "all";
   if (!ALL_SERVERS.includes(server) || (server !== "team" && servers !== "all" && !servers.includes(server))) return send(res, 404);
   const body = await readBody(req, res);

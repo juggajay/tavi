@@ -38,6 +38,55 @@ function triangles(d: CadDrawn) {
   return out;
 }
 
+/** Each corner as drawn: its place, normal, run's material, whether it is on a curved face (its look blended), and the
+ *  looks it takes a share of: [material set (0 long grain or a ply face, 1 end grain or a ply edge), u, v, share]. */
+type Corner = { p: number[]; n: number[]; mat: number; curved: boolean; looks: { set: number; uv: number[]; w: number }[] };
+const TWO_LOOKS = new Set(["oak", "walnut", "pine", "hardwood", "ply"]);
+function corners(d: CadDrawn): Corner[] {
+  const out: Corner[] = [];
+  for (const g of d.groups)
+    for (let i = g.start; i < g.start + g.count; i++) {
+      const set = g.mat % 2,
+        other = TWO_LOOKS.has(d.materials[g.mat >> 1]) ? 1 - set : set;
+      const wB = d.grainW[i * 2],
+        wO = d.grainW[i * 2 + 1];
+      const looks = [
+        { set, uv: [d.uvs[i * 2], d.uvs[i * 2 + 1]], w: 1 - wB - wO },
+        { set, uv: [d.uvB[i * 2], d.uvB[i * 2 + 1]], w: wB },
+        { set: other, uv: [d.uvO[i * 2], d.uvO[i * 2 + 1]], w: wO },
+      ].filter((l) => l.w > 1e-4);
+      const n = [0, 1, 2].map((k) => d.normals[i * 3 + k]);
+      out.push({ p: [0, 1, 2].map((k) => d.positions[i * 3 + k]), n, mat: g.mat, curved: wB > 1e-6 || wO > 1e-6 || Math.max(...n.map(Math.abs)) < 0.999, looks });
+    }
+  return out;
+}
+/** How much of a corner's look is end grain. */
+const endShare = (c: Corner) => c.looks.filter((l) => l.set === 1).reduce((s, l) => s + l.w, 0);
+/** Where two faces meet smoothly (corners at the same place facing the same way), each shows exactly what the other
+ *  does: the same looks, the same texture coordinates, the same shares. A change of look is only at a sharp edge. */
+function smooth(name: string, d: CadDrawn) {
+  const at = new Map<string, Corner[]>();
+  for (const c of corners(d)) {
+    const k = c.p.map((v) => Math.round(v * 100)).join(",");
+    (at.get(k) ?? at.set(k, []).get(k)!).push(c);
+  }
+  let met = 0;
+  for (const list of at.values())
+    for (let i = 0; i < list.length; i++)
+      for (let j = i + 1; j < list.length; j++) {
+        const a = list[i],
+          b = list[j];
+        if (a.n[0] * b.n[0] + a.n[1] * b.n[1] + a.n[2] * b.n[2] < 0.9999) continue;
+        met++;
+        for (const [x, y] of [[a, b], [b, a]])
+          for (const l of x.looks.filter((q) => q.w > 0.01)) {
+            const twin = y.looks.find((q) => q.set === l.set && Math.abs(q.uv[0] - l.uv[0]) < 1e-4 && Math.abs(q.uv[1] - l.uv[1]) < 1e-4);
+            assert.ok(twin && Math.abs(twin.w - l.w) < 0.02, `${name}: the look breaks where two faces meet smoothly at ${a.p.map((v) => v.toFixed(1))} facing ${a.n.map((v) => v.toFixed(2))}: ${JSON.stringify(x.looks)} against ${JSON.stringify(y.looks)}`);
+          }
+      }
+  return met;
+}
+
 const door = await drawn(DOOR),
   table = await drawn(TABLE),
   bookcase = await drawn(BOOKCASE);
@@ -87,11 +136,43 @@ assert.deepEqual([...byId(table, "apron_l").bbox.min, ...byId(table, "apron_l").
   assert.ok(arch.some((t) => Math.abs(t.n[0]) > 0.05), "and the arch curves (its normals lean)");
 }
 
-// A curved face is one material: the round top (a disc, grain along x) is long grain everywhere, its rim, round and
-// chamfer included, though parts of the rim face along the grain.
+// A curved face is drawn in one material, its look blended corner by corner: the round top (a disc, grain along x) has
+// no flat end, so all of it is in its long grain's material, with the end grain blended in where the rim faces along x.
 {
   const [top] = await drawn(CASES.round_top);
   assert.deepEqual(top.groups.map((g) => g.mat), [0], "one material on the whole round top");
+  const rim = corners(top).filter((c) => Math.abs(c.n[2]) < 0.01);
+  assert.ok(rim.length > 50, `the rim is drawn (${rim.length} corners)`);
+  for (const c of rim) {
+    if (Math.abs(c.n[0]) > 0.995) assert.ok(endShare(c) > 0.95, `the rim facing along the grain is end grain (${c.n.map((v) => v.toFixed(2))}: ${endShare(c)})`);
+    if (Math.abs(c.n[1]) > 0.995) assert.ok(endShare(c) < 0.01, `the rim facing across the grain is long grain (${endShare(c)})`);
+  }
+  assert.ok(smooth("round top", top) > 100, "the round top's smooth seams compared");
+}
+
+// Rounded and curved faces read as the wood would: the look runs on unbroken from every flat face a curve meets (the
+// same look, the same texture coordinates, the same share), end grain where a curve faces along the grain and long grain
+// where it faces across, any change of look only at a real (sharp) edge. The table top's 40 mm corners and 5 mm round,
+// the arch, the ply's hole walls, and a fully round leg.
+{
+  const top = corners(byId(table, "top"));
+  const corner = top.filter((c) => c.curved && Math.abs(c.n[2]) < 0.01);
+  assert.ok(corner.length > 20, `the 40 mm corners are drawn (${corner.length} corners)`);
+  for (const c of corner) {
+    if (Math.abs(c.n[0]) > 0.995) assert.ok(endShare(c) > 0.95, `a corner facing along the grain shows end grain (${endShare(c)})`);
+    if (Math.abs(c.n[1]) > 0.995) assert.ok(endShare(c) < 0.01, `a corner facing across the grain shows long grain (${endShare(c)})`);
+  }
+  assert.ok(corner.some((c) => endShare(c) > 0.2 && endShare(c) < 0.8), "and passes from one to the other round the corner");
+  for (const [name, d] of [["table", table], ["door", door], ["bookcase", bookcase]] as const) for (const p of d) smooth(`${name} ${p.id}`, p);
+  assert.ok(smooth("table top", byId(table, "top")) > 100, "the table top's smooth seams compared");
+  const arch = corners(byId(table, "apron_f")).filter((c) => c.curved && c.n[2] < -0.5);
+  assert.ok(arch.length > 10 && arch.every((c) => endShare(c) < 0.01), "the arch is long grain all along");
+  const walls = corners(byId(bookcase, "side_l")).filter((c) => c.curved);
+  assert.ok(walls.length > 96 * 8 && walls.every((c) => c.mat === 1 && c.looks.every((l) => l.set === 1 || l.w < 1e-3)), "the ply's hole walls show its layers all round");
+  const [leg] = await drawn({ parts: [{ id: "leg", name: "Round leg", material: "oak", stock: { type: "box", size: [50, 50, 600] }, profile: { shape: "round" } }] });
+  const round = corners(leg).filter((c) => c.curved);
+  assert.ok(round.length > 30 && round.every((c) => endShare(c) < 1e-3), "a round leg is long grain all round");
+  assert.ok(smooth("round leg", leg) > 4, "the round leg's seam compared");
 }
 // The way a face faces: a flat or gently curved face, its mean normal; one that curves right round (a hole's wall), the
 // size of each way less the grain's, so it reads as long grain, never end grain.
@@ -144,6 +225,7 @@ for (const [name, m, d] of [["door", DOOR, door], ["table", TABLE, table], ["boo
         if (!twin) continue;
         shared++;
         assert.equal(g.mat, twin.mat, `${name} ${p.id}: the same look at a shared corner`);
+        assert.ok(p.grainW[i * 2] + p.grainW[i * 2 + 1] < 1e-4, `${name} ${p.id}: nothing blended in at a shared corner`);
         assert.ok(Math.abs(p.uvs[i * 2] - twin.uv[0]) < 1e-5 && Math.abs(p.uvs[i * 2 + 1] - twin.uv[1]) < 1e-5, `${name} ${p.id}: the same grain at a shared corner (${p.uvs[i * 2]}, ${p.uvs[i * 2 + 1]} and ${twin.uv})`);
       }
   }

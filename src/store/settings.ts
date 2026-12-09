@@ -23,6 +23,19 @@ const validZone = (tz: string) => {
 /** Each setting: its schema, its default, and whether it's stored as a plain string or as JSON. */
 const DEFS = {
   "engine.route": { schema: z.enum(["sessions", "responses"]), def: "sessions", raw: true },
+  /** When the engine summarises a long conversation: at the lower of its own share of the model's window (half of it)
+   *  and this many tokens (compression.threshold_tokens in each bot's engine settings, hq/engines/hermes.ts). Unset by
+   *  default: nothing is written and the engine summarises as it always has. Read when the settings are written, so it
+   *  takes effect from the next start of Tavi. PC only. */
+  "engine.summarise_at_tokens": {
+    schema: z.number({ error: "Use a whole number of tokens from 40,000 to 400,000, or leave it unset." })
+      .int("Use a whole number of tokens from 40,000 to 400,000, or leave it unset.")
+      .min(40_000, "Use a number of tokens from 40,000 to 400,000, or leave it unset.")
+      .max(400_000, "Use a number of tokens from 40,000 to 400,000, or leave it unset.")
+      .nullable(),
+    def: null,
+    raw: false,
+  },
   "travel.provider": { schema: z.enum(["none", "open", "routes", "traffic"]), def: "none", raw: true },
   "recordings.program": { schema: z.string().max(500), def: "", raw: true },
   "recordings.model": { schema: z.string().max(500), def: "", raw: true },
@@ -174,6 +187,7 @@ export function updateSettings(patch: Record<string, unknown>, by: By, homeAppro
   const clean: Partial<Record<SettingKey, unknown>> = {};
   for (const [k, v] of Object.entries(patch)) {
     if (k === "engine.route" && by !== "local" && by !== "desktop") throw new SettingsError("The engine route can only be changed on the PC.");
+    if (k === "engine.summarise_at_tokens" && by !== "local" && by !== "desktop") throw new SettingsError("When the engine summarises a long conversation can only be changed on the PC.");
     if (!(k in DEFS)) throw new SettingsError(`Unknown setting: ${k}`);
     if ((k.startsWith("travel.") || k.startsWith("recordings.") || k.startsWith("x.")) && by !== "local" && by !== "desktop") throw new SettingsError("Change file and travel settings yourself on the PC.");
     if (k.startsWith("updates.") && by !== "local" && by !== "desktop") throw new SettingsError("Looking for a newer version can only be changed on the PC.");

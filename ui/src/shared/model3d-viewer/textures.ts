@@ -4,6 +4,7 @@
 // honest. Texture coordinates arrive in metres; each texture's repeat sets how many millimetres one tile covers.
 import * as THREE from "three";
 import type { ModelMaterial } from "../../../../src/shared/protocol";
+import { grainPair } from "./grain-blend";
 
 type RGB = [number, number, number];
 const hex = (h: string): RGB => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
@@ -194,6 +195,10 @@ const SEEDS: Record<string, number> = { pine: 11, hardwood: 23, oak: 37, walnut:
  * a slight tint of its own so two boards don't look like copies.
  */
 export function materialsFor(m: ModelMaterial, tint: number, tex: TextureCache): [THREE.Material, THREE.Material] {
+  // each taught the other's picture, for curved faces (grain-blend.ts)
+  return grainPair(drawnPair(m, tint, tex));
+}
+function drawnPair(m: ModelMaterial, tint: number, tex: TextureCache): [THREE.Material, THREE.Material] {
   const c = new THREE.Color(tint, tint, tint * 0.985);
   const std = (o: ConstructorParameters<typeof THREE.MeshStandardMaterial>[0]) =>
     new THREE.MeshStandardMaterial({ color: c, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, ...o });

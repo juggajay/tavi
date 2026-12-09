@@ -209,6 +209,24 @@ export type FaceGrain = { set: 0 | 1; uvOf: (p: V3) => [number, number] };
  * and a part drawn again from the CAD engine's exact shape (cadMesh.ts) lands its grain in the very same place.
  */
 export function grainOf(part: Pick<ModelPart, "id" | "name" | "material">, grain: Axis, stockSize: V3, stockBox: Box3): (n: V3) => FaceGrain {
+  const ways = grainWays(part, grain, stockSize, stockBox);
+  return (n) => ways[mainAxis(n)];
+}
+
+/** The axis a face mostly faces along (x 0, y 1, z 2). A tie (a face at 45°) goes to x, then y, then z, also when the
+ *  two differ only by rounding, so a chamfer or a mitre always takes the same look. */
+export function mainAxis(n: V3): 0 | 1 | 2 {
+  const a = n.map(Math.abs),
+    e = 1e-6;
+  return a[0] >= a[1] - e && a[0] >= a[2] - e ? 0 : a[1] >= a[2] - e ? 1 : 2;
+}
+
+/**
+ * The look of a face facing along each axis (x, y, z), as grainOf gives it: which of the part's two materials and its
+ * texture coordinates. A curved face (cadMesh.ts) blends these by how much each corner faces each way, so its look runs
+ * on from the flat faces beside it.
+ */
+export function grainWays(part: Pick<ModelPart, "id" | "name" | "material">, grain: Axis, stockSize: V3, stockBox: Box3): [FaceGrain, FaceGrain, FaceGrain] {
   const g = AXES.indexOf(grain);
   const rnd = seeded(`${part.id}:${part.name}`);
   const du = rnd() * 3,
@@ -225,9 +243,7 @@ export function grainOf(part: Pick<ModelPart, "id" | "name" | "material">, grain
   const ply = part.material === "ply";
   const thick = [0, 1, 2].reduce((m, i) => (stockSize[i] < stockSize[m] ? i : m), 0);
   const timber = TIMBER.includes(part.material);
-  return (n) => {
-    const an = n.map(Math.abs);
-    const dom = an[0] >= an[1] && an[0] >= an[2] ? 0 : an[1] >= an[2] ? 1 : 2;
+  const way = (dom: number): FaceGrain => {
     if (ply) {
       if (dom === thick) {
         const along = g === thick ? [0, 1, 2].find((i) => i !== thick)! : g;
@@ -244,6 +260,7 @@ export function grainOf(part: Pick<ModelPart, "id" | "name" | "material">, grain
     const along = timber ? g : [0, 1, 2].filter((i) => i !== dom)[0];
     return { set: 0, uvOf: (p) => [p[along] / 1000 + du, p[across] / 1000 + dv] };
   };
+  return [way(0), way(1), way(2)];
 }
 
 /** Triangles with texture coordinates in metres, worked out in the part's own frame so they run with its grain (grainOf). */

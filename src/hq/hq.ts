@@ -15,12 +15,15 @@ import { isActive, trialOnly } from "./team/state.js";
 import { readEngineOptions } from "./team/engines.js";
 import { HermesEngine, BuiltinEngine, limits, standingFor } from "./engines/index.js";
 import type { HermesOptions } from "./engines/hermes.js";
+import { hermesPin } from "./engines/pin.js";
+import { toolboxAccess } from "./toolbox/access.js";
 import { startToolbox, wslHostAddress, hermesMcpServers, ALL_SERVERS, beginBotTurn, endBotTurn, botTurn, noteBuiltinTool } from "./toolbox/index.js";
 import { createTurns, type Ask, type TurnResult } from "./turns/index.js";
 import { sentPictures, picturesGiven } from "./turns/pictures.js";
 
-/** The engine version this app is set up and checked against (box/install-hermes.sh installs exactly this one). */
-const HERMES_VERSION = "0.23.5";
+/** The engine version this app is set up and checked against: read from box/install-hermes.sh, which installs exactly
+ *  this one (engines/pin.ts). */
+const HERMES_VERSION = hermesPin().version;
 import { bus } from "../events.js";
 import { rowsOf, rewriteRow } from "./rows.js";
 import { adequacyClaim, RESAY, withoutClaimSentences } from "../brain/claims.js";
@@ -383,10 +386,9 @@ export class Hq extends EventEmitter {
     if (host) {
       try {
         this.toolbox = await startToolbox({ host, port: this.options.toolboxPort ?? 3090,
-          tokenFor: (id) => {
-            const target = this.toolboxTarget(id);
-            return target ? target.lane === "work" ? twinSecret(target.bot.id, "toolbox-token") : toolboxToken(target.bot.id) : null;
-          },
+          // (a work twin keeps its key while its bot is on the team, so the right key for a twin not in use is told
+          // apart from a wrong one: toolbox/access.ts)
+          tokenFor: (id) => toolboxAccess(id).token,
           resolveAddress: (id) => { const target = this.toolboxTarget(id); return target ? { bot: target.bot.id, lane: target.lane } : null; },
           serversFor: (id) => {
             const target = this.toolboxTarget(id);
@@ -477,10 +479,7 @@ export class Hq extends EventEmitter {
   }
   private hermesAddress?: string;
   private toolboxTarget(address: string): { bot: Bot; lane: TurnLane } | null {
-    const bot = getBot(address);
-    if (bot) return { bot, lane: "chat" };
-    const owner = listBots().find((b) => separateWork(b) && twinName(b.id) === address);
-    return owner ? { bot: owner, lane: "work" } : null;
+    return toolboxAccess(address).target;
   }
   members() { return listBots().filter((bot) => isActive(bot.id)); }
   team() { return teamService(); }

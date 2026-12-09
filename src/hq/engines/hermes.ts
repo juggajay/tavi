@@ -22,6 +22,8 @@ type Guard = Pick<GuardClient, "level" | "makeTeam" | "writeTeamFile" | "makeBot
 export type HermesOptions = {
   guard?: Guard; toolboxBaseUrl?: string; hermesMcpServers?: HermesMcpServers; allServers?: readonly string[];
   gatewayUrl?: (bot: Bot) => string; requestTimeoutMs?: number; firstByteMs?: number; inactivityMs?: number; turnTimeoutMs?: number; stopWaitMs?: number; startupMs?: number; pollMs?: number; retryMs?: number;
+  /** The wait before sending a turn again to a draining engine (tests); otherwise its Retry-After, 0.5 to 3 seconds. */
+  drainWaitMs?: number;
   now?: () => number; busy?: () => boolean; teamGatewayUrl?: string;
   computer?: (bot: Bot) => Promise<void>;
   computerFenced?: (user: string) => Promise<boolean>;
@@ -35,6 +37,26 @@ export function limits(now = Date.now()): ProviderLimit[] {
 }
 const label = (choice: EngineChoice) => choice.provider === "anthropic" ? "Claude" : choice.provider.startsWith("openai") ? "OpenAI" : "OpenRouter";
 type Ready = Awaited<ReturnType<Engine["ready"]>>;
+
+/**
+ * Lines every settings file the app writes for the engine carries (the team's root, each bot, each work twin).
+ * plugins.disabled: the plugin the engine's next version installs into every home by itself on first start and on
+ * each new profile (hermes-mobile-app-connector: 16 phone tools and hooks on every turn, fetched from the internet).
+ * The installer leaves a home alone when this list names it; 0.23.5 reads the same list (hermes_cli/plugins_discovery.py)
+ * and has no such plugin, so there it changes nothing.
+ */
+const PLUGINS_OFF = ["plugins:", '  disabled: ["hermes-mobile-app-connector"]'];
+/** compression.threshold_tokens, only when engine.summarise_at_tokens is set: the engine summarises a long conversation
+ *  at the lower of its own share of the model's window and this. Unset, nothing is written and the files are as before. */
+function summariseLines(): string[] {
+  const at = getSettings()["engine.summarise_at_tokens"];
+  return at === null ? [] : ["compression:", `  threshold_tokens: ${at}`];
+}
+/** The team root's settings: no tools of its own (each bot is a profile under it), no outside logins, no update checks. */
+export function teamConfigYaml(): string {
+  return ["platform_toolsets:", "  api_server: []", "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "curator:", "  enabled: false",
+    ...PLUGINS_OFF, ...summariseLines()].join("\n") + "\n";
+}
 
 /** JSON strings are also safe quoted words in YAML. No caller's text becomes a setting name. */
 export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false): string {
@@ -56,14 +78,24 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
     ...(bot.computer ? ["skills:", '  external_dirs: ["/opt/lh/skills"]'] : []),
     "tools:", "  tool_search:", '    enabled: "off"',
     "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "approvals:", "  mode: manual", `  timeout: ${getSettings()["engine.route"] === "sessions" ? 180 : 20}`,
-    "memory:", "  memory_enabled: false", "  user_profile_enabled: false", "curator:", "  enabled: false",
+    "memory:", "  memory_enabled: false", "  user_profile_enabled: false", "curator:", "  enabled: false", ...PLUGINS_OFF,
     ...(Object.keys(servers).length ? ["mcp_servers:"] : ["mcp_servers: {}"]),
   ];
   for (const [name, server] of Object.entries(servers).sort(([a], [b]) => a.localeCompare(b))) {
     lines.push(`  ${q(name)}:`, `    url: ${q(server.url)}`, "    headers:", `      Authorization: ${q(server.headers.Authorization)}`,
       `    timeout: ${server.timeout}`, `    connect_timeout: ${server.connect_timeout}`);
   }
+  lines.push(...summariseLines());
   return lines.join("\n") + "\n";
+}
+
+/** How many times one turn is sent while the engine answers 503 gateway_draining (it is finishing other work before a
+ *  restart, and says "retry shortly" with Retry-After: 1, the same in 0.23.5 and 1.0), before the usual plain failure. */
+export const DRAIN_TRIES = 4;
+/** The engine's own "draining" answer: 503 with error.code gateway_draining (gateway/platforms/api_server.py). */
+function drainingAnswer(status: number, text: string): boolean {
+  if (status !== 503) return false;
+  try { return (JSON.parse(text) as { error?: { code?: unknown } }).error?.code === "gateway_draining"; } catch { return false; }
 }
 
 export class HermesEngine implements Engine {
@@ -147,7 +179,7 @@ export class HermesEngine implements Engine {
   private async teamFiles() {
     await this.guard.makeTeam();
     await this.writeFiles(null, {
-      "config.yaml": "platform_toolsets:\n  api_server: []\nauth:\n  adopt_external_logins: false\nupdates:\n  check: false\ncurator:\n  enabled: false\n",
+      "config.yaml": teamConfigYaml(),
       ".env": `API_SERVER_ENABLED=true\nAPI_SERVER_KEY=${teamGatewayKey()}\nAPI_SERVER_PORT=${PORTS.gatewayBase}\nAPI_SERVER_HOST=127.0.0.1\n`,
     });
   }
@@ -326,6 +358,19 @@ export class HermesEngine implements Engine {
       }
     } catch { on(signal.aborted ? stopped() : engineDown()); }
   }
+  /** The wait before sending a turn again to a draining engine: its Retry-After, 0.5 to 3 seconds (1 when it gives
+   *  none). False when the turn is stopped meanwhile. */
+  private drainWait(response: Response, signal: AbortSignal): Promise<boolean> {
+    const raw = response.headers.get("Retry-After");
+    const ms = this.options.drainWaitMs ?? Math.min(3000, Math.max(500, raw && /^\d+(?:\.\d+)?$/.test(raw) ? Number(raw) * 1000 : 1000));
+    return new Promise((resolve) => {
+      if (signal.aborted) return resolve(false);
+      const done = (ok: boolean) => { clearTimeout(timer); signal.removeEventListener("abort", stop); resolve(ok); };
+      const stop = () => done(false);
+      const timer = setTimeout(() => done(true), ms);
+      signal.addEventListener("abort", stop, { once: true });
+    });
+  }
   private streamClock(controller: AbortController) {
     let idle = setTimeout(() => controller.abort(), this.options.firstByteMs ?? 30000);
     const deadline = setTimeout(() => controller.abort(), this.options.turnTimeoutMs ?? 30 * 60000);
@@ -402,7 +447,7 @@ export class HermesEngine implements Engine {
       }
       record ??= await create();
       let response: Response | undefined;
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0, tries = 1; attempt < 2; attempt++) {
         response = await call(`/api/sessions/${encodeURIComponent(record.session)}/chat/stream`, "POST", {
           model: input.choice.model, provider: input.choice.provider, model_options: { reasoning_effort: input.choice.effort || "medium" },
           input: input.images?.length ? [{ type: "input_text", text: input.text }, ...input.images.map((image_url) => ({ type: "input_image", image_url }))] : input.text,
@@ -410,6 +455,12 @@ export class HermesEngine implements Engine {
         }, true);
         if (response.ok) break;
         const message = await response.text();
+        // the engine is finishing other work: the same turn again, shortly, a few times
+        if (drainingAnswer(response.status, message) && tries < DRAIN_TRIES) {
+          tries++;
+          if (!await this.drainWait(response, controller.signal) || signal.aborted || !this.allowed()) return stopped();
+          attempt--; continue;
+        }
         if (attempt === 0 && (response.status === 404 || response.status === 409)) { record = await create(); continue; }
         if (response.status >= 500) return engineDown();
         const retry = response.headers.get("Retry-After");
@@ -487,14 +538,21 @@ export class HermesEngine implements Engine {
       const work = input.lane === "work";
       const key = work ? twinSecret(bot.id, "gateway-key") : gatewayKey(bot.id);
       if (!key) return stopped();
-      const response = await fetch(this.url(bot, work) + "/v1/responses", {
-        method: "POST", redirect: "error", signal: controller.signal,
-        headers: { "Content-Type": "application/json", Accept: "text/event-stream", Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ model: input.choice.model, provider: input.choice.provider,
-          model_options: { reasoning_effort: input.choice.effort || "medium" },
-          input: input.images?.length ? [{ role: "user", content: [{ type: "input_text", text: input.text }, ...input.images.map((image_url) => ({ type: "input_image", image_url }))] }] : input.text,
-          instructions: standingFor(bot) + "\n\n" + turnLines(bot) + input.instructions, conversation: input.conversation, stream: true, store: true }),
-      });
+      const body = JSON.stringify({ model: input.choice.model, provider: input.choice.provider,
+        model_options: { reasoning_effort: input.choice.effort || "medium" },
+        input: input.images?.length ? [{ role: "user", content: [{ type: "input_text", text: input.text }, ...input.images.map((image_url) => ({ type: "input_image", image_url }))] }] : input.text,
+        instructions: standingFor(bot) + "\n\n" + turnLines(bot) + input.instructions, conversation: input.conversation, stream: true, store: true });
+      let response: Response;
+      for (let tries = 1; ; tries++) {
+        response = await fetch(this.url(bot, work) + "/v1/responses", {
+          method: "POST", redirect: "error", signal: controller.signal,
+          headers: { "Content-Type": "application/json", Accept: "text/event-stream", Authorization: `Bearer ${key}` }, body,
+        });
+        if (response.status !== 503 || tries >= DRAIN_TRIES) break;
+        // the engine is finishing other work: the same turn again, shortly, a few times; any other 503 is the engine down
+        if (!drainingAnswer(response.status, await response.text())) return engineDown();
+        if (!await this.drainWait(response, controller.signal) || signal.aborted || !this.allowed()) return stopped();
+      }
       if (!response.ok) {
         if (response.status >= 500) return engineDown();
         const message = await response.text();

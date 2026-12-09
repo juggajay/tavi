@@ -74,11 +74,20 @@ done
 grep -q 'boot done' /var/log/lh-boot.log
 ! pgrep -f '/opt/lh/boot.sh|/opt/lh/screen/boot.sh' >/dev/null
 `;
-export const checkBox = `set -euo pipefail
+// The pinned engine version is written in one place, box/install-hermes.sh's two pin lines (src/hq/engines/pin.ts reads
+// the same lines for the app). The check after installing is the same text it always was for the same pin. A folder
+// with no installer (a test's made-up tree) gets a check that can only fail.
+export function enginePin(root) {
+  let text = '';
+  try { text = readFileSync(path.join(root, 'box', 'install-hermes.sh'), 'utf8'); } catch { /* no installer here */ }
+  const tag = /^PIN_TAG="(v\d+\.\d+\.\d+)"$/m.exec(text)?.[1], commit = /^PIN_COMMIT="([0-9a-f]{40})"$/m.exec(text)?.[1];
+  return tag && commit ? `${tag} ${commit}` : 'no pinned version';
+}
+export const checkBox = (root) => `set -euo pipefail
 ${waitBoot}bash /opt/lh/screen/boot.sh
 runuser -u bot-probe -- bash /opt/lh/probe.sh
 bash /opt/lh/screen/probe.sh
-test "$(cat /opt/lh/hermes-version)" = 'v0.23.5 a428f5344f777ccafe389c79d5b09384abef1437'
+test "$(cat /opt/lh/hermes-version)" = '${enginePin(root)}'
 echo 'ok    the pinned engine is installed'
 `;
 export function engineScript(bytes) {

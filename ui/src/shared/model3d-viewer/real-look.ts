@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { FullScreenQuad } from "three/addons/postprocessing/Pass.js";
 import type { ModelMaterial } from "../../../../src/shared/protocol";
+import { grainPair } from "./grain-blend";
 import { EASE_MM, LOOKS, packFile, packFiles, repeatOf, edgeEase, type Face, type MapKind, type PackSize } from "./real-look-map";
 
 /** The pictures, decoded, kept for the visit: a model opened again (or changed) doesn't fetch or decode them again. */
@@ -127,7 +128,8 @@ export class RealLook {
       return mat;
     };
     const look = LOOKS[m];
-    return [one(look.side), one(look.end)];
+    // each taught the other's pictures, for curved faces (grain-blend.ts)
+    return grainPair([one(look.side), one(look.end)]);
   }
   dispose() {
     for (const t of this.tex.values()) t.dispose();

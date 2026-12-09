@@ -23,6 +23,7 @@ import type { Box3 } from "../../../../src/shared/model3d/math";
 import type { Dim3, ModelMaterial, ModelOp, ModelPayload, ModelShot, ModelSide, SurfaceCommand } from "../../../../src/shared/protocol";
 import type { ViewState } from "../sheet-viewer/viewer";
 import { TextureCache, materialsFor } from "./textures";
+import { grainAttributes } from "./grain-blend";
 import { analyseParts } from "../../../../src/shared/drawing/parts";
 import { clientId } from "../gateway";
 import { supportsRoom, roomFile } from "./room";
@@ -47,6 +48,35 @@ async function realLookWanted() {
 /** The drawn look's light (as it has been since Stage 9.4); the real look's is STAGE in real-look.ts. */
 const DRAWN = { exposure: 0.92, key: 1.75, keyDir: [-0.5, -0.62, 1.9] as P3, fill: 0.25, env: 0.75 };
 type Stage = { toneMapping: number; exposure: number; key: number; keyDir: P3; fill: number; env: number; shadowRadius: number; shadowSamples: number; floor: number };
+
+/**
+ * The floor that only catches shadows, fading its shade out over the last few hundredths of the light's reach. The real
+ * look's soft (VSM) shadow keeps the floor's own depth in its map and blurs it; at the edge of the map the blur can only
+ * repeat the last row, so just inside the far edge, where the sloping floor runs away from the light, the floor came out
+ * a little behind itself and drew a thin broken line far out on the floor. No part's shadow reaches that band (the reach
+ * is ±1.1 R about the model's centre, the model within ±0.87 R of it), so nothing real is faded.
+ */
+function floorShadow(m: THREE.ShadowMaterial) {
+  m.onBeforeCompile = (s) => {
+    s.fragmentShader = s.fragmentShader
+      .replace(
+        "void main() {",
+        `float floorReach() {
+        #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
+          vec3 c = vDirectionalShadowCoord[ 0 ].xyz / vDirectionalShadowCoord[ 0 ].w;
+          float e = min( min( c.x, 1.0 - c.x ), min( c.y, 1.0 - c.y ) );
+          return smoothstep( 0.02, 0.05, e );
+        #else
+          return 1.0;
+        #endif
+        }
+        void main() {`,
+      )
+      .replace("opacity * ( 1.0 - getShadowMask() )", "opacity * ( 1.0 - getShadowMask() ) * floorReach()");
+  };
+  m.customProgramCacheKey = () => "tavi-floor-1";
+  return m;
+}
 
 /** The viewer in a host, or null with a plain line in its place when this screen can't do 3D (no WebGL). */
 export function open(host: HTMLElement, payload: ModelPayload, opts: ViewerOpts = {}): Viewer3D | null {
@@ -247,6 +277,7 @@ export class Viewer3D {
       g.setAttribute("position", new THREE.BufferAttribute(p.mesh.positions, 3));
       g.setAttribute("normal", new THREE.BufferAttribute(p.mesh.normals, 3));
       g.setAttribute("uv", new THREE.BufferAttribute(p.mesh.uvs, 2));
+      grainAttributes(g); // a block has no curved faces: nothing blended
       for (const gr of p.mesh.groups) g.addGroup(gr.start, gr.count, gr.mat);
       g.computeBoundingSphere();
       const tint = 0.93 + 0.1 * (((i * 7919 + p.id.length * 31) % 17) / 16);
@@ -300,12 +331,13 @@ export class Viewer3D {
     fill.position.set(0, 0, 1);
     this.scene.add(fill);
     const floorGeo = new THREE.PlaneGeometry(R * 12, R * 12);
-    const floorMat = new THREE.ShadowMaterial({ opacity: 0.17, color: 0x1b1611 });
+    const floorMat = floorShadow(new THREE.ShadowMaterial({ opacity: 0.17, color: 0x1b1611 }));
     this.floor = new THREE.Mesh(floorGeo, floorMat);
     this.floor.position.set(centre.x, centre.y, all.min.z - R * 0.002);
     this.floor.receiveShadow = true;
     this.scene.add(this.floor);
     this.disposables.push(floorGeo, floorMat);
+    this.fitShadow();
 
     this.camera = new THREE.PerspectiveCamera(30, 1, R * 0.01, R * 40);
     this.camera.up.set(0, 0, 1);
@@ -411,6 +443,31 @@ export class Viewer3D {
     this.key.shadow.blurSamples = real ? real.shadowSamples : 8;
     this.fill.intensity = real ? real.fill : DRAWN.fill;
     this.scene.environmentIntensity = real ? real.env : DRAWN.env;
+    this.fitShadow();
+  }
+  /** The key light's shadow reaches ±1.1 R about the model's centre (the whole model, from any side) and far enough that
+   *  the floor within that reach never meets its far end (R 5 unless the light is low enough to need more): the real
+   *  look's soft shadow drew a thin line on the floor where it did. */
+  private fitShadow() {
+    const { R } = this.lightAt;
+    const sc = this.key.shadow.camera as THREE.OrthographicCamera;
+    this.key.updateMatrixWorld();
+    this.key.target.updateMatrixWorld();
+    this.key.shadow.updateMatrices(this.key);
+    const d = this.key.target.position.clone().sub(this.key.position).normalize();
+    let far = R * 5;
+    if (d.z < -1e-3)
+      for (const x of [sc.left, sc.right])
+        for (const y of [sc.bottom, sc.top]) {
+          // the corner of the light's reach (on the plane through the light, square to it), followed down to the floor
+          const p = new THREE.Vector3(x, y, 0).applyMatrix4(sc.matrixWorld);
+          far = Math.max(far, (this.floor.position.z - p.z) / d.z + R * 0.3);
+        }
+    if (far !== sc.far) {
+      sc.far = far;
+      sc.updateProjectionMatrix();
+      this.renderer.shadowMap.needsUpdate = true;
+    }
   }
   private async startLook() {
     if (!(await realLookWanted())) return void (this.root.dataset.realLook = "off");
@@ -531,6 +588,7 @@ export class Viewer3D {
       g.setAttribute("position", new THREE.BufferAttribute(d.positions, 3));
       g.setAttribute("normal", new THREE.BufferAttribute(d.normals, 3));
       g.setAttribute("uv", new THREE.BufferAttribute(d.uvs, 2));
+      grainAttributes(g, d); // curved faces: the long grain running into the end grain, corner by corner
       for (const gr of d.groups) g.addGroup(gr.start, gr.count, gr.mat);
       g.computeBoundingSphere();
       // more materials (the dowels'): added to the same lists, so whichever the part is drawn in now has them
@@ -947,35 +1005,21 @@ export class Viewer3D {
     }
     for (const f of this.frameHooks) f();
     // the sizes: drawn each frame only while they're on; cleared and hidden once when they go off
-    // Part numbers belong where they are used: the assembly view (they match the cut list and the labels) and a part
-    // that has been asked for by its number. On an ordinary pull-apart they covered the model (36 on one phone screen).
-    const marksOn = this.apartOn && (!!this.opts.assembly || !!this.opts.focusMark);
-    if (!this.sizesOn && !this.overlayOn && !marksOn) return;
+    // No part numbers are drawn on the 3D model, in any view: the owner does not want them there (they covered an
+    // ordinary pull-apart, and then the putting-together view). The numbers live on the cut list, the labels and the
+    // drawings; a part asked for by its number is lit instead.
+    if (!this.sizesOn && !this.overlayOn) return;
     const ctx = this.overlay.getContext("2d")!;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, this.overlay.width, this.overlay.height);
-    if (this.overlayOn !== (this.sizesOn || marksOn)) {
-      this.overlayOn = this.sizesOn || marksOn;
+    if (this.overlayOn !== this.sizesOn) {
+      this.overlayOn = this.sizesOn;
       this.overlay.style.visibility = this.overlayOn ? "visible" : "hidden";
     }
     if (this.sizesOn) {
       const k = this.ovScale;
       ctx.scale(k, k);
       this.drawDims(ctx, this.overlay.width / k, this.overlay.height / k, 1, this.camera, this.styles());
-    }
-    if (marksOn) {
-      ctx.setTransform(this.ovScale, 0, 0, this.ovScale, 0, 0);
-      ctx.font = "bold 14px system-ui"; ctx.textAlign = "center";
-      this.camera.updateMatrixWorld(true);
-      this.parts.forEach((p, i) => {
-        if (!this.opts.assembly && String(this.marks[i]) !== this.opts.focusMark) return;
-        const box = this.boxOf(p.index);
-        const point = V(box.min).add(V(box.max)).multiplyScalar(0.5).add(p.group.position).project(this.camera);
-        if (point.z >= 1) return;
-        const x = (point.x + 1) * this.overlay.width / this.ovScale / 2, y = (1 - point.y) * this.overlay.height / this.ovScale / 2;
-        const mark = String(this.marks[i]), w = Math.max(26, ctx.measureText(mark).width + 10); // three figures fit too
-        ctx.fillStyle = "#fff"; ctx.fillRect(x - w / 2, y - 12, w, 22); ctx.fillStyle = "#222"; ctx.fillText(mark, x, y + 4);
-      });
     }
   }
   /** The colours and font for the sizes, read once and kept while it moves. */

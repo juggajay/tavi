@@ -69,7 +69,7 @@ export async function install(root, config, options, ops, print) {
   }
   const installerHash = installer ? createHash('sha256').update(installer).digest('hex') : state.engineInstallerHash;
   const engineHash = createHash('sha256').update(installerHash || '').update(hashTree(root, ['box/install-hermes.sh']))
-    .update(checkBox).update(engineScript.toString()).digest('hex');
+    .update(checkBox(root)).update(engineScript.toString()).digest('hex');
   if (state.done?.engine !== engineHash && !installer) throw new Error('Before setup can continue, have your helper obtain and read https://hermes-agent.nousresearch.com/install.sh. Save that public script in scripts/setup/hermes-installer.sh, then run node scripts/tavi.mjs setup --engine-installer scripts/setup/hermes-installer.sh. No sign-in is needed.');
   // Check-only ends above: no folder, record, lock or program is made by it.
   mkdirSync(config.folder, { recursive: true, mode: 0o700 });
@@ -128,7 +128,7 @@ export async function install(root, config, options, ops, print) {
     // These are always run, including on a repair. A record of an earlier pass is not a new pass.
     delete state.done.checks;
     await step('checks', `Restart only ${config.run.distro} and check the walls, screens and pinned engine.`, box, async () => {
-      await ops.terminateSpace(); print(await ops.linux(checkBox));
+      await ops.terminateSpace(); print(await ops.linux(checkBox(root)));
     });
     await step('data', 'Keep the data private to this Windows user and system administrators.', config.folder, () => ops.permissions());
     await step('desktop', 'Build and install the Windows app for this user.', code + packages + JSON.stringify(config.run) + config.folder, () => ops.desktop());

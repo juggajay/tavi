@@ -2,12 +2,14 @@
 // viewer loads it in a chunk of its own, only for a model that uses the CAD fields) and the tests can read it as it is.
 // Each part's triangles are placed in the model by its frame, three corners each (as build.ts makes a plain board's,
 // so the real look's eased edges are worked out the same way), with texture coordinates that run with its grain, chosen
-// face by face from the engine's faces (a curved face is one material, all of it), and the triangles sorted by material
-// so each material is one run. The grain comes from build.ts's grainOf with the part's own seed and stock, so the real
+// face by face from the engine's faces: a flat face takes one look as the plain board's faces do; a curved face blends
+// the looks corner by corner by the way each corner faces (long grain where it faces across the grain, end grain where
+// it faces along it), so a rounded corner runs on from the flat faces either side with no seam and any change of look
+// falls on a sharp edge. The triangles are sorted by material so each material is one run. The grain comes from build.ts's grainOf with the part's own seed and stock, so the real
 // shape's grain lands exactly where the plain board's was and nothing jumps when it swaps in. A dowel a joint added is
 // drawn with the part whose joint added it (it moves with that part when the model is pulled apart), in hardwood.
 import type { ModelMaterial, ModelPayload } from "../protocol.js";
-import { grainOf, longestAxis } from "./build.js";
+import { grainOf, grainWays, longestAxis } from "./build.js";
 import type { CadModelInfo, CadPartArrays, CadPartInfo } from "./cadWire.js";
 import { type Box3, type V3, type Xf, AXES, apply, applyDir, boxSize, emptyBox, grow } from "./math.js";
 import { solidPolys } from "./solids.js";
@@ -24,6 +26,12 @@ export type CadDrawn = {
   normals: Float32Array;
   /** Metres, along and across the grain (as build.ts's). */
   uvs: Float32Array;
+  /** A curved face's look, blended corner by corner (blendOf): its material's second way's coordinates (uvB), the other
+   *  material's (uvO), and the shares those two take (grainW: B, O; the first way, uvs, takes the rest). All nought on a
+   *  flat face, which has its one look as before. */
+  uvB: Float32Array;
+  uvO: Float32Array;
+  grainW: Float32Array;
   groups: CadGroup[];
   /** Sharp edges as line segments, placed in the model. */
   edges: Float32Array;
@@ -68,6 +76,39 @@ export function faceWay(a: CadPartArrays, start: number, count: number, grain: n
   return abs;
 }
 
+/** A normal component that stays within this over a whole face: the axis the face curves round (a cylinder's or a
+ *  cone's). Two such, and the face is flat or as good as flat. */
+const STEADY = 2e-3;
+/** How sharply a curved face's look turns from one way to the next: each way's share goes as this power of how much the
+ *  corner faces that way. */
+const SHARP = 4;
+
+/** Which axes a face's normals hold steady along, over all its corners. */
+export function steadyAxes(a: CadPartArrays, start: number, count: number): [boolean, boolean, boolean] {
+  const lo = [Infinity, Infinity, Infinity],
+    hi = [-Infinity, -Infinity, -Infinity];
+  for (let t = start; t < start + count; t++)
+    for (let x = 0; x < 3; x++) {
+      const v = a.normals[a.index[t] * 3 + x];
+      if (v < lo[x]) lo[x] = v;
+      if (v > hi[x]) hi[x] = v;
+    }
+  return [0, 1, 2].map((x) => hi[x] - lo[x] < STEADY) as [boolean, boolean, boolean];
+}
+
+/**
+ * The share of each way's look (facing along x, y, z: build.ts's grainWays) at one corner of a curved face: by how much
+ * it faces that way, sharply, so a corner facing straight along an axis is that way's look alone, exactly as the flat
+ * face it runs into. The axis the face curves round is left out (a cone's steady slant isn't a way it faces), so a cone
+ * runs into the flat chamfers beside it as they look.
+ */
+export function sharesOf(n: V3, steady: readonly boolean[]): V3 {
+  let w = [0, 1, 2].map((k) => (steady[k] ? 0 : Math.abs(n[k]) ** SHARP));
+  if (w[0] + w[1] + w[2] < 1e-12) w = [0, 1, 2].map((k) => Math.abs(n[k]) ** SHARP);
+  const s = w[0] + w[1] + w[2] || 1;
+  return [w[0] / s, w[1] / s, w[2] / s];
+}
+
 /** The payload part a dowel belongs to: its id is "<part>~<mate>~dowelN" (the longest id that fits, should one hold "~"). */
 function ownerOf(id: string, ids: Map<string, number>): number | undefined {
   let best: [string, number] | undefined;
@@ -96,7 +137,8 @@ export function cadDrawn(payload: ModelPayload, info: CadModelInfo, arrays: (Cad
     // the part itself first, then what its joints added
     list.sort((x, y) => Number(!!x.p.made) - Number(!!y.p.made));
     const materials: ModelMaterial[] = [];
-    const buckets: number[][] = []; // per group (material slot x 2 + set): position (3), normal (3), uv (2) per corner
+    // per group (material slot x 2 + set), per corner: position (3), normal (3), uv (2), uvB (2), uvO (2), shares B and O (2)
+    const buckets: number[][] = [];
     const edges: number[] = [];
     const bbox = emptyBox();
     for (const { p, a } of list) {
@@ -110,12 +152,23 @@ export function cadDrawn(payload: ModelPayload, info: CadModelInfo, arrays: (Cad
       else for (const poly of solidPolys(part.stock)) for (const v of poly.v) grow(stock, v);
       const grain = p.made ? p.grain : (part.grain ?? longestAxis(boxSize(stock)));
       const g = AXES.indexOf(grain);
-      const look = grainOf(p.made ? p : part, grain, boxSize(stock), stock);
+      const who = p.made ? p : part;
+      const look = grainOf(who, grain, boxSize(stock), stock);
+      // a curved face's three ways: two take its own material's look (long grain; a ply part's layers), drawn as its
+      // first and second way; the odd one out (end grain; a ply face) is the other material's look, blended in
+      const ways = grainWays(who, grain, boxSize(stock), stock);
+      const sets = ways.map((w) => w.set);
+      const mine = sets[0] === sets[1] || sets[0] === sets[2] ? sets[0] : sets[1];
+      const odd = sets.every((s) => s === mine) ? 2 : sets.findIndex((s) => s !== mine);
+      const [wA, wB] = [0, 1, 2].filter((k) => k !== odd);
       for (let f = 0; f + 1 < a.faces.length; f += 2) {
         const start = a.faces[f],
           count = a.faces[f + 1];
-        const { set, uvOf } = look(faceWay(a, start, count, g));
-        const bucket = (buckets[slot * 2 + set] ??= []);
+        const steady = steadyAxes(a, start, count);
+        const flat = steady.filter(Boolean).length >= 2;
+        // a flat face: its one look, as the plain board's; a curved one: blended corner by corner, in its own material
+        const one = flat ? look(faceWay(a, start, count, g)) : null;
+        const bucket = (buckets[slot * 2 + (one ? one.set : mine)] ??= []);
         for (let t = start; t + 2 < start + count; t += 3) {
           const c = [a.index[t], a.index[t + 1], a.index[t + 2]];
           const P = c.map((i) => own(a.positions, i));
@@ -123,11 +176,20 @@ export function cadDrawn(payload: ModelPayload, info: CadModelInfo, arrays: (Cad
             v = [P[2][0] - P[0][0], P[2][1] - P[0][1], P[2][2] - P[0][2]];
           if (Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) < 1e-9) continue; // a sliver with no area
           for (let k = 0; k < 3; k++) {
+            const n = own(a.normals, c[k]);
             const q = apply(frame, P[k]),
-              m = applyDir(frame, own(a.normals, c[k])),
-              uv = uvOf(P[k]);
+              m = applyDir(frame, n);
             grow(bbox, q);
-            bucket.push(q[0], q[1], q[2], m[0], m[1], m[2], uv[0], uv[1]);
+            if (one) {
+              const uv = one.uvOf(P[k]);
+              bucket.push(q[0], q[1], q[2], m[0], m[1], m[2], uv[0], uv[1], 0, 0, 0, 0, 0, 0);
+            } else {
+              const w = sharesOf(n, steady),
+                uv = ways[wA].uvOf(P[k]),
+                uvB = ways[wB].uvOf(P[k]),
+                uvO = ways[odd].uvOf(P[k]);
+              bucket.push(q[0], q[1], q[2], m[0], m[1], m[2], uv[0], uv[1], uvB[0], uvB[1], uvO[0], uvO[1], w[wB], w[odd]);
+            }
           }
         }
       }
@@ -137,28 +199,29 @@ export function cadDrawn(payload: ModelPayload, info: CadModelInfo, arrays: (Cad
         edges.push(e0[0], e0[1], e0[2], e1[0], e1[1], e1[2]);
       }
     }
-    const corners = buckets.reduce((n, b) => n + (b ? b.length / 8 : 0), 0);
+    const corners = buckets.reduce((n, b) => n + (b ? b.length / 14 : 0), 0);
     const positions = new Float32Array(corners * 3),
       normals = new Float32Array(corners * 3),
-      uvs = new Float32Array(corners * 2);
+      uvs = new Float32Array(corners * 2),
+      uvB = new Float32Array(corners * 2),
+      uvO = new Float32Array(corners * 2),
+      grainW = new Float32Array(corners * 2);
     const groups: CadGroup[] = [];
     let k = 0;
     buckets.forEach((b, mat) => {
       if (!b?.length) return;
       const start = k;
-      for (let i = 0; i < b.length; i += 8, k++) {
-        positions[k * 3] = b[i];
-        positions[k * 3 + 1] = b[i + 1];
-        positions[k * 3 + 2] = b[i + 2];
-        normals[k * 3] = b[i + 3];
-        normals[k * 3 + 1] = b[i + 4];
-        normals[k * 3 + 2] = b[i + 5];
-        uvs[k * 2] = b[i + 6];
-        uvs[k * 2 + 1] = b[i + 7];
+      for (let i = 0; i < b.length; i += 14, k++) {
+        positions.set(b.slice(i, i + 3), k * 3);
+        normals.set(b.slice(i + 3, i + 6), k * 3);
+        uvs.set(b.slice(i + 6, i + 8), k * 2);
+        uvB.set(b.slice(i + 8, i + 10), k * 2);
+        uvO.set(b.slice(i + 10, i + 12), k * 2);
+        grainW.set(b.slice(i + 12, i + 14), k * 2);
       }
       groups.push({ start, count: k - start, mat });
     });
-    out.push({ index, id: part.id, positions, normals, uvs, groups, edges: new Float32Array(edges), bbox, materials, triangles: corners / 3 });
+    out.push({ index, id: part.id, positions, normals, uvs, uvB, uvO, grainW, groups, edges: new Float32Array(edges), bbox, materials, triangles: corners / 3 });
   }
   return out;
 }
