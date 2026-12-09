@@ -2,7 +2,14 @@ import { spawn as childSpawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { BOT_ID } from "../hq/contract.js";
 
-export type Result = { code: number; out: string; err: string };
+/** timedOut: the step was stopped because it ran past its time limit (the runner's own timer, never a guess from the
+ *  exit code: a script's own `timeout` also exits 124). */
+export type Result = { code: number; out: string; err: string; timedOut?: boolean };
+/** The time a step in the Linux space may take when its caller gives none. */
+export const RUN_LIMIT_MS = 30_000;
+/** How long the checks between screens wait for the team's engine to take its port after it is started (guard.ts
+ *  engineLaunch). The real engine has taken 99 seconds; the app waits as long as this for it (engines/hermes.ts). */
+export const ENGINE_PORT_MS = 240_000;
 export type Handle = { pid: number; write(text: string): void; kill(): void; exited: Promise<number> };
 export type Runner = {
   run(user: string, script: string, opts?: { stdin?: string; timeoutMs?: number; args?: string[] }): Promise<Result>;
@@ -140,6 +147,9 @@ print(pages[0]["id"] if pages else "")')
 case "$id" in *[!A-Za-z0-9-]*) exit 2;; esac
 exec curl -s -m 3 -o /dev/null "http://127.0.0.1:$port/json/activate/$id"
 `,
+  // Whether anything listens on the team engine's port (8650, PORTS.gatewayBase; 21CA in hex) yet, in either address
+  // family. It only reads the kernel's list of sockets: it connects to nothing and changes nothing. Exit 0 means yes.
+  enginePort: "grep -Eq '^ *[0-9]+: [0-9A-F]+:21CA [0-9A-F]+:0000 0A ' /proc/net/tcp /proc/net/tcp6\n",
   fence: 'exec bash /opt/lh/fence.sh apply\n',
   screenBoot: 'exec bash /opt/lh/screen/boot.sh\n',
   screenProbe: 'exec bash /opt/lh/screen/probe.sh\n',
@@ -180,12 +190,12 @@ exec curl -s -m 3 -o /dev/null "http://127.0.0.1:$port/json/activate/$id"
 export function createRunner(): Runner {
   const distro = distroName();
   const env = { ...process.env, WSL_UTF8: "1" };
-  function runWindows(args: string[], input: string, timeoutMs = 30_000): Promise<Result> {
+  function runWindows(args: string[], input: string, timeoutMs = RUN_LIMIT_MS): Promise<Result> {
     return new Promise((resolve) => {
       const child = childSpawn("wsl.exe", args, { env, windowsHide: true, stdio: "pipe" });
-      let out = "", err = "", done = false;
-      const finish = (code: number) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, out, err }); };
-      const timer = setTimeout(() => { child.kill(); finish(124); }, timeoutMs);
+      let out = "", err = "", done = false, timedOut = false;
+      const finish = (code: number) => { if (done) return; done = true; clearTimeout(timer); resolve({ code, out, err, ...(timedOut ? { timedOut } : {}) }); };
+      const timer = setTimeout(() => { timedOut = true; child.kill(); finish(124); }, timeoutMs);
       child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
       child.stdout.on("data", (chunk: string) => { out += chunk; if (out.length > 48 * 1024 * 1024) { child.kill(); finish(125); } });
       child.stderr.on("data", (chunk: string) => { if (err.length < 64 * 1024) err += chunk; });

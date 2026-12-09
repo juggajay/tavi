@@ -69,6 +69,8 @@ async function activity(nav: Nav) {
         const ap = state.approvals.get(id);
         if (!ap) return toast("That one isn't waiting any more.");
         gw.send({ type: "decide", id: ap.id, nonce: ap.nonce, decision: act === "send" ? "approve" : "reject" });
+        // Answered: no second tap while the answer is worked on (the list is drawn again when it comes back).
+        b.closest(".row")?.querySelectorAll<HTMLButtonElement>("[data-act=send], [data-act=later]").forEach((x) => { x.disabled = true; });
         if (act === "send") Palette.flash("done", 1000);
       } else if (act === "held-yes" || act === "held-no") await api(`/api/v2/memory/held/${id}`, { json: { accept: act === "held-yes" } });
       else if (act === "offer-yes" || act === "offer-no") await api(`/api/v2/offers/${id}`, { json: { accept: act === "offer-yes" } });

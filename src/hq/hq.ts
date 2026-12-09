@@ -11,7 +11,7 @@ import { GuardClient, type GuardState } from "./guardClient.js";
 import { listBots, getBot, leadBot, botGroups, seedTeam, toolboxToken, newConversation, createBot, updateBot, removeBot, teamGatewayKey } from "./bots.js";
 import { currentCard, saveCard, dangerousThree, type JobCard } from "./cards/index.js";
 import { installTeam, minutesWords, teamService, type HandOverRun, type TrialResult } from "./team/index.js";
-import { isActive, trialOnly } from "./team/state.js";
+import { isActive, trialOnly, TRIAL_ID } from "./team/state.js";
 import { readEngineOptions } from "./team/engines.js";
 import { HermesEngine, BuiltinEngine, limits, standingFor } from "./engines/index.js";
 import type { HermesOptions } from "./engines/hermes.js";
@@ -57,6 +57,9 @@ import { installBringIn } from "../drawings/bringIn.js";
 import { installPc } from "./pc/access.js";
 import { mayHaveAccess } from "./pc/routes.js";
 import { CLOSED_WORDS } from "./pc/words.js";
+
+/** How long the clean-up of trial copies leaves one alone after its removal left the safety switch looking shut. */
+const TRIAL_REST_MS = 60_000;
 
 export const publicBot = ({ box: _box, ...bot }: Bot) => bot;
 export type HqCall = { type: "hq_call"; bot: string };
@@ -170,6 +173,14 @@ export class Hq extends EventEmitter {
   private setups = new Map<string, Promise<void>>();
   private managed = new Map<string, ManagedTurn>();
   private testJobs = new Map<string, { bot: string; generation: number; owner?: string; shownGeneration?: number; until: number; timer?: ReturnType<typeof setTimeout> }>();
+  /** Trials running now, and the trial copies (try-…) they are using: the clean-up of leftovers keeps away from both. */
+  private trialsRunning = 0;
+  private trialCopies = new Set<string>();
+  private clearing?: Promise<void>;
+  private clearAgain = false;
+  /** When a trial copy's removal last left the safety switch looking shut. The clean-up leaves that copy alone for
+   *  TRIAL_REST_MS, then tries it again at the next start or opening. */
+  private trialRemovalFailed = new Map<string, number>();
 
   constructor(readonly options: HqOptions = {}) {
     super();
@@ -352,7 +363,7 @@ export class Hq extends EventEmitter {
         if (level !== "open") for (const bot of this.members()) this.quietTurns.stop(bot.id);
         this.publish({ type: "hq_safety", safety: { ...safetyOf(this.state), level } });
         void this.refreshSafety();
-        if (level === "open" && this.booted) for (const bot of this.members()) void this.ensure(bot);
+        if (level === "open" && this.booted) { for (const bot of this.members()) void this.ensure(bot); void this.clearTrialLeftovers(); }
         if (level === "open") this.applyWaitingComputers();
       }
     });
@@ -440,6 +451,8 @@ export class Hq extends EventEmitter {
     });
     this.booted = true;
     for (const bot of this.members()) { this.turns.live(bot.id); void this.ensure(bot); }
+    // Trial copies an earlier run could not remove (never blocks the start: each is tried in the background).
+    void this.clearTrialLeftovers();
     setTaskRunner((spec, signal) => {
       const from = spec.fromTurn ? this.turnBots.get(spec.fromTurn) : undefined;
       return this.turns.work(from?.bot ?? leadBot()!.id, spec, signal);
@@ -662,6 +675,11 @@ export class Hq extends EventEmitter {
     return { job, done };
   }
   private async runTrial(input: { bot: string; card: JobCard; trial: JobCard["trials"][number]; test: true }): Promise<TrialResult> {
+    this.trialsRunning++;
+    try { return await this.runTrialOnce(input); }
+    finally { this.trialsRunning--; }
+  }
+  private async runTrialOnce(input: { bot: string; card: JobCard; trial: JobCard["trials"][number]; test: true }): Promise<TrialResult> {
     const started = Date.now();
     const ownerBot = getBot(input.bot);
     if (!ownerBot) throw new Error("That bot is no longer on the team.");
@@ -669,15 +687,17 @@ export class Hq extends EventEmitter {
     let preview = false;
     const same = (card: JobCard | null) => card && JSON.stringify({ ...card, version: 1 }) === JSON.stringify({ ...input.card, version: 1 });
     // A changed card is tried with its own tools and information, without changing the live bot.
-    if (!same(currentCard(bot.id)) || JSON.stringify(bot.primary) !== JSON.stringify(input.card.choice) || JSON.stringify(bot.fallbacks) !== JSON.stringify(input.card.fallbacks)) {
-      const id = `try-${randomUUID().replaceAll("-", "").slice(0, 20)}`;
-      bot = createBot({ id, name: ownerBot.name, role: input.card.purpose, primary: input.card.choice, fallbacks: input.card.fallbacks,
-        servers: [...new Set([...input.card.servers, "team"])], computer: input.card.computer,
-        ...(!dangerousThree(input.card) ? { card: input.card } : {}) });
-      trialOnly(bot.id, true); preview = true;
-      if (dangerousThree(input.card)) saveCard(bot.id, input.card, "owner", "Trial of an approved card.", { acknowledgedRisk: true });
-    }
+    const copy = !same(currentCard(bot.id)) || JSON.stringify(bot.primary) !== JSON.stringify(input.card.choice) || JSON.stringify(bot.fallbacks) !== JSON.stringify(input.card.fallbacks)
+      ? `try-${randomUUID().replaceAll("-", "").slice(0, 20)}` : undefined;
+    if (copy) this.trialCopies.add(copy);
     try {
+      if (copy) {
+        bot = createBot({ id: copy, name: ownerBot.name, role: input.card.purpose, primary: input.card.choice, fallbacks: input.card.fallbacks,
+          servers: [...new Set([...input.card.servers, "team"])], computer: input.card.computer,
+          ...(!dangerousThree(input.card) ? { card: input.card } : {}) });
+        trialOnly(bot.id, true); preview = true;
+        if (dangerousThree(input.card)) saveCard(bot.id, input.card, "owner", "Trial of an approved card.", { acknowledgedRisk: true });
+      }
       await this.ensure(bot);
       let usage = 0;
       const tools = new Set<string>();
@@ -697,8 +717,68 @@ export class Hq extends EventEmitter {
         return { ok: result.ok, answer: result.text, usage, ms: Date.now() - started, tools: [...tools], job: turn.job };
       } finally { clearTimeout(timer); }
     } finally {
-      if (preview) { await this.hermes.remove(bot); removeBot(bot.id); }
+      // A refused removal (the safety switch walled itself during the trial, 9 December 2026) no longer throws the
+      // trial's result away: the copy is left for clearTrialLeftovers, which tries again at the next start and when
+      // the switch is opened again.
+      if (preview) await this.removeTrialCopy(bot.id).catch(() => console.warn(`[trial] ${bot.id} could not be removed yet. It is tried again at the next start and when the safety switch is opened.`));
+      if (copy) this.trialCopies.delete(copy);
     }
+  }
+  /**
+   * Removes a trial copy of a bot the way the team's own remove does (api.ts, DELETE /bots/:id): its screen off the
+   * safety switch's list and the engine's records for it (hermes.remove), its engine profile's saved logins
+   * (removeBotProfile), and only then its row, so a copy the switch refused stays findable by the next clean-up. Its
+   * Linux user and engine profile folder stay in the Linux space, as they do for any removed bot.
+   */
+  private async removeTrialCopy(id: string) {
+    const found = getBot(id);
+    if (!found) return;
+    if (!TRIAL_ID.test(id) || isActive(id) || found.lead) throw new Error("That is not a trial copy.");
+    // Both steps ask the safety switch for work in the Linux space, so never while the switch is not open.
+    if (this.closed || this.stopped || this.guard.level() !== "open") throw new Error("The safety switch is not open.");
+    try {
+      await this.hermes.remove(found);
+      if (this.closed || this.stopped || this.guard.level() !== "open") throw new Error("The safety switch is not open.");
+      await this.guard.removeBotProfile(id);
+    } catch (error) {
+      // A removal the switch could not complete (not a plain refusal) makes the app treat the switch as walled for a
+      // moment and then open again. That "open" starts the clean-up; without this it would ask for the same removal
+      // again, round and round, cutting off every bot's work each time. So this copy is left alone for a while.
+      if (this.guard.level() !== "open") this.trialRemovalFailed.set(id, Date.now());
+      throw error;
+    }
+    this.trialRemovalFailed.delete(id);
+    removeBot(id);
+  }
+  /**
+   * Trial copies left behind: their removal was refused (the switch walled itself during a trial, 9 December 2026), or
+   * Tavi stopped part-way through a trial. Each is removed as runTrial's own clean-up does. It runs at the start and when
+   * the safety switch is opened; it does nothing while the switch is not open or while any trial is running, and a copy
+   * that cannot be removed is logged and left for next time while the rest are still tried. It never touches a real bot:
+   * only a bot with a trial copy's id (TRIAL_ID, a name real bots cannot have) that is still marked trial-only and is
+   * not the lead.
+   */
+  clearTrialLeftovers(): Promise<void> {
+    // Asked again while a pass runs (the switch opened again during it): one more pass follows it.
+    if (this.clearing) { this.clearAgain = true; return this.clearing; }
+    const usable = () => !this.closed && !this.stopped && this.guard.level() === "open" && this.trialsRunning === 0;
+    const run = (async () => {
+      if (!usable()) return;
+      const resting = (id: string) => Date.now() - (this.trialRemovalFailed.get(id) ?? -Infinity) < TRIAL_REST_MS;
+      const left = listBots().filter((b) => TRIAL_ID.test(b.id) && !isActive(b.id) && !b.lead && !this.trialCopies.has(b.id) && !resting(b.id));
+      for (const bot of left) {
+        if (!usable()) return;
+        try { await this.removeTrialCopy(bot.id); console.info(`[trial] A trial copy left behind (${bot.id}) was removed.`); }
+        catch { console.warn(`[trial] ${bot.id} could not be removed yet. It is tried again at the next start.`); }
+      }
+    })().catch(() => undefined);
+    this.clearing = run;
+    void run.finally(() => {
+      if (this.clearing !== run) return;
+      this.clearing = undefined;
+      if (this.clearAgain) { this.clearAgain = false; void this.clearTrialLeftovers(); }
+    });
+    return run;
   }
   private async startHandOver(input: HandOverRun) {
     const brief = JSON.stringify(input.brief, null, 2);

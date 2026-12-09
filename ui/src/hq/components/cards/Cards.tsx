@@ -33,13 +33,17 @@ export function ApprovalCard({ card }: { card: Card }) {
   const payload = item?.kind === "draft" ? item.payload : undefined;
   const [subject, setSubject] = useState<string | null>(null), [body, setBody] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  // The approval this card has already answered. Its buttons stay off until the answer comes back: a job card's trials
+  // take minutes, and a second tap meant a second trial (9 December 2026).
+  const [sentFor, setSentFor] = useState<string | null>(null);
   const [detailsOpen, showDetails] = useState(false);
   const waiting = (!card.state || card.state === "waiting") && !!approval && Date.parse(approval.expires_at) > Date.now();
   const email = approval?.kind === "email" || payload?.operation === "email.send";
   const subjectValue = subject ?? approval?.subject ?? payload?.subject ?? "";
   const bodyValue = body ?? approval?.body ?? payload?.body ?? "";
+  const sent = !!approval && sentFor === approval.id;
   const decide = async (decision: "approve" | "reject") => {
-    if (!approval) return;
+    if (!approval || busy || sent) return;
     setBusy(true); setError(null);
     try {
       let current: Approval = approval;
@@ -50,6 +54,7 @@ export function ApprovalCard({ card }: { card: Card }) {
         finally { next.cancel(); }
       }
       sendSocket({ type: "decide", id: current.id, nonce: current.nonce, decision });
+      setSentFor(current.id);
     } catch (err) { setError(err instanceof Error ? err.message : "Nothing was sent. Please try again."); }
     finally { setBusy(false); }
   };
@@ -62,7 +67,7 @@ export function ApprovalCard({ card }: { card: Card }) {
       <p><b>CC: </b><span>{(approval?.cc ?? payload?.cc ?? []).join(", ") || "None"}</span></p>
       <p><b>BCC: </b><span>{(approval?.bcc ?? payload?.bcc ?? []).join(", ") || "None"}</span></p>
     </div>}
-    {waiting ? <div className="button-row"><button className="btn btn--primary" disabled={busy} onClick={() => void decide("approve")}>Approve</button><button className="btn btn--secondary" disabled={busy} onClick={() => void decide("reject")}>Don't</button></div> : <p role="status">{card.state === "approved" ? "Approved" : card.state === "declined" ? "Not approved" : "This one is no longer waiting for your OK."}</p>}
+    {waiting ? <><div className="button-row"><button className="btn btn--primary" disabled={busy || sent} onClick={() => void decide("approve")}>Approve</button><button className="btn btn--secondary" disabled={busy || sent} onClick={() => void decide("reject")}>Don't</button></div>{sent && <p className="quiet" role="status">Sent. The result shows here when it's done.</p>}</> :<p role="status">{card.state === "approved" ? "Approved" : card.state === "declined" ? "Not approved" : "This one is no longer waiting for your OK."}</p>}
       {approval?.operation !== "connection.change" && <button className="link-btn approval-details-toggle" aria-expanded={detailsOpen} onClick={() => showDetails(!detailsOpen)}>{detailsOpen ? "Hide details" : "Show details"}</button>}
       {(detailsOpen || approval?.operation === "connection.change") && <div className="approval-details">{email && <><label>Subject<input className="text-input" value={subjectValue} disabled={!waiting || busy} onChange={e => setSubject(e.target.value)} /></label><label>Email text<textarea value={bodyValue} disabled={!waiting || busy} onChange={e => setBody(e.target.value)} /></label></>}{approval?.rows?.map(row => <p key={row.label}><b>{row.label}: </b>{row.value}</p>)}<p className="quiet">Nothing goes out until you approve.</p></div>}
     {error && <p className="error" role="alert">{error}</p>}

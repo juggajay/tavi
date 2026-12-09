@@ -7,7 +7,7 @@ import { LOGIN_INPUT, HANDLE, siteOrigin, loginList } from "../logins/shape.js";
 import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Store } from "./store.js";
-import { linuxUser, profileId, GuardError, scripts, type Handle, type Runner, type Session } from "./runner.js";
+import { linuxUser, profileId, GuardError, scripts, RUN_LIMIT_MS, ENGINE_PORT_MS, type Handle, type Runner, type Session } from "./runner.js";
 
 export const levels = ["open", "paused", "walled", "killed"] as const;
 export type Level = typeof levels[number];
@@ -25,6 +25,27 @@ const backoff = [2000, 5000, 15000, 60000];
 
 /** The time the check between bots' screens may take. It stays inside the 120 seconds the app waits for the guard. */
 const SCREEN_CHECK_MS = 100_000;
+/** The time the lock-down check may take. */
+const LOCKDOWN_MS = 120_000;
+/** How often the guard looks whether the team's engine has taken its port, while the checks between screens wait. */
+const ENGINE_POLL_MS = 1000;
+/** The sentence a failed start check has always led with. The app and the owner's screens may match on it, so it stays
+ *  first; the step that failed follows it. */
+const START_FAILED = "The Linux space could not complete its start checks.";
+/** Each start check's step, in plain words, for the audit line and the reason the bots were walled off. */
+const STEP_NAMES = new Map<string, string>([
+  [scripts.boot, "The boot check"], [scripts.route, "The toolbox route"], [scripts.makeTeam, "Making the team's home"],
+  [scripts.make, "Making a bot's Linux user"], [scripts.screenBoot, "The screens' start-up"], [scripts.fence, "The fence between bots"],
+  [scripts.screenProbe, "The check between screens"],
+]);
+/** A step in the Linux space that did not succeed: which one, in plain words, and whether it ran out of time. The
+ *  status and message are the ones every caller already knows. Its words never carry a command's output (it could hold
+ *  a secret). */
+class StepFailed extends GuardError {
+  constructor(readonly step: string, readonly timedOut: boolean, readonly limitMs: number) { super(503, "A step in the Linux space could not be completed."); }
+  words() { return this.timedOut ? `${this.step} ran out of time (${Math.round(this.limitMs / 1000)} s).` : `${this.step} failed.`; }
+}
+const stepWords = (error: unknown) => error instanceof StepFailed ? error.words() : "A start check could not run.";
 export class Guard extends EventEmitter {
   readonly store: Store;
   saved: Saved;
@@ -134,7 +155,7 @@ export class Guard extends EventEmitter {
   }
   private async command(user: string, script: string, args: string[] = [], stdin?: string, timeoutMs?: number) {
     const result = await this.runner.run(user, script, { args, stdin, timeoutMs });
-    if (result.code !== 0) throw new GuardError(503, "A step in the Linux space could not be completed.");
+    if (result.code !== 0) throw new StepFailed(STEP_NAMES.get(script) ?? "A step in the Linux space", result.timedOut === true, timeoutMs ?? RUN_LIMIT_MS);
     return result;
   }
   private async step(name: string, fn: () => Promise<unknown>): Promise<boolean> {
@@ -264,27 +285,32 @@ export class Guard extends EventEmitter {
       if (this.fenceManaged) await this.applyFence();
     } catch (error) {
       if (this.saved.level !== "open" || this.cutOff(began)) throw error;
-      this.probeResult = { ok: false, at: this.iso(), failed: ["The Linux space could not complete its start checks."] };
-      this.audit("probe", "guard", "The start checks failed."); this.announce("probe", this.probeResult);
-      await this.changeLevel({ level: "walled", by: "guard", reason: "The Linux space could not complete its start checks." }, "local");
+      // Which step failed, and whether it ran out of time, after the sentence it has always led with (9 December 2026:
+      // finding the step took timing them from the audit log). Fixed words only, never a command's output.
+      const step = stepWords(error), why = `${START_FAILED} ${step}`;
+      this.probeResult = { ok: false, at: this.iso(), failed: [why] };
+      this.audit("probe", "guard", `The start checks failed. ${step}`); this.announce("probe", this.probeResult);
+      await this.changeLevel({ level: "walled", by: "guard", reason: why }, "local");
       throw new GuardError(409, "The start checks failed. The bots are walled off.", this.probeResult.failed);
     }
     this.bots.add("bot-probe");
     const version = this.version;
-    let lines: string[], ok: boolean;
+    let lines: string[], ok: boolean, late = false;
     try {
-      const r = await this.runner.run("bot-probe", scripts.probe, { timeoutMs: 120_000 });
+      const r = await this.runner.run("bot-probe", scripts.probe, { timeoutMs: LOCKDOWN_MS });
+      late = r.timedOut === true;
       lines = (r.out + "\n" + r.err).split(/\r?\n/).filter(Boolean).map((line) => this.store.clean(line));
       ok = r.code === 0 && lines.some((line) => /^ok\s/.test(line)) && !lines.some((line) => /^FAIL\b/.test(line));
     } catch { ok = false; lines = ["The lock-down check could not run."]; }
     this.assertOpen(version);
-    this.probeResult = { ok, at: this.iso(), failed: ok ? [] : lines.filter((line) => !/^ok\s|^info\s/.test(line)) };
+    const ranOut = `It ran out of time (${LOCKDOWN_MS / 1000} s).`;
+    this.probeResult = { ok, at: this.iso(), failed: ok ? [] : [...(late ? [`The lock-down check ran out of time (${LOCKDOWN_MS / 1000} s).`] : []), ...lines.filter((line) => !/^ok\s|^info\s/.test(line))] };
     if (!ok && !this.probeResult.failed.length) this.probeResult.failed = ["The lock-down check did not pass."];
-    this.audit("probe", "guard", ok ? "The lock-down check passed." : "The lock-down check failed.");
+    this.audit("probe", "guard", ok ? "The lock-down check passed." : late ? `The lock-down check failed. ${ranOut}` : "The lock-down check failed.");
     this.announce("probe", this.probeResult); this.ready = ok;
     this.announce("space", { space: "running", ready: ok });
     if (!ok) {
-      await this.changeLevel({ level: "walled", reason: "The lock-down check failed.", by: "guard" }, "local");
+      await this.changeLevel({ level: "walled", reason: late ? `The lock-down check failed. ${ranOut}` : "The lock-down check failed.", by: "guard" }, "local");
       throw new GuardError(409, "The lock-down check failed. The bots are walled off.", this.probeResult.failed);
     }
     return { ok, lines };
@@ -420,19 +446,35 @@ export class Guard extends EventEmitter {
       try {
         await this.checked("root", scripts.make, [port.user]);
         await this.probe();
-      } catch {
+      } catch (error) {
         this.fencedUsers.clear();
         if (this.saved.level === "open" && this.cutOff(began)) throw new GuardError(409, "The checks between bots were stopped before they finished.");
-        if (this.saved.level === "open") await this.changeLevel({ level: "walled", by: "guard", reason: "The checks between bots failed." }, "local");
+        // (A failed start check has already walled the bots, with its own step named; this names a step before it.)
+        if (this.saved.level === "open") await this.changeLevel({ level: "walled", by: "guard", reason: `The checks between bots failed. ${stepWords(error)}` }, "local");
         throw new GuardError(409, "The checks between bots failed. The bots are walled off.");
       }
       return this.fenceState(port.user);
     });
     this.fenceQueue = work.catch(() => {}); return work;
   }
+  /** Walled or killed: the Linux space has been shut down, and nothing may start in it until the owner opens the switch. */
+  private shut() { return this.initialized && !this.closing && (this.saved.level === "walled" || this.saved.level === "killed"); }
   async dropPorts(user: unknown) {
     if (typeof user !== "string" || !/^bot-[a-z0-9][a-z0-9-]{0,24}$/.test(user)) throw new GuardError(400, "Choose a bot's computer.");
     const work = this.fenceQueue.then(async () => {
+      // Taking a screen off the list only ever takes access away, so it is allowed while walled or killed, as a change
+      // to the saved list alone: no command runs in the Linux space (which is shut down), nothing starts, and the fence
+      // is put in place from the list, with every check, when the switch is next opened (probe). Before this, a trial
+      // bot's clean-up refused while walled left its screen on the list until it was removed by hand (9 December
+      // 2026). Paused is refused as before: its processes are only frozen, so a screen could still be running. Nothing
+      // that gives access (setPorts, a start) is allowed at any level but open.
+      if (this.shut()) {
+        if (!this.ports.delete(user)) return;
+        this.fencedUsers.delete(user);
+        this.store.save("screen-ports.json", [...this.ports.values()]);
+        this.audit("ports-dropped", "guard", `${user}: its screen was taken off the list while the switch is ${this.saved.level}. Every check runs when it is opened.`);
+        return;
+      }
       this.assertOpen();
       const began = this.version;
       if (!this.ports.has(user)) return;
@@ -565,10 +607,49 @@ export class Guard extends EventEmitter {
       await this.probe(); this.assertOpen(version);
       if (kind !== "gateway") { await this.fenceSettled(); this.assertOpen(version); }
       if (kind === "browser" && !this.processes.get(`${user}-screen`)?.handle) throw new GuardError(409, "Start the screen before its browser.");
-      if ((this.processVersions.get(key) ?? 0) !== processVersion) throw new GuardError(409, "That process was stopped while it was starting.");
+      const stillWanted = () => { if ((this.processVersions.get(key) ?? 0) !== processVersion) throw new GuardError(409, "That process was stopped while it was starting."); };
+      stillWanted();
       const proc: Proc = { user: user as string, kind: kind as string, state: "stopped", pid: null, startedAt: null, restarts: 0, lines: previous?.lines ?? [], wanted: true };
-      this.processes.set(key, proc); this.bots.add(proc.user); this.launch(proc); return this.procView(proc);
+      const begin = () => { this.processes.set(key, proc); this.bots.add(proc.user); this.launch(proc); return proc; };
+      // The engine waits its turn on the line of checks between screens, and is checked again when its turn comes.
+      if (kind === "gateway") await this.engineLaunch(() => { this.assertOpen(version); stillWanted(); return begin(); });
+      else begin();
+      return this.procView(proc);
     } finally { /* startProcess clears the record of this start */ }
+  }
+  /**
+   * The team's engine takes its port (8650) some seconds after it is started (99 have been seen), and the check between
+   * screens holds that same port for its own seconds when nothing listens there yet (box/screen/probe.sh). When the two
+   * met, the engine could not take its port and parked itself, and every bot stayed off (9 December 2026). So the engine
+   * is started on the same line as the checks between screens (applyFence): never while one runs, and none runs after it
+   * until the engine has taken its port, has stopped, the switch has left open, or ENGINE_PORT_MS has passed. No check
+   * is changed or shortened; they wait. Resolves once the engine is started (or refused); the line is held after that.
+   */
+  private engineLaunch(launch: () => Proc | null): Promise<void> {
+    return new Promise<void>((launched, refused) => {
+      const work = this.fenceApplyQueue.then(async () => {
+        let proc: Proc | null;
+        const version = this.version;
+        try { proc = launch(); } catch (error) { refused(error); return; }
+        launched();
+        if (proc) await this.enginePort(proc, proc.handle, version);
+      });
+      this.fenceApplyQueue = work.catch(() => {});
+    });
+  }
+  private async enginePort(proc: Proc, handle: Handle | undefined, version: number) {
+    const end = this.clock.now() + ENGINE_PORT_MS;
+    const starting = () => !!handle && proc.handle === handle && !this.cutOff(version) && this.saved.level === "open";
+    while (starting()) {
+      try { if ((await this.runner.run("root", scripts.enginePort, { timeoutMs: 10_000 })).code === 0) return; }
+      catch { /* looked at again */ }
+      if (!starting()) return;
+      if (this.clock.now() >= end) {
+        this.audit("engine-port", "guard", `The team's engine had not taken its port after ${ENGINE_PORT_MS / 1000} s. The checks between screens go on.`);
+        return;
+      }
+      await new Promise<void>((resolve) => { this.clock.later(resolve, ENGINE_POLL_MS); });
+    }
   }
   private launch(proc: Proc) {
     this.assertOpen();
@@ -605,7 +686,18 @@ export class Guard extends EventEmitter {
       if (proc.kind === "browser" && !this.processes.get(`${proc.user}-screen`)?.handle) {
         proc.cancel = this.clock.later(() => { void this.restart(proc); }, 2000); return;
       }
-      await this.probe(); if (proc.wanted) this.launch(proc);
+      const version = this.version;
+      await this.probe();
+      // The engine's turn on the line can come after the switch has been away from open and back (a pause and a reopen
+      // while it waited behind another bot's check). The checks it passed were for the earlier opening, so it is not
+      // started on them: the reopening asks for its own restart of every wanted process that is not running (enforce),
+      // and that one runs every check for this opening. It is never started twice: a restart that finds the engine
+      // already running does nothing.
+      if (proc.kind === "gateway") await this.engineLaunch(() => {
+        if (!proc.wanted || proc.handle || this.version !== version) return null;
+        this.launch(proc); return proc;
+      });
+      else if (proc.wanted && !proc.handle) this.launch(proc); // (two restarts can be under way after a reopen: one start)
     }
     catch { proc.state = "failed"; proc.wanted = false; this.announce("proc", this.procView(proc)); }
   }

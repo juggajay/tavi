@@ -104,6 +104,9 @@ export function createTeamPhone(h: Hooks) {
   const path = (id: string) => `/api/hq/bots/${encodeURIComponent(id)}`;
   const bot = () => bots.find(b => b.id === selected);
   const send = (message: Record<string, unknown>) => h.gateway.send(message as ClientMessage);
+  /** Approvals answered from here. Their buttons stay off while the answer is worked on (a job card's trials take
+   *  minutes): the conversation is drawn again often, and a second tap could start the work a second time. */
+  const answered = new Set<string>();
   const error = (text: string) => { let p = body.querySelector<HTMLElement>(".team-error"); if (!p) { p = document.createElement("p"); p.className = "team-error"; p.role = "alert"; body.prepend(p); } p.textContent = text; };
   async function request(url: string, data?: unknown, method = "POST") {
     let response: Response;
@@ -612,7 +615,7 @@ export function createTeamPhone(h: Hooks) {
         }
       }
       else if (b.kind === "notice") html += `<aside class="team-notice"><p>${esc(b.text)}</p>${b.action === "sign_in" ? "<small>Sign in on the PC.</small>" : b.action === "open_switch" ? '<button data-switch>Open safety switch</button>' : ""}${row === askRow ? '<div class="team-work-actions team-ok"><button data-access-ask="open">Open</button><button data-access-ask="no">No</button></div>' : ""}</aside>`;
-      else html += `<button class="team-card team-card-row" data-ref="${esc(b.ref)}" data-card="${b.card}" ${b.card === "approval" && b.state && b.state !== "waiting" ? "disabled" : ""}><span class="team-card-ic">${b.card === "approval" ? okIcon : pageIcon}</span><span class="team-card-words"><small>${b.card === "approval" ? "Needs your OK" : "Page"}</small><b>${esc(b.title)}</b>${b.state && b.state !== "waiting" ? `<span>${esc(b.state)}</span>` : ""}</span><span class="team-card-go" aria-hidden="true">›</span></button>${b.card === "approval" && b.state === "waiting" ? `<div class="team-work-actions team-ok"><button data-decide="approve" data-approval="${esc(b.ref)}">Approve</button><button data-decide="reject" data-approval="${esc(b.ref)}">Don't</button></div>` : ""}`;
+      else html += `<button class="team-card team-card-row" data-ref="${esc(b.ref)}" data-card="${b.card}" ${b.card === "approval" && b.state && b.state !== "waiting" ? "disabled" : ""}><span class="team-card-ic">${b.card === "approval" ? okIcon : pageIcon}</span><span class="team-card-words"><small>${b.card === "approval" ? "Needs your OK" : "Page"}</small><b>${esc(b.title)}</b>${b.state && b.state !== "waiting" ? `<span>${esc(b.state)}</span>` : ""}</span><span class="team-card-go" aria-hidden="true">›</span></button>${b.card === "approval" && b.state === "waiting" ? (answered.has(b.ref) ? `<div class="team-work-actions team-ok"><button disabled>Approve</button><button disabled>Don't</button></div><p class="team-muted" role="status">Sent. The result shows here when it's done.</p>` :`<div class="team-work-actions team-ok"><button data-decide="approve" data-approval="${esc(b.ref)}">Approve</button><button data-decide="reject" data-approval="${esc(b.ref)}">Don't</button></div>`) : ""}`;
       html = html.slice(0, start) + html.slice(start).replace(/^(<\w+)/, `$1 data-row="${row.generation}:${row.seq}"`);
     }
     const engineNotice = engineNotices.get(selected);
@@ -640,7 +643,11 @@ export function createTeamPhone(h: Hooks) {
       const approval = h.approvals.get(b.dataset.approval!);
       if (!approval) return error("That approval is no longer waiting. Open its page to check.");
       if (fixture) { h.approvals.delete(approval.id); for (const list of rows.values()) for (const row of list) if (row.body.kind === "card" && row.body.ref === approval.id) row.body.state = b.dataset.decide === "approve" ? "approved" : "declined"; renderRows(); updateLive(); }
-      else { b.disabled = true; send({ type: "decide", id: approval.id, nonce: approval.nonce, decision: b.dataset.decide }); }
+      else if (!answered.has(approval.id)) {
+        for (const other of body.querySelectorAll<HTMLButtonElement>(`[data-approval="${CSS.escape(approval.id)}"]`)) other.disabled = true;
+        send({ type: "decide", id: approval.id, nonce: approval.nonce, decision: b.dataset.decide });
+        answered.add(approval.id);
+      }
     });
   }
   async function openCard(ref: string, kind: string) {

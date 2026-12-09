@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { guardClient, type GuardClient } from "../guardClient.js";
 import type { ScreenPorts } from "../../guard/fence.js";
+import { ENGINE_PORT_MS } from "../../guard/runner.js";
 
 export class ScreenGuardClient {
   constructor(readonly guard: GuardClient = guardClient(), private options: { baseUrl?: string; secretPath?: string } = {}) {}
@@ -13,7 +14,8 @@ export class ScreenGuardClient {
       if (!/^[a-f0-9]{64}$/i.test(secret)) throw new Error();
       const response = await fetch((this.options.baseUrl ?? this.guard.baseUrl) + route, { method,
         headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(120000) });
+        // (a screen's checks may first wait while the team's engine takes its port: guard.ts engineLaunch)
+        body: body === undefined ? undefined : JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(120000 + ENGINE_PORT_MS) });
       if (!response.ok) throw new Error();
       return await response.json() as T;
     } catch { throw new Error("The safety switch could not set up or check the bot's computer."); }

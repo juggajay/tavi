@@ -15,6 +15,7 @@ import { initializeWelcome } from "../onboarding/setup.js";
 import { ENGINE_SILENCE_MS, type EngineEvent } from "../contract.js";
 import { workLimits } from "../../brain/tasks.js";
 import { LimitStop, type LimitName } from "../turns/record.js";
+import { TRIAL_ID } from "./state.js";
 
 const text = z.string().trim().min(1).max(8000);
 // No token count in a brief (the harness audit of 9 December 2026): the lead had to guess one, and the engine counts
@@ -115,12 +116,13 @@ export function createTeam(deps: TeamDeps) {
     }
     return results;
   };
-  const apply = async (g: Record<string, unknown>) => {
+  const applyOnce = async (g: Record<string, unknown>) => {
     const card = validateCard(g.card, { acknowledgedRisk: true });
     let id: string;
     let before: TrialResult[] = [];
     if (g.kind === "make") {
       const made = proposeSchema.parse({ id: g.id, name: g.name, look: g.look, card });
+      if (TRIAL_ID.test(made.id)) return { status: "refused" as const, message: "That name is kept for Tavi's own trial copies. Please choose another name." };
       if (getBot(made.id)) return { status: "refused" as const, message: "That bot already exists. Please review a fresh request." };
       // The turn layer keeps this bot out of live work until activateBot is called.
       const bot = await deps.makeBot({ id: made.id, name: made.name, look: made.look, servers: [...new Set([...card.servers, "team"])], primary: card.choice, fallbacks: card.fallbacks, computer: card.computer, role: card.purpose, card, trialOnly: true });
@@ -144,6 +146,24 @@ export function createTeam(deps: TeamDeps) {
     const resultWords = (r: TrialResult | undefined) => r ? `${r.ok ? "Passed" : "Needs attention"}. ${r.answer}\nTools: ${r.tools?.join(", ") || "None"}\nUsage: ${r.usage}; time: ${r.ms} milliseconds.` : "No earlier card.";
     deps.message(String(g.by), `Job card for ${getBot(id)?.name ?? id}: ${passed ? "trials passed; the card is live" : "trials need attention; the proposed card is not live"}.\n${card.trials.map((trial, i) => `Trial ${i + 1}: ${trial.ask}\nGood answer: ${trial.goodAnswer}\nBefore: ${resultWords(before[i])}\nAfter: ${resultWords(after[i])}`).join("\n\n")}`);
     return { bot: id, passed, before, after, status: "verified" as const, message: passed ? "The approved job card passed its trials and is live." : "The trial results are back with the lead. The proposed card is not live." };
+  };
+  // One run of a bot's trials at a time. A card approved again while its trials are still running (a second tap on an
+  // approval that sat on "sending", the same card asked for again) joins the run already going and gets its result; a
+  // different card for that bot is refused in plain words. Two runs at once made two trial copies of one bot, and their
+  // screens ran the check between screens out of time (9 December 2026).
+  const running = new Map<string, { key: string; result: ReturnType<typeof applyOnce> }>();
+  const apply = (g: Record<string, unknown>): ReturnType<typeof applyOnce> => {
+    const id = g.kind === "make" ? g.id : g.bot;
+    let key: string | undefined;
+    try { key = JSON.stringify([g.kind, id, validateCard(g.card, { acknowledgedRisk: true }), g.base ?? null]); } catch { /* applyOnce says what is wrong */ }
+    if (typeof id !== "string" || key === undefined) return applyOnce(g);
+    const now = running.get(id);
+    if (now) return now.key === key ? now.result : Promise.resolve({ status: "refused" as const,
+      message: `${getBot(id)?.name ?? "That bot"}'s job card is already being tried. Its result comes back when that trial finishes; ask again then if this change is still wanted.` });
+    const result = applyOnce(g);
+    running.set(id, { key, result });
+    void result.catch(() => undefined).finally(() => { if (running.get(id)?.result === result) running.delete(id); });
+    return result;
   };
   registerOperation(operation, {
     account: "Tavi", declined: "No bot or job card was changed.",
@@ -259,6 +279,7 @@ export function createTeam(deps: TeamDeps) {
         const by = onlyLead(ctx).id;
         const card = validateCard(a.card, { acknowledgedRisk: true });
         if (getBot(a.id)) throw new Error("That bot is already on the team.");
+        if (TRIAL_ID.test(a.id)) throw new Error("That name is kept for Tavi's own trial copies. Choose another.");
         return { approval: requestOperationApproval(operation, { ...a, card, kind: "make", by }, { jobId: ctx.turn.job_id ?? undefined }).id };
       }),
       wrap("change_job_card", "Put a revised card to the owner, then replay its trial examples.", changeSchema.shape, (a) => {

@@ -12,7 +12,8 @@ process.env.LH_FAKE_BRAIN = "1";
 process.env.LH_V3_DATA = TEST_DIR;
 process.env.DOTENV_CONFIG_PATH = path.join(TEST_DIR, "no-env-file");
 
-export async function rig(engine?: Engine, options: Partial<HqOptions> = {}, startChecks = 0) {
+/** answer: a test's own answer to a request the made-up safety switch receives (undefined: the usual answer). */
+export async function rig(engine?: Engine, options: Partial<HqOptions> = {}, startChecks = 0, answer?: (method: string, route: string) => { status: number; value: unknown } | undefined) {
   const { GuardClient } = await import("../../src/hq/guardClient.js");
   const { startHq, stopHq } = await import("../../src/hq/hq.js");
   const { fakeHermes, fakeAccountProtection } = await import("../fake-hermes.js");
@@ -36,6 +37,8 @@ export async function rig(engine?: Engine, options: Partial<HqOptions> = {}, sta
     if (![relayKey, localKey].some((key) => req.headers.authorization === `Bearer ${key}`)) return json(401, { error: "The access key was refused." });
     let text = ""; for await (const chunk of req) text += chunk;
     const data = JSON.parse(text || "{}");
+    const own = answer?.(req.method ?? "GET", route);
+    if (own) return json(own.status, own.value);
     if (req.method === "PUT" && route.endsWith("/config.yaml")) files.set(route, data.content);
     if (route === "/events") {
       res.writeHead(200, { "Content-Type": "text/event-stream" }); res.flushHeaders(); events.add(res);
