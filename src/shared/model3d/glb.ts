@@ -18,7 +18,7 @@ export type ModelJson = {
 };
 
 export function modelFiles(m: ModelPayload, title: string): { glb: Uint8Array; json: ModelJson } {
-  const built = buildModel(m, { mesh: true });
+  const built = buildModel(m, { mesh: true, spread: true });
   const bin: Uint8Array[] = [];
   let binLen = 0;
   const views: Record<string, unknown>[] = [];

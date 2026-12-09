@@ -21,6 +21,8 @@ export type ModelFacts = {
   /** What stops it working (Stage 19.8): it isn't shown until these are fixed. And what's odd but possible. */
   errors: string[];
   warnings: string[];
+  /** Set when no part was given a move for the pulled-apart view and each was given one straight out from the middle. */
+  pulled_apart?: string;
   ms: number;
 };
 
@@ -208,6 +210,8 @@ export function checkModel(m: ModelPayload, built?: BuiltModel): ModelFacts {
       if (!piece && (clash || crossing || (boxesOverlap(A.bbox, B.bbox, -TOUCH_MM) && near(tris[i], tris[j], TOUCH_MM)))) touching[i] = touching[j] = true;
     }
   const cuts: ModelFacts["cuts"] = [];
+  const solid = parts.filter((p) => p.polys.length);
+  const noMoves = solid.length > 1 && solid.every((p) => p.apart.every((v) => v === 0));
   parts.forEach((p, i) => p.cutEffects.forEach((e) => cuts.push({ part: label[i], cut: e.cut, problem: e.problem })));
   return {
     size_mm: Number.isFinite(b.bbox.min[0]) ? r1v(boxSize(b.bbox)) : [0, 0, 0],
@@ -216,6 +220,7 @@ export function checkModel(m: ModelPayload, built?: BuiltModel): ModelFacts {
     floating: parts.length > 1 && !piece ? parts.filter((p, i) => !touching[i] && p.polys.length).map((p) => p.name) : [],
     cuts,
     ...fixingProblems(m, b, clashes, pairs),
+    ...(noMoves && !piece ? { pulled_apart: "No part has a move for the pulled-apart view (apart), so each part just moves straight out from the middle. To pull it apart the way it goes together, show it again with apart set on the parts." } : {}),
     ms: Math.round(performance.now() - t0 + b.ms),
   };
 }

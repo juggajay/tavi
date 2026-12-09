@@ -36,7 +36,14 @@ export type BuiltPart = {
   edges?: Float32Array;
 };
 
-export type BuiltModel = { parts: BuiltPart[]; bbox: Box3; bboxApart: Box3; ms: number };
+export type BuiltModel = {
+  parts: BuiltPart[];
+  bbox: Box3;
+  bboxApart: Box3;
+  ms: number;
+  /** No part was given a move for the pulled-apart view, so each was given one straight out from the middle. */
+  autoApart?: true;
+};
 
 export const TIMBER: ModelMaterial[] = ["pine", "hardwood", "oak", "walnut"];
 const VOL_TOL = 0.5; // mm³: a cut that changes less than this removed nothing
@@ -100,18 +107,41 @@ export function buildPart(part: ModelPart, opts: { mesh?: boolean } = {}): Built
   return out;
 }
 
-export function buildModel(m: ModelPayload, opts: { mesh?: boolean } = {}): BuiltModel {
+/**
+ * A model of several parts where no part was given a move for the pulled-apart view: "pull apart" would show it still
+ * together. Each part is given a move straight out from the middle of the model (one sitting at the middle goes up),
+ * far enough to stand clear, so the parts can always be seen one by one. A model with any move of its own is left as
+ * made. Says whether it gave the moves.
+ */
+function movesFromMiddle(parts: BuiltPart[], bbox: Box3): true | undefined {
+  if (parts.length < 2 || parts.some((p) => p.apart.some((v) => v !== 0))) return undefined;
+  const mid = bbox.min.map((v, i) => (v + bbox.max[i]) / 2), span = Math.max(...boxSize(bbox), 1);
+  let atMiddle = 0;   // parts sitting at the middle go up one above the other
+  for (const p of parts) {
+    const d = p.bbox.min.map((v, i) => (v + p.bbox.max[i]) / 2 - mid[i]), far = Math.hypot(d[0], d[1], d[2]);
+    if (far < span * 0.02) { p.apart = [0, 0, Math.round(span * 0.35 * ++atMiddle)]; continue; }
+    const move = Math.max(far * 0.6, span * 0.2) / far;
+    p.apart = [Math.round(d[0] * move), Math.round(d[1] * move), Math.round(d[2] * move)];
+  }
+  return true;
+}
+
+/**
+ * spread: for what is looked at in 3D (the viewer, the pictures): a model with no pull-apart moves is given them, so
+ * "pull apart" always shows the parts one by one. Left off for the checks, the cut list and the shop drawings, which
+ * read a model exactly as it was made.
+ */
+export function buildModel(m: ModelPayload, opts: { mesh?: boolean; spread?: boolean } = {}): BuiltModel {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const parts = m.parts.map((p) => buildPart(p, opts));
   const bbox = emptyBox();
   const bboxApart = emptyBox();
-  for (const p of parts) {
-    if (!Number.isFinite(p.bbox.min[0])) continue;
-    grow(grow(bbox, p.bbox.min), p.bbox.max);
-    for (const c of [p.bbox.min, p.bbox.max]) grow(bboxApart, [c[0] + p.apart[0], c[1] + p.apart[1], c[2] + p.apart[2]]);
-  }
+  const solid = parts.filter((p) => Number.isFinite(p.bbox.min[0]));
+  for (const p of solid) grow(grow(bbox, p.bbox.min), p.bbox.max);
+  const autoApart = opts.spread ? movesFromMiddle(solid, bbox) : undefined;
+  for (const p of solid) for (const c of [p.bbox.min, p.bbox.max]) grow(bboxApart, [c[0] + p.apart[0], c[1] + p.apart[1], c[2] + p.apart[2]]);
   const ms = (typeof performance !== "undefined" ? performance.now() : Date.now()) - t0;
-  return { parts, bbox, bboxApart, ms };
+  return { parts, bbox, bboxApart, ms, ...(autoApart ? { autoApart } : {}) };
 }
 
 /* ---------------- closing the little gaps cutting leaves (T-junctions) ---------------- */

@@ -38,7 +38,7 @@ export const LINE_VIEW_PARTS = 400;
 export const tooBigToDraw = (model: ModelPayload) => !!model.arrangement && model.parts.length > LINE_VIEW_PARTS;
 
 /** Draw only the requested views, keeping the same part numbers in every picture. */
-export function modelLineViews(model: ModelPayload, views?: readonly LookView[], built = buildModel(model)): ModelLinePicture[] {
+export function modelLineViews(model: ModelPayload, views?: readonly LookView[], built = buildModel(model, { spread: true })): ModelLinePicture[] {
   // an arrangement: a plan from the top to check where each piece sits, and a three-quarter view (only the plan when big)
   const want: readonly LookView[] = tooBigToDraw(model) ? ["top"] : views ?? (model.arrangement ? ["top", "iso"] : model.parts.length > 1 ? ["front", "side", "iso", "apart"] : ["front", "side", "top", "iso"]);
   const selected = [...new Set(want)].filter((v) => v !== "apart" || model.parts.length > 1).slice(0, 4);

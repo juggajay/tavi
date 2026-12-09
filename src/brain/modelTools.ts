@@ -38,6 +38,7 @@ export function factsFor(f: ModelFacts & { repair?: import("../shared/model3d/re
     floating: f.floating.length ? f.floating : undefined,
     cuts_that_did_nothing_useful: f.cuts.length ? f.cuts : undefined,
     warnings: f.warnings.length ? f.warnings : undefined,
+    pulled_apart: f.pulled_apart,
     check: trouble
       ? "Read these before you say anything: fix a clash, a floating part or a useless cut you didn't mean (show it again with replaces), or say plainly why it's meant (an exploded view, a deliberate gap)."
       : "No clashes, nothing floating.",

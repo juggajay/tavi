@@ -267,7 +267,7 @@ export class Viewer3D {
     this.tex = new TextureCache(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
 
     // The model: one group per part (its mesh and its edge lines), so pulling apart moves both.
-    this.built = buildModel(payload, { mesh: true });
+    this.built = buildModel(payload, { mesh: true, spread: true });
     this.dims = payload.dims ?? [];
     const edgeMat = new THREE.LineBasicMaterial({ color: 0x1a140e, transparent: true, opacity: 0.32 });
     this.disposables.push(edgeMat);
