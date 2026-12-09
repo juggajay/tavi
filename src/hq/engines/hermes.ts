@@ -227,10 +227,17 @@ export class HermesEngine implements Engine {
       if (!canStart()) return this.blocked();
       // A turn may have started while the health reply was on its way.
       if (changed && this.busy()) { this.scheduleQuiet(); return this.pending(); }
-      if (changed && healthy) await this.guard.stopProcess("lh-team");
+      // Stop it for changed settings, and also when it is not answering: its program can be running without its
+      // port (it starts, finds the port held for a moment, gives the port up for good and stays alive), and asking
+      // the guard to start a program that is already running changes nothing.
+      // Never while a bot is working: one slow health reply must not end a turn. It is tried again when the team is quiet.
+      if (changed || (!healthy && !this.busy())) await this.guard.stopProcess("lh-team");
       if (!canStart()) return this.blocked();
       if (!healthy || changed) await this.guard.startProcess("lh-team");
-      const end = Date.now() + (this.options.startupMs ?? 90000);
+      // The real engine has taken 99 seconds to answer. While this waits, no other bot's set-up goes on to its
+      // screen check, which holds the engine's port for its own seconds: at 90 the wait ended just before the
+      // engine tried to take the port, and the check had it.
+      const end = Date.now() + (this.options.startupMs ?? 240_000);
       do {
         if (!canStart()) return this.blocked();
         if (await this.healthy(Math.max(1, Math.min(this.options.requestTimeoutMs ?? 1500, end - Date.now())))) {

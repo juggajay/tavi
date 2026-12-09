@@ -23,6 +23,8 @@ const kinds: Record<string, { script: string; stop: string }> = {
 };
 const backoff = [2000, 5000, 15000, 60000];
 
+/** The time the check between bots' screens may take. It stays inside the 120 seconds the app waits for the guard. */
+const SCREEN_CHECK_MS = 100_000;
 export class Guard extends EventEmitter {
   readonly store: Store;
   saved: Saved;
@@ -139,9 +141,9 @@ export class Guard extends EventEmitter {
     try { await fn(); return true; }
     catch { try { this.audit("step-failed", "guard", `Could not ${name}.`); } catch {} return false; }
   }
-  private async checked(user: string, script: string, args: string[] = [], stdin?: string) {
+  private async checked(user: string, script: string, args: string[] = [], stdin?: string, timeoutMs?: number) {
     const version = this.version; this.assertOpen(version);
-    const result = await this.command(user, script, args, stdin);
+    const result = await this.command(user, script, args, stdin, timeoutMs);
     if (version !== this.version || this.saved.level !== "open" || this.stopping) {
       // A command that was already on its way must not undo a safety raise.
       if (this.saved.level === "open") await this.step("finish stopping the Linux space", () => this.terminate());
@@ -463,7 +465,11 @@ export class Guard extends EventEmitter {
       try {
         await this.checked("root", scripts.screenBoot);
         await this.checked("root", scripts.fence, [], fenceInput(listed));
-        await this.checked("root", scripts.screenProbe);
+        // This check takes longer with every screen: each bot tries every port, and each refused try in the second
+        // address family waits a quarter of a second. Four bots take about 25 seconds and six about 40, so the
+        // usual 30 ran out when two trial copies of a bot were being tried; the bots were walled off, and every
+        // reopening ran out again. Running out of time is still a failure.
+        await this.checked("root", scripts.screenProbe, [], undefined, SCREEN_CHECK_MS);
       } catch (error) { this.fencedUsers.clear(); throw error; }
       // Only bots still on the list: one taken off while this ran is not given its answer back.
       this.fencedUsers = new Set(listed.map((p) => p.user).filter((user) => this.ports.has(user)));
