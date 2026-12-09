@@ -16,7 +16,7 @@ const ctx = newTurnCtx(); ctx.bot = lead.id;
 const card: JobCard = { version: 1, purpose: "Compare travel choices", notFor: "Booking or paying", handsBack: "A sourced comparison", example: "Two choices and their costs", given: "Dates and places", servers: ["calc", "show"], stopAndAsk: "When dates are missing", choice: lead.primary, fallbacks: [], computer: false, trials: [{ ask: "Compare two short trips", goodAnswer: "Clear choices with costs" }], privateInfo: "none" };
 const views = new Map<string, ApprovalView>();
 const off = onBrokerEvent((e) => { if (e.type === "approval") views.set(e.approval.id, e.approval); });
-const messages: { bot: string; text: string }[] = [];
+const messages: { bot: string; text: string }[] = [], notes: { bot: string; text: string }[] = [];
 const made: string[] = [], activated: string[] = [], trials: { bot: string; test: boolean; purpose: string; ask: string }[] = [];
 const starts = new Map<string, HandOverRun>();
 const pending = new Map<string, () => void>();
@@ -30,6 +30,7 @@ const deps: TeamDeps = {
   runTrial: async (input) => { trials.push({ bot: input.bot, test: input.test, purpose: input.card.purpose, ask: input.trial.ask }); if (trialThrows) throw new Error("A private failure detail"); return { ok: trialOK, answer: input.card.purpose, usage: 100, ms: 50 }; },
   startHandOver: async (input) => { starts.set(input.job, input); await new Promise<void>((resolve) => { pending.set(input.job, resolve); input.signal.addEventListener("abort", () => resolve(), { once: true }); }); },
   message: (bot, text) => messages.push({ bot, text }),
+  note: (bot, text) => notes.push({ bot, text }),
   askOwner: async (input) => { asked.push(input); }, live: () => busy,
 };
 const team = createTeam(deps);
@@ -110,8 +111,13 @@ try {
   await approve(riskRequest.approval);
   assert.equal(currentCard("risky")?.privateInfo, "named");
 
-  const brief = { to: "travel", aim: "Compare the available travel choices", scope: "Two routes for the dates given", given: "Places and dates only", done: "Two clear choices with checked costs", form: "A short table and sources", minutes: 5, usage: 1000 };
-  for (const bad of [{ to: lead.id }, { to: "missing" }, { aim: "Too short" }, { done: "Too short" }, { usage: 0 }, { minutes: 0 }, { scope: undefined }, { given: undefined }, { form: undefined }]) assert.ok((await call("hand_over", { ...brief, ...bad })).error);
+  const brief = { to: "travel", aim: "Compare the available travel choices", scope: "Two routes for the dates given", given: "Places and dates only", done: "Two clear choices with checked costs", form: "A short table and sources", minutes: 5 };
+  for (const bad of [{ to: lead.id }, { to: "missing" }, { aim: "Too short" }, { done: "Too short" }, { minutes: 0 }, { minutes: 61 }, { scope: undefined }, { given: undefined }, { form: undefined }]) assert.ok((await call("hand_over", { ...brief, ...bad })).error);
+  // A brief no longer carries a guessed token count: one sent anyway is left out, and the far backstop is worked out in code.
+  const guessed = await call("hand_over", { ...brief, usage: 1000 }); await tick();
+  assert.ok(guessed.job, guessed.error); assert.equal(guessed.usage, undefined);
+  assert.equal((starts.get(guessed.job)!.brief as Record<string, unknown>).usage, undefined);
+  await call("stop_job", { job: guessed.job });
   busy = { busy: true, queued: 2 };
   assert.match((await call("hand_over", brief)).error, /two jobs waiting/);
   busy = { busy: false, queued: 0 };
@@ -174,24 +180,28 @@ try {
   assert.equal(starts.get(chain3.job)?.signal.aborted, true);
   assert.ok((await call("hand_back", receipt, c3)).error);
 
+  // The far backstop: twenty million tokens for each dollar of the per-job setting (work.max_usd, 6 by default), as
+  // longer work has. A sub-job shares what its parent has left.
+  const backstop = 120_000_000;
   const budgetParent = await call("hand_over", brief); await tick();
-  starts.get(budgetParent.job)!.progress(400);
+  starts.get(budgetParent.job)!.progress(backstop - 1000);
   const budgetCtx = newTurnCtx(); budgetCtx.bot = "travel"; budgetCtx.turn.job_id = budgetParent.job;
-  const budgetChild = await call("hand_over", { ...brief, to: second.id, usage: 900 }, budgetCtx); await tick();
-  assert.equal(budgetChild.usage, 600);
+  const budgetChild = await call("hand_over", { ...brief, to: second.id }, budgetCtx); await tick();
   assert.ok(starts.get(budgetChild.job)!.brief.minutes <= brief.minutes);
-  starts.get(budgetChild.job)!.progress(600);
+  starts.get(budgetChild.job)!.progress(1000);
   assert.equal((await call("job_status", { job: budgetParent.job })).state, "stopped");
-  assert.equal((await call("job_status", { job: budgetParent.job })).used, 1000);
+  assert.equal((await call("job_status", { job: budgetParent.job })).used, backstop);
+  assert.match(messages.at(-1)!.text, /usage backstop of about 120 million tokens/);
   const queued = [];
   for (let i = 0; i < 3; i++) queued.push(await call("hand_over", brief));
   assert.match((await call("hand_over", brief)).error, /two jobs waiting/);
   for (const job of queued) await call("stop_job", { job: job.job });
 
   const limited = await call("hand_over", brief); await tick();
-  starts.get(limited.job)!.progress(brief.usage);
+  starts.get(limited.job)!.progress(backstop);
   assert.equal((await call("job_status", { job: limited.job })).state, "stopped");
   assert.equal(starts.get(limited.job)!.signal.aborted, true);
+  assert.equal((starts.get(limited.job)!.signal.reason as { limit?: string }).limit, "usage", "the limit is named on the stop, for the turn record");
   const usageBad = await call("hand_over", brief); await tick();
   starts.get(usageBad.job)!.progress(NaN);
   assert.equal((await call("job_status", { job: usageBad.job })).state, "failed");
@@ -201,10 +211,26 @@ try {
   const timed = await call("hand_over", { ...brief, minutes: 1 }); await tick();
   mock.timers.tick(60_001);
   assert.equal((await call("job_status", { job: timed.job })).state, "stopped");
-  const stalled = await call("hand_over", { ...brief, minutes: 5 }); await tick();
-  mock.timers.tick(120_001);
+  // Both bots are told plainly that a limit stopped it, and which.
+  assert.match(messages.at(-1)!.text, /time limit of 1 minute\b/);
+  assert.equal(notes.at(-1)?.bot, "travel"); assert.match(notes.at(-1)!.text, /time limit of 1 minute\b/);
+  // The stall rule: a tool starting, running or finishing is progress, and the limit is the engine's own silence window
+  // (630 seconds), so one long tool call cannot end a job. Waiting in the bot's queue counts only against its minutes.
+  const stalled = await call("hand_over", { ...brief, minutes: 60 }); await tick();
+  const stalledRun = starts.get(stalled.job)!;
+  mock.timers.tick(700_000);
+  assert.equal((await call("job_status", { job: stalled.job })).state, "running", "not begun yet: only the minutes count");
+  stalledRun.activity!({ type: "tool", phase: "start", id: "long", name: "render_model" });
+  mock.timers.tick(900_000);
+  assert.equal((await call("job_status", { job: stalled.job })).state, "running", "a tool still running is progress");
+  stalledRun.activity!({ type: "tool", phase: "end", id: "long", name: "render_model", ok: true });
+  mock.timers.tick(629_000);
+  assert.equal((await call("job_status", { job: stalled.job })).state, "running");
+  mock.timers.tick(2_000);
   assert.equal((await call("job_status", { job: stalled.job })).state, "stopped");
-  assert.ok(messages.at(-1)?.text.includes("no progress"));
+  assert.match(messages.at(-1)!.text, /nothing happened in it for ten and a half minutes/);
+  assert.match(notes.at(-1)!.text, /nothing happened in it for ten and a half minutes/);
+  assert.equal((stalledRun.signal.reason as { limit?: string }).limit, "stall");
   mock.timers.reset();
 
   const beforeDry = { made: made.length, trials: trials.length, views: views.size, messages: messages.length, asked: asked.length, cards: db.prepare("SELECT * FROM bot_cards").all(), memories: db.prepare("SELECT * FROM memories").all(), about: aboutCard() };

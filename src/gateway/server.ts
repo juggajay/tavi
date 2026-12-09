@@ -53,6 +53,7 @@ import { handleAppLink, handleLinkSetup, keepFound, usePhoneBase } from "./appLi
 import { hostRefused, hostServed, ownPageOnly, ownPageRefused, refreshTailnet, servedAt } from "./hosts.js";
 import { createAppVoice, type AppCaller } from "./appVoice.js";
 import { handleShopRoute } from "../drawings/shop.js";
+import { handleCadRoute } from "../cad/route.js";
 import { checkedPad, checkedPick, describeScreen, sheetPickWords } from "./surface.js";
 import { sheetForPad } from "../store/pad-sheet.js";
 import { uiBuild } from "./build.js";
@@ -1191,6 +1192,8 @@ const server = createServer(async (req, res) => {
     // pictures of a model the assistant asked to look at (Stage 9.3), from whichever app has it on screen
     const modelPics = /^\/api\/v2\/model\/(itm_[\w]{1,40})\/pictures$/.exec(url.pathname);
     if (modelPics && req.method === "POST") return void (await handleModelPicture(req, res, url, modelPics[1], { send }));
+    // the CAD engine's exact shapes for a model on screen (src/cad/route.ts), read only, phone or PC like the item itself
+    if (await handleCadRoute(req, res, url, send)) return;
     // the sketch pad as the owner's screen is drawing it: a picture a bot asked to see, or one he sent with Show.
     // Held in memory for the bot and never kept (padLink.ts).
     if (req.method === "POST" && url.pathname === "/api/v2/pad/picture") return void (await handlePadPicture(req, res, url, { send }));

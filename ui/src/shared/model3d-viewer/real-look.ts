@@ -53,10 +53,11 @@ function ease(m: THREE.MeshStandardMaterial) {
   m.customProgramCacheKey = () => "tavi-ease-1";
   return m;
 }
-/** The eased-edge attributes on a part's geometry (once). */
-export function easeGeometry(g: THREE.BufferGeometry, positions: Float32Array, normals: Float32Array) {
+/** The eased-edge attributes on a part's geometry (once), from its own corners: a plain board's, or the CAD engine's
+ *  exact shape once it has swapped in (three corners a triangle either way). */
+export function easeGeometry(g: THREE.BufferGeometry) {
   if (g.getAttribute("easeD")) return;
-  const e = edgeEase(positions, normals);
+  const e = edgeEase(g.getAttribute("position")!.array as Float32Array, g.getAttribute("normal")!.array as Float32Array);
   g.setAttribute("easeD", new THREE.BufferAttribute(e.d, 3));
   g.setAttribute("easeA", new THREE.BufferAttribute(e.a, 3));
   g.setAttribute("easeB", new THREE.BufferAttribute(e.b, 3));

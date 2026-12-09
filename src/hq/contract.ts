@@ -53,10 +53,12 @@ export type EngineEvent =
   | { type: "tool"; phase: "start" | "end"; id: string; name: string; input?: unknown; ok?: boolean; summary?: string }
   /** A plain status line from the engine itself (connecting, retrying, switched model). */
   | { type: "status"; text: string }
-  | { type: "usage"; input: number; output: number; engine: EngineChoice }
+  /** `cached`: how many of the input tokens the service read from its cache, only when the engine says. */
+  | { type: "usage"; input: number; output: number; cached?: number; engine: EngineChoice }
   /** The whole answer, once, at the end. */
   | { type: "done"; text: string; engine: EngineChoice }
-  | { type: "failed"; reason: FailReason; message: string; resetsAt?: string | null };
+  /** `refused`: the model or its service declined the request itself (not a limit, not a fault). */
+  | { type: "failed"; reason: FailReason; message: string; resetsAt?: string | null; refused?: boolean };
 
 export type FailReason =
   /** Nobody is signed in to this provider for this bot. */
@@ -128,6 +130,10 @@ export type Live = {
   steps: number;
   queued: number;
 };
+
+/** How long the engine's stream may stay silent before a turn is treated as frozen: the ten-minute tool wait and its
+ *  connection time. A handed-over job's stall rule uses the same window. */
+export const ENGINE_SILENCE_MS = 630_000;
 
 /** Ports and names fixed by the plan. */
 export const PORTS = { guard: 3091, toolbox: 3090, hq: 3100, gatewayBase: 8650, vncBase: 5910, cdpBase: 9210 } as const;

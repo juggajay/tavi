@@ -10,7 +10,7 @@ import type { Origin, HqSafety, HqEngine } from "../shared/protocol.js";
 import { GuardClient, type GuardState } from "./guardClient.js";
 import { listBots, getBot, leadBot, botGroups, seedTeam, toolboxToken, newConversation, createBot, updateBot, removeBot, teamGatewayKey } from "./bots.js";
 import { currentCard, saveCard, dangerousThree, type JobCard } from "./cards/index.js";
-import { installTeam, teamService, type HandOverRun, type TrialResult } from "./team/index.js";
+import { installTeam, minutesWords, teamService, type HandOverRun, type TrialResult } from "./team/index.js";
 import { isActive, trialOnly } from "./team/state.js";
 import { readEngineOptions } from "./team/engines.js";
 import { HermesEngine, BuiltinEngine, limits, standingFor } from "./engines/index.js";
@@ -27,6 +27,7 @@ import { adequacyClaim, RESAY, withoutClaimSentences } from "../brain/claims.js"
 import { setTaskRunner, onSteer, workDoing, workLimits, turnFinished, type TaskSpec } from "../brain/tasks.js";
 import { WORK_GO, OPEN_WORK_RULES } from "../brain/rules.js";
 import { addUsage } from "./turns/usage.js";
+import { LimitStop, turnRecorder } from "./turns/record.js";
 import { ourToolName } from "./toolbox/config.js";
 import { limitSentence } from "../brain/limit.js";
 import { progressLabel } from "../brain/brain.js";
@@ -46,6 +47,9 @@ import { wireFinds } from "./finds/wiring.js";
 import { installWebLevel } from "../web/index.js";
 import { createQuietTurns } from "./turns/quiet.js";
 import { updateState } from "../updates/check.js";
+import { problemsThisWeek } from "../store/problems.js";
+/** How many problems the bots reported this week, for the desktop's quiet line; never a reason for the state to fail. */
+const weekProblems = () => { try { return problemsThisWeek(); } catch { return 0; } };
 import { installBringIn } from "../drawings/bringIn.js";
 import { installPc } from "./pc/access.js";
 import { mayHaveAccess } from "./pc/routes.js";
@@ -120,7 +124,7 @@ export function saidPart(text: string): string {
   return text.slice(from, facts < 0 ? undefined : from + facts).replace(/^[\s*]+|[\s*]+$/g, "");
 }
 type WorkRun = { bot: string; computer: boolean; spec: TaskSpec; controller: AbortController; test: boolean; messages: string[]; total: number; done: Promise<void>; started: boolean; doing: string | null; since: string; steps: number };
-type BotTurn = Parameters<typeof beginBotTurn>[1] & { given_items?: string[] };
+type BotTurn = Parameters<typeof beginBotTurn>[1] & { given_items?: string[]; question?: boolean };
 type ManagedTurn = { job?: string; signal?: AbortSignal; brief?: string; background?: boolean; bot?: string; text?: string; title?: string; test?: boolean; firstSeq?: number; given_items?: string[]; event?: (e: EngineEvent) => void };
 export class Hq extends EventEmitter {
   readonly guard: GuardClient;
@@ -236,12 +240,18 @@ export class Hq extends EventEmitter {
             input = { ...input, lane, instructions: input.instructions +
               (lane === "work" && b.computer ? "\nYour computer is busy with the running job. You have no computer tools here; offer to wait for that job or stop it first." : "") +
               (!this.pendingTurns.get(b.id)?.test ? "\n\n" + base.conversationContext(b) : "") };
-            await this.withBot(b.id, together, () => engine.run(b, { ...input,
+            // One record per engine turn (turns/record.ts), in the lane it belongs to.
+            const pending = this.pendingTurns.get(b.id);
+            const record = turnRecorder({ bot: b.id, choice: input.choice, test: !!pending?.test, ref: managed?.job ?? job ?? null,
+              lane: pending?.question ? "question" : managed?.brief ? "hand-over" : managed?.background || pending?.background ? "routine" : "chat" });
+            let ran = false;
+            await this.withBot(b.id, together, () => { ran = true; return engine.run(b, { ...input,
               ...(managed?.background ? { conversation: `lh-${b.id}-routine-${managed.job}`, instructions: input.instructions + "\nThis is separate scheduled work. Return the requested decision." } :
                 managed?.brief ? { conversation: `lh-${b.id}-brief-${managed.job}`, instructions: "This is a separate job from another bot. Use only this brief and your job card.\n" + managed.brief } :
                 { instructions: input.instructions + "\n\n" + OPEN_WORK_RULES + (details ? `\n\nDetails supplied with this request:\n${details}` : "") }),
-            }, (event) => { managed?.event?.(event); on(event); }, together),
+            }, (event) => { record.event(event); managed?.event?.(event); on(event); }, together); },
               managed?.job && !managed.background ? { ...this.pendingTurns.get(b.id)!, job_id: managed.job, given_items: managed.given_items } : undefined, lane);
+            if (ran) record.end(together);
             if (together.aborted) on({ type: "failed", reason: "stopped", message: "Stopped." });
           } finally { this.chatLanes.delete(b.id); this.engineStops.delete(stop); }
         } };
@@ -413,6 +423,8 @@ export class Hq extends EventEmitter {
         return this.turns.askBot(input);
       },
       message: (bot, text, o) => { if (!this.closed && !this.stopped) this.ask(bot, { text, via: "bot", from: "other-bot", who: "Team", origin: null, ...(o?.unasked ? { unasked: true } : {}) }); },
+      // A line in the bot's own conversation, read with its next turn: a handed-over job it was doing stopped at a limit.
+      note: (bot, text) => { if (!this.closed && getBot(bot)) this.turns.post(bot, { kind: "message", from: "system", text }); },
       askOwner: async ({ bot, question, why, unasked }) => {
         this.publish({ type: "hq_question", bot, question, why });
         const lead = leadBot();
@@ -691,10 +703,12 @@ export class Hq extends EventEmitter {
   }
   private async startHandOver(input: HandOverRun) {
     const brief = JSON.stringify(input.brief, null, 2);
+    // The job's real limits, in plain words where it starts (harness audit, 9 December 2026).
+    const limits = `This job may take up to ${minutesWords(input.brief.minutes)}, then it stops and both of you are told. It can ask up to five questions in all with ask_bot (with any jobs it hands on); each waits up to two minutes for an answer.`;
     let usage = 0;
     const turn = this.managedTurn(input.to, { text: brief, via: "bot", from: "other-bot", who: getBot(input.from)?.name ?? input.from, origin: null, ...(input.unasked ? { unasked: true } : {}) }, {
-      job: input.job, signal: input.signal, brief, given_items: input.given_items,
-      event: (event) => { if (event.type === "usage") { usage += event.input + event.output; input.progress(usage); } },
+      job: input.job, signal: input.signal, brief: brief + "\n" + limits, given_items: input.given_items,
+      event: (event) => { input.activity?.(event); if (event.type === "usage") { usage += event.input + event.output; input.progress(usage); } },
     });
     await turn.done;
   }
@@ -740,7 +754,7 @@ export class Hq extends EventEmitter {
   async snapshot() {
     await this.guard.state().then((s) => { this.state = s; }).catch(() => { this.state = undefined; });
     return { on: true as const, bots: this.members().map(publicBot), live: this.turns.liveAll().filter((l) => isActive(l.bot) && !!getBot(l.bot)), safety: safetyOf(this.state),
-      guard: this.guard.guardDown() ? "down" : "up", toolbox: this.toolbox ? "up" : "off", limits: limits(), update: updateState(), access: this.pc?.switch.view() ?? null };
+      guard: this.guard.guardDown() ? "down" : "up", toolbox: this.toolbox ? "up" : "off", limits: limits(), update: updateState(), access: this.pc?.switch.view() ?? null, problems: weekProblems() };
   }
   async refreshSafety() {
     await this.guard.state().then((state) => { this.state = state; }).catch(() => { this.state = undefined; });
@@ -838,6 +852,8 @@ export class Hq extends EventEmitter {
     this.publishWork(botId);
     const progress = (line: string) => { run.doing = line; workDoing(spec.id, line); this.publishWork(botId); };
     const abort = () => run.controller.abort();
+    // A limit stops the job with its own name, so the turn record says which limit it was.
+    const stopAt = (limit: "time" | "steps" | "usage") => run.controller.abort(new LimitStop(limit));
     signal.addEventListener("abort", abort, { once: true }); if (signal.aborted) abort();
     const offSteer = onSteer(spec.id, (text) => run.messages.push(text));
     let timedOut = false;
@@ -850,6 +866,7 @@ export class Hq extends EventEmitter {
     let failure: string | undefined;
     let steps = 0;
     let heldLimit: string | undefined;
+    let begun = Date.now();
     const started = Date.now();
     const tools = new Map<string, { name: string; label: string; at: number; ms: number }>();
     let workSteps: ReturnType<typeof this.turns.workSteps> | undefined;
@@ -866,7 +883,8 @@ export class Hq extends EventEmitter {
       if (!run.controller.signal.aborted) {
         run.started = true; run.since = new Date().toISOString(); this.publishWork(botId);
         workSteps = this.turns.workSteps(botId, spec.id, spec.title, run.since, run.test);
-        timer = setTimeout(() => { timedOut = true; abort(); }, lim.ms);
+        begun = Date.now();
+        timer = setTimeout(() => { timedOut = true; stopAt("time"); }, lim.ms);
         startJob(spec.id, { current: false });
       }
       // Wait for the parent turn and give messages already queued by the owner first place.
@@ -881,19 +899,24 @@ export class Hq extends EventEmitter {
         if (run.controller.signal.aborted || this.guard.level() !== "open" || this.stopped) break;
         recent = rowsOf(botId, bot.generation, run.test && spec.fromTurn ? { test: true, scope: spec.fromTurn } : {}).slice(-20)
           .map((r) => r.body.kind === "message" ? `${r.body.from}: ${r.body.text}` : "").join("\n");
-        const instructions = `${recent}\n\n${WORK_GO(spec.title, spec.understood ?? spec.brief)}\n\nWork in small steps. Do one useful part now, then return. If there is more to do, end with [MORE]. Otherwise give the finished result in plain words, including the key facts.\n${run.messages.splice(0).map((s) => `The owner added: ${s}`).join("\n")}`;
-        let ended = false;
-        await this.withBot(botId, run.controller.signal, () => base.run(current, {
+        // The real time limit, said at the start and at each round with what is used and left (harness audit, 9 December).
+        const minutes = Math.max(1, Math.round(lim.ms / 60_000)), used = Math.floor((Date.now() - begun) / 60_000);
+        const clock = `Time so far: ${used} of about ${minutes} minutes used, about ${Math.max(0, minutes - used)} left.`;
+        const instructions = `${recent}\n\n${WORK_GO(spec.title, spec.understood ?? spec.brief, minutes)}\n\n${clock}\nWork in small steps. Do one useful part now, then return. If there is more to do, end with [MORE]. Otherwise give the finished result in plain words, including the key facts.\n${run.messages.splice(0).map((s) => `The owner added: ${s}`).join("\n")}`;
+        let ended = false, ran = false;
+        const record = turnRecorder({ bot: botId, lane: "work", choice: current.primary, test: run.test, ref: spec.id, round: step + 1 });
+        await this.withBot(botId, run.controller.signal, () => { ran = true; return base.run(current, {
           text: step ? "Carry on with the next part, or give the result if finished." : spec.brief,
           instructions, conversation, choice: current.primary, lane,
         }, (e) => {
+          record.event(e);
           const stepLabel = e.type === "tool" ? workSteps?.tool({ ...e, id: `${step}:${e.id}` }) : undefined;
           if (e.type === "tool" && e.phase === "start") {
             if (tools.has(`${step}:${e.id}`)) return;
             if (["tool_search", "tool_describe"].includes(ourToolName(e.name))) return;
             // A far backstop like the token count: a real job ran about twenty tool steps a minute, so 250 would have ended
             // a twelve-minute job. The owner's time limit is what ends a job.
-            if (++steps >= 3000) { heldLimit = "I stopped at this job's step limit."; abort(); }
+            if (++steps >= 3000) { heldLimit = "I stopped at this job's limit of 3,000 tool steps."; stopAt("steps"); }
             run.steps = steps;
             const name = ourToolName(e.name);
             if (!name.startsWith("mcp__")) noteBuiltinTool(botId, name, lane);
@@ -908,22 +931,24 @@ export class Hq extends EventEmitter {
             // Token totals come from Hermes. The subscription has no dollar price per token.
             run.total += e.input + e.output;
             if (!run.test) addUsage(botId, e.engine.provider, e.input, e.output, new Date());
-            if (run.total >= tokenLimit) { heldLimit = `I stopped at this job's usage limit (about ${Math.round(tokenLimit / 1_000_000)} million tokens).`; abort(); }
+            if (run.total >= tokenLimit) { heldLimit = `I stopped at this job's usage limit (about ${Math.round(tokenLimit / 1_000_000)} million tokens).`; stopAt("usage"); }
           }
           if (e.type === "done") { text = e.text; choice = e.engine; ended = true; }
           if (e.type === "failed") {
             failure = e.reason === "limit" ? limitSentence({ resets: e.resetsAt ?? null }).replace("Claude plan", `${current.primary.provider === "anthropic" ? "Claude" : "OpenAI"} plan`) : e.reason === "not_signed_in" ? "Sign in to this bot's subscription on the PC before asking it to work." : e.message || "The work could not finish.";
             ended = true;
           }
-        }, run.controller.signal), { job_id: spec.id, origin: spec.open ? spec.origin : null, test: run.test, background: true, given_items: from?.given_items, note: progress }, lane);
+        }, run.controller.signal); }, { job_id: spec.id, origin: spec.open ? spec.origin : null, test: run.test, background: true, given_items: from?.given_items, note: progress }, lane);
+        // The last round the loop allows, still asking for more, is the rounds backstop.
+        if (ran) record.end(run.controller.signal, step === 249 && !failure && ended && text.endsWith("[MORE]") ? { ended: "limit", limit: "rounds" } : undefined);
         if (failure || !ended || !text.endsWith("[MORE]")) break;
         await new Promise((resolve) => setTimeout(resolve, 0));
       }
       if (signal.aborted) return;
       if (heldLimit) failure = heldLimit + " " + text.replace(/\[MORE\]$/, "");
-      else if (timedOut) failure = "I stopped at this job's time limit. " + text.replace(/\[MORE\]$/, "");
+      else if (timedOut) failure = `I stopped at this job's time limit of ${Math.round(lim.ms / 60_000)} minutes. ` + text.replace(/\[MORE\]$/, "");
       else if (run.controller.signal.aborted || this.guard.level() !== "open" || this.stopped) failure = this.guard.level() !== "open" || this.stopped ? "Stopped by the safety switch." : "Stopped.";
-      else if (text.endsWith("[MORE]")) failure ??= "I stopped at this job's step limit. " + text.replace(/\[MORE\]$/, "");
+      else if (text.endsWith("[MORE]")) failure ??= "I stopped at this job's limit of 250 rounds. " + text.replace(/\[MORE\]$/, "");
       const spoken = failure ?? (saidPart(text) || "The work ended without an answer.");
       const limit = heldLimit ? heldLimit.includes("usage") ? "usage" : "steps" : timedOut ? "time" : text.endsWith("[MORE]") ? "steps" : undefined;
       const saved = db.prepare("SELECT summary FROM jobs WHERE id=?").get(spec.id) as { summary: string | null } | undefined;

@@ -41,13 +41,17 @@ export function pieceParts(source: ModelPayload, key: string): { parts: ModelPar
   const box = buildModel(source).bbox;
   if (!Number.isFinite(box.min[0])) return null;
   const ids = new Set<string>();
+  const renamed = new Map<string, string>();
   const parts = source.parts.map((p, i) => {
     let id = `${key}/${p.id}`;
     for (let n = i + 1; id.length > MAX_NAME || ids.has(id); n += source.parts.length) id = `${key}/${n}`;
     ids.add(id);
+    renamed.set(p.id, id);
     const { apart: _apart, place: _place, at = [0, 0, 0], ...rest } = p;
     return { ...rest, id, at: [at[0] - box.min[0], at[1] - box.min[1], at[2] - box.min[2]] as V3 };
   });
+  // a joint names its mate by id, so it follows the mate's new id (the CAD fields)
+  for (const p of parts) if (p.joints) p.joints = p.joints.map((j) => ({ ...j, mate: renamed.get(j.mate) ?? j.mate }));
   return { parts, size: boxSize(box) };
 }
 

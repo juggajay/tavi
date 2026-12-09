@@ -354,15 +354,15 @@ export async function pointAt(turn: TurnInfo, text: string) {
 
 const CHANGE_PAD_WORDS =
   "Change the open sketch pad, against read_pad's session and revision, as one Undo step for the owner. All the changes in one call pass, or none is made. " +
-  "The result carries a picture of the pad as his screen shows it after the change: look at it before you tell him it is done, and put right whatever is not as you meant. " +
+  "The result carries a picture of the pad as his screen shows it after the change. " +
   "Changes: add {thing}. set {id, ...} changes a thing where it stands: ink (dark, red, blue, green, grey), style (solid, dashed), weight (1 light, 2, 3 heavy), name, and by kind a line's a and b; a rectangle's x, y, w, h, rotation and fill (none, tint, hatch); an outline's points, closed and fill; a dimension's a, b, offset and side (left or right of a to b); a note's text, at and leader; an angle's at, from_deg and to_deg; a piece's at, rotation and hand. " +
   "length {id, mm, source, side?} gives a size. move {id, dx, dy}. turn {id, degrees}. note {id, text}. remove {id}, or {ids: [...]}, or {all: \"bot\"} for everything a bot drew. " +
   "replace {things: [...]} starts the drawing again in one step and keeps what the owner drew himself; send his_ink: \"remove\" with owner_asked: true only when he has said his own drawing can go. tidy straightens rough ink and offers him Keep or Put it back. " +
   "Things: line {a, b, length?}; rect {x, y, w, h, width?, height?, fill?}; poly {points, closed?, fill?}, straight from point to point (use it for any straight outline, tick or arrow; a stroke of yours is drawn point to point as well, so a curve needs many points); dim {a, b, offset, measurement}; label {at, text, leader?}; angle; piece. Each needs its own id and by: \"bot\", and may take ink, style and weight. Points are [x, y] with y up. " +
   "Draw a dimension with dim, never with loose lines: the pad draws its extension lines, end marks and number the way a drafter does. offset is how far the dimension line stands from the measured points, positive to the left of a to b; put a second row further out. " +
-  "Sizes: source said only for a measurement the owner gave you; anything else is suggested, and is written in brackets on the paper so it never looks measured. Keep labels few: one dimension for each size that matters, no number written twice, short notes. " +
+  "Sizes: source said only for a measurement the owner gave you; anything else is suggested, and is written in brackets on the paper so it never looks measured. Take units from what he said, or ask; never silently turn 3.6 into millimetres or metres. Sizes he typed or said are his measurements; worked-out sizes come from the blank paper's scale or a recorded measurement, and anything worked out from a suggestion stays a suggestion. Keep those apart, use his measurements over the picture, and ask when a size you need is missing. Photos and plan sheets never give a scale. Keep labels few: one dimension for each size that matters, no number written twice, short notes. Use the ink, dashes and weight he asks for, and change a thing where it stands with set rather than removing it and drawing it again. " +
   "Draw things that belong together to one scale (one paper unit to the millimetre is simplest). If the paper already has another scale, what you drew is moved onto it as one piece and the result says so. " +
-  "Choose the thing he means: the selected one, else the newest, else one he described unmistakably; ask if unsure. If the pad cannot do what he asks, say so plainly and offer the nearest thing it can do.";
+  "Choose the thing he means: the selected one, else the newest, else one he described unmistakably; ask if unsure. If the pad cannot do what he asks, say so plainly and offer the nearest thing it can do; never tell him to contact a developer.";
 
 const rowArg = z.object({
   cells: z.array(z.string()).min(1).max(12).describe("The row's cells, in column order"),
@@ -490,7 +490,7 @@ export const showTools = (ctx: TurnCtx) =>
     tool(
       "read_pad",
       "See and read the live sketch pad on this turn's screen. You get a picture of the pad exactly as the owner's screen is drawing it now, at his zoom and position (and a second picture of the whole drawing when he is zoomed in), and a list: session, revision, what is selected and newest, every thing with its id, position, ink and sizes with their sources. " +
-        "LOOK AT THE PICTURE before you say anything about how the drawing looks: it is what he sees, and it settles any doubt. Never tell him his screen is drawing it wrong; if the picture is not what you meant, your change was wrong, so fix it. " +
+        "The picture is what he sees and settles any doubt about how the drawing looks: if it is not what you meant, your change was wrong, so fix it; never tell him his screen is drawing it wrong, and never ask him for a screenshot when this can show you. When he taps Show on the pad, the picture of his screen comes with his next message. " +
         "If the result says the picture could not be had, say you could not see it this time and go by the list. file: a sent drawing by file id (a list only, no live picture). Read before changing. Finger strokes are summed up, not listed point by point.",
       { file: z.string().optional() },
       async ({ file }) => readPadSeen(ctx.turn, file),
@@ -509,15 +509,6 @@ export const showTools = (ctx: TurnCtx) =>
       async ({ query }) => {
         const r = showAgain(ctx.turn, query ?? "");
         return "error" in r ? err(r.error!) : "several" in r ? json({ several_match: r.several, note: "Ask which one." }) : json({ shown: r.item!.title });
-      },
-    ),
-    tool(
-      "show_card_again",
-      "Same as show_again (older name).",
-      { query: z.string().optional() },
-      async ({ query }) => {
-        const r = showAgain(ctx.turn, query ?? "");
-        return "error" in r ? err(r.error!) : "several" in r ? json({ several_match: r.several }) : json({ shown: r.item!.title });
       },
     ),
     tool(
@@ -627,7 +618,7 @@ export const showTools = (ctx: TurnCtx) =>
         return json({ ...w, on_screen: show ? "the list" : "nothing", newer_version: updateWords() });
       },
     ),
-  ], ["show_answer", "show_page", "save_page", "make_newsletter", "show_list", "show_table", "show_note", "show_sketch", "open_sketch_pad", "read_pad", "show_again", "show_card_again", "list_shown", "point_at", "list_pins", "siri_setup", "whats_new"]);
+  ], ["show_answer", "show_page", "save_page", "make_newsletter", "show_list", "show_table", "show_note", "show_sketch", "open_sketch_pad", "read_pad", "show_again", "list_shown", "point_at", "list_pins", "siri_setup", "whats_new"]);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const PARTS: Record<string, RegExp> = { before: /^What you need first/, name: /^Pick a name/, tell: /^1\./, open: /^2\./, action: /^3\./, share: /^4\./, car: /^5\./, remove: /^6\./, trouble: /^If something/ };

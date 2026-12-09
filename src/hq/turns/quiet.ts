@@ -2,6 +2,7 @@ import type { Bot, Engine, EngineChoice, EngineEvent, Live } from "../contract.j
 import type { TurnCtx } from "../../brain/turn.js";
 import { sourcesOf } from "../../brain/sourceLedger.js";
 import { addUsage } from "./usage.js";
+import { turnRecorder } from "./record.js";
 
 export type QuietRequest = {
   id: string; text: string; test: boolean; choice: EngineChoice; signal: AbortSignal;
@@ -35,12 +36,17 @@ export function createQuietTurns(d: Deps) {
       const light = { id: request.id, title: "Looking for something useful", state: "working" as const, doing: "Looking for something useful", since: new Date().toISOString(), steps };
       const show = () => d.show(bot.id, [...(d.live(bot.id).work ?? []).filter((w) => w.id !== request.id), { ...light, steps }]);
       show();
+      // One record per look (turns/record.ts): the finds lane, with the limit that stopped it if one did.
+      const record = turnRecorder({ bot: bot.id, lane: "finds", choice: request.choice, test: request.test, ref: request.id });
+      let ran = false;
       try {
         await d.run(bot, signal, async () => {
+          ran = true;
           await d.engine(bot).run(bot, {
             lane: "work", text: request.text, instructions: d.context(bot, request.text),
             conversation: request.id, choice: request.choice,
           }, (event) => {
+            record.event(event);
             request.event(event);
             if (event.type === "usage" && !request.test) addUsage(bot.id, event.engine.provider, event.input, event.output, new Date());
             if (signal.aborted) return;
@@ -53,6 +59,7 @@ export function createQuietTurns(d: Deps) {
         }, request);
         return { text, ok: ok && !signal.aborted, read };
       } finally {
+        if (ran) record.end(signal);
         active.delete(bot.id);
         d.show(bot.id, (d.live(bot.id).work ?? []).filter((w) => w.id !== request.id));
       }

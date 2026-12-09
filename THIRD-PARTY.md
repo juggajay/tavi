@@ -97,6 +97,8 @@ The package lock files record the exact versions and licence labels. Packages ar
 | Geist and Geist Mono | SIL Open Font License 1.1; see ui/src/shared/fonts/LICENSES.md and retain the font packages’ licence files when bundling. |
 | Lucide React | ISC, with some Feather-derived icons under MIT, reproduced above. |
 | MediaPipe Tasks Vision (@mediapipe/tasks-vision 1.2.3) | Apache-2.0. Its WebAssembly is copied into the built phone app by the build, from the installed package. |
+| Replicad 1.2.1 (the CAD engine's library) | MIT. It depends on opentype.js 2.0.0 (MIT), flatbush 4.9.0 (ISC) and @types/opentype.js 1.3.10 (MIT), installed with it. See The CAD engine below. |
+| replicad-opencascadejs 1.2.1 (Open CASCADE Technology built as WebAssembly) | LGPL-2.1-only, with the Open CASCADE exception. Installed by npm as a separate, unmodified library and loaded from its own files at run time, on the PC only. See The CAD engine below. |
 
 Python requirements include PyMuPDF, python-docx, openpyxl, Pillow, pillow-heif, lxml, et_xmlfile and typing_extensions. PyMuPDF is available under AGPL or commercial terms; installing or distributing it requires reviewing those terms for the intended use. These separately installed programs are not covered by the Tavi licence. Blender, Ubuntu, Chrome for Testing, Xvnc, Openbox and optional desktop applications retain their own licences; installers must keep their original notices. No browser binaries, Python packages, Linux image, books or model-provider credentials are copied by this source exporter.
 
@@ -217,6 +219,15 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## The CAD engine (Replicad and Open CASCADE Technology)
+
+Tavi uses Open CASCADE Technology through the replicad-opencascadejs package, and Replicad (https://github.com/sgenoud/replicad) on top of it, to work out joints, rounded and chamfered edges, holes and curved outlines as exact solids. Tavi makes use of facilities provided by the Open CASCADE Technology software (https://dev.opencascade.org).
+
+- Both are installed by npm as separate, unmodified packages: replicad 1.2.1 and replicad-opencascadejs 1.2.1, recorded at exact versions in package.json and package-lock.json. No Open CASCADE Technology or Replicad source code is copied into this source release; Tavi's own code (src/cad) only calls them. They run on the PC, in a worker loaded on first use from the installed package's own files, and are never sent to the phone or the browser.
+- replicad-opencascadejs is under the GNU Lesser General Public License, version 2.1 (LGPL-2.1-only); the licence text is the LICENSE file installed with the package. Open CASCADE Technology itself is distributed under LGPL 2.1 with the Open CASCADE exception (version 1.0), which the package's LICENSE file does not repeat. The exception asks for a prominent notice in supporting documentation that a work "makes use of or is based on facilities provided by the Open CASCADE Technology software"; this section is that notice.
+- Anyone who hands out a built copy with the packages included (an installer, or a folder with node_modules) must keep the package's LICENSE file with it, give this notice, keep the WebAssembly a separate, replaceable file that is loaded at run time (as Tavi does), and offer the corresponding source: Open CASCADE Technology's source for the version it was built from, and replicad-opencascadejs at its git commit 5e4ad9bb5a35bb9ae0571e91c25fa1897ba0570c (the package's own record of its source; its build scripts name the opencascade.js 3.1.0 build images).
+- Replicad, Copyright 2023 QuaroTech Sàrl, is under the MIT licence (the LICENSE file installed with it, the same terms as the MIT licence quoted under Barcode reading above). Its library bundle includes code from opentype.js, Copyright (c) 2020 Frederik De Bleser (MIT), and flatbush, Copyright (c) 2022 Vladimir Agafonkin (ISC, the same terms as the Lucide licence above), whose own packages and licence files are installed beside it.
 
 ## Release review
 

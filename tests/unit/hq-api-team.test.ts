@@ -19,7 +19,7 @@ let release!: () => void;
 let hold = true, fail = false, missingReceipt = false, waitForStop = false;
 const seen: { bot: string; input: TurnInput; test: boolean; job: string | null }[] = [];
 const receipt = { summary: "Two routes compared", made: ["A comparison"], sources: [{ what: "The dates", where: "The brief" }], unsure: "Check the final price", proposals: [{ kind: "do", text: "Book a ticket" }] };
-const brief = { to: "travel", aim: "Compare the available travel choices", scope: "Two routes", given: "Dates and places only", done: "Two clear choices with checked costs", form: "A short table", minutes: 1, usage: 1000 };
+const brief = { to: "travel", aim: "Compare the available travel choices", scope: "Two routes", given: "Dates and places only", done: "Two clear choices with checked costs", form: "A short table", minutes: 1 };
 const read = (result: { content: unknown[] }) => JSON.parse((result.content[0] as { text: string }).text);
 const engine: Engine = { kind: "hermes", ready: async () => ({ ok: true }), run: async (bot, input, on, signal) => {
   const ctx = botTurn(bot.id)!;
@@ -126,13 +126,17 @@ try {
   await until(() => r.hq.team().handovers().some((j) => j.job === empty.job && j.state === "failed"));
   await until(() => r.hq.turns.live("pebble").state === "idle");
   assert.ok((await r.request("/bots/pebble/rows")).data.rows.some((row: { body: { text?: string } }) => row.body.text?.includes("finished without handing anything back")));
-  const limited = await call("hand_over", { ...brief, usage: 5 });
-  await until(() => r.hq.team().handovers().some((j) => j.job === limited.job && j.state === "stopped"));
+  // A guessed token count sent anyway is left out of the brief the specialist sees (harness audit, 9 December).
+  assert.ok(seen.filter((s) => s.bot === "travel" && s.input.text.startsWith("{")).every((s) => !s.input.text.includes("usage")));
   waitForStop = true;
   const timed = await call("hand_over", { ...brief, minutes: 0.002 });
   await until(() => r.hq.team().handovers().some((j) => j.job === timed.job && j.state === "stopped"));
   await until(() => r.hq.turns.live("travel").state === "idle");
   waitForStop = false;
+  // Both bots are told plainly that the job stopped at its time limit: the lead with a turn, the specialist in its own conversation.
+  await until(() => r.hq.turns.live("pebble").state === "idle");
+  assert.ok((await r.request("/bots/pebble/rows")).data.rows.some((row: { body: { text?: string } }) => /stopped at its time limit of \d+ seconds?/.test(row.body.text ?? "")));
+  assert.ok((await r.request("/bots/travel/rows")).data.rows.some((row: { body: { from?: string; text?: string } }) => row.body.from === "system" && /Your job from Pebble .* stopped at its time limit/.test(row.body.text ?? "")));
 
   mock.timers.enable({ apis: ["Date"], now: Date.now() });
   mock.timers.tick(10 * 60_000 + 1);

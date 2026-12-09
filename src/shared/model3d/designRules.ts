@@ -400,7 +400,7 @@ export const rulesFor = (what: string) =>
  * few words for the drawing. A model's design says, for each joint, the rules its proportions follow; the shop drawing's
  * joint schedule names them under a suggestion.
  */
-export const JOINT_RULE_IDS = DESIGN_RULES.filter((r) => r.short).map((r) => r.id) as [string, ...string[]];
+export { JOINT_RULE_IDS } from "./jointRuleIds.js";
 
 /**
  * A rule as the joint schedule names it, in a few words with where it came from: "TENON 1/3 OF RAIL, FAIRHAM". A rule

@@ -649,7 +649,7 @@ async function runTaskQuery(t: TaskSpec, turn: TurnInfo, onProgress: (label: str
   const model = WORK_MODEL();
   const thinking = thinkingFor(model);
   const inbox = new Inbox();
-  inbox.push(fork ? WORK_GO(t.title, t.understood ?? t.brief) : `${TASK_RULES}\n\nThe job: ${t.title}\n\n${t.brief}`);
+  inbox.push(fork ? WORK_GO(t.title, t.understood ?? t.brief, Math.round(lim.ms / 60_000)) : `${TASK_RULES}\n\nThe job: ${t.title}\n\n${t.brief}`);
   // what he adds or changes while it works, or "the quick version, now": read at its next step
   const unsteer = onSteer(t.id, (text) => {
     inbox.push(text);

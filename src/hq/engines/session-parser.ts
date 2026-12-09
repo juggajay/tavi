@@ -68,7 +68,9 @@ export class SessionParser {
           this.runtime(p.runtime); this.moved(p.session_id);
           const reply = this.reply || this.text;
           if (!this.text && reply) out.push({ type: "text", delta: reply });
-          this.ending = [{ type: "usage", input: this.tokens(p.usage?.input_tokens), output: this.tokens(p.usage?.output_tokens), engine: this.choice }, { type: "done", text: reply, engine: this.choice }]; break;
+          // A cached count only when the engine gives one, under whichever name its service uses.
+          const cached = [p.usage?.input_tokens_details?.cached_tokens, p.usage?.cache_read_input_tokens, p.usage?.cached_tokens].find((v) => typeof v === "number" && Number.isFinite(v) && v >= 0);
+          this.ending = [{ type: "usage", input: this.tokens(p.usage?.input_tokens), output: this.tokens(p.usage?.output_tokens), ...(cached !== undefined ? { cached } : {}), engine: this.choice }, { type: "done", text: reply, engine: this.choice }]; break;
         }
         case "run.failed":
           this.moved(p.session_id);

@@ -83,12 +83,15 @@ try {
   assert.equal(seen.filter((i) => i.conversation.startsWith("finds:")).length, 1);
   await until(() => r.hq.quietTurns.available(lead()));
   hold = false;
-  const saved = db.prepare("SELECT * FROM settings").all(), audit = db.prepare("SELECT * FROM audit_log").all();
+  // A trial look changes nothing; only its turn record (counts and names, marked test) is kept, for measuring.
+  const changes = "SELECT * FROM audit_log WHERE event != 'turn.usage'";
+  const saved = db.prepare("SELECT * FROM settings").all(), audit = db.prepare(changes).all();
   const rows = rowsOf("pebble", lead().generation);
   const trial = await service.look(true);
   assert.ok(trial.found?.includes("There is a free evening session"), JSON.stringify(trial));
   assert.deepEqual(db.prepare("SELECT * FROM settings").all(), saved);
-  assert.deepEqual(db.prepare("SELECT * FROM audit_log").all(), audit);
+  assert.deepEqual(db.prepare(changes).all(), audit);
+  assert.equal(JSON.parse((db.prepare("SELECT detail FROM audit_log WHERE event = 'turn.usage' ORDER BY id DESC LIMIT 1").get() as { detail: string }).detail).test, true);
   assert.deepEqual(rowsOf("pebble", lead().generation), rows); assert.equal(sent, 0);
   unread = true; assert.equal((await service.look(true)).state, "nothing: unread source"); unread = false;
   const good = await service.look(); assert.equal(good.state, "found"); assert.equal(sent, 1);

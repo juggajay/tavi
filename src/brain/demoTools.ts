@@ -7,40 +7,11 @@ import { currentJobId } from "../store/jobs.js";
 import { findAccount, isEmailAddress } from "../connectors/google.js";
 
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
-const READ = { annotations: { readOnlyHint: true } };
 
 export const siteTools = (ctx: TurnCtx) =>
   testSafe(ctx, [
-    tool(
-      "project_status",
-      "DEMO DATA for a made-up job (Club weekend): plans, bookings, deliveries. Not a real job; say so if you use it.",
-      {},
-      async () =>
-        json({
-          project: "Club weekend",
-          date: "Friday 6 November",
-          activities: [{ time: "09:00", what: "Club walk", organiser: "Ruvo Pell" }],
-          checks: [{ item: "Room booking", status: "confirmation NOT received", blocks: "Thursday meeting" }],
-          deliveries: [{ time: "10:30", what: "Club notebooks", supplier: "Example Club Store" }],
-          weather: "24 degrees, rain likely from 2pm (70%)",
-        }),
-      READ,
-    ),
-    tool(
-      "check_calendars",
-      "DEMO DATA until calendars are connected: made-up busy blocks across Work, Gmail and Hotmail. Say it's demo data if you use it.",
-      { day: z.string().describe("e.g. Thursday, tomorrow, 12 Nov") },
-      async ({ day }) =>
-        json({
-          day,
-          busy: [
-            { account: "Work", from: "13:00", to: "14:00", what: "Club meeting" },
-            { account: "Gmail", from: "15:15", to: "15:45", what: "School pickup" },
-          ],
-          hotmail: "nothing",
-        }),
-      READ,
-    ),
+    // The made-up job and calendar (project_status, check_calendars) were removed in the harness audit of 9 December
+    // 2026: demo data a bot could mistake for his own, loaded on every step.
     tool(
       "draft_email",
       "Write an email DRAFT in one of the user's accounts and put it in front of the user for approval. " +
@@ -87,7 +58,7 @@ export const siteTools = (ctx: TurnCtx) =>
         });
       },
     ),
-  ], ["project_status", "check_calendars"]);
+  ], []);
 
 export const makeDemoServer = (ctx: TurnCtx) => createSdkMcpServer({ name: "site", version: "0.1.0", alwaysLoad: true, tools: siteTools(ctx) });
 
@@ -113,7 +84,6 @@ export const TOOL_LABELS: Record<string, string> = {
   cancel_task: "Stopping it",
   request_action: "Putting it up for your OK",
   browser_task: "Starting that on the web",
-  project_status: "Checking today's job status",
   list_drawing_sets: "Checking which drawings I have",
   list_sheets: "Looking at the drawing register",
   search_drawings: "Searching the drawings",
@@ -123,7 +93,6 @@ export const TOOL_LABELS: Record<string, string> = {
   schedule_rows: "Checking the schedule",
   show_drawing: "Putting it on your screen",
   bring_in_drawing: "Bringing a drawing in",
-  show_card_again: "Bringing it back up",
   show_again: "Bringing it back up",
   show_list: "Putting it on your screen",
   show_table: "Putting it on your screen",
@@ -139,7 +108,6 @@ export const TOOL_LABELS: Record<string, string> = {
   read_file: "Reading a file",
   view_file: "Looking at a photo",
   show_file: "Putting it on your screen",
-  check_calendars: "Checking your calendars",
   draft_email: "Writing the draft",
   list_accounts: "Checking your accounts",
   search_email: "Checking your email",

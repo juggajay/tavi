@@ -138,6 +138,9 @@ declare module "three" {
 
   export class BufferAttribute {
     constructor(array: ArrayLike<number>, itemSize: number);
+    // a part's own corners (the real look's eased edges read them; the checks count triangles)
+    readonly array: ArrayLike<number>;
+    readonly count: number;
   }
   export class BufferGeometry {
     setAttribute(name: string, a: BufferAttribute): this;

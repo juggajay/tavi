@@ -26,7 +26,8 @@ export type TurnDeps = {
   chatOnlyEngine(): Engine;
   getBot(id: string): Bot | null;
   level(): SafetyLevel;
-  beginBotTurn(botId: string, t: { job_id: string | null; origin: Origin | null; test: boolean; background: boolean; unasked?: boolean; given_items?: string[]; note?: (line: string) => void }): unknown;
+  /** question: this turn answers another bot's ask_bot (for the turn record's lane). */
+  beginBotTurn(botId: string, t: { job_id: string | null; origin: Origin | null; test: boolean; background: boolean; unasked?: boolean; question?: boolean; given_items?: string[]; note?: (line: string) => void }): unknown;
   endBotTurn(botId: string): void;
   noteBuiltinTool(botId: string, toolName: string): void;
   /** The owner's newly sent photos, as pictures to pass on with his message (see turns/pictures.ts). */
@@ -488,7 +489,7 @@ export class TurnQueues extends EventEmitter<Events> {
       const engine = level === "walled" ? this.deps.chatOnlyEngine() : this.deps.engineFor(bot);
       noteRequester(job.id, (!ask.from || ask.from === "owner") && ["typed", "voice", "siri"].includes(ask.via), !!ask.byApp);
       began = true;
-      const ctx = this.deps.beginBotTurn(bot.id, { job_id: job.id, origin: ask.origin, test: !!ask.test, background: !!ask.background || ask.via === "routine", ...(ask.unasked ? { unasked: true } : {}), given_items: ask.given_items, note: (line) => {
+      const ctx = this.deps.beginBotTurn(bot.id, { job_id: job.id, origin: ask.origin, test: !!ask.test, background: !!ask.background || ask.via === "routine", ...(ask.unasked ? { unasked: true } : {}), ...(ask.question !== undefined ? { question: true } : {}), given_items: ask.given_items, note: (line) => {
         if (!active.abort.signal.aborted && !terminal) this.update(bot.id, { doing: line });
       } });
       if (ctx && typeof ctx === "object") Object.assign(ctx, { given_items: ask.given_items });

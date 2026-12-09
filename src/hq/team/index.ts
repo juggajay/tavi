@@ -12,15 +12,27 @@ import { itemsInBrief, receiptBasis } from "../ownership.js";
 import type { BotQuestion, TurnResult } from "../turns/index.js";
 import { onboardingTools } from "../onboarding/tools.js";
 import { initializeWelcome } from "../onboarding/setup.js";
+import { ENGINE_SILENCE_MS, type EngineEvent } from "../contract.js";
+import { workLimits } from "../../brain/tasks.js";
+import { LimitStop, type LimitName } from "../turns/record.js";
 
 const text = z.string().trim().min(1).max(8000);
-export const briefSchema = z.object({ to: z.string().regex(BOT_ID), aim: text, decided: text.optional(), scope: text, given: text.describe("Starting information. Include exact item or file ids for saved work to hand over."), done: text, form: text, minutes: z.number().positive().max(60), usage: z.number().int().positive().max(1_000_000) }).strict();
+// No token count in a brief (the harness audit of 9 December 2026): the lead had to guess one, and the engine counts
+// every step's re-read standing words, so even the largest allowed was about twenty steps. Its minutes stay; a far
+// backstop is worked out in code, as longer work's is (hq.ts work).
+export const briefSchema = z.object({ to: z.string().regex(BOT_ID), aim: text, decided: text.optional(), scope: text, given: text.describe("Starting information. Include exact item or file ids for saved work to hand over."), done: text, form: text, minutes: z.number().positive().max(60).describe("How long the job may take, at most 60; it stops then and both bots are told.") }).strict();
 export type Brief = z.infer<typeof briefSchema>;
+/** The far backstop on a handed-over job's tokens: twenty million for each dollar of the owner's per-job setting. */
+export const handOverBackstop = () => Math.max(20_000_000, Math.round(workLimits().usd * 20_000_000));
+/** A handed-over job with nothing happening in it (no tool starting, running or finishing, no words) is stopped after
+ *  the engine's own silence window, so a long tool call never ends a job. */
+const STALL_MS = ENGINE_SILENCE_MS;
 export const receiptSchema = z.object({ summary: text, made: z.array(text).max(100), sources: z.array(z.object({ what: text, where: text }).strip()).max(100), unsure: z.string().max(8000), proposals: z.array(z.object({ kind: z.enum(["remember", "do", "about"]), text }).strip()).max(100) }).strip();
 export type Receipt = z.infer<typeof receiptSchema>;
 export type TrialResult = { ok: boolean; answer: string; usage: number; ms: number; tools?: string[]; job?: string };
 /** unasked: handed over from a quiet look nobody asked for, so the job's turn is unasked too. */
-export type HandOverRun = { job: string; from: string; to: string; brief: Brief; given_items?: string[]; depth: number; signal: AbortSignal; progress: (used: number) => void; unasked?: boolean };
+/** activity: each engine event of the job's own turn, so the stall rule sees tools start, run and finish. */
+export type HandOverRun = { job: string; from: string; to: string; brief: Brief; given_items?: string[]; depth: number; signal: AbortSignal; progress: (used: number) => void; activity?: (event: EngineEvent) => void; unasked?: boolean };
 export type TeamDeps = {
   // A new bot stays out of live work until activateBot is called.
   isActive?(bot: string): boolean;
@@ -38,11 +50,17 @@ export type TeamDeps = {
   startHandOver(input: HandOverRun): Promise<void>;
   /** o.unasked: it comes from a job a quiet look handed over, so the turn it starts is unasked too. */
   message(bot: string, text: string, o?: { unasked?: boolean }): void;
+  /** A line in a bot's own conversation that starts no turn: how the specialist is told its job stopped at a limit. */
+  note?(bot: string, text: string): void;
   askOwner(input: { bot: string; question: string; why: string; unasked?: boolean }): Promise<void>;
   live(bot: string): { busy: boolean; queued: number };
   askBot?(input: BotQuestion): Promise<TurnResult>;
 };
-type Job = { id: string; parent?: string; from: string; to: string; returnTo: string; depth: number; brief: Brief; deadline: number; state: "running" | "done" | "stopped" | "failed"; controller: AbortController; used: number; ownUsed: number; questions: number; lastProgress: number; receipt?: Receipt; started: number; ended?: number; timer: ReturnType<typeof setInterval>; unasked?: boolean };
+type Job = { id: string; parent?: string; from: string; to: string; returnTo: string; depth: number; brief: Brief; deadline: number; state: "running" | "done" | "stopped" | "failed"; controller: AbortController; used: number; budget: number; ownUsed: number; questions: number; lastProgress: number; begun: boolean; toolsOpen: Set<string>; receipt?: Receipt; started: number; ended?: number; timer: ReturnType<typeof setInterval>; unasked?: boolean };
+export const minutesWords = (m: number) => {
+  if (m < 1) { const s = Math.max(1, Math.round(m * 60)); return `${s} ${s === 1 ? "second" : "seconds"}`; }
+  const r = Math.round(m * 10) / 10; return `${r} ${r === 1 ? "minute" : "minutes"}`;
+};
 const reply = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }] });
 const proposeSchema = z.object({ id: z.string().regex(BOT_ID), name: text.max(120), look: z.object({ shape: text.max(80), colour: text.max(80) }).strict(), card: cardSchema }).strict();
 const changeSchema = z.object({ bot: z.string().regex(BOT_ID), card: cardSchema, why: text }).strict();
@@ -85,7 +103,7 @@ export function createTeam(deps: TeamDeps) {
   const onlyLead = (ctx: TurnCtx) => { const bot = caller(ctx); if (!bot.lead) throw new Error("Ask the lead to put that job card to the owner."); return bot; };
   const activeJob = (ctx: TurnCtx) => {
     const job = ctx.turn.job_id ? jobs.get(ctx.turn.job_id) : undefined;
-    if (job && job.state === "running" && Date.now() >= job.deadline) finish(job, "stopped", "the time limit was reached");
+    if (job && job.state === "running" && Date.now() >= job.deadline) atLimit(job, "time");
     return job && job.to === (ctx.turn.bot ?? ctx.bot) && job.state === "running" ? job : undefined;
   };
   const trials = async (bot: string, card: JobCard, examples = card.trials) => {
@@ -139,23 +157,38 @@ export function createTeam(deps: TeamDeps) {
       return apply(g);
     },
   });
-  const finish = (job: Job, state: Job["state"], reason?: string) => {
+  const finish = (job: Job, state: Job["state"], reason?: string, limit?: LimitName) => {
     if (job.state !== "running") return;
     job.state = state; job.ended = Date.now();
     clearInterval(job.timer);
-    job.controller.abort();
+    // A limit stops the job's turn with its own name, so the turn record says which limit it was.
+    job.controller.abort(limit ? new LimitStop(limit) : undefined);
     for (const child of jobs.values()) if (child.parent === job.id) finish(child, "stopped", "the job that asked for this has ended");
     if (state !== "done") {
       deps.message(job.returnTo, `Job from ${getBot(job.to)?.name ?? job.to}: ${reason ?? "stopped"}.`, job.unasked ? { unasked: true } : undefined);
     }
+    // The specialist is told too, in its own conversation, when a limit stopped its job (no new turn starts for it).
+    if (limit && reason) try { deps.note?.(job.to, `Your job from ${getBot(job.from)?.name ?? job.from} ("${job.brief.aim.slice(0, 120)}") ${reason.replace(/^it /, "")}.`); } catch { /* the job is stopped either way */ }
     const recent = [...jobs.values()].filter((j) => j.state !== "running");
     for (const old of recent.slice(0, Math.max(0, recent.length - 100))) jobs.delete(old.id);
   };
+  /** Stop a job at one of its limits, saying plainly which. */
+  const atLimit = (job: Job, limit: "time" | "usage" | "stall") => finish(job, "stopped",
+    limit === "time" ? `it stopped at its time limit of ${minutesWords(job.brief.minutes)}`
+      : limit === "usage" ? `it stopped at its usage backstop of about ${Math.round(job.budget / 1_000_000)} million tokens`
+        : "it stopped because nothing happened in it for ten and a half minutes (no step started, ran or finished)", limit);
   const charge = (job: Job, added: number) => {
     for (let part: Job | undefined = job; part; part = part.parent ? jobs.get(part.parent) : undefined) {
       part.used += added; part.lastProgress = Date.now();
-      if (part.used >= part.brief.usage) finish(part, "stopped", "the usage limit was reached");
+      if (part.used >= part.budget) atLimit(part, "usage");
     }
+  };
+  /** Everything the job's own turn does counts as progress; a tool still running counts until it finishes. */
+  const activity = (job: Job, event: EngineEvent) => {
+    if (job.state !== "running") return;
+    job.begun = true; job.lastProgress = Date.now();
+    if (event.type === "tool" && event.phase === "start") job.toolsOpen.add(event.id);
+    else if (event.type === "tool") job.toolsOpen.delete(event.id);
   };
   const askBot = async (ctx: TurnCtx, args: { to: string; question: string; why: string }) => {
     const from = caller(ctx), to = getBot(args.to);
@@ -164,7 +197,7 @@ export function createTeam(deps: TeamDeps) {
     if (!deps.askBot) throw new Error("Asking another bot has not been connected yet.");
     const inherited = ctx.turn.job_id ? questionScopes.get(ctx.turn.job_id) : undefined;
     const job = inherited?.job ?? activeJob(ctx);
-    if (job && job.state === "running" && Date.now() >= job.deadline) finish(job, "stopped", "the time limit was reached");
+    if (job && job.state === "running" && Date.now() >= job.deadline) atLimit(job, "time");
     if ((job && job.state !== "running") || (ctx.turn.job_id && jobs.has(ctx.turn.job_id) && !job)) throw new Error("This job has stopped. Ask the owner before doing more work.");
     const depth = inherited?.depth ?? 0;
     if (depth >= 2) throw new Error("Questions may go only two deep. Answer from what you know or ask the owner.");
@@ -220,7 +253,7 @@ export function createTeam(deps: TeamDeps) {
     });
     const all: Parameters<typeof testSafe>[1] = [
       wrap("list_team", "See who is on the team and what each bot is for.", {}, () => { caller(ctx); /* any bot may know who is on the team; only the main bot hands work over */ return listBots().filter((b) => deps.isActive?.(b.id) !== false).map((b) => ({ id: b.id, name: b.name, purpose: currentCard(b.id)?.purpose ?? b.role, handsBack: currentCard(b.id)?.handsBack ?? "No job card yet.", ...deps.live(b.id) })); }),
-      wrap("ask_bot", "Ask another live bot one question and wait up to two minutes for its answer. This passes information, never ownership of an item.", { to: z.string().regex(BOT_ID), question: text, why: text }, (args) => askBot(ctx, args)),
+      wrap("ask_bot", "Ask another live bot one question and wait up to two minutes for its answer. At most three questions in one turn, and five in one handed-over job with its sub-jobs; a question can lead to one more, no deeper. This passes information, never ownership of an item.", { to: z.string().regex(BOT_ID), question: text, why: text }, (args) => askBot(ctx, args)),
       wrap("draft_job_card", "Check a draft card and show the words the owner will see.", { card: cardSchema }, ({ card }) => { onlyLead(ctx); const checked = validateCard(card); return { card: checked, shown: renderCard(checked), warnings: cardWarnings(checked) }; }),
       wrap("propose_bot", "Put an exact new specialist card on the owner's screen for their tap.", proposeSchema.shape, (a) => {
         const by = onlyLead(ctx).id;
@@ -236,7 +269,7 @@ export function createTeam(deps: TeamDeps) {
         const card = validateCard({ ...a.card, trials: examples }, { acknowledgedRisk: true });
         return { approval: requestOperationApproval(operation, { ...a, card, kind: "change", by, base: currentCard(a.bot)?.version ?? 0 }, { jobId: ctx.turn.job_id ?? undefined }).id };
       }),
-      wrap("hand_over", "Start a separate job with a written brief. Usage is a limit on total input and output tokens.", briefSchema.shape, (brief) => {
+      wrap("hand_over", "Start a separate job with a written brief. minutes is how long it may take, at most 60; the job stops then and both bots are told.", briefSchema.shape, (brief) => {
         const from = caller(ctx);
         const parent = activeJob(ctx);
         if (!from.lead && !parent) throw new Error("Only the lead or a bot working on its brief can hand over a job.");
@@ -251,15 +284,19 @@ export function createTeam(deps: TeamDeps) {
         const given_items = itemsInBrief(ctx.turn, brief.given);
         const controller = new AbortController();
         const started = Date.now();
+        let budget = handOverBackstop();
         if (parent) {
-          brief = { ...brief, minutes: Math.min(brief.minutes, (parent.deadline - started) / 60_000), usage: Math.min(brief.usage, parent.brief.usage - parent.used) };
-          if (brief.minutes <= 0 || brief.usage <= 0) throw new Error("The job that asked for this has no time or usage left.");
+          brief = { ...brief, minutes: Math.min(brief.minutes, (parent.deadline - started) / 60_000) };
+          budget = Math.min(budget, parent.budget - parent.used);
+          if (brief.minutes <= 0 || budget <= 0) throw new Error("The job that asked for this has no time left.");
         }
-        const job: Job = { id, parent: parent?.id, from: from.id, to: brief.to, returnTo: parent?.returnTo ?? from.id, depth: depth + 1, brief, deadline: started + brief.minutes * 60_000, state: "running", started, controller, used: 0, ownUsed: 0, questions: 0, lastProgress: started, timer: undefined!,
+        const job: Job = { id, parent: parent?.id, from: from.id, to: brief.to, returnTo: parent?.returnTo ?? from.id, depth: depth + 1, brief, deadline: started + brief.minutes * 60_000, state: "running", started, controller, used: 0, budget, ownUsed: 0, questions: 0, lastProgress: started, begun: false, toolsOpen: new Set(), timer: undefined!,
           ...(ctx.unasked || parent?.unasked ? { unasked: true } : {}) };
         job.timer = setInterval(() => {
-          if (Date.now() - started >= brief.minutes * 60_000) finish(job, "stopped", "the time limit was reached");
-          else if (Date.now() - job.lastProgress >= Math.min(120_000, brief.minutes * 60_000)) finish(job, "stopped", "no progress was reported");
+          if (Date.now() - started >= brief.minutes * 60_000) atLimit(job, "time");
+          // Only once its own turn has begun (waiting in the bot's queue counts against the minutes alone), and never
+          // while a tool is still running: the engine's own silence window ends a tool call that never comes back.
+          else if (job.begun && !job.toolsOpen.size && Date.now() - job.lastProgress >= STALL_MS) atLimit(job, "stall");
         }, Math.min(1000, brief.minutes * 60_000));
         job.timer.unref();
         jobs.set(id, job);
@@ -269,10 +306,10 @@ export function createTeam(deps: TeamDeps) {
           const added = used - job.ownUsed;
           job.ownUsed = used;
           charge(job, added);
-        } })).then(() => { if (job.state === "running") finish(job, "failed", "finished without handing anything back"); }, () => finish(job, "failed", "the work could not finish"));
-        return { job: id, minutes: brief.minutes, usage: brief.usage };
+        }, activity: (event) => activity(job, event) })).then(() => { if (job.state === "running") finish(job, "failed", "finished without handing anything back"); }, () => finish(job, "failed", "the work could not finish"));
+        return { job: id, minutes: brief.minutes };
       }),
-      wrap("job_status", "Check a handed-over job.", { job: text }, ({ job }) => { const j = jobs.get(job); const bot = caller(ctx); if (!j || (!bot.lead && j.from !== bot.id && j.to !== bot.id)) throw new Error("That job could not be found for this bot."); return { job, state: j.state, used: j.used, receipt: j.receipt }; }),
+      wrap("job_status", "Check a handed-over job.", { job: text }, ({ job }) => { const j = jobs.get(job); const bot = caller(ctx); if (!j || (!bot.lead && j.from !== bot.id && j.to !== bot.id)) throw new Error("That job could not be found for this bot."); return { job, state: j.state, used: j.used, minutes_left: j.state === "running" ? Math.max(0, Math.round((j.deadline - Date.now()) / 6_000) / 10) : 0, receipt: j.receipt }; }),
       wrap("stop_job", "Stop a handed-over job.", { job: text }, ({ job }) => { const j = jobs.get(job); const bot = caller(ctx); if (!j || (!bot.lead && j.from !== bot.id)) throw new Error("That job could not be stopped by this bot."); finish(j, "stopped", "the job was stopped"); return { stopped: job }; }),
       wrap("hand_back", "Finish a specialist job with a receipt. Suggestions stay proposals.", receiptSchema.shape, (input) => {
         if (caller(ctx).lead) throw new Error("The lead presents the result to the owner.");

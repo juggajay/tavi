@@ -239,7 +239,51 @@ export type ModelMaterial = "pine" | "hardwood" | "oak" | "walnut" | "ply" | "md
  * and which way, it slides when the model is pulled apart. place: only in an arrangement, set by its tools: after at and
  * rot, turned by turn degrees (anticlockwise seen from above) about the vertical through 0, then moved by at.
  */
-export type ModelPart = { id: string; name: string; material: ModelMaterial; stock: Solid; cuts?: Solid[]; at?: Vec3; rot?: Vec3; grain?: "x" | "y" | "z"; apart?: Vec3; place?: { turn: number; at: Vec3 } };
+export type ModelPart = {
+  id: string;
+  name: string;
+  material: ModelMaterial;
+  stock: Solid;
+  cuts?: Solid[];
+  at?: Vec3;
+  rot?: Vec3;
+  grain?: "x" | "y" | "z";
+  apart?: Vec3;
+  place?: { turn: number; at: Vec3 };
+  /** Worked out by the CAD engine (src/cad), only when one of these is given. See CadJoint and the others below. */
+  joints?: CadJoint[];
+  edges?: CadEdge[];
+  holes?: CadHoles[];
+  profile?: CadProfile;
+};
+/**
+ * The CAD fields (optional; millimetres, in the part's own frame). Every part is placed as it looks finished from outside:
+ * a rail butts against its stile's face, a shelf against its side; half-lapped and dovetailed parts both run to the
+ * outside and cross. A joint sits on the part that goes into its mate (the tail board for a dovetail) and adds the
+ * tenon's or housing's length to it. Sides of a part: left -x, right +x, front -y, back +y, bottom -z, top +z.
+ * Defaults: a tenon is blind, a third of the rail's thickness thick and two thirds of the mate deep, with shoulders a
+ * ninth of its width (at least 5), or a quarter (at least 12) where it is flush with the mate's end, and shortened to
+ * clear another tenon met in the mate; a housing is a third of the mate deep (stopped: how far short of the mate's
+ * front it stops); dowels are 8 across and 40 long at 32 centres; a dovetail's tails are about 60 apart at 1 in 7.
+ */
+export type CadFace = "left" | "right" | "front" | "back" | "bottom" | "top";
+export type CadJoint =
+  | { kind: "tenon"; mate: string; type?: "blind" | "through"; thick?: number; length?: number; shoulders?: [number, number] }
+  | { kind: "housing"; mate: string; depth?: number; stopped?: number }
+  | { kind: "dowels"; mate: string; d?: number; length?: number; count?: number; step?: number }
+  | { kind: "half_lap"; mate: string }
+  | { kind: "dovetail"; mate: string; tails?: number; slope?: number; pin?: number };
+/** round and chamfer: edge names the edges by the sides they lie on: one side ("top": every edge of it), two that meet
+ *  ("top front"), "vertical" (every edge running up and down) or "all" (the default); size 3 by default. rebate: a step
+ *  width wide (in from the edge along) and depth deep (into the face), the part's whole length. */
+export type CadEdge = { kind: "round"; edge?: string; size?: number } | { kind: "chamfer"; edge?: string; size?: number } | { kind: "rebate"; face: CadFace; along: CadFace; width: number; depth: number };
+/** Rows of holes in a face, running its long way: d 5 and depth 10; inset a number (a row that far in from each long
+ *  edge, 37 by default) or a list (rows that far in from the low edge: front, left or bottom); from 96 and to (the
+ *  length less 96) the first and last centres from the low end; step 32. */
+export type CadHoles = { face: CadFace; d?: number; depth?: number; inset?: number | number[]; from?: number; to?: number; step?: number };
+/** round: the box's plan (x by y) becomes the circle or oval that fits it. arch: its bottom (or top) long edge becomes a
+ *  circular arc rising rise at the middle. */
+export type CadProfile = { shape: "round" } | { shape: "arch"; edge?: "bottom" | "top"; rise: number };
 /**
  * Several saved models in one view (arrange_models). Each piece: its name, the saved model it came from (item, title),
  * how far it is turned (turn, degrees anticlockwise seen from above), where the lowest corner of its footprint goes once

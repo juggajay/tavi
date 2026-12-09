@@ -49,8 +49,11 @@ for (const style of ["tick", "bullet", "plain"]) assert.equal(pageProblem(testPa
 for (const tone of ["tip", "note", "pick", "question", "warning"]) assert.equal(pageProblem(testPage({ blocks: [{ type: "callout", title: "A thought", text: "Try this.", tone }] })), null);
 PAGE.parse(testPage({ cover: { alt: "Stew", source: "Made picture", made: true, pending: true } }));
 assert.ok(!PAGE_INPUT.safeParse(testPage({ blocks: [{ type: "steps", steps: [{ text: "Stir.", timer: { minutes: 2, label: "Stir" } }] }] })).success, "Timers are deliberately left out of this stage.");
+// How to build a page has one home, show_page's own description; the standing words say when to make one (harness audit, 9 December).
 const standing = readFileSync(new URL("../../src/hq/engines/standing.ts", import.meta.url), "utf8");
-for (const words of ["show_page", "one action each", "amount repeated", "long wait", "five at most", "private details", "never one for every step", "page file you can search", "never promise a PDF", "do not wait"]) assert.ok(standing.includes(words), words);
+assert.ok(standing.includes("make it a page with show_page"));
+const pageTool = readFileSync(new URL("../../src/brain/pageTools.ts", import.meta.url), "utf8");
+for (const words of ["one action per step", "Repeat amounts where used", "long waits", "at most five options", "private details", "never every step", "page file you can search", "never promise a PDF", "show the page now"]) assert.ok(pageTool.includes(words), words);
 
 // The example handed back with a refusal is itself a valid page, and a list's style may be left out.
 {

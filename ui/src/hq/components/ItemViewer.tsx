@@ -116,7 +116,9 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
       open.type = "button"; open.className = "m3-btn m3-btn--go"; open.innerHTML = `${EXPAND}<span>Open project space</span>`;
       open.onclick = () => set({ space: true });
       const make = () => {
-        view = modelView(el, item.id, over?.payload ?? item.payload, { source: item.source, title: item.title, ...(!kept && place?.camera ? { camera: place.camera } : {}), onView, actions: [open], make: { item, host: desktopMake },
+        // (a change or an earlier step drawn over it isn't the saved model: the PC's CAD engine has no file for it, so
+        // it is drawn as plain blocks)
+        view = modelView(el, item.id, over?.payload ?? item.payload, { source: item.source, title: item.title, ...(!kept && place?.camera ? { camera: place.camera } : {}), onView, actions: [open], make: { item, host: desktopMake }, ...(over ? { cad: false } : {}),
           onState: () => { const m = shown.current; if (m) (setModelState({ apart: m.apartOn, sizes: m.sizesOn }), report.current()); },
           onError: message => {
             if (dead) return;

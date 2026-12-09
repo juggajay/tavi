@@ -3,6 +3,7 @@
 // by id: one only in the newer version is new, one only in the older is removed, and one in both whose shape, place,
 // material or name differs is changed. Sizes are compared to a hundredth of a millimetre, so sums done twice agree.
 import type { ModelPart, ModelPayload, Solid } from "../protocol.js";
+import { partUsesCad } from "./cadFields.js";
 
 export type ModelDiff = { added: string[]; changed: string[]; removed: string[] };
 type Rec = Record<string, unknown>;
@@ -14,7 +15,10 @@ const solid = (s: Solid) => (s.type === "box" ? ["box", s.size, s.at ?? O, s.rot
  * A part as words to compare: everything that draws it, without how it slides when pulled apart. Written out value by
  * value, so a part reads the same however its fields were ordered (a saved model's are put in the store's own order).
  */
-export const shapeOf = (p: ModelPart) => JSON.stringify([p.name, p.material, solid(p.stock), (p.cuts ?? []).map(solid), p.at ?? O, p.rot ?? O, p.place ? [p.place.turn, p.place.at] : null, p.grain ?? null], rounded);
+export const shapeOf = (p: ModelPart) => JSON.stringify([p.name, p.material, solid(p.stock), (p.cuts ?? []).map(solid), p.at ?? O, p.rot ?? O, p.place ? [p.place.turn, p.place.at] : null, p.grain ?? null, ...cadOf(p)], rounded);
+/** The CAD fields, each value in a fixed order; nothing at all for a part without them, so it reads as before. */
+const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.keys(v).sort().map((k) => [k, sorted((v as Rec)[k])]) : v);
+const cadOf = (p: ModelPart) => (partUsesCad(p) ? [sorted([p.joints ?? [], p.edges ?? [], p.holes ?? [], p.profile ?? null])] : []);
 
 export function diffModels(before: Pick<ModelPayload, "parts">, after: Pick<ModelPayload, "parts">): ModelDiff {
   const was = new Map(before.parts.map((p) => [p.id, p])), now = new Set(after.parts.map((p) => p.id));

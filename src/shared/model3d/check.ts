@@ -7,6 +7,7 @@ import { type Box3, type V3, add, apply, applyDir, boxSize, boxesOverlap, cross,
 import { type Contact, contactOf } from "../drawing/joints.js";
 import { type Poly, intersect, volumeOf } from "./csg.js";
 import { type BuiltModel, buildModel, polysBox } from "./build.js";
+import { lappedPairs } from "./cadFields.js";
 
 export const CLASH_MM3 = 1;
 export const TOUCH_MM = 0.5;
@@ -185,13 +186,17 @@ export function checkModel(m: ModelPayload, built?: BuiltModel): ModelFacts {
   const pairs: [number, number][] = [];
   const touching = parts.map(() => false);
   const tris = piece ? [] : parts.map((p) => trisOf(p.polys));
+  // a half lap or a dovetail (the CAD fields): its two parts are placed crossing on purpose, and the joint takes the
+  // crossing out of them, so their overlap here (stock without the joint) is no clash
+  const lapped = lappedPairs(m);
   for (let i = 0; i < parts.length; i++)
     for (let j = i + 1; j < parts.length; j++) {
       const A = parts[i],
         B = parts[j];
       if (!A.polys.length || !B.polys.length || (piece && piece[i] >= 0 && piece[i] === piece[j])) continue;
       let clash = false;
-      if (boxesOverlap(A.bbox, B.bbox, 1e-6)) {
+      const crossing = lapped.has(`${i}|${j}`) && boxesOverlap(A.bbox, B.bbox, 1e-6);
+      if (!crossing && boxesOverlap(A.bbox, B.bbox, 1e-6)) {
         const both = intersect(A.polys, B.polys);
         const v = volumeOf(both);
         if (v > CLASH_MM3) {
@@ -200,7 +205,7 @@ export function checkModel(m: ModelPayload, built?: BuiltModel): ModelFacts {
           pairs.push([i, j]);
         }
       }
-      if (!piece && (clash || (boxesOverlap(A.bbox, B.bbox, -TOUCH_MM) && near(tris[i], tris[j], TOUCH_MM)))) touching[i] = touching[j] = true;
+      if (!piece && (clash || crossing || (boxesOverlap(A.bbox, B.bbox, -TOUCH_MM) && near(tris[i], tris[j], TOUCH_MM)))) touching[i] = touching[j] = true;
     }
   const cuts: ModelFacts["cuts"] = [];
   parts.forEach((p, i) => p.cutEffects.forEach((e) => cuts.push({ part: label[i], cut: e.cut, problem: e.problem })));

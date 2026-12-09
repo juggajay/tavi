@@ -111,7 +111,7 @@ try {
   assert.notEqual(ownShown.item, model.id); assert.equal(itemBot(getItem(ownShown.item)!), b.id);
   assert.equal(mayUseItem(newTurn({ bot: b.id }), getItem(ownShown.item)!), true);
 
-  for (const name of ["show_again", "show_card_again"]) privateResult(await call(showTools, bCtx, name, { query: model.title }), name);
+  for (const name of ["show_again"]) privateResult(await call(showTools, bCtx, name, { query: model.title }), name);
   for (const name of ["save_model", "render_model", "proposal_sheet"]) await refuse(modelTools, name, { item: model.id, as: "glb", title: "A page" });
   for (const name of ["joint_model", "show_model"]) await refuse(modelTools, name, { replaces: model.id, type: "butt", title: "Changed display", parts });
   for (const name of ["read_file", "view_file", "show_file"]) for (const ref of [doc.id, doc.name]) await refuse(fileTools, name, { file: ref });

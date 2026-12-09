@@ -4,7 +4,7 @@ import { SseDecoder } from "./sse.js";
 
 type Item = { id?: string; call_id?: string; type?: string; name?: string; arguments?: unknown; output?: unknown; phase?: string; content?: { text?: string }[] };
 type Frame = { type?: string; delta?: string; text?: string; item_id?: string; output_index?: number; item?: Item;
-  response?: { error?: { message?: string; code?: string }; usage?: { input_tokens?: number; output_tokens?: number }; output?: Item[] } };
+  response?: { error?: { message?: string; code?: string }; usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } }; output?: Item[] } };
 
 /** A stream reader with no network or saved data. One instance belongs to one reply. */
 export class EngineParser {
@@ -69,7 +69,9 @@ export class EngineParser {
           const text = (frame.response?.output || []).filter((i) => i.type === "message" && i.phase !== "commentary").flatMap((i) => i.content || []).map((p) => p.text || "").join("");
           if (text) { this.text = text; out.push({ type: "text", delta: text }); }
         }
-        out.push({ type: "usage", input: frame.response?.usage?.input_tokens || 0, output: frame.response?.usage?.output_tokens || 0, engine: this.choice });
+        const cached = frame.response?.usage?.input_tokens_details?.cached_tokens;
+        out.push({ type: "usage", input: frame.response?.usage?.input_tokens || 0, output: frame.response?.usage?.output_tokens || 0,
+          ...(typeof cached === "number" && Number.isFinite(cached) && cached >= 0 ? { cached } : {}), engine: this.choice });
         out.push({ type: "done", text: this.text, engine: this.choice });
         this.terminal = true;
       } else if (event === "response.failed") {

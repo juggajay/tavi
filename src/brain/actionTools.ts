@@ -8,7 +8,7 @@ import { requestConnectorApproval } from "../broker/broker.js";
 import { classifyTool, connectorLabel, connectorStates, connectorTool, permissionsFor, serverOf } from "../connectors/claudeai.js";
 import { startBrowserJob } from "../browser/worker.js";
 import { listSites } from "../browser/sites.js";
-import { cancelJob, jobBot, latestRunningTask, startTask, steerWork } from "./tasks.js";
+import { cancelJob, jobBot, latestRunningTask, startTask, steerWork, workLimits } from "./tasks.js";
 import { browserState } from "../browser/host.js";
 import { openSignIn } from "../browser/profile.js";
 import { screenOf } from "./showTools.js";
@@ -126,6 +126,7 @@ export const actionTools = (ctx: TurnCtx) =>
         return json({
           started: id,
           now: "Answer with only this: what you understood (in your own words, not a stock phrase), that you're on it, and roughly how long. Don't start the work in this answer: it carries on separately from here, with everything you know.",
+          time_limit_minutes: Math.round(workLimits().ms / 60_000),
         });
       },
     ),

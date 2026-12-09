@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { db } from "../../store/db.js";
 import { gatewayKey, teamGatewayKey, toolboxToken, getBot, botGroups } from "../bots.js";
 import { guardClient, type GuardClient } from "../guardClient.js";
-import { soulFor, standingFor } from "./standing.js";
-import { BOT_ID, PORTS, type Bot, type Engine, type EngineChoice, type EngineEvent, type TurnInput } from "../contract.js";
+import { soulFor, standingFor, turnLines } from "./standing.js";
+import { BOT_ID, ENGINE_SILENCE_MS, PORTS, type Bot, type Engine, type EngineChoice, type EngineEvent, type TurnInput } from "../contract.js";
 import { EngineParser } from "./parser.js";
 import { SessionParser } from "./session-parser.js";
 import { Sessions, sessionMarks } from "./sessions.js";
@@ -326,7 +326,7 @@ export class HermesEngine implements Engine {
       activity: () => {
         clearTimeout(idle);
         // Allow the existing ten-minute tool wait and its connection time before treating silence as a freeze.
-        idle = setTimeout(() => controller.abort(), this.options.inactivityMs ?? this.options.firstByteMs ?? 630000);
+        idle = setTimeout(() => controller.abort(), this.options.inactivityMs ?? this.options.firstByteMs ?? ENGINE_SILENCE_MS);
       },
       close: () => { clearTimeout(idle); clearTimeout(deadline); },
     };
@@ -399,7 +399,7 @@ export class HermesEngine implements Engine {
         response = await call(`/api/sessions/${encodeURIComponent(record.session)}/chat/stream`, "POST", {
           model: input.choice.model, provider: input.choice.provider, model_options: { reasoning_effort: input.choice.effort || "medium" },
           input: input.images?.length ? [{ type: "input_text", text: input.text }, ...input.images.map((image_url) => ({ type: "input_image", image_url }))] : input.text,
-          instructions: standingFor(bot, true) + "\n\n" + input.instructions + sessions.carry(record),
+          instructions: standingFor(bot, true) + "\n\n" + turnLines(bot) + input.instructions + sessions.carry(record),
         }, true);
         if (response.ok) break;
         const message = await response.text();
@@ -486,7 +486,7 @@ export class HermesEngine implements Engine {
         body: JSON.stringify({ model: input.choice.model, provider: input.choice.provider,
           model_options: { reasoning_effort: input.choice.effort || "medium" },
           input: input.images?.length ? [{ role: "user", content: [{ type: "input_text", text: input.text }, ...input.images.map((image_url) => ({ type: "input_image", image_url }))] }] : input.text,
-          instructions: standingFor(bot) + "\n\n" + input.instructions, conversation: input.conversation, stream: true, store: true }),
+          instructions: standingFor(bot) + "\n\n" + turnLines(bot) + input.instructions, conversation: input.conversation, stream: true, store: true }),
       });
       if (!response.ok) {
         if (response.status >= 500) return engineDown();

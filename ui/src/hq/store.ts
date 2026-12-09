@@ -26,6 +26,8 @@ type State = {
   pinnedPlace?: PinnedPlace | null;
   /** Whether a newer version of Tavi is available, as the PC last found (read with the state; never asked from here). */
   update: UpdateState | null;
+  /** How many problems the bots reported this week (report_problem), read with the state; a quiet line when above 0. */
+  problems: number;
   /** The project space (ui/src/hq/space): the open model fills the window and the conversation is a strip beside it. */
   space: boolean;
   /** The strip folded to a narrow rail. */
@@ -50,7 +52,7 @@ type State = {
   /** "What it did": one time access was open (its id), or the last few ("recent"). */
   accessRecord: string | null;
 };
-export const useStore = create<State>(() => ({ unread: {}, computers: {}, subscriptions: [], composeDraft: null, bots: [], selected: null, transcripts: {}, live: {}, safety: { level: "walled", until: null, pinSet: false }, guard: "down", engines: {}, items: {}, approvals: {}, connected: false, loaded: false, error: null, page: "chat", viewer: null, modal: null, collapsed: false, detailsOpen: false, setupBot: null, call: null, room: null, update: null, space: false, stripFolded: false, spaceChip: null, replaced: {}, preview: null, previewGone: null, spaceShow: null, health: null, access: null, accessSheet: null, accessRecord: null }));
+export const useStore = create<State>(() => ({ unread: {}, computers: {}, subscriptions: [], composeDraft: null, bots: [], selected: null, transcripts: {}, live: {}, safety: { level: "walled", until: null, pinSet: false }, guard: "down", engines: {}, items: {}, approvals: {}, connected: false, loaded: false, error: null, page: "chat", viewer: null, modal: null, collapsed: false, detailsOpen: false, setupBot: null, call: null, room: null, update: null, problems: 0, space: false, stripFolded: false, spaceChip: null, replaced: {}, preview: null, previewGone: null, spaceShow: null, health: null, access: null, accessSheet: null, accessRecord: null }));
 /** A Health item (a bot's open_health or log_sets) opens the Health space at its part instead of beside the conversation.
  * While the space is open any Health item stays in it: a check's card goes to Body, the day's card to Today. Any other
  * item closes the space and opens beside the conversation, as it does from the project space. */
@@ -122,7 +124,7 @@ export async function refresh() {
     set(s => ({ live: { ...s.live, ...Object.fromEntries(fresh.map(l => [l.bot, l])) }, ...(before.safety === wire.safety ? { safety: state.safety, guard: state.guard } : {}) }));
     const access = (state as HqState & { access?: HqAccess | null }).access;
     if (before.access === wire.access && access !== undefined) set({ access });
-    set({ loaded: true, error: null, update: state.update?.available === true ? state.update : null });
+    set({ loaded: true, error: null, update: state.update?.available === true ? state.update : null, problems: typeof state.problems === "number" ? state.problems : 0 });
     await refreshSubscriptions().catch(() => {});
     const id = useStore.getState().selected;
     if (id) await loadRows(id);

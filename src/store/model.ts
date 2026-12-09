@@ -4,6 +4,7 @@
 // for the brain, not refusals.
 import { z } from "zod";
 import { outlineProblem } from "../shared/model3d/solids.js";
+import { FACE_AXIS, FACES, edgeWordsProblem, squareTurn } from "../shared/model3d/cadFields.js";
 
 export const MAX_PARTS = 60;
 /** A wall frame from the wall maker (src/workshop/wall-frame.ts): a 12 m wall at 300 centres with two nogging rows and
@@ -84,6 +85,56 @@ export const SOLID = z.discriminatedUnion(
   { error: 'type must be "box", "cyl" or "prism"' },
 );
 
+/* The CAD fields (joints, edges, holes, profile): worked out by the CAD engine (src/cad). Here only their shape and
+   sizes; whether the parts really meet is the engine's to say, in the same plain way. */
+export const MAX_JOINTS = 8;
+export const MAX_EDGES = 12;
+export const MAX_HOLE_ROWS = 8;
+const nonNeg = n.refine((v) => v >= 0, "must be zero or more");
+const whole = (most: number) => z.number({ error: "must be a whole number" }).int("must be a whole number").min(1, "must be 1 or more").max(most, `must be ${most} at most`);
+const face = z.enum(["left", "right", "front", "back", "bottom", "top"], { error: "must be left, right, front, back, bottom or top" });
+const mate = z.string({ error: "needs mate: the id of the part it goes into" }).min(1, "needs mate: the id of the part it goes into").max(MAX_NAME, `mate is ${MAX_NAME} characters at most`);
+export const JOINT = z.discriminatedUnion(
+  "kind",
+  [
+    z.object({ kind: z.literal("tenon"), mate, type: z.enum(["blind", "through"], { error: 'type must be "blind" or "through"' }).optional(), thick: pos.optional(), length: pos.optional(), shoulders: z.tuple([nonNeg, nonNeg], { error: "shoulders must be two sizes [low side, high side] in mm" }).optional() }),
+    z.object({ kind: z.literal("housing"), mate, depth: pos.optional(), stopped: nonNeg.optional() }),
+    z.object({ kind: z.literal("dowels"), mate, d: pos.optional(), length: pos.optional(), count: whole(12).optional(), step: pos.optional() }),
+    z.object({ kind: z.literal("half_lap"), mate }),
+    z.object({ kind: z.literal("dovetail"), mate, tails: whole(12).optional(), slope: n.refine((v) => v >= 3 && v <= 20, "slope is the 1 in N of the tails' sides: between 3 and 20 (7 is usual)").optional(), pin: pos.optional() }),
+  ],
+  { error: "kind must be tenon, housing, dowels, half_lap or dovetail" },
+);
+const edgeWords = z.string({ error: 'edge must be words such as "top", "top front", "vertical" or "all"' }).max(40, "edge is 40 characters at most").superRefine((s, ctx) => {
+  const p = edgeWordsProblem(s);
+  if (p) ctx.addIssue({ code: "custom", message: p });
+});
+export const EDGE = z.discriminatedUnion(
+  "kind",
+  [
+    z.object({ kind: z.literal("round"), edge: edgeWords.optional(), size: pos.optional() }),
+    z.object({ kind: z.literal("chamfer"), edge: edgeWords.optional(), size: pos.optional() }),
+    z.object({ kind: z.literal("rebate"), face, along: face, width: pos, depth: pos }).superRefine((e, ctx) => {
+      if (FACE_AXIS[e.face][0] !== FACE_AXIS[e.along][0]) return;
+      const meets = FACES.filter((f) => FACE_AXIS[f][0] !== FACE_AXIS[e.face][0]);
+      ctx.addIssue({ code: "custom", path: ["along"], message: `a rebate runs along an edge of its face, so along must be a side that meets ${e.face} (${meets.slice(0, -1).join(", ")} or ${meets.at(-1)})` });
+    }),
+  ],
+  { error: "kind must be round, chamfer or rebate" },
+);
+export const HOLES = z
+  .object({ face, d: pos.refine((v) => v <= 50, "a hole is 50 across at most").optional(), depth: pos.optional(), inset: z.union([nonNeg, z.array(nonNeg).min(1, "inset needs one distance at least").max(6, "inset takes 6 rows at most")], { error: "inset must be a number, or a list of distances from the low edge" }).optional(), from: nonNeg.optional(), to: pos.optional(), step: pos.optional() })
+  .superRefine((h, ctx) => {
+    const d = h.d ?? 5;
+    if (h.step !== undefined && h.step <= d) ctx.addIssue({ code: "custom", path: ["step"], message: `the step (${h.step}) must be more than the hole's size (${d}), or the holes run together` });
+    if (h.from !== undefined && h.to !== undefined && h.to < h.from) ctx.addIssue({ code: "custom", path: ["to"], message: `to (${h.to}) must be past from (${h.from})` });
+  });
+export const PROFILE = z.discriminatedUnion(
+  "shape",
+  [z.object({ shape: z.literal("round") }), z.object({ shape: z.literal("arch"), edge: z.enum(["bottom", "top"], { error: 'edge must be "bottom" or "top"' }).optional(), rise: z.number({ error: "an arch needs its rise: how far the curve rises at its middle, in mm" }).refine(Number.isFinite, "must be a real number").refine((v) => v > 0 && v <= MAX_COORD, "must be above zero") })],
+  { error: 'shape must be "round" or "arch"' },
+);
+
 export const PART = z.object({
   id: z.string().min(1, "needs an id").max(MAX_NAME, `id is ${MAX_NAME} characters at most`),
   name: z.string().min(1, "needs a name").max(MAX_NAME, `name is ${MAX_NAME} characters at most`),
@@ -95,7 +146,18 @@ export const PART = z.object({
   grain: axis.optional(),
   apart: v3.optional(),
   place: z.object({ turn: n, at: v3 }).optional(),
+  joints: z.array(JOINT).max(MAX_JOINTS, `a part takes ${MAX_JOINTS} joints at most`).optional(),
+  edges: z.array(EDGE).max(MAX_EDGES, `a part takes ${MAX_EDGES} edge treatments at most`).optional(),
+  holes: z.array(HOLES).max(MAX_HOLE_ROWS, `a part takes ${MAX_HOLE_ROWS} sets of holes at most`).optional(),
+  profile: PROFILE.optional(),
 });
+
+/** Why a part can't take a joint (the engine finds where parts meet from their square boxes), or null. */
+function notSquare(p: z.infer<typeof PART>): string | null {
+  if (p.stock.type !== "box") return `${p.name} isn't a box`;
+  for (const r of [p.rot, p.stock.rot]) if (!squareTurn(r)) return `${p.name} is turned ${r!.filter((d) => Math.abs(d / 90 - Math.round(d / 90)) >= 1e-9).map((d) => `${Math.round(d * 10) / 10}°`).join(" and ")}`;
+  return null;
+}
 
 const ARRANGEMENT = z.object({
   base: z.object({ size: z.tuple([pos, pos, pos]), part: z.string().max(MAX_NAME) }).optional(),
@@ -138,6 +200,18 @@ export const MODEL = z
       if (p.place && !m.arrangement) ctx.addIssue({ code: "custom", path: ["parts", i, "place"], message: "place is set only in an arrangement" });
       ids.add(p.id);
     });
+    // the CAD fields: a profile reshapes a box; each joint names another part, and both are square boxes
+    const byId = new Map(m.parts.map((p) => [p.id, p]));
+    m.parts.forEach((p, i) => {
+      if (p.profile && p.stock.type !== "box") ctx.addIssue({ code: "custom", path: ["parts", i, "profile"], message: "a profile reshapes a box stock; give the part a box stock (its size is the outline's box)" });
+      (p.joints ?? []).forEach((j, k) => {
+        const other = byId.get(j.mate);
+        if (j.mate === p.id) return void ctx.addIssue({ code: "custom", path: ["parts", i, "joints", k, "mate"], message: "a part can't be joined to itself; mate is the id of the part it goes into" });
+        if (!other) return void ctx.addIssue({ code: "custom", path: ["parts", i, "joints", k, "mate"], message: `there's no part "${j.mate}" for it to join; mate is the id of the part it goes into` });
+        const why = notSquare(p) ?? notSquare(other);
+        if (why) ctx.addIssue({ code: "custom", path: ["parts", i, "joints", k], message: `joints need box-shaped parts square to the model (turned only by whole right angles), and ${why}` });
+      });
+    });
     if (m.arrangement) {
       const used = new Set<string>(), names = new Set<string>(), base = m.arrangement.base?.part;
       if (base && !ids.has(base)) ctx.addIssue({ code: "custom", path: ["arrangement", "base", "part"], message: `there's no part "${base}"` });
@@ -177,7 +251,9 @@ export function modelProblem(p: unknown): string | null {
   if (path[0] === "parts" && typeof path[1] === "number") {
     const nm = parts?.[path[1]]?.name;
     where = `Part ${path[1] + 1}${typeof nm === "string" && nm ? ` (${nm.slice(0, MAX_NAME)})` : ""}`;
-    if (path[2] === "cuts" && typeof path[3] === "number") where += `, cut ${path[3] + 1}${path.length > 4 ? ` (${path.slice(4).join(".")})` : ""}`;
+    const listed: Record<string, string> = { cuts: "cut", joints: "joint", edges: "edge", holes: "holes" };
+    if (typeof path[2] === "string" && listed[path[2]] && typeof path[3] === "number") where += `, ${listed[path[2]]} ${path[3] + 1}${path.length > 4 ? ` (${path.slice(4).join(".")})` : ""}`;
+    else if (path[2] === "profile") where += `, profile${path.length > 3 ? ` (${path.slice(3).join(".")})` : ""}`;
     else if (path.length > 2) where += ` (${path.slice(2).join(".")})`;
   } else if (path[0] === "dims" && typeof path[1] === "number") where = `Size ${path[1] + 1}${path.length > 2 ? ` (${path.slice(2).join(".")})` : ""}`;
   else if (path.length) where = String(path.join("."));

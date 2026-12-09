@@ -8,12 +8,19 @@ import { modelViewOptions } from "./options";
 // The everyday look (real-look.ts): once the model is on screen in the drawn look above, and unless the setting
 // ui.model_real_look is off, the real look's own chunk and the pictures this model's materials use are fetched, and the
 // parts change over to real wood (and stone and steel) in one frame. If they can't be had it stays as it is, quietly.
+// The exact shapes (cad-view.ts): a model whose parts have joints, rounded edges, holes or curved outlines opens as
+// plain blocks too; then its file from the PC's CAD engine is fetched and each part's real shape swaps in, grain and
+// edge lines with it. If the PC can't give it, the plain blocks stay and the reason is said once under the model.
+// Pictures for the assistant wait for both. A model without those fields never fetches anything or loads that chunk.
 import "./viewer.css";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { buildModel, type BuiltModel } from "../../../../src/shared/model3d/build";
-import type { Dim3, ModelOp, ModelPayload, ModelShot, ModelSide, SurfaceCommand } from "../../../../src/shared/protocol";
+import { usesCad } from "../../../../src/shared/model3d/cadFields";
+import type { CadDrawn } from "../../../../src/shared/model3d/cadMesh";
+import type { Box3 } from "../../../../src/shared/model3d/math";
+import type { Dim3, ModelMaterial, ModelOp, ModelPayload, ModelShot, ModelSide, SurfaceCommand } from "../../../../src/shared/protocol";
 import type { ViewState } from "../sheet-viewer/viewer";
 import { TextureCache, materialsFor } from "./textures";
 import { analyseParts } from "../../../../src/shared/drawing/parts";
@@ -54,8 +61,10 @@ export function open(host: HTMLElement, payload: ModelPayload, opts: ViewerOpts 
 export type CamState = { pos: [number, number, number]; target: [number, number, number] };
 /** actions: more buttons for the row under the model (the desktop's Open project space); onReady: the viewer, once drawn;
  *  make: the item and the app's way of sending, for Make… on the row (make-menu.ts). */
-/** realLook: false keeps the drawn look whatever the setting says. */
-export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean; actions?: HTMLElement[]; onReady?: (v: Viewer3D) => void; onError?: (message: string) => void; make?: MakeOpts; realLook?: boolean };
+/** realLook: false keeps the drawn look whatever the setting says. cad: false keeps the plain blocks (a change shown
+ *  before it is saved, which the PC's CAD engine has no file for); otherwise a saved model (itemId) that uses the CAD
+ *  fields gets its exact shapes. */
+export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean; actions?: HTMLElement[]; onReady?: (v: Viewer3D) => void; onError?: (message: string) => void; make?: MakeOpts; realLook?: boolean; cad?: boolean };
 type P3 = [number, number, number];
 /** What the project space asks to see: parts lit (picked), one under the pointer, and parts hidden; the rest dim while any are lit. */
 /** marks: a change drawn before it is saved: parts that would be new, changed, and removed (those as ghosts), each in its colour. */
@@ -82,8 +91,9 @@ const ICON_SIZES = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" s
 const ICON_ROOM = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.6 15.6 5.8v6.3L10 15.3 4.4 12.1V5.8Z"/><path d="M4.4 5.8 10 9l5.6-3.2M10 9v6.3M2.5 17.5h15"/></svg>';
 
 /** plain: the drawn look's materials (kept for flat colour, files and when the real look isn't there); real: the real
- *  look's, once it has arrived. index: its place in the model's list; tint: its own slight shade. */
-type PartView = { group: THREE.Group; mesh: THREE.Mesh; apart: THREE.Vector3; id: string; name: string; index: number; tint: number; plain: THREE.Material[]; real?: THREE.Material[] };
+ *  look's, once it has arrived. index: its place in the model's list; tint: its own slight shade. kinds: the materials
+ *  its triangles are drawn in, two each (its own; then hardwood once its exact shape brings the dowels its joints added). */
+type PartView = { group: THREE.Group; mesh: THREE.Mesh; apart: THREE.Vector3; id: string; name: string; index: number; tint: number; plain: THREE.Material[]; real?: THREE.Material[]; kinds: ModelMaterial[] };
 /** Frame times while it moves: the average of the last few frames, and the whole movement's for the meter. */
 type Motion = { n: number; sum: number; worst: number; last: number; recent: number[] };
 /** Slower than this on average over the last RECENT frames while moving (about 45 a second): draw it softer. */
@@ -147,6 +157,15 @@ export class Viewer3D {
   private shade: RestShade | null = null;
   /** Settles once the real look is on, or won't be (off, or its pictures couldn't be had). Pictures wait for it. */
   readonly lookReady: Promise<void>;
+  /** Settles once the exact shapes are in, or won't be (a model without the CAD fields at once). Pictures wait for it. */
+  readonly cadReady: Promise<void>;
+  /** The real look's chunk and its pictures, from the moment they are had (before its materials are on), so a shape
+   *  that swaps in meanwhile gets its eased edges and its dowels' real wood too. */
+  private lookMod: typeof import("./real-look") | null = null;
+  private lookMaking: RealLook | null = null;
+  /** Each part's box with what its joints added, once its exact shape is in (the plain block's until then). */
+  private cadBoxes: (Box3 | undefined)[] = [];
+  private cadAbort: AbortController | null = null;
   /** Parts faded to see-through (a part asked for by its number) or ghosts (a part a change would take away): the
    *  soft shading is left out then, as it would show through them. */
   private faded = false;
@@ -249,7 +268,7 @@ export class Viewer3D {
       }
       this.disposables.push(g, ...new Set(mats));
       this.model.add(group);
-      this.parts.push({ group, mesh, apart: V(p.apart), id: p.id, name: p.name, index: i, tint, plain: mats });
+      this.parts.push({ group, mesh, apart: V(p.apart), id: p.id, name: p.name, index: i, tint, plain: mats, kinds: [p.material] });
       this.byIndex[i] = this.parts[this.parts.length - 1];
     });
     this.edgeMat = edgeMat;
@@ -361,7 +380,10 @@ export class Viewer3D {
     if (make) (this.stage.querySelector(".m3-bar")!.append(make.button), this.disposables.push({ dispose: make.off }));
     if (opts.actions?.length) this.stage.querySelector(".m3-bar")!.append(...opts.actions);
     host.dataset.realLook = "drawn";
+    host.dataset.triangles = String(this.triangles());
     this.lookReady = opts.realLook === false ? Promise.resolve() : this.startLook().catch(() => { if (!this.dead) this.root.dataset.realLook = "drawn"; });
+    // the exact shapes: only a saved model whose parts use the CAD fields (the rest never ask, nor load cad-view.ts)
+    this.cadReady = this.wantsCad() ? this.startCad(opts.itemId!).catch(() => { if (!this.dead) this.root.dataset.cad = "plain"; }) : Promise.resolve();
     // the checks (a page opened with ?test) reach the newest viewer here, to read its materials and time its frames
     if (/[?&]test(?:[&=]|$)/.test(location.search)) (window as unknown as { __m3?: Viewer3D }).__m3 = this;
     opts.onState?.();
@@ -398,27 +420,23 @@ export class Viewer3D {
     if (this.dead) return;
     const phone = !!this.opts.phone;
     const look = new mod.RealLook(this.renderer, phone ? "phone" : "desktop", Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
-    const used = [...new Set(this.parts.map((v) => this.built.parts[v.index].material))];
+    // (the dowels a joint adds come with the exact shapes, in hardwood: its pictures are fetched with the rest)
+    const dowels = this.wantsCad() && this.payload.parts.some((p) => p.joints?.some((j) => j.kind === "dowels"));
+    const used = [...new Set([...this.parts.flatMap((v) => v.kinds), ...(dowels ? (["hardwood"] as const) : [])])];
     if (!(await look.load(used)) || this.dead) {
       look.dispose();
       if (!this.dead) this.root.dataset.realLook = "drawn"; // the pack couldn't be had: the drawn look stays, nothing said
       return;
     }
+    this.lookMod = mod;
+    this.lookMaking = look;
     // the new materials (each part's state copied over: faded, cut), eased edges on the shapes, and everything the first
     // frame will draw compiled while the drawn look stays on screen, so the change is one frame with no stall
     const temp = new THREE.Group();
     for (const v of this.parts) {
-      const p = this.built.parts[v.index];
-      mod.easeGeometry(v.mesh.geometry, p.mesh!.positions, p.mesh!.normals);
-      v.real = look.materials(p.material, v.tint);
-      v.real.forEach((m, k) => {
-        const from = v.plain[k] ?? v.plain[0];
-        m.transparent = from.transparent;
-        m.opacity = from.opacity;
-        m.depthWrite = from.depthWrite;
-        m.clippingPlanes = from.clippingPlanes;
-        m.clipShadows = from.clipShadows;
-      });
+      mod.easeGeometry(v.mesh.geometry);
+      v.real = v.kinds.flatMap((k) => look.materials(k, v.tint));
+      v.real.forEach((m, k) => this.copyState(v.plain[k] ?? v.plain[0], m));
       temp.add(new THREE.Mesh(v.mesh.geometry, v.real), new THREE.Mesh(v.mesh.geometry, v.plain));
     }
     temp.add(new THREE.Mesh(this.floor.geometry, this.floor.material));
@@ -447,9 +465,115 @@ export class Viewer3D {
     this.root.dataset.realLookMaps = `${[...real].filter((m) => m.map).length},${[...real].filter((m) => m.normalMap).length},${real.size}`;
     this.request();
   }
-  /** Pictures wait for the real look to settle (a few seconds at most), so the assistant sees what he sees. */
+  /** A part's state carried to a material that takes over from it: faded, a ghost, cut. */
+  private copyState(from: THREE.Material, m: THREE.Material) {
+    m.transparent = from.transparent;
+    m.opacity = from.opacity;
+    m.depthWrite = from.depthWrite;
+    m.clippingPlanes = from.clippingPlanes;
+    m.clipShadows = from.clipShadows;
+  }
+  /** Pictures wait for the real look and the exact shapes to settle (a few seconds at most), so the assistant sees what
+   *  he sees. */
   private settled() {
-    return Promise.race([this.lookReady, new Promise<void>((r) => setTimeout(r, 4000))]);
+    return Promise.race([Promise.all([this.lookReady, this.cadReady]), new Promise<void>((r) => setTimeout(r, 6000))]);
+  }
+
+  /* ---------- the exact shapes: fetched after the model is on screen, swapped in part by part in one frame ---------- */
+  private wantsCad() {
+    return !!this.opts.itemId && this.opts.cad !== false && usesCad(this.payload);
+  }
+  /** How many triangles are drawn now (for the checks: the exact shapes have more than the plain blocks). */
+  private triangles() {
+    return this.parts.reduce((n, v) => n + (v.mesh.geometry.getAttribute("position")?.count ?? 0) / 3, 0);
+  }
+  /** The part's box as drawn now: with what its joints added once its exact shape is in. */
+  private boxOf(n: number): Box3 {
+    return this.cadBoxes[n] ?? this.built.parts[n].bbox;
+  }
+  private async startCad(itemId: string) {
+    this.root.dataset.cad = "loading";
+    this.cadAbort = new AbortController();
+    let r: Awaited<ReturnType<typeof import("./cad-view")["fetchCad"]>>;
+    try {
+      const mod = await import("./cad-view");
+      if (this.dead) return;
+      r = await mod.fetchCad(itemId, this.payload, this.cadAbort.signal);
+    } catch {
+      // the chunk itself couldn't be had (an app still on screens from before an update)
+      r = { ok: false, error: "The exact shapes couldn't be loaded. Close the app fully and open it again." };
+    }
+    if (this.dead) return;
+    if (!r.ok) {
+      this.root.dataset.cad = "plain";
+      if (!r.quiet) this.say(`${r.error} For now the parts are shown as plain blocks.`);
+      return;
+    }
+    this.useCad(r.parts);
+    this.root.dataset.cadBytes = String(r.bytes);
+  }
+  /** One plain line under the model (where its note is), once. */
+  private say(text: string) {
+    if (this.root.querySelector(".m3-cadnote")) return;
+    const p = document.createElement("p");
+    p.className = "m3-note m3-cadnote";
+    p.textContent = text;
+    this.root.querySelector(".m3-foot")?.prepend(p);
+  }
+  /** Each part's exact shape in place of its plain block (the block's geometry let go, so nothing is drawn twice), its
+   *  edge lines with it, and the dowels its joints added in hardwood; then drawn once, shadow and all. */
+  private useCad(parts: CadDrawn[]) {
+    const look = this.realLook ?? this.lookMaking;
+    for (const d of parts) {
+      const v = this.byIndex[d.index];
+      if (!v) continue;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(d.positions, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(d.normals, 3));
+      g.setAttribute("uv", new THREE.BufferAttribute(d.uvs, 2));
+      for (const gr of d.groups) g.addGroup(gr.start, gr.count, gr.mat);
+      g.computeBoundingSphere();
+      // more materials (the dowels'): added to the same lists, so whichever the part is drawn in now has them
+      for (const kind of d.materials.slice(v.kinds.length)) {
+        const plain = materialsFor(kind, v.tint, this.tex);
+        plain.forEach((m) => this.copyState(v.plain[0], m));
+        v.plain.push(...plain);
+        this.disposables.push(...plain);
+        if (v.real && look) {
+          const real = look.materials(kind, v.tint);
+          real.forEach((m) => this.copyState(v.real![0], m));
+          v.real.push(...real);
+        }
+        v.kinds.push(kind);
+      }
+      this.lookMod?.easeGeometry(g);
+      const old = v.mesh.geometry;
+      v.mesh.geometry = g;
+      old.dispose();
+      this.disposables.push(g);
+      const eg = new THREE.BufferGeometry();
+      eg.setAttribute("position", new THREE.BufferAttribute(d.edges, 3));
+      this.disposables.push(eg);
+      const lines = v.group.children.find((c) => c !== v.mesh) as THREE.LineSegments | undefined;
+      if (lines) {
+        lines.geometry.dispose();
+        lines.geometry = eg;
+      } else {
+        const l = new THREE.LineSegments(eg, this.edgeMat);
+        l.name = `${v.name} edges`;
+        v.group.add(l);
+      }
+      this.cadBoxes[d.index] = d.bbox;
+    }
+    // marks, steps and a picked part: painted again so any new materials take their colour
+    if (this.lastLook) {
+      this.lookKey = "";
+      this.setLook(this.lastLook);
+    }
+    this.root.dataset.triangles = String(this.triangles());
+    this.root.dataset.cad = "real";
+    this.renderer.shadowMap.needsUpdate = true;
+    this.request();
   }
 
   private lightParts(lights: (n: number) => boolean) {
@@ -536,9 +660,9 @@ export class Viewer3D {
     const b = new THREE.Box3();
     this.built.parts.forEach((p, i) => {
       if (!p.mesh) return;
-      const d = this.parts[i]?.apart ?? V(p.apart);
-      b.expandByPoint(V(p.bbox.min).addScaledVector(d, t));
-      b.expandByPoint(V(p.bbox.max).addScaledVector(d, t));
+      const d = this.parts[i]?.apart ?? V(p.apart), box = this.boxOf(i);
+      b.expandByPoint(V(box.min).addScaledVector(d, t));
+      b.expandByPoint(V(box.max).addScaledVector(d, t));
     });
     if (sizes)
       for (const dm of this.dims) {
@@ -845,7 +969,7 @@ export class Viewer3D {
       this.camera.updateMatrixWorld(true);
       this.parts.forEach((p, i) => {
         if (!this.opts.assembly && String(this.marks[i]) !== this.opts.focusMark) return;
-        const box = this.built.parts[i].bbox;
+        const box = this.boxOf(p.index);
         const point = V(box.min).add(V(box.max)).multiplyScalar(0.5).add(p.group.position).project(this.camera);
         if (point.z >= 1) return;
         const x = (point.x + 1) * this.overlay.width / this.ovScale / 2, y = (1 - point.y) * this.overlay.height / this.ovScale / 2;
@@ -1175,7 +1299,7 @@ export class Viewer3D {
     const ray = this.caster.ray, box = new THREE.Box3(), at = new THREE.Vector3(), near: [number, number][] = [];
     this.byIndex.forEach((v, n) => {
       if (!v || this.hiddenSet.has(n)) return;
-      const b = this.built.parts[n].bbox, o = v.group.position;
+      const b = this.boxOf(n), o = v.group.position;
       box.min.set(b.min[0] + o.x, b.min[1] + o.y, b.min[2] + o.z);
       box.max.set(b.max[0] + o.x, b.max[1] + o.y, b.max[2] + o.z);
       if (box.containsPoint(ray.origin)) near.push([0, n]);
@@ -1386,6 +1510,7 @@ export class Viewer3D {
   destroy() {
     if (this.dead) return;
     this.dead = true;
+    this.cadAbort?.abort();
     this.frameHooks.clear();
     this.roomSheet?.close();
     if (this.raf) cancelAnimationFrame(this.raf);

@@ -197,13 +197,18 @@ function sharpEdges(polys: Poly[], fixed: V3[][], frame: Xf): Float32Array {
   return new Float32Array(out);
 }
 
+/** How one face of a part takes its look: which of the part's two materials (0: long grain, a ply face or its only
+ *  look; 1: end grain or a ply edge) and its texture coordinates (metres, from a point in the part's own frame). */
+export type FaceGrain = { set: 0 | 1; uvOf: (p: V3) => [number, number] };
+
 /**
- * Triangles with texture coordinates in metres, worked out in the part's own frame so they run with its grain. Timber:
- * a face whose normal runs mostly along the grain is end grain (rings, centred off the board the way a sawn board's
- * pith is); every other face is long grain, streaks along the grain. Ply: its two broad faces are veneer, every other
- * face shows the layers (v runs 0 to 1 across the thickness). Each part gets its own offset, so boards differ.
+ * The look of a part's faces, by which way a face faces (its outward normal, own frame). Timber: a face whose normal
+ * runs mostly along the grain is end grain (rings, centred off the board the way a sawn board's pith is); every other
+ * face is long grain, streaks along the grain. Ply: its two broad faces are veneer, every other face shows the layers
+ * (v runs 0 to 1 across the thickness). Each part gets its own offset (seeded from its id and name), so boards differ,
+ * and a part drawn again from the CAD engine's exact shape (cadMesh.ts) lands its grain in the very same place.
  */
-function meshOf(part: ModelPart, polys: Poly[], fixed: V3[][], frame: Xf, grain: Axis, stockSize: V3, stockBox: Box3): MeshData {
+export function grainOf(part: Pick<ModelPart, "id" | "name" | "material">, grain: Axis, stockSize: V3, stockBox: Box3): (n: V3) => FaceGrain {
   const g = AXES.indexOf(grain);
   const rnd = seeded(`${part.id}:${part.name}`);
   const du = rnd() * 3,
@@ -220,6 +225,30 @@ function meshOf(part: ModelPart, polys: Poly[], fixed: V3[][], frame: Xf, grain:
   const ply = part.material === "ply";
   const thick = [0, 1, 2].reduce((m, i) => (stockSize[i] < stockSize[m] ? i : m), 0);
   const timber = TIMBER.includes(part.material);
+  return (n) => {
+    const an = n.map(Math.abs);
+    const dom = an[0] >= an[1] && an[0] >= an[2] ? 0 : an[1] >= an[2] ? 1 : 2;
+    if (ply) {
+      if (dom === thick) {
+        const along = g === thick ? [0, 1, 2].find((i) => i !== thick)! : g;
+        const across = [0, 1, 2].find((i) => i !== thick && i !== along)!;
+        return { set: 0, uvOf: (p) => [p[along] / 1000 + du, p[across] / 1000 + dv] };
+      }
+      const along = [0, 1, 2].find((i) => i !== thick && i !== dom)!;
+      const t0 = stockBox.min[thick];
+      const span = Math.max(1e-6, stockSize[thick]);
+      return { set: 1, uvOf: (p) => [p[along] / 1000 + du, (p[thick] - t0) / span] };
+    }
+    if (timber && dom === g) return { set: 1, uvOf: (p) => [(p[others[0]] - ring[0]) / 1000, (p[others[1]] - ring[1]) / 1000] };
+    const across = timber ? [0, 1, 2].find((i) => i !== g && i !== dom)! : [0, 1, 2].filter((i) => i !== dom)[1];
+    const along = timber ? g : [0, 1, 2].filter((i) => i !== dom)[0];
+    return { set: 0, uvOf: (p) => [p[along] / 1000 + du, p[across] / 1000 + dv] };
+  };
+}
+
+/** Triangles with texture coordinates in metres, worked out in the part's own frame so they run with its grain (grainOf). */
+function meshOf(part: ModelPart, polys: Poly[], fixed: V3[][], frame: Xf, grain: Axis, stockSize: V3, stockBox: Box3): MeshData {
+  const faceGrain = grainOf(part, grain, stockSize, stockBox);
   const sets: number[][] = [[], []]; // per material, flattened per corner: position (3), normal (3), uv (2)
   const emit = (set: number, p: V3, n: V3, uv: [number, number]) => {
     const q = apply(frame, p),
@@ -228,31 +257,7 @@ function meshOf(part: ModelPart, polys: Poly[], fixed: V3[][], frame: Xf, grain:
   };
   fixed.forEach((vs, pi) => {
     const poly = polys[pi];
-    const n = poly.p.n;
-    const an = n.map(Math.abs);
-    const dom = an[0] >= an[1] && an[0] >= an[2] ? 0 : an[1] >= an[2] ? 1 : 2;
-    let set = 0;
-    let uvOf: (p: V3) => [number, number];
-    if (ply) {
-      if (dom === thick) {
-        const along = g === thick ? [0, 1, 2].find((i) => i !== thick)! : g;
-        const across = [0, 1, 2].find((i) => i !== thick && i !== along)!;
-        uvOf = (p) => [p[along] / 1000 + du, p[across] / 1000 + dv];
-      } else {
-        set = 1;
-        const along = [0, 1, 2].find((i) => i !== thick && i !== dom)!;
-        const t0 = stockBox.min[thick];
-        const span = Math.max(1e-6, stockSize[thick]);
-        uvOf = (p) => [p[along] / 1000 + du, (p[thick] - t0) / span];
-      }
-    } else if (timber && dom === g) {
-      set = 1;
-      uvOf = (p) => [(p[others[0]] - ring[0]) / 1000, (p[others[1]] - ring[1]) / 1000];
-    } else {
-      const across = timber ? [0, 1, 2].find((i) => i !== g && i !== dom)! : [0, 1, 2].filter((i) => i !== dom)[1];
-      const along = timber ? g : [0, 1, 2].filter((i) => i !== dom)[0];
-      uvOf = (p) => [p[along] / 1000 + du, p[across] / 1000 + dv];
-    }
+    const { set, uvOf } = faceGrain(poly.p.n);
     for (let i = 1; i + 1 < vs.length; i++) {
       const a = vs[0],
         b = vs[i],

@@ -357,7 +357,7 @@ export function traceSummary(tools: { name: string }[]): string {
   else if (count(/^(arrange_models|change_arrangement)$/)) parts.push("Put models together");
   if (count(/^(make_shop_drawing|set_drawing_status)$/)) parts.push("Drew it up");
   if (count(/^(search_email|read_email)$|Gmail/)) parts.push("Checked your email");
-  if (count(/Calendar|check_calendars/)) parts.push("Checked your calendar");
+  if (count(/Calendar/)) parts.push("Checked your calendar");
   if (count(/^Web(Search|Fetch)$/)) parts.push("Looked on the web");
   if (count(/^(recall|search_history|todays_activity)$/)) parts.push("Checked my notes");
   if (count(/^(remember|update_profile|add_commitment|create_routine|update_commitment)$/)) parts.push("Made a note");

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mock } from "node:test";
 import { createBot, removeBot } from "../../src/hq/bots.js";
 import { saveCard, type JobCard } from "../../src/hq/cards/index.js";
-import { createTeam, type HandOverRun } from "../../src/hq/team/index.js";
+import { createTeam, handOverBackstop, type HandOverRun } from "../../src/hq/team/index.js";
 import { createTurns } from "../../src/hq/turns/index.js";
 import { newTurnCtx, type TurnCtx } from "../../src/brain/turn.js";
 import type { Bot, Engine, SafetyLevel, TurnInput } from "../../src/hq/contract.js";
@@ -53,7 +53,7 @@ function setup() {
     return JSON.parse((result.content[0] as { text: string }).text);
   };
   const ask = (c: TurnCtx, to = bots[1], question = "What is the lead's name?") => tool(c, "ask_bot", { to: to.id, question, why: "To address the result correctly." });
-  const brief = { to: bots[1].id, aim: "Compare three choices for a short trip", scope: "A short comparison", given: "Only the dates in this brief", done: "Three choices with a clear recommendation", form: "A few sentences", minutes: 1, usage: 1000 };
+  const brief = { to: bots[1].id, aim: "Compare three choices for a short trip", scope: "A short comparison", given: "Only the dates in this brief", done: "Three choices with a clear recommendation", form: "A few sentences", minutes: 1 };
   const start = async (c = ctx(), to = bots[1], extra = {}) => { const r = await tool(c, "hand_over", { ...brief, to: to.id, ...extra }); assert.ok(r.job, r.error); await tick(); return r.job as string; };
   return { bots, active, contexts, calls, starts, turns, team, ctx, tool, ask, start,
     act: (f: typeof act) => { act = f; }, level: (value: SafetyLevel, notify = true) => { level = value; if (notify) turns.levelChanged(value); },
@@ -151,14 +151,15 @@ for (const mode of ["ring", "depth"] as const) {
   } finally { await s.close(); }
 }
 
-// Answering uses the job's remaining allowance and stops the wait when it runs out.
+// Answering counts against the job's far usage backstop and stops the wait when it runs out.
 {
   const s = setup(); const [a, b] = s.bots;
   try {
-    const job = await s.start(s.ctx(a), b, { usage: 5 });
+    const job = await s.start(s.ctx(a), b);
+    s.starts.get(job)!.progress(handOverBackstop() - 5);
     assert.match((await s.ask(s.ctx(b, job), a)).error, /stop/i);
     const status = await s.tool(s.ctx(a), "job_status", { job });
-    assert.equal(status.used, 7);
+    assert.equal(status.used, handOverBackstop() + 2);
     assert.equal(status.state, "stopped");
   } finally { await s.close(); }
 }
@@ -194,7 +195,7 @@ for (const reason of ["asker", "answerer", "paused", "walled", "killed", "unrepo
     else if (reason === "unreported") s.level("walled", false);
     else if (reason === "removed") { s.active.delete(b.id); removeBot(b.id); }
     else if (reason === "job") await s.tool(s.ctx(a), "stop_job", { job });
-    else if (reason === "usage") s.starts.get(job!)!.progress(1000);
+    else if (reason === "usage") s.starts.get(job!)!.progress(handOverBackstop());
     else if (reason === "closed") s.team.close();
     assert.match((await answer).error, /stop|removed/i, reason);
   } finally { await s.close(); }

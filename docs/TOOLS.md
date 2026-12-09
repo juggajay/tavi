@@ -6,12 +6,10 @@ The names below are exact tool handles. A job card grants groups; a listed tool 
 
 ## site
 
-Made-up examples and email drafts. Example status is never real information.
+Email drafts for the owner to tap, in a connected account or a made-up example one.
 
 | Tool | Definition |
 |---|---|
-| `project_status` | [src/brain/demoTools.ts](../src/brain/demoTools.ts) |
-| `check_calendars` | [src/brain/demoTools.ts](../src/brain/demoTools.ts) |
 | `draft_email` | [src/brain/demoTools.ts](../src/brain/demoTools.ts) |
 
 ## mail
@@ -99,7 +97,6 @@ Results on screen, searchable pages, saved pages, newsletters, pins and setup gu
 | `read_pad` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `change_pad` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `show_again` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
-| `show_card_again` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `list_shown` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `point_at` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
 | `pin_item` | [src/brain/showTools.ts](../src/brain/showTools.ts) |
@@ -263,7 +260,7 @@ The optional separate information service and its permitted jobs.
 
 ## team
 
-Job cards, trials, bounded hand-overs, questions, engine settings and optional finds.
+Job cards, trials, bounded hand-overs, questions, engine settings, optional finds, and a bot reporting a problem with its own tools or setup.
 
 | Tool | Definition |
 |---|---|
@@ -302,6 +299,7 @@ Job cards, trials, bounded hand-overs, questions, engine settings and optional f
 | `list_watches` | [src/hq/toolbox/watches.ts](../src/hq/toolbox/watches.ts) |
 | `stop_watch` | [src/hq/toolbox/watches.ts](../src/hq/toolbox/watches.ts) |
 | `engine_route` | [src/hq/engines/route-tool.ts](../src/hq/engines/route-tool.ts) |
+| `report_problem` | [src/hq/toolbox/problems.ts](../src/hq/toolbox/problems.ts) |
 
 ## web
 

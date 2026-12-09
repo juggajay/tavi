@@ -13,7 +13,10 @@ import { askPictures, askSave, clientShowing } from "../gateway/modelLink.js";
 import { SHOTS as RENDER_SHOTS, blenderFiles, proposalSheet, renderModel } from "../render/blender.js";
 import { screenOf } from "./showTools.js";
 import { testSafe, type TurnCtx, type TurnInfo } from "./turn.js";
-import type { Item, ModelMaterial, ModelPayload, ModelShot } from "../shared/protocol.js";
+import type { Item, ModelMaterial, ModelPart, ModelPayload, ModelShot } from "../shared/protocol.js";
+import { usesCad } from "../shared/model3d/cadFields.js";
+import { cadModel } from "../cad/service.js";
+import { joineryFacts } from "../cad/facts.js";
 import { DESIGN_RULES, JOINT_RULE_IDS } from "../shared/model3d/designRules.js";
 import { recordSource } from "./sourceLedger.js";
 import { itemAccess, recordFileMaker } from "../hq/ownership.js";
@@ -152,6 +155,28 @@ const solid = z.discriminatedUnion("type", [
   z.object({ type: z.literal("cyl"), r: num, h: num, axis: z.enum(["x", "y", "z"]), at: v3 }),
   z.object({ type: z.literal("prism"), points: z.array(z.tuple([num, num])), plane: z.enum(["xy", "xz", "yz"]), depth: num, at: v3.optional() }),
 ]);
+// The CAD fields (worked out by the CAD engine, src/cad): flat here, so the bot reads one short shape for each; the
+// real checks, with plain sentences, are modelProblem's and the engine's.
+const side = z.enum(["left", "right", "front", "back", "bottom", "top"]);
+const jointArg = z.object({
+  kind: z.enum(["tenon", "housing", "dowels", "half_lap", "dovetail"]),
+  mate: z.string().describe("The id of the part it goes into"),
+  type: z.enum(["blind", "through"]).optional(),
+  thick: num.optional(),
+  length: num.optional(),
+  shoulders: z.tuple([num, num]).optional(),
+  depth: num.optional(),
+  stopped: num.optional(),
+  d: num.optional(),
+  count: num.optional(),
+  step: num.optional(),
+  tails: num.optional(),
+  slope: num.optional(),
+  pin: num.optional(),
+});
+const edgeArg = z.object({ kind: z.enum(["round", "chamfer", "rebate"]), edge: z.string().optional(), size: num.optional(), face: side.optional(), along: side.optional(), width: num.optional(), depth: num.optional() });
+const holesArg = z.object({ face: side, d: num.optional(), depth: num.optional(), inset: z.union([num, z.array(num)]).optional(), from: num.optional(), to: num.optional(), step: num.optional() });
+const profileArg = z.object({ shape: z.enum(["round", "arch"]), edge: z.enum(["bottom", "top"]).optional(), rise: num.optional() });
 const partArg = z.object({
   id: z.string(),
   name: z.string(),
@@ -162,6 +187,10 @@ const partArg = z.object({
   rot: v3.optional(),
   grain: z.enum(["x", "y", "z"]).optional(),
   apart: v3.optional(),
+  joints: z.array(jointArg).optional(),
+  edges: z.array(edgeArg).optional(),
+  holes: z.array(holesArg).optional(),
+  profile: profileArg.optional(),
 });
 const dimArg = z.object({ a: v3, b: v3, text: z.string().optional(), part: z.string().optional(), show: z.enum(["together", "apart"]).optional() });
 
@@ -220,7 +249,19 @@ export const modelTools = (ctx: TurnCtx) =>
           "plane xy|xz|yz, depth, at?} (an outline pushed through a depth: xy pushes along z, xz along y, yz along x). Stock and cuts are " +
           "in the part's own frame; at and rot place the finished part. dims: [{a, b, text?, part?, show? together|apart}] for the sizes " +
           "that matter (no text: the true length). Up to 60 parts, 24 cuts a part, 40 dims. Read the checks that come back and fix a " +
-          "clash or a floating part before you speak. replaces: the item id of the model it takes the place of (the viewer keeps its angle).",
+          "clash or a floating part before you speak. replaces: the item id of the model it takes the place of (the viewer keeps its angle). " +
+          "Joints, edges, holes and curves (optional; mm, in the part's own frame; sides left -x, right +x, front -y, back +y, bottom " +
+          "-z, top +z): place every part as it looks finished from outside (a rail butts against its stile, a shelf against its side; " +
+          "half-lapped and dovetailed parts both run to the outside and cross); the joint adds the tenon or housing length. joints, " +
+          "on the part that goes in (the tail board of a dovetail): [{kind tenon|housing|dowels|half_lap|dovetail, mate: the other " +
+          "part's id, sizes}]. Defaults: tenon blind, a third of the rail thick, two thirds into the mate, shortened to clear another " +
+          "tenon (type through, thick, length, shoulders [low, high]); housing a third of the mate deep (depth, stopped: mm short of " +
+          "the front); dowels 8 x 40 at 32 (d, length, count, step); dovetail tails about 60 apart at 1 in 7 (tails, slope, pin). " +
+          "Joined parts are boxes square to the model. edges: {kind round|chamfer, edge: a side, two that meet (top front), vertical " +
+          "or all, size} or {kind rebate, face, along: a side that meets it, width, depth}. holes: rows along the face's long way " +
+          "{face, d 5, depth 10, inset 37 (in from each long edge) or [mm from the low edge], from 96, to, step 32}. profile: {shape " +
+          "round} (the plan becomes the circle or oval in its box) or {shape arch, edge bottom|top, rise}. These are worked out " +
+          "exactly before it is shown; what comes back gives each part's finished size with what its joints added.",
         {
           title: z.string().max(120),
           apart: z.boolean().optional().describe("Open pulled apart, with marks and a step back together in part order"),
@@ -249,8 +290,17 @@ export const modelTools = (ctx: TurnCtx) =>
           replaces: z.string().optional(),
         },
         async (a) => {
-          const r = showModel(ctx.turn, { title: a.title, apart: a.apart, payload: { parts: a.parts, ...(a.dims ? { dims: a.dims } : {}), ...(a.note ? { note: a.note } : {}), ...(a.design ? { design: a.design } : {}) }, replaces: a.replaces });
-          return "error" in r ? err(r.error) : json({ shown: r.item.title, item: r.item.id, ...factsFor(r.facts) });
+          const payload: ModelPayload = { parts: a.parts as ModelPart[], ...(a.dims ? { dims: a.dims } : {}), ...(a.note ? { note: a.note } : {}), ...(a.design ? { design: a.design } : {}) };
+          // with joints, edges, holes or a profile the CAD engine works it out first: a joint that can't be made is refused
+          // in a plain sentence; a model without them never starts the engine
+          let joinery: ReturnType<typeof joineryFacts> | undefined;
+          if (usesCad(payload) && !payload.parts.some((p) => p?.place)) {
+            const cad = await cadModel(payload);
+            if (!cad.ok) return err(cad.error);
+            joinery = joineryFacts(cad.info);
+          }
+          const r = showModel(ctx.turn, { title: a.title, apart: a.apart, payload, replaces: a.replaces });
+          return "error" in r ? err(r.error) : json({ shown: r.item.title, item: r.item.id, ...factsFor(r.facts), ...(joinery ? { joinery } : {}) });
         },
       ),
       tool(
@@ -259,7 +309,7 @@ export const modelTools = (ctx: TurnCtx) =>
           "(an arrangement: three-quarter and from the top). Without an app, or after 8 seconds with no answer, line drawings are made " +
           "here: front, side, iso (three-quarter) and apart (top instead of apart for one part; top and iso for an arrangement). " +
           "views: front, side, top, iso, apart; hero and back also work; at most 4. " +
-          "Use it after building or changing a model, before saying it is ready: check overall size, every part present, nothing floating " +
+          "Use it to check a model you built or changed: overall size, every part present, nothing floating " +
           "or passing through another part. No item: the model on their screen.",
         { item: z.string().optional(), views: z.array(z.enum([...SHOTS, "iso"])).min(1).max(4).optional() },
         async ({ item, views }) => {

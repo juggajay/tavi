@@ -1,6 +1,6 @@
 // Shop drawings (Stage 12.5): drawn from a 3D model the assistant made, as a numbered set with revisions. What a drawing
 // needs and the model lacks (who it's for, the job, materials) comes from what he's said, or one question; it says what
-// it drew and assumed; it looks at the sheets before calling them done (look_at_drawing, Stage 21.2); never fills
+// it drew and assumed; look_at_drawing shows it the sheets (Stage 21.2; said once, in the core, since 9 December); never fills
 // "checked"; never claims a certification. The functions are also used by the fake brain and the tests.
 import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
@@ -172,7 +172,7 @@ function frameResult(set: DrawingSet, others: string[], materials: boolean) {
     ...(others.length ? { not_drawn: `${others.join(", ")} ${others.length === 1 ? "is" : "are"} on the plan as an outline only: not a wall frame, so no elevation` } : {}),
     assumed: [...(materials ? [] : ["timber not given (to be confirmed, on the sheets)"]), onlyStairs ? "fixings, wedges and anything not a part of the model aren't drawn; the floor above is shown at the floor-to-floor rise given" : onlyPlatforms ? (own[0].kind === "ceiling" ? "fixings aren't drawn; the walls are drawn in outline from the lines given for them, they are not parts of the model; member sizes and spans are as given, not judged" : own[0].kind === "pergola" ? "fixings, footings and any roof covering aren't drawn; member sizes and spans are as given, not judged" : "fixings, footings and bracing aren't drawn; member sizes and spans are as given, not judged") : "bracing, tie-downs and fixings aren't drawn", ...assumed, ...f.ceilings.flatMap((p) => [...(p.cover && !p.cover.modelled ? [`${p.tag}: its battens are counted by the model, not parts of it, so they are drawn and listed from that count and have no part marks`] : []), ...p.said.map((x) => `${p.tag}: ${x}`)]), ...f.pergolas.flatMap((p) => p.said.map((x) => `${p.tag}: ${x}`)), ...platforms.flatMap((p) => [...(p.cover && !p.cover.modelled ? [`${p.tag}: its ${p.cover.what.toLowerCase()} is counted by the model, not parts of it, so it is drawn and listed from that count and has no part marks`] : []), ...(p.points.length ? [`${p.tag}: its ${p.words.posts.toLowerCase()} are marked points, not parts, so they are on the plan but not in the lists`] : []), ...p.said.map((x) => `${p.tag}: ${x}`)]), ...f.stairs.flatMap((s) => s.made.facts.overrides.filter((o) => o.result !== "done").map((o) => `${s.tag}: own change ${o.number} ${o.result}`))],
     checks: `Every check on the sheets passed: no writing over writing or lines, every chain adds up, every size measures the model at the stated scale${f.walls.length ? ", the plan and the elevations agree, and every mark matches its table and the 3D model's part numbers" : ""}${f.roofs.length ? `${f.walls.length ? "; " : ", "}the roof's schedule counts and lengths, rafter centres and angles are the model's` : ""}${f.stairs.length ? ", the stair's schedule counts and lengths, its levels, goings, string marks and positions, landing, guards and angles are measured from the model" : ""}${own.length ? `, the ${named(own[0])}'s schedule and cutting list count and measure the model, every mark is on a plan, the running sizes are measured again from the model and end at its overall size, and the levels are the model's${f.ceilings.length || f.pergolas.length ? ", and its cuts and joins are measured again from the model's solids" : ""}` : ""}.`,
-    say: `It's on their screen. Look at the sheets (look_at_drawing) before you call it done. Then say in a sentence or two what you drew and what you assumed, and that the drawings and the 3D model come from the same ${onlyStairs ? "stair" : onlyPlatforms ? named(own[0]) : f.roofs.length && !f.walls.length ? "roof" : f.roofs.length ? "wall and roof" : "wall"} values. ${onlyStairs ? "If the stair changes (change_stair), make_shop_drawing again with drawing: its number and a one-line change." : onlyPlatforms ? `If it changes (${changeTool(own[0])}), make_shop_drawing again with drawing: its number and a one-line change.` : "If a wall or roof changes, change it, bring it into the arrangement (change_arrangement refresh), then make_shop_drawing with drawing: its number and a one-line change."} Never say it's checked, certified or structurally adequate.`,
+    say: `It's on their screen. Say in a sentence or two what you drew and what you assumed, and that the drawings and the 3D model come from the same ${onlyStairs ? "stair" : onlyPlatforms ? named(own[0]) : f.roofs.length && !f.walls.length ? "roof" : f.roofs.length ? "wall and roof" : "wall"} values. ${onlyStairs ? "If the stair changes (change_stair), make_shop_drawing again with drawing: its number and a one-line change." : onlyPlatforms ? `If it changes (${changeTool(own[0])}), make_shop_drawing again with drawing: its number and a one-line change.` : "If a wall or roof changes, change it, bring it into the arrangement (change_arrangement refresh), then make_shop_drawing with drawing: its number and a one-line change."} Never say it's checked, certified or structurally adequate.`,
   };
 }
 
@@ -323,7 +323,7 @@ export async function makeShopDrawing(turn: TurnInfo, a: MakeArgs) {
     not_drawn_alone: tooBig.length ? `Part${tooBig.length > 1 ? "s" : ""} ${named(tooBig)} ${tooBig.length > 1 ? "are" : "is"} too big to draw on a sheet of ${tooBig.length > 1 ? "their" : "its"} own at any scale, so ${tooBig.length > 1 ? "they are" : "it is"} drawn in the general arrangement only, and the parts schedule says so. Tell them that.` : undefined,
     assumed,
     files: { pdf: fileNameFor(made.drawing, made.rev.rev, "pdf"), dxf: fileNameFor(made.drawing, made.rev.rev, "dxf"), parts: made.files.parts.length, folder: "models/shop-drawings in the folder the app manages" },
-    say: "It's on their screen. Look at the sheets (look_at_drawing) before you call it done, and fix what you can. Then say in a sentence or two what you drew and what you assumed. Never say it's checked, certified or structurally adequate; 'checked' stays empty until they say they've checked it.",
+    say: "It's on their screen. Say in a sentence or two what you drew and what you assumed. Never say it's checked, certified or structurally adequate; 'checked' stays empty until they say they've checked it.",
   };
 }
 
@@ -915,7 +915,7 @@ export const shopTools = (ctx: TurnCtx) =>
           "from the conversation; if it says what's missing, ask only what you can't tell, in one question. To reissue after changing the model: change the model (replaces), then call this again with " +
           "drawing: its number and change: one line saying what changed ('Top 50 wider'); that makes the next revision and " +
           "keeps the earlier one. Its answer says what each sheet holds (on_each_sheet: its views and tables, such as a " +
-          "lattice's slat schedule). Look at the sheets (look_at_drawing) before you say it's done. A wall frame (make_wall_frame) or an " +
+          "lattice's slat schedule). A wall frame (make_wall_frame) or an " +
           "arrangement of them gets frame drawings instead, drawn from the same wall values as the model: the frame plan with " +
           "the sheet list, each wall seen from outside with its set-out, openings, levels and marked members, and the member " +
           "schedule. A roof frame (make_roof_frame), alone or in the arrangement with its walls, gets its own sheets: the roof " +
@@ -954,8 +954,8 @@ export const shopTools = (ctx: TurnCtx) =>
       ),
       tool(
         "look_at_drawing",
-        "See shop drawing sheets the way they'll print (A3), as pictures made here, so you can check what you drew before you " +
-          "call it done: every part sized, the joints shown and readable, nothing missing, overlapping or crowded. drawing: its " +
+        "See shop drawing sheets the way they'll print (A3), as pictures made here, to check what you drew " +
+          "against what a finished set needs: every part sized, the joints shown and readable, nothing missing, overlapping or crowded. drawing: its " +
           "number (default: the one on their screen, or the one you made this turn); sheets: which ones, from 1 (default the " +
           "first four); box: with one sheet, [x0, y0, x1, y1] as fractions of the sheet to look closer at part of it.",
         {

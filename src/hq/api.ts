@@ -266,6 +266,8 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
     if (route === "/state" && method === "GET") { send(res, 200, await hq.snapshot()); return true; }
     if (route === "/tool-groups" && method === "GET") { send(res, 200, toolGroups.map(g => ({ ...g, description: g.what }))); return true; }
     if (route === "/handovers" && method === "GET") { send(res, 200, hq.team().handovers()); return true; }
+    // The problems the bots reported this week (report_problem): read only, a plain list.
+    if (route === "/problems" && method === "GET") { send(res, 200, { problems: (await import("../store/problems.js")).listProblems() }); return true; }
     if (route === "/about" && (method === "GET" || method === "PUT")) {
       if (method === "PUT") {
         if (!pc()) return true;

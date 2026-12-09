@@ -5,6 +5,7 @@ import { useStore, set, selectBot, startBotSetup, openHealth } from "../store";
 import { fixtureMode, fixtureItems } from "../dev/fixtures";
 import { Icon } from "./Icon";
 import { SafetySwitch } from "./SafetySwitch";
+import { ProblemsLine } from "./Problems";
 import { usePresence } from "../lib/phrases";
 import type { Live, Row, TeamBot } from "../types";
 import { UPDATE_COMMAND, UPDATE_LEAD } from "../../../../src/shared/update-line";
@@ -19,7 +20,7 @@ function BotTile({ bot, live, rows, unread, selected, collapsed, pinned, choose 
   </button>;
 }
 export function Sidebar() {
-  const { bots, live, selected, page, collapsed, transcripts, unread, update } = useStore();
+  const { bots, live, selected, page, collapsed, transcripts, unread, update, problems } = useStore();
   const lead = bots.find(b => b.lead);
   const [menu, showMenu] = useState<"add" | "more" | null>(null);
   const [position, place] = useState({ left: 16, top: 140 });
@@ -59,6 +60,8 @@ export function Sidebar() {
     </div>
     {/* Said beside Tavi's own name, only when there is something to say; the command can be selected and copied. */}
     {update?.available && !collapsed && <p className="sidebar__update quiet">{UPDATE_LEAD} <code>{UPDATE_COMMAND}</code></p>}
+    {/* The same quiet place: the problems the bots reported this week, only when there are any. */}
+    {!collapsed && <ProblemsLine count={problems} />}
     <div className="sidebar__footer"><span className="account__name">{!collapsed && "Tavi"}</span><button className="more-trigger" aria-label="More" aria-expanded={menu === "more"} aria-controls="team-more-menu" onClick={e => toggle("more", e.currentTarget)}><Icon name="more" />{!collapsed && "More"}</button></div>
     {menu && <div ref={menuBox} className="team-menu" id={menu === "add" ? "team-add-menu" : "team-more-menu"} style={{ left: position.left, ...(menu === "more" ? { bottom: innerHeight - position.top, maxHeight: Math.max(0, position.top - 8) } : { top: position.top, maxHeight: "calc(100dvh - 16px)" }) }}>
       {menu === "add" ? <><button onClick={() => { showMenu(null); void startBotSetup(); }}><Icon name="plus" />New bot</button><button disabled={bots.length < 2} onClick={() => { trigger.current?.focus(); showMenu(null); set({ modal: "room" }); }}><Icon name="users" />Ask several bots</button></> : <>

@@ -9,7 +9,7 @@ import type { BuiltModel } from "../model3d/build.js";
 import { type Box3, type V3, apply, cross, dot, emptyBox, grow, invert, norm } from "../model3d/math.js";
 import type { Poly } from "../model3d/csg.js";
 import { type Feature, type Mark, type PartInfo, labelOf } from "./parts.js";
-import { JOINT_RULE_IDS } from "../model3d/designRules.js";
+import { JOINT_RULE_IDS } from "../model3d/jointRuleIds.js";
 
 export type JointKind =
   | "mortise and tenon"
