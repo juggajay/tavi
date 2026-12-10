@@ -9,7 +9,9 @@ import { type Poly, normalAt, subtract, volumeOf } from "./csg.js";
 import { solidPolys } from "./solids.js";
 
 /** Triangles for a screen. groups: which material each run of triangles takes (0: long grain or face, 1: end grain or ply edge). */
-export type MeshData = { positions: Float32Array; normals: Float32Array; uvs: Float32Array; groups: { start: number; count: number; mat: 0 | 1 }[] };
+/** groups' mat: 0 and 1 a part's own two looks; an exact shape (cadMesh.ts withCadMeshes) may add 2 and 3 for its
+ *  dowels' material, and so on (CadDrawn.materials). */
+export type MeshData = { positions: Float32Array; normals: Float32Array; uvs: Float32Array; groups: { start: number; count: number; mat: number }[] };
 
 export type CutEffect = { cut: number; problem: "removes nothing" | "removes the whole part" };
 
@@ -115,15 +117,21 @@ export function buildPart(part: ModelPart, opts: { mesh?: boolean } = {}): Built
  */
 function movesFromMiddle(parts: BuiltPart[], bbox: Box3): true | undefined {
   if (parts.length < 2 || parts.some((p) => p.apart.some((v) => v !== 0))) return undefined;
+  middleMoves(parts.map((p) => p.bbox), bbox).forEach((m, i) => (parts[i].apart = m));
+  return true;
+}
+
+/** Each box's move straight out from the middle of the whole (one sitting at the middle goes up, one above the other),
+ *  far enough to stand clear: movesFromMiddle's, and an arrangement's piece pulled apart about itself in its drawings. */
+export function middleMoves(boxes: Box3[], bbox: Box3): V3[] {
   const mid = bbox.min.map((v, i) => (v + bbox.max[i]) / 2), span = Math.max(...boxSize(bbox), 1);
   let atMiddle = 0;   // parts sitting at the middle go up one above the other
-  for (const p of parts) {
-    const d = p.bbox.min.map((v, i) => (v + p.bbox.max[i]) / 2 - mid[i]), far = Math.hypot(d[0], d[1], d[2]);
-    if (far < span * 0.02) { p.apart = [0, 0, Math.round(span * 0.35 * ++atMiddle)]; continue; }
+  return boxes.map((b): V3 => {
+    const d = b.min.map((v, i) => (v + b.max[i]) / 2 - mid[i]), far = Math.hypot(d[0], d[1], d[2]);
+    if (far < span * 0.02) return [0, 0, Math.round(span * 0.35 * ++atMiddle)];
     const move = Math.max(far * 0.6, span * 0.2) / far;
-    p.apart = [Math.round(d[0] * move), Math.round(d[1] * move), Math.round(d[2] * move)];
-  }
-  return true;
+    return [Math.round(d[0] * move), Math.round(d[1] * move), Math.round(d[2] * move)];
+  });
 }
 
 /**

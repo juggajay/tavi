@@ -211,6 +211,12 @@ Calculations with stated inputs and sources.
 | `check_ceiling` | [src/workshop/ceiling-tools.ts](../src/workshop/ceiling-tools.ts) |
 | `make_ceiling_frame` | [src/workshop/ceiling-tools.ts](../src/workshop/ceiling-tools.ts) |
 | `change_ceiling_frame` | [src/workshop/ceiling-tools.ts](../src/workshop/ceiling-tools.ts) |
+| `check_cabinet` | [src/workshop/cabinet-tools.ts](../src/workshop/cabinet-tools.ts) |
+| `make_cabinet` | [src/workshop/cabinet-tools.ts](../src/workshop/cabinet-tools.ts) |
+| `change_cabinet` | [src/workshop/cabinet-tools.ts](../src/workshop/cabinet-tools.ts) |
+| `check_cabinet_run` | [src/workshop/cabinet-run-tools.ts](../src/workshop/cabinet-run-tools.ts) |
+| `make_cabinet_run` | [src/workshop/cabinet-run-tools.ts](../src/workshop/cabinet-run-tools.ts) |
+| `change_cabinet_run` | [src/workshop/cabinet-run-tools.ts](../src/workshop/cabinet-run-tools.ts) |
 
 ## shop
 

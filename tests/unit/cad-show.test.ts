@@ -36,7 +36,7 @@ assert.ok(door.joinery.joints.includes("tenon, Top rail into Stile: blind, 7 thi
 assert.ok(door.joinery.parts.find((p: { part: string }) => p.part === "Stile").notes.includes("rounded front left edges 2"));
 // what the bot is told about where these shapes are drawn: the 3D view, yes; what else is made from the model, not yet
 assert.equal(door.joinery.drawn, PLAIN_ELSEWHERE);
-assert.match(door.joinery.drawn, /^The 3D view draws these exact shapes; the room file, 3D files, shop drawings, cut list/);
+assert.match(door.joinery.drawn, /^The 3D view draws these exact shapes, and the cut list, part labels, cutting layouts and the model checks use their finished sizes .*; the 3D files \(GLB, STL\), the room file, polished pictures, line drawings made without the app and each part's DXF are made from them too, and save_model as 'step' gives them as a STEP file\. The shop drawings are drawn from them too: each part as it is cut, with its joint, hole and edge sizes on its own sheet, and the dowels and splines in the parts schedule; an arrangement's pieces too, each worked out on its own and placed\.$/);
 assert.ok(!/not drawn yet/.test(JSON.stringify(door)), "nothing tells the bot they aren't drawn");
 assert.equal(cadEngineState().started, true);
 

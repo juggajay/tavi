@@ -2,6 +2,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP, type AddressInfo } from "node:net";
 import { ALL_SERVERS, describeTool, listedTools } from "./tools.js";
+import { defersTools, listedFor, runFinder } from "./core.js";
+import { FIND_TOOLS, USE_TOOL } from "./unwrap.js";
 import { runTool, type SafetyLevel } from "./calls.js";
 import type { TurnLane } from "./lanes.js";
 import { bringInAddress, receiveBringIn } from "./bringIn.js";
@@ -14,6 +16,8 @@ export type ToolboxOptions = {
   serversFor?(botId: string): string[] | "all";
   level(): SafetyLevel;
   resolveAddress?(address: string): { bot: string; lane: TurnLane } | null;
+  /** "core": a bot with more than a small set of tools is listed its most used ones and find_tools/use_tool (core.ts). */
+  listing?: "all" | "core";
 };
 
 const BODY_LIMIT = 4 * 1024 * 1024;
@@ -51,7 +55,7 @@ function readBody(req: IncomingMessage, res: ServerResponse): Promise<string | n
   });
 }
 
-async function answer(value: unknown, botId: string, server: string, o: ToolboxOptions, lane: TurnLane) {
+async function answer(value: unknown, botId: string, server: string, o: ToolboxOptions, lane: TurnLane, servers: string[] | "all") {
   if (!object(value) || value.jsonrpc !== "2.0" || typeof value.method !== "string" ||
       (Object.hasOwn(value, "id") && value.id !== null && typeof value.id !== "string" && typeof value.id !== "number") ||
       (value.params !== undefined && !object(value.params) && !Array.isArray(value.params))) {
@@ -66,10 +70,12 @@ async function answer(value: unknown, botId: string, server: string, o: ToolboxO
       result = { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: server, version: "0.1.0" } };
       break;
     case "ping": result = {}; break;
-    case "tools/list": result = { tools: listedTools(server, botId).map(describeTool) }; break;
+    case "tools/list": result = { tools: (o.listing === "core" ? listedFor(server, botId, servers) : listedTools(server, botId)).map(describeTool) }; break;
     case "tools/call": {
       if (!object(value.params) || typeof value.params.name !== "string" || !value.params.name) return rpcError(id, -32602, "Please give the tool's name.");
-      result = await runTool(botId, server, value.params.name, value.params.arguments, o.level, lane);
+      const finder = o.listing === "core" && server === "team" && [FIND_TOOLS, USE_TOOL].includes(value.params.name) && defersTools(botId, servers);
+      result = finder ? await runFinder(botId, lane, servers, value.params.name, value.params.arguments, o.level)
+        : await runTool(botId, server, value.params.name, value.params.arguments, o.level, lane);
       break;
     }
     default: return rpcError(id, -32601, "That method is not available.");
@@ -120,12 +126,12 @@ async function handle(req: IncomingMessage, res: ServerResponse, o: ToolboxOptio
     const replies = [];
     // Keep calls in order so later calls see what earlier ones have done.
     for (const entry of value) {
-      const reply = await answer(entry, target.bot, server, o, target.lane);
+      const reply = await answer(entry, target.bot, server, o, target.lane, servers);
       if (reply !== null) replies.push(reply);
     }
     send(res, replies.length ? 200 : 202, replies.length ? replies : undefined);
   } else {
-    const reply = await answer(value, target.bot, server, o, target.lane);
+    const reply = await answer(value, target.bot, server, o, target.lane, servers);
     send(res, reply === null ? 202 : 200, reply ?? undefined);
   }
 }

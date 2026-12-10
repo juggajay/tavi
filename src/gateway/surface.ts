@@ -234,6 +234,7 @@ export function describeItem(item: Item): string {
     }
     case "model": {
       const p = item.payload, arr = p.arrangement;
+      if (arr && p.made_by?.recipe === "cabinet_run") return `a run of cabinets: ${item.title}, ${p.note ?? `${count(arr.pieces.length)} cabinets`} (${arr.pieces.map((x) => x.name).join(", ")}), ${count(p.parts.length)} parts (made by make_cabinet_run; check changes first, then use change_cabinet_run) [item ${item.id}]`;
       if (arr) return `an arrangement of ${count(arr.pieces.length)} saved models (${arr.pieces.map((x) => x.name).join(", ")})${arr.base ? ` on a ${Math.round(arr.base.size[0])} × ${Math.round(arr.base.size[1])} base` : ""}: ${item.title}, ${count(p.parts.length)} parts [item ${item.id}]`;
       // a wall frame keeps its whole description; the screen line names it, and change_wall_frame reads the rest
       if (p.made_by?.recipe === "roof_frame") return `a roof frame: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_roof_frame; change it with change_roof_frame) [item ${item.id}]`;
@@ -244,6 +245,7 @@ export function describeItem(item: Item): string {
       if (p.made_by?.recipe === "deck") return `a deck: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_deck; check changes first, then use change_deck) [item ${item.id}]`;
       if (p.made_by?.recipe === "pergola") return `a pergola: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_pergola; check changes first, then use change_pergola) [item ${item.id}]`;
       if (p.made_by?.recipe === "ceiling_frame") return `a ceiling frame: ${item.title}, ${count(p.parts.length)} members, ${p.note ?? ""} (made by make_ceiling_frame; check changes first, then use change_ceiling_frame) [item ${item.id}]`;
+      if (p.made_by?.recipe === "cabinet") return `a cabinet: ${item.title}, ${count(p.parts.length)} parts, ${p.note ?? ""} (made by make_cabinet; check changes first, then use change_cabinet) [item ${item.id}]`;
       const made = p.made_by ? `, made by the ${p.made_by.recipe} recipe with ${JSON.stringify(p.made_by.params)}` : "";
       return `a 3D model: ${item.title}, ${count(p.parts.length)} ${p.parts.length === 1 ? "part" : "parts"}${made} [item ${item.id}]`;
     }

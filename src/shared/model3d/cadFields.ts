@@ -4,6 +4,8 @@
 import type { CadFace, ModelPart, ModelPayload, Vec3 } from "../protocol.js";
 
 export const CAD_FIELDS = ["joints", "edges", "holes", "profile"] as const;
+/** A panel groove's depth when none is given: 10, or half the grooved part's thickness when that is less. */
+export const GROOVE_DEPTH = 10;
 export const FACES: CadFace[] = ["left", "right", "front", "back", "bottom", "top"];
 /** Each side: the axis it faces along (0 x, 1 y, 2 z) and which way (-1 or 1). */
 export const FACE_AXIS: Record<CadFace, [number, -1 | 1]> = { left: [0, -1], right: [0, 1], front: [1, -1], back: [1, 1], bottom: [2, -1], top: [2, 1] };
@@ -30,13 +32,14 @@ export function edgeWordsProblem(s: string): string | null {
   return null;
 }
 
-/** Pairs of parts (their indexes, "i|j" with i < j) joined by a half lap or a dovetail: placed crossing on purpose. */
+/** Pairs of parts (their indexes, "i|j" with i < j) joined by a half lap, a dovetail or a mitre: placed crossing on
+ *  purpose (a mitre's two parts both run to the outside corner). */
 export function lappedPairs(m: ModelPayload): Set<string> {
   const out = new Set<string>();
   const index = new Map((m.parts ?? []).map((p, i) => [p.id, i]));
   (m.parts ?? []).forEach((p, i) => {
     for (const j of p.joints ?? []) {
-      if (j.kind !== "half_lap" && j.kind !== "dovetail") continue;
+      if (j.kind !== "half_lap" && j.kind !== "dovetail" && j.kind !== "mitre") continue;
       const k = index.get(j.mate);
       if (k === undefined || k === i) continue;
       out.add(`${Math.min(i, k)}|${Math.max(i, k)}`);

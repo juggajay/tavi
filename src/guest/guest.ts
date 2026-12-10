@@ -7,6 +7,7 @@ import { DATA_DIR } from "../store/db.js";
 import { audit } from "../store/log.js";
 import { getSettings } from "../store/settings.js";
 import { archiveCodex, failLine, runCodex, type CodexFail, type CodexResult, type Effort } from "./codex.js";
+import { modelRefused, openaiModel, refusedModel } from "./openaiModels.js";
 
 export type GuestReply = { ok: true; text: string; ms: number } | { ok: false; why: CodexFail | "busy" | "off"; line: string; ms: number };
 export type Sent = { at: string; kind: "turn" | "review"; prompt: string };
@@ -57,10 +58,27 @@ export class Guest {
     if (r.session) this.sessions.add(r.session);
   }
 
+  /**
+   * One run on the model his plan offers (src/guest/openaiModels.ts): the configured one unless OpenAI no longer offers
+   * it. When OpenAI refuses it now, the same run once more on the model offered in its place (he is told once).
+   */
+  private async onOffered(o: Parameters<Run>[0], audited: (model: string) => void): Promise<CodexResult> {
+    const model = openaiModel(o.model);
+    audited(model);
+    const r = await this.run({ ...o, model });
+    const gone = !r.ok && r.why === "failed" && !o.signal?.aborted ? refusedModel(r.detail) : null;
+    if (!gone) return r;
+    const instead = await modelRefused(gone, { where: "round table" });
+    if (!instead || instead === model || o.signal?.aborted) return r;
+    this.note(r);
+    audited(instead);
+    return this.run({ ...o, model: instead });
+  }
+
   private send(prompt: string, signal?: AbortSignal) {
     this.sent.push({ at: new Date().toISOString(), kind: "turn", prompt });
-    audit("guest", "sent", this.tableId, { session: this.session, model: this.cfg.model, effort: this.cfg.effort, prompt });
-    return this.run({ prompt, model: this.cfg.model, effort: this.cfg.effort, session: this.session, cwd: this.dir, timeoutMs: this.cfg.timeoutMs, signal });
+    return this.onOffered({ prompt, model: this.cfg.model, effort: this.cfg.effort, session: this.session, cwd: this.dir, timeoutMs: this.cfg.timeoutMs, signal },
+      (model) => audit("guest", "sent", this.tableId, { session: this.session, model, effort: this.cfg.effort, prompt }));
   }
 
   /** One live turn. build(fresh) writes the prompt: fresh when there's no conversation yet to resume (the whole table),
@@ -99,8 +117,8 @@ export class Guest {
     this.deepInFlight = true;
     try {
       this.sent.push({ at: new Date().toISOString(), kind: "review", prompt });
-      audit("guest", "sent", this.tableId, { review: true, model: this.cfg.deepModel, effort: this.cfg.deepEffort, prompt });
-      const r = await this.run({ prompt, model: this.cfg.deepModel, effort: this.cfg.deepEffort, session: null, cwd: this.dir, timeoutMs });
+      const r = await this.onOffered({ prompt, model: this.cfg.deepModel, effort: this.cfg.deepEffort, session: null, cwd: this.dir, timeoutMs },
+        (model) => audit("guest", "sent", this.tableId, { review: true, model, effort: this.cfg.deepEffort, prompt }));
       this.note(r);
       if (r.ok) {
         audit("guest", "said", this.tableId, { review: true, session: r.session, ms: r.ms, text: r.text, usage: r.usage });

@@ -3,12 +3,28 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { childEnv, codexArgs, codexPath } from "../guest/codex.js";
+import { OPENAI_MODEL, modelRefused, openaiModel, refusedModel } from "../guest/openaiModels.js";
 
-export function webArgs(live: boolean, model = "gpt-6.1-sol"): string[] {
+export function webArgs(live: boolean, model: string = OPENAI_MODEL): string[] {
   return codexArgs({ model, effort: "low" }).map((arg) => arg === 'web_search="disabled"' && live ? 'web_search="live"' : arg).toSpliced(1, 0, "--ephemeral");
 }
 
+/** A refusal of the model itself (OpenAI no longer offers it on his plan), kept apart so the look-up can try once more on
+ *  the model the plan does offer (src/guest/openaiModels.ts). */
+class ModelGone extends Error { constructor(readonly model: string) { super("The research reply could not be checked. Try another public source or try again later."); } }
+
 export async function codexText(prompt: string, signal: AbortSignal, live: boolean, model?: string): Promise<{ text: string; usage: number }> {
+  const first = openaiModel(model ?? OPENAI_MODEL);
+  try { return await codexOnce(prompt, signal, live, first); }
+  catch (e) {
+    if (!(e instanceof ModelGone) || signal.aborted) throw e;
+    const instead = await modelRefused(e.model, { where: "web look-up" });
+    if (!instead || instead === first) throw e;
+    return await codexOnce(prompt, signal, live, instead);
+  }
+}
+
+async function codexOnce(prompt: string, signal: AbortSignal, live: boolean, model: string): Promise<{ text: string; usage: number }> {
   signal.throwIfAborted();
   const cwd = await mkdtemp(path.join(tmpdir(), "tavi-web-"));
   try {
@@ -36,12 +52,12 @@ export async function codexText(prompt: string, signal: AbortSignal, live: boole
       child.once("close", (code) => {
         signal.removeEventListener("abort", abort);
         if (signal.aborted) return reject(new Error("The look-up stopped. Try a narrower question later."));
-        let text = "", usage = 0, searched = false;
+        let text = "", usage = 0, searched = false, gone: string | null = null;
         for (const line of out.split(/\r?\n/)) {
           if (!line.trim()) continue;
           try {
             const event = JSON.parse(line);
-            if (event.type === "turn.failed" || event.type === "error") breach = true;
+            if (event.type === "turn.failed" || event.type === "error") { breach = true; gone ??= refusedModel(String(event.error?.message ?? event.message ?? "")) ?? refusedModel(JSON.stringify(event)); }
             const item = event.item;
             if (item && ["item.started", "item.completed"].includes(event.type)) {
               if (item.type === "agent_message" && event.type === "item.completed") text = item.text;
@@ -53,7 +69,8 @@ export async function codexText(prompt: string, signal: AbortSignal, live: boole
             if (event.usage) usage += (event.usage.input_tokens ?? 0) + (event.usage.output_tokens ?? 0);
           } catch { breach = true; }
         }
-        if (code !== 0 || breach || !text || live && !searched) reject(new Error("The research reply could not be checked. Try another public source or try again later."));
+        if (gone) reject(new ModelGone(gone));
+        else if (code !== 0 || breach || !text || live && !searched) reject(new Error("The research reply could not be checked. Try another public source or try again later."));
         else resolve({ text, usage });
       });
       child.stdin.on("error", () => undefined);

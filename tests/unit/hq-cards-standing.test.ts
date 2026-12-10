@@ -34,5 +34,6 @@ assert.ok(full.includes(readUser().trim()));
 assert.ok(small.length < full.length * 0.6);
 saveCard(bot.id, { ...card, privateInfo: "about-card" }, "owner", "Share the approved card.");
 assert.ok(standingFor(bot).includes("Approved shared detail"));
-assert.equal(createHash("sha256").update(buildSystemPrompt("Test soul.", "Test user.", "Pebble")).digest("hex"), "42bf1b74b9fd4562c43d69cc13c7e3303d4379c839c28375c83f8a5e2f607a15");
+// pins the general instructions with the cabinet and cabinet-run rule line (11 December 2026)
+assert.equal(createHash("sha256").update(buildSystemPrompt("Test soul.", "Test user.", "Pebble")).digest("hex"), "383ab9ca8a28cc6e8426d69175f91399ea1a4ca0a360c1aa9e35e992c4a91d68");
 console.log(`standing words: specialist ${small.length} characters; lead ${full.length}; ${Math.round(small.length / full.length * 100)} percent`);

@@ -6,6 +6,7 @@ import { bus } from "../events.js";
 import { audit } from "./log.js";
 import { getSetting, setSetting } from "./proactive.js";
 import { CODE_EDITION_DEFAULT } from "../shared/calc/ncc.js";
+import { OPENAI_DEEP_MODEL, OPENAI_MODEL } from "../guest/openaiNames.js";
 
 export const COLOURS = ["blue", "teal", "orange", "pink", "sky", "plum", "slate"] as const; // Mon..Sun as in palette.js
 export type Colour = (typeof COLOURS)[number];
@@ -36,6 +37,10 @@ const DEFS = {
     def: null,
     raw: false,
   },
+  /** Which tools a bot with many is shown up front (hq/toolbox/core.ts): "core", its most used ones with find_tools and
+   *  use_tool for the rest; "all", every tool, as before 11 December 2026 (the way back without a rebuild). Read once
+   *  when Tavi starts, so it takes effect from the next start; conversations then begin afresh. PC only. */
+  "tools.listing": { schema: z.enum(["core", "all"]), def: "core", raw: true },
   "travel.provider": { schema: z.enum(["none", "open", "routes", "traffic"]), def: "none", raw: true },
   "recordings.program": { schema: z.string().max(500), def: "", raw: true },
   "recordings.model": { schema: z.string().max(500), def: "", raw: true },
@@ -46,7 +51,7 @@ const DEFS = {
   "home.word": { schema: z.boolean(), def: false, raw: false },
   "pages.pictures": { schema: z.enum(["on", "off"]), def: "on", raw: true },
   "pages.pictures_per_day": { schema: z.number().int().min(0).max(1000), def: 40, raw: false },
-  "pages.picture_model": { schema: z.string().regex(/^(?:[\w.-]{1,80})?$/, "Use a model name or leave it empty."), def: "gpt-6.1-terra", raw: true },
+  "pages.picture_model": { schema: z.string().regex(/^(?:[\w.-]{1,80})?$/, "Use a model name or leave it empty."), def: OPENAI_MODEL, raw: true },
   "web.first": { schema: z.enum(["codex", "claude"]), def: "codex", raw: true },
   /** Once a day, ask where this copy of Tavi came from for the newest version's commit id (src/updates/check.ts).
    *  Nothing is downloaded. Off: the remote is never asked and nothing about a newer version is shown. PC only. */
@@ -117,9 +122,9 @@ const DEFS = {
   "guest.enabled": { schema: z.boolean(), def: true, raw: false },
   "guest.name": { schema: z.string().min(1).max(24).regex(/^\p{L}[\p{L} '-]*$/u, "letters only"), def: "Echo", raw: true },
   /** For talking at the table (quick), and for "sleep on it" reviews in the background (slow and careful). */
-  "guest.model": { schema: z.string().regex(/^[\w.-]{1,40}$/, "a model name"), def: "gpt-6.1-terra", raw: true },
+  "guest.model": { schema: z.string().regex(/^[\w.-]{1,40}$/, "a model name"), def: OPENAI_MODEL, raw: true },
   "guest.effort": { schema: z.enum(["minimal", "low", "medium", "high", "xhigh"]), def: "low", raw: true },
-  "guest.deep_model": { schema: z.string().regex(/^[\w.-]{1,40}$/, "a model name"), def: "gpt-6-astra", raw: true },
+  "guest.deep_model": { schema: z.string().regex(/^[\w.-]{1,40}$/, "a model name"), def: OPENAI_DEEP_MODEL, raw: true },
   "guest.deep_effort": { schema: z.enum(["minimal", "low", "medium", "high", "xhigh"]), def: "xhigh", raw: true },
   /** "Discuss it": how many rounds of the two of them before the close (at most four). */
   "guest.rounds": { schema: z.number().int().min(1).max(4), def: 2, raw: false },
@@ -188,6 +193,7 @@ export function updateSettings(patch: Record<string, unknown>, by: By, homeAppro
   for (const [k, v] of Object.entries(patch)) {
     if (k === "engine.route" && by !== "local" && by !== "desktop") throw new SettingsError("The engine route can only be changed on the PC.");
     if (k === "engine.summarise_at_tokens" && by !== "local" && by !== "desktop") throw new SettingsError("When the engine summarises a long conversation can only be changed on the PC.");
+    if (k === "tools.listing" && by !== "local" && by !== "desktop") throw new SettingsError("Which tools the bots are shown up front can only be changed on the PC.");
     if (!(k in DEFS)) throw new SettingsError(`Unknown setting: ${k}`);
     if ((k.startsWith("travel.") || k.startsWith("recordings.") || k.startsWith("x.")) && by !== "local" && by !== "desktop") throw new SettingsError("Change file and travel settings yourself on the PC.");
     if (k.startsWith("updates.") && by !== "local" && by !== "desktop") throw new SettingsError("Looking for a newer version can only be changed on the PC.");

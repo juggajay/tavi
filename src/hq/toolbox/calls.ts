@@ -10,7 +10,7 @@ export type SafetyLevel = "open" | "paused" | "walled" | "killed";
 export type ToolResult = Awaited<ReturnType<ToolboxTool["handler"]>>;
 export const refused = (text: string): ToolResult => ({ isError: true, content: [{ type: "text", text }] });
 export const NO_TURN = "No request is in progress, so nothing was done.";
-const switchedOff = (level: SafetyLevel) => refused(`The safety switch is on (${level}), so nothing was done.`);
+export const switchedOff = (level: SafetyLevel) => refused(`The safety switch is on (${level}), so nothing was done.`);
 
 /**
  * Hermes passes on at most four pictures from one tool result. A fifth reaches the model's service as a picture

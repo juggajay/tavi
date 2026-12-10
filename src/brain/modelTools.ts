@@ -7,15 +7,17 @@ import { z } from "zod";
 import { DEV } from "../dev.js";
 import { createItem, getItem, publishItem } from "../store/items.js";
 import { modelProblem } from "../store/model.js";
-import { checkModel, type ModelFacts } from "../shared/model3d/check.js";
+import { type CadChecked, checkModel, type ModelFacts } from "../shared/model3d/check.js";
 import { JOINT_NAMES, RECIPES, REPAIR_DETAILS, runRecipe, sectionOf } from "../shared/model3d/recipes/index.js";
-import { askPictures, askSave, clientShowing } from "../gateway/modelLink.js";
+import { askPictures, askSave, clientShowing, offerSaved } from "../gateway/modelLink.js";
+import { keepModelFile } from "../gateway/api-v2.js";
 import { SHOTS as RENDER_SHOTS, blenderFiles, proposalSheet, renderModel } from "../render/blender.js";
 import { screenOf } from "./showTools.js";
 import { testSafe, type TurnCtx, type TurnInfo } from "./turn.js";
 import type { Item, ModelMaterial, ModelPart, ModelPayload, ModelShot } from "../shared/protocol.js";
 import { usesCad } from "../shared/model3d/cadFields.js";
-import { cadModel } from "../cad/service.js";
+import { buildModel } from "../shared/model3d/build.js";
+import { type CadResult, cadDrawnBuild, cadFor, cadModel, cadStep } from "../cad/service.js";
 import { joineryFacts } from "../cad/facts.js";
 import { DESIGN_RULES, JOINT_RULE_IDS } from "../shared/model3d/designRules.js";
 import { recordSource } from "./sourceLedger.js";
@@ -45,8 +47,12 @@ export function factsFor(f: ModelFacts & { repair?: import("../shared/model3d/re
   };
 }
 
-/** Show a model: checked against the limits first (a plain reason back if not), then the checks; replaces swaps one. */
-export function showModel(turn: TurnInfo, a: { title: string; payload: ModelPayload; replaces?: string; apart?: boolean }, via = "show_model"): { item: ModelItem; facts: ModelFacts } | { error: string } {
+/** The CAD engine's result as the checks take it (src/shared/model3d/check.ts). */
+export const cadChecked = (r: CadResult): CadChecked => (r.ok ? { info: r.info } : r.why === "refused" ? { refused: r.error } : { unavailable: r.error });
+
+/** Show a model: checked against the limits first (a plain reason back if not), then the checks; replaces swaps one.
+ *  cad: the CAD engine's word on it, for a model that uses its fields. */
+export function showModel(turn: TurnInfo, a: { title: string; payload: ModelPayload; replaces?: string; apart?: boolean; cad?: CadChecked }, via = "show_model"): { item: ModelItem; facts: ModelFacts } | { error: string } {
   // only the arrangement tools put saved models together, so this stays one model of 60 parts at most
   if (a.payload.arrangement || (a.payload.parts ?? []).some((p) => p?.place)) return { error: "show_model makes one model at a time. To put saved models together, or to change an arrangement, use arrange_models or change_arrangement." };
   const problem = modelProblem(a.payload);
@@ -58,7 +64,7 @@ export function showModel(turn: TurnInfo, a: { title: string; payload: ModelPayl
     // a change keeps who chose the joints, unless it says again (19.7)
     if (!a.payload.design && old.payload.design) a = { ...a, payload: { ...a.payload, design: old.payload.design } };
   }
-  const facts = checkModel(a.payload);
+  const facts = checkModel(a.payload, undefined, a.cad);
   // a model that can't work (a bolt not in its hole, or not through both pieces; parts overlapping) is never shown
   // (Stage 19.8): the assistant fixes it first
   if (facts.errors.length)
@@ -160,7 +166,7 @@ const solid = z.discriminatedUnion("type", [
 // real checks, with plain sentences, are modelProblem's and the engine's.
 const side = z.enum(["left", "right", "front", "back", "bottom", "top"]);
 const jointArg = z.object({
-  kind: z.enum(["tenon", "housing", "dowels", "half_lap", "dovetail"]),
+  kind: z.enum(["tenon", "housing", "dowels", "half_lap", "dovetail", "mitre", "groove"]),
   mate: z.string().describe("The id of the part it goes into"),
   type: z.enum(["blind", "through"]).optional(),
   thick: num.optional(),
@@ -174,6 +180,12 @@ const jointArg = z.object({
   tails: num.optional(),
   slope: num.optional(),
   pin: num.optional(),
+  haunch: z.union([z.literal(true), num]).optional(),
+  lap: z.union([z.literal(true), num]).optional(),
+  dowels: num.optional(),
+  spline: z.literal(true).optional(),
+  width: num.optional(),
+  clearance: num.optional(),
 });
 const edgeArg = z.object({ kind: z.enum(["round", "chamfer", "rebate"]), edge: z.string().optional(), size: num.optional(), face: side.optional(), along: side.optional(), width: num.optional(), depth: num.optional() });
 const holesArg = z.object({ face: side, d: num.optional(), depth: num.optional(), inset: z.union([num, z.array(num)]).optional(), from: num.optional(), to: num.optional(), step: num.optional() });
@@ -253,11 +265,17 @@ export const modelTools = (ctx: TurnCtx) =>
           "clash or a floating part before you speak. replaces: the item id of the model it takes the place of (the viewer keeps its angle). " +
           "Joints, edges, holes and curves (optional; mm, in the part's own frame; sides left -x, right +x, front -y, back +y, bottom " +
           "-z, top +z): place every part as it looks finished from outside (a rail butts against its stile, a shelf against its side; " +
-          "half-lapped and dovetailed parts both run to the outside and cross); the joint adds the tenon or housing length. joints, " +
-          "on the part that goes in (the tail board of a dovetail): [{kind tenon|housing|dowels|half_lap|dovetail, mate: the other " +
-          "part's id, sizes}]. Defaults: tenon blind, a third of the rail thick, two thirds into the mate, shortened to clear another " +
-          "tenon (type through, thick, length, shoulders [low, high]); housing a third of the mate deep (depth, stopped: mm short of " +
-          "the front); dowels 8 x 40 at 32 (d, length, count, step); dovetail tails about 60 apart at 1 in 7 (tails, slope, pin). " +
+          "half-lapped, dovetailed and mitred parts both run to the outside and cross); the joint adds the tenon or housing length. " +
+          "joints, on the part that goes in (the tail board of a dovetail, a panel in grooves): [{kind tenon|housing|dowels|half_lap|" +
+          "dovetail|mitre|groove, mate: the other part's id, sizes}]. Defaults: tenon blind, a third of the rail thick, two thirds " +
+          "into the mate, shortened to clear another tenon (type through, thick, length, shoulders [low, high], haunch true for a " +
+          "rail at the mate's end: its outer third cut back to 10 long, or to the groove's depth); housing a third of the mate deep " +
+          "(depth, stopped: mm short of the front); dowels 8 x 40 at 32 (d, length, count, step); dovetail tails about 60 apart at " +
+          "1 in 7 (tails, slope, pin, lap true for half-blind: a quarter of the pin board, at least 5, kept on its face); mitre cut " +
+          "corner to corner, 45° when the widths match, each part listed at its long point (dowels: how many, d, length; or spline " +
+          "true, thick, depth); groove, one for each frame part round a panel placed touching their inside edges: the mate is " +
+          "grooved its whole length, as wide as the panel is thick and 10 deep (half the mate if that is less), and the panel grows " +
+          "into it 1 short (width, depth, clearance); a tenon into a grooved part is then the groove's width. " +
           "Joined parts are boxes square to the model. edges: {kind round|chamfer, edge: a side, two that meet (top front), vertical " +
           "or all, size} or {kind rebate, face, along: a side that meets it, width, depth}. holes: rows along the face's long way " +
           "{face, d 5, depth 10, inset 37 (in from each long edge) or [mm from the low edge], from 96, to, step 32}. profile: {shape " +
@@ -295,12 +313,14 @@ export const modelTools = (ctx: TurnCtx) =>
           // with joints, edges, holes or a profile the CAD engine works it out first: a joint that can't be made is refused
           // in a plain sentence; a model without them never starts the engine
           let joinery: ReturnType<typeof joineryFacts> | undefined;
+          let cad: CadChecked | undefined;
           if (usesCad(payload) && !payload.parts.some((p) => p?.place)) {
-            const cad = await cadModel(payload);
-            if (!cad.ok) return err(cad.error);
-            joinery = joineryFacts(cad.info);
+            const r = await cadModel(payload);
+            if (!r.ok) return err(r.error);
+            joinery = joineryFacts(r.info);
+            cad = { info: r.info };
           }
-          const r = showModel(ctx.turn, { title: a.title, apart: a.apart, payload, replaces: a.replaces });
+          const r = showModel(ctx.turn, { title: a.title, apart: a.apart, payload, replaces: a.replaces, cad });
           return "error" in r ? err(r.error) : json({ shown: r.item.title, item: r.item.id, ...factsFor(r.facts), ...(joinery ? { joinery } : {}) });
         },
       ),
@@ -316,7 +336,10 @@ export const modelTools = (ctx: TurnCtx) =>
         async ({ item, views }) => {
           const m = modelFor(ctx.turn, item, true);
           if ("error" in m) return err(m.error);
-          const checked = checkModel(m.payload);
+          // (a model that uses the CAD fields: checked, and drawn by line, as the engine made it, or plainly if it can't be had)
+          const job = cadFor(m.payload);
+          const exact = job ? await job : null;
+          const checked = checkModel(m.payload, undefined, exact ? cadChecked(exact) : undefined);
           const facts = factsFor(checked);
           const client = clientShowing(m.id, screenOf(ctx.turn).clientId);
           const want = (views ?? (m.payload.arrangement ? ["hero", "top"] : ["hero", "apart"])).map((view) => view === "iso" ? "hero" : view) as ModelShot[];
@@ -328,7 +351,11 @@ export const modelTools = (ctx: TurnCtx) =>
               "The pulled-apart view moves parts deliberately; read the checks for the model put together.";
             try {
               const { modelLinePictures, tooBigToDraw, LINE_VIEW_PARTS } = await import("../render/look.js");
-              pics = await modelLinePictures(m.payload, views);
+              // the parts as the engine made them, or plain boards and why
+              const shapes = exact?.ok ? await cadDrawnBuild(m.payload, buildModel(m.payload, { spread: true })) : null;
+              const plainWhy = exact && !exact.ok ? exact.error : shapes?.said;
+              if (plainWhy) note += ` ${plainWhy} So the parts are drawn as plain boards, without what the joints, edges and holes make.`;
+              pics = await modelLinePictures(m.payload, views, undefined, shapes?.drawn);
               if (tooBigToDraw(m.payload)) note += ` At ${m.payload.parts.length} parts (more than ${LINE_VIEW_PARTS}) only the view from the top is drawn by line here; the app draws the others.`;
             } catch {
               return json({ note: note + " The line drawings could not be made. Read the checks below; the model has not been looked at.", ...facts, errors: checked.errors });
@@ -364,11 +391,22 @@ export const modelTools = (ctx: TurnCtx) =>
         "Save a model as a file the owner keeps: as 'picture' (a PNG of the view on screen), 'glb' (a 3D file with its materials, " +
           "opens in most 3D viewers), 'stl' (a 3D file in millimetres, for CAD or a 3D printer), 'blend' (the Blender scene, to polish " +
           "further by hand) or 'usdz' (opens in 3D on an iPhone straight from a message or email). It goes in the models folder under " +
-          "today's date, named from the title, and you get its file id. No item: the model on their screen.",
-        { item: z.string().optional(), as: z.enum(["picture", "glb", "stl", "blend", "usdz"]) },
+          "today's date, named from the title, and you get its file id. 'step' is the whole model as exact solids for CAD programs " +
+          "(millimetres, a solid for each part, joints, holes and curves as made); it is made here on the PC, so the app needn't " +
+          "be open, and the app showing the model offers a copy. No item: the model on their screen.",
+        { item: z.string().optional(), as: z.enum(["picture", "glb", "stl", "blend", "usdz", "step"]) },
         async ({ item, as }) => {
           const m = modelFor(ctx.turn, item);
           if ("error" in m) return err(m.error);
+          if (as === "step") {
+            const r = await cadStep(m.payload);
+            if (!r.ok) return err(r.error);
+            const saved = await keepModelFile(m, "step", r.bytes);
+            recordFileMaker(saved.file, ctx.turn);
+            const client = clientShowing(m.id, screenOf(ctx.turn).clientId);
+            if (client) offerSaved(m.id, client, "step", saved.name);
+            return json({ saved: saved.name, file: saved.file, folder: "models (in the folder the app manages), under today's date" });
+          }
           if (as === "blend" || as === "usdz") {
             const r = await blenderFiles(m, [as]);
             return "error" in r ? err(r.error) : json({ saved: r.files[0].name, file: r.files[0].file, folder: "models (in the folder the app manages), under today's date" });
@@ -383,7 +421,7 @@ export const modelTools = (ctx: TurnCtx) =>
       ),
     ],
     // Showing and looking only read. Saving and rendering write files: on a test turn only in dev (the dev data folder).
-    ["list_joints", "repair_joints", "joint_model", "show_model", "look_at_model", "open_project_space", "assembly_view", "room_view", "arrange_models", "change_arrangement", "check_walls", "make_wall_frame", "change_wall_frame", "wall_styles", "check_floor", "check_stair", "check_deck", "check_pergola", "check_ceiling", "check_roof", "make_roof_frame", "change_roof_frame", "make_lattice", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
+    ["list_joints", "repair_joints", "joint_model", "show_model", "look_at_model", "open_project_space", "assembly_view", "room_view", "arrange_models", "change_arrangement", "check_walls", "make_wall_frame", "change_wall_frame", "wall_styles", "check_floor", "check_stair", "check_deck", "check_pergola", "check_ceiling", "check_cabinet", "check_cabinet_run", "check_roof", "make_roof_frame", "change_roof_frame", "make_lattice", "cut_list", "show_part", "part_labels", "stock_on_hand", "cutting_layout", ...(DEV ? ["save_model", "render_model", "proposal_sheet"] : [])],
   );
 
 /** Rendering, and the proposal page (Stage 9.6b): background jobs in Blender, added to the model tools. */

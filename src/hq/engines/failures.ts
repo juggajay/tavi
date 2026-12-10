@@ -1,8 +1,13 @@
 import { limitIn } from "../../brain/limit.js";
+import { refusedModel } from "../../guest/openaiNames.js";
 import type { EngineEvent } from "../contract.js";
 
 export type Failure = Extract<EngineEvent, { type: "failed" }>;
 export function failure(message: string, status?: number, now = Date.now()): Failure {
+  // OpenAI no longer offers this model on his plan ("The 'gpt-6.1-sol' model is not supported when using Codex with a
+  // ChatGPT account.", a 400): the engine picks another and says so once (src/guest/openaiModels.ts).
+  const model = refusedModel(message);
+  if (model) return { type: "failed", reason: "error", message: `OpenAI does not offer the model ${model} on this plan any more.`, refusedModel: model };
   if (/connection refused|econnrefused|timed?\s*out|\btimeout\b/i.test(message)) return engineDown();
   // Hermes' own wordings, seen on the real gateway: "No Codex credentials stored. Run `hermes auth add …`" and
   // "No Anthropic credentials found. Run 'hermes auth add anthropic' to sign in, or set ANTHROPIC_TOKEN / …".

@@ -8,6 +8,8 @@ import type { BuiltModel, BuiltPart } from "../model3d/build.js";
 import { type Box3, type V3, type Xf, apply, applyDir, compose, emptyBox, grow, invert, xf } from "../model3d/math.js";
 import type { Poly } from "../model3d/csg.js";
 import { solidPolys } from "../model3d/solids.js";
+import type { CadFinishedPart } from "../model3d/cadSizes.js";
+import type { CadFeat } from "../model3d/cadWire.js";
 
 export type FeatureKind = "mortise" | "slot" | "tenon" | "housing" | "rebate" | "groove" | "notch" | "hole" | "pocket" | "end";
 export type Feature = {
@@ -19,7 +21,19 @@ export type Feature = {
   hi: [boolean, boolean, boolean];
   /** A hole: its axis in the drawing frame, centre (on the other two axes) and diameter. */
   hole?: { axis: 0 | 1 | 2; c: V3; d: number; through: boolean };
+  /** Made by the CAD engine (step 6): one of the holes of its row entry (the place in the part's cad feats), a dowel's
+   *  hole, how deep a hole goes. */
+  row?: number;
+  dowel?: boolean;
+  depth?: number;
+  /** Its sizes as a note on the part's view (a CAD engine's joint, step 6): what one is called, what several are, the rest
+   *  ("MORTISE", "MORTISES", "7 x 44, 40 DEEP"). */
+  note?: FeatureNote;
+  /** On a part the CAD engine made: one of the model's own plain cuts (a notch cut from the board), not the engine's. */
+  cut?: true;
 };
+/** edge: pointed at in the part's edge view rather than its face (a box corner's mitre, cut through the thickness). */
+export type FeatureNote = { one: string; many: string; rest: string; edge?: boolean };
 
 export type PartInfo = {
   index: number;
@@ -44,6 +58,8 @@ export type PartInfo = {
   grainAlongLength: boolean;
   /** The way the grain runs in the drawing frame (0 length, 1 thickness, 2 width): timber and plywood only. */
   grain: 0 | 1 | 2 | null;
+  /** A part the CAD engine made (step 6): what it made on it (its own frame), and its own frame to the drawing frame. */
+  cad?: { feats: CadFeat[]; own: Xf };
 };
 
 /** A part number: its parts, and its shape (the same for parts that differ only in name: drawn once, 12.10). */
@@ -128,8 +144,135 @@ function axisXf(len: number, thick: number, wide: number, sx: number, sy: number
 }
 const det3 = (r: number[]) => r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6]) + r[2] * (r[3] * r[7] - r[4] * r[6]);
 
+/** Where a cut or a made feature is, in the frame a part is drawn from; a hole's axis; what it is when that's known. */
+type Region = { box: Box3; cyl?: { axis: number; c: V3; r: number }; kind?: FeatureKind; row?: number; dowel?: boolean; depth?: number; note?: FeatureNote; cut?: true };
+
+const mmN = (v: number) => String(Math.round(v * 100) / 100);
+/** A made feature's box sizes, smallest first. */
+const sizesOf = (b: { min: V3; max: V3 }) => [0, 1, 2].map((i) => b.max[i] - b.min[i]).sort((x, y) => x - y);
+/** A box's other two sizes, smallest first, besides the one given (a cut's depth). */
+function besides(b: { min: V3; max: V3 }, size: number): number[] {
+  const s = sizesOf(b);
+  const i = s.findIndex((x) => Math.abs(x - size) < 1e-6);
+  if (i >= 0) s.splice(i, 1);
+  return s.slice(0, 2);
+}
+/** A mitre's angle off square on a drawing: "45°", or "36.9° OFF SQUARE". */
+export const mitreAngle = (a: number) => (Math.abs(a - 45) < 0.05 ? "45°" : `${mmN(Math.round(a * 10) / 10)}° OFF SQUARE`);
+/** What a CAD engine's joint or hole is called on a drawing, and its sizes (step 6). */
+function noteOf(f: CadFeat, feats: CadFeat[], row: number): FeatureNote | undefined {
+  if (f.k === "mortise") {
+    const deep = f.depth ?? sizesOf(f.box)[2];
+    const across = besides(f.box, deep);
+    return { one: "MORTISE", many: "MORTISES", rest: `${mmN(across[0])} x ${mmN(across[1])}, ${mmN(deep)} DEEP` };
+  }
+  if (f.k === "housing") {
+    const deep = f.depth ?? sizesOf(f.box)[0];
+    const wide = besides(f.box, deep)[0];
+    return { one: "HOUSING", many: "HOUSINGS", rest: `${mmN(wide)} WIDE, ${mmN(deep)} DEEP${f.stopped ? `, STOPPED ${mmN(f.stopped)} SHORT OF THE FRONT` : ""}` };
+  }
+  if (f.k === "rebate") {
+    const [a, b] = sizesOf(f.box);
+    return { one: "REBATE", many: "REBATES", rest: `${mmN(a)} x ${mmN(b)}` };
+  }
+  if (f.k === "lap") {
+    const [a] = sizesOf(f.box);
+    return { one: "HALF LAP", many: "HALF LAPS", rest: `${mmN(a)} DEEP` };
+  }
+  if (f.k === "dovetail") {
+    // (half-blind: how long the tails are, how deep their sockets and the lap left on the pin board's face)
+    if (f.lap) return f.role === "tails" ? { one: "DOVETAILS,", many: "DOVETAILS,", rest: `${f.tails} TAILS, SLOPE ${f.slope}, ${mmN(f.depth ?? 0)} LONG (HALF-BLIND)` } : { one: "PINS", many: "PINS", rest: `FOR ${f.tails} HALF-BLIND DOVETAILS, SLOPE ${f.slope}, SOCKETS ${mmN(f.depth ?? 0)} DEEP, LAP ${mmN(f.lap)}` };
+    return f.role === "tails" ? { one: "DOVETAILS,", many: "DOVETAILS,", rest: `${f.tails} TAILS, SLOPE ${f.slope}` } : { one: "PINS", many: "PINS", rest: `FOR ${f.tails} DOVETAILS, SLOPE ${f.slope}` };
+  }
+  if (f.k === "mitre") return { one: "MITRE", many: "MITRES", rest: `${mitreAngle(f.angle)}, LONG POINT`, ...(f.how === "box" ? { edge: true } : {}) };
+  if (f.k === "groove") return { one: "GROOVE", many: "GROOVES", rest: `${mmN(f.width)} WIDE, ${mmN(f.depth)} DEEP, FULL LENGTH` };
+  if (f.k === "haunch") {
+    const deep = f.depth ?? sizesOf(f.box)[0];
+    const across = besides(f.box, deep);
+    return { one: "HAUNCH SLOT", many: "HAUNCH SLOTS", rest: `${mmN(across[0])} x ${mmN(across[1])}, ${mmN(deep)} DEEP` };
+  }
+  if (f.k === "hole") {
+    const r = feats[row];
+    const apart = r && r.k === "row" && r.n > 1 ? `, ${mmN(r.step)} APART` : "";
+    return { one: f.dowel ? "DOWEL HOLE" : "HOLE", many: f.dowel ? "DOWEL HOLES" : "HOLES", rest: `Ø${mmN(f.d)}, ${mmN(f.depth)} DEEP${apart}` };
+  }
+  return undefined;
+}
+
+/**
+ * What the CAD engine made on a part (its own frame, cadWire.ts CadFeat) as the regions its drawing sets out (step 6):
+ * a tenon as the wood taken off round it (its cheeks and shoulders, as a tenon cut from the board would be; beside a
+ * haunch, only beyond it), a housed end's corner cut back for a stopped housing likewise, a mortise, housing, rebate,
+ * lap, haunch slot, groove or dovetail's corner as the box cut, a mitre as the corner square it is cut from (its end),
+ * each hole with its axis (and which row it is in, so its row can be sized as a pattern). Edges, arches, round outlines,
+ * a panel's growth into its grooves and what crosses a mitre are said in words on the drawing, not set out here.
+ */
+function cadRegions(feats: CadFeat[], fin: Box3, rel: Xf): Region[] {
+  const out: Region[] = [];
+  const near = (a: number, b: number) => Math.abs(a - b) < 1e-3;
+  const axisIn = (a: number) => {
+    const d = applyDir(rel, a === 0 ? [1, 0, 0] : a === 1 ? [0, 1, 0] : [0, 0, 1]);
+    return Math.abs(d[0]) > 0.99 ? 0 : Math.abs(d[1]) > 0.99 ? 1 : Math.abs(d[2]) > 0.99 ? 2 : -1;
+  };
+  feats.forEach((f) => {
+    if (f.k === "tenon" || f.k === "housed") {
+      const t = f.box;
+      const long = f.k === "tenon" ? f.length : f.depth;
+      // the end it stands out from: the way it reaches the finished part's end and is as long as it's said to be
+      const a = [0, 1, 2].find((i) => (near(t.min[i], fin.min[i]) || near(t.max[i], fin.max[i])) && near(t.max[i] - t.min[i], long));
+      if (a === undefined) return;
+      const slab = { min: [...fin.min] as V3, max: [...fin.max] as V3 };
+      slab.min[a] = t.min[a];
+      slab.max[a] = t.max[a];
+      // (a haunch beside the tenon, from its shoulder: the wood that side is taken off only beyond it)
+      const h = f.k === "tenon" ? f.haunch?.box : undefined;
+      const beyond = (b: { min: V3; max: V3 }, i: number) => {
+        if (!h || !(h.min[i] >= b.min[i] - 1e-6 && h.max[i] <= b.max[i] + 1e-6)) return;
+        if (near(h.min[a], t.min[a])) b.min[a] = h.max[a];
+        else b.max[a] = h.min[a];
+      };
+      for (const i of [0, 1, 2].filter((x) => x !== a)) {
+        if (t.min[i] > slab.min[i] + 1e-6) {
+          const b = { min: [...slab.min] as V3, max: [...slab.max] as V3 };
+          b.max[i] = t.min[i];
+          beyond(b, i);
+          out.push({ box: xfBox(rel, b), ...(f.k === "tenon" ? { kind: "tenon" as const } : {}) });
+        }
+        if (t.max[i] < slab.max[i] - 1e-6) {
+          const b = { min: [...slab.min] as V3, max: [...slab.max] as V3 };
+          b.min[i] = t.max[i];
+          beyond(b, i);
+          out.push({ box: xfBox(rel, b), ...(f.k === "tenon" ? { kind: "tenon" as const } : {}) });
+        }
+      }
+      return;
+    }
+    if (f.k === "hole") {
+      const ax = axisIn(f.axis);
+      const box = { min: [...f.box.min] as V3, max: [...f.box.max] as V3 };
+      const c: V3 = [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2];
+      // the row entry it's one of
+      const row = feats.findIndex((r) => {
+        if (r.k !== "row" || r.axis !== f.axis || !near(r.d, f.d)) return false;
+        const i = (c[r.along] - r.first) / r.step;
+        return Math.abs(i - Math.round(i)) < 1e-3 && Math.round(i) >= 0 && Math.round(i) < r.n && r.at.some((x) => near(x, c[r.across]));
+      });
+      out.push({ box: xfBox(rel, box), ...(ax >= 0 ? { cyl: { axis: ax, c: apply(rel, c), r: f.d / 2 } } : {}), ...(row >= 0 ? { row } : {}), ...(f.dowel ? { dowel: true } : {}), depth: f.depth, note: noteOf(f, feats, row) });
+      return;
+    }
+    if (f.k === "mortise" || f.k === "housing" || f.k === "rebate" || f.k === "lap" || f.k === "haunch") out.push({ box: xfBox(rel, { min: [...f.box.min] as V3, max: [...f.box.max] as V3 }), note: noteOf(f, feats, -1) });
+    // (a dovetail's corner is the part's end, said as its dovetails or pins; by its shape alone it read as a tenon)
+    if (f.k === "dovetail") out.push({ box: xfBox(rel, { min: [...f.box.min] as V3, max: [...f.box.max] as V3 }), kind: "end", note: noteOf(f, feats, -1) });
+    // (a panel groove runs the part's whole length between its shoulders, so it is said to be one, whatever its ends meet)
+    if (f.k === "groove") out.push({ box: xfBox(rel, { min: [...f.box.min] as V3, max: [...f.box.max] as V3 }), kind: "groove", note: noteOf(f, feats, -1) });
+    // (a mitre: the corner square it was cut from, at the part's end; the slanted cut itself is in the engine's lines)
+    if (f.k === "mitre") out.push({ box: xfBox(rel, { min: [...f.box.min] as V3, max: [...f.box.max] as V3 }), kind: "end", note: noteOf(f, feats, -1) });
+  });
+  return out;
+}
+
 /** A cut's region inside the stock (bounding box), and its hole if it's a cylinder; in the part's own frame. */
-function cutRegion(c: Solid, stock: Box3, rel?: Xf): { box: Box3; cyl?: { axis: number; c: V3; r: number } } | null {
+function cutRegion(c: Solid, stock: Box3, rel?: Xf): Region | null {
   const b = boxOf(rel ? solidPolys(c).map((p) => ({ ...p, v: p.v.map((q) => apply(rel, q)) })) : solidPolys(c));
   const box = inter(b, stock);
   if (!box) return null;
@@ -277,8 +420,14 @@ export function outlineTurn(stock: Extract<Solid, { type: "prism" }>, polys: Pol
   return null;
 }
 
-/** Everything about the parts a drawing needs. */
-export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: (p: PartInfo) => string): { parts: PartInfo[]; marks: Mark[] } {
+/**
+ * Everything about the parts a drawing needs. finished: the CAD engine's finished parts (src/shared/model3d/cadSizes.ts),
+ * for a model that uses its fields: then each such part's thickness, width and length are its finished sizes (with what
+ * its joints added), laid out the same way as its plain board's, and parts are one number only when those sizes and
+ * their volumes agree too. Without it (the shop drawings until they draw the exact shapes) everything is as it was. The
+ * polygons stay the plain board's either way.
+ */
+export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: (p: PartInfo) => string, finished?: readonly (CadFinishedPart | undefined)[]): { parts: PartInfo[]; marks: Mark[] } {
   const infos: PartInfo[] = [];
   built.parts.forEach((bp, index) => {
     const mp = m.parts[index];
@@ -306,7 +455,15 @@ export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: 
     const ownPolys = bp.polys.map((p) => ({ ...p, v: p.v.map((q) => apply(invFrame, q)) }));
     const relPolys = (s: Solid) => solidPolys(s).map((p) => ({ ...p, v: p.v.map((q) => apply(rel, q)) }));
     const stockBox = boxOf(relPolys(mp.stock));
-    const fin = boxOf(ownPolys.length ? ownPolys : relPolys(mp.stock));
+    // (cuts square to its own stock but at an angle to the frame it's drawn from, a turned lattice layer's slots: their
+    // boxes would be no shape it has, so they aren't set out as its features)
+    const square = rel.r.every((v) => Math.abs(v) < 1e-9 || Math.abs(Math.abs(v) - 1) < 1e-9);
+    // a part the CAD engine made (step 6): laid out by its finished box (a rail with its tenons starts at the end of a
+    // tenon), and what the engine made on it set out as its features
+    const cadPart = finished?.[index];
+    const exact = cadPart?.min && cadPart.feats && square && bp.polys.length ? cadPart : null;
+    const finOwn: Box3 | null = exact ? { min: [...exact.min!] as V3, max: [0, 1, 2].map((i) => exact.min![i] + exact.size[i]) as V3 } : null;
+    const fin = finOwn ? xfBox(rel, finOwn) : boxOf(ownPolys.length ? ownPolys : relPolys(mp.stock));
     const s = sizeOf(fin);
     const round = mp.stock.type === "cyl";
     // (the grain's way in the frame it's drawn from)
@@ -321,10 +478,10 @@ export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: 
     const others = [0, 1, 2].filter((i) => i !== len);
     const thick = s[others[0]] <= s[others[1]] ? others[0] : others[1];
     const wide = others[0] === thick ? others[1] : others[0];
-    // (cuts square to its own stock but at an angle to the frame it's drawn from, a turned lattice layer's slots: their
-    // boxes would be no shape it has, so they aren't set out as its features)
-    const square = rel.r.every((v) => Math.abs(v) < 1e-9 || Math.abs(Math.abs(v) - 1) < 1e-9);
-    const regions = (square ? mp.cuts ?? [] : []).map((c) => cutRegion(c, stockBox, rel)).filter((x): x is NonNullable<typeof x> => !!x);
+    const regions: Region[] = (square ? mp.cuts ?? [] : []).map((c) => cutRegion(c, stockBox, rel)).filter((x): x is NonNullable<typeof x> => !!x);
+    // (on a part the engine made, its own plain cuts are told from the engine's work, for the schedule's words)
+    if (exact) for (const rg of regions) rg.cut = true;
+    if (exact && finOwn) regions.push(...cadRegions(exact.feats!, finOwn, rel));
     // try the four right-handed ways of laying it down; keep the one with its joinery facing you and nearest the left end
     let best: { score: number; x: Xf } | null = null;
     for (const sx of [1, -1])
@@ -358,17 +515,27 @@ export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: 
     const modelToDraw = compose(toDraw, invFrame);
     const polys = transformPolys(bp.polys, modelToDraw);
     const D = sizeOf(xfBox(toDraw, fin));
+    // the engine's finished size, in its own frame, laid out as the plain board is (own frame to drawing frame is a
+    // matter of which axis goes where, for a part square to the frame it's drawn from)
+    const cad = finished?.[index];
+    const F = cad && square && bp.polys.length ? compose(toDraw, rel).r.map(Math.abs) : null;
+    const finD = F ? ([0, 1, 2].map((i) => F[i * 3] * cad!.size[0] + F[i * 3 + 1] * cad!.size[1] + F[i * 3 + 2] * cad!.size[2]) as V3) : D;
     const features: Feature[] = regions.map((rg) => {
       const box = xfBox(toDraw, rg.box);
       const lo = [0, 1, 2].map((i) => box.min[i] <= 1e-3) as [boolean, boolean, boolean];
       const hi = [0, 1, 2].map((i) => box.max[i] >= D[i] - 1e-3) as [boolean, boolean, boolean];
-      const f: Feature = { kind: classify(lo, hi, D[0], !!rg.cyl, sizeOf(box)), box: { min: box.min.map(r3) as V3, max: box.max.map(r3) as V3 }, lo, hi };
+      const f: Feature = { kind: rg.kind ?? classify(lo, hi, D[0], !!rg.cyl, sizeOf(box)), box: { min: box.min.map(r3) as V3, max: box.max.map(r3) as V3 }, lo, hi };
       if (rg.cyl) {
         const ax = applyDir(toDraw, rg.cyl.axis === 0 ? [1, 0, 0] : rg.cyl.axis === 1 ? [0, 1, 0] : [0, 0, 1]);
         const axis = (Math.abs(ax[0]) > 0.5 ? 0 : Math.abs(ax[1]) > 0.5 ? 1 : 2) as 0 | 1 | 2;
         const c: V3 = [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2];
         f.hole = { axis, c: c.map(r3) as V3, d: r3(rg.cyl.r * 2), through: lo[axis] && hi[axis] };
       }
+      if (rg.row !== undefined) f.row = rg.row;
+      if (rg.dowel) f.dowel = true;
+      if (rg.depth !== undefined) f.depth = rg.depth;
+      if (rg.note) f.note = rg.note;
+      if (rg.cut) f.cut = true;
       return f;
     });
     infos.push({
@@ -377,14 +544,15 @@ export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: 
       label: labelOf(mp.name),
       name: mp.name,
       material: mp.material,
-      T: r3(D[1]),
-      W: r3(D[2]),
-      L: r3(D[0]),
+      T: r3(finD[1]),
+      W: r3(finD[2]),
+      L: r3(finD[0]),
       round,
       toDraw,
       modelToDraw,
       polys,
       features,
+      ...(exact ? { cad: { feats: exact.feats!, own: compose(toDraw, rel) } } : {}),
       grainAlongLength: timber,
       grain: (() => {
         if (!timber && mp.material !== "ply") return null;
@@ -406,7 +574,13 @@ export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: 
     return signature;
   };
   const bought = (p: PartInfo) => !p.features.length && (p.round || p.material === "steel") && /\b(screws?|bolts?|nuts?|washers?|nails?|rods?)\b/i.test(m.parts[p.index].name);
-  const sig = (p: PartInfo) => (bought(p) ? `fixing|${shape(p)}` : `${p.label}|${shape(p)}`);
+  // (with the engine's finished parts: the same finished sizes and volume too, to 0.05 mm and 1 mm³, so a rail with
+  // tenons and its twin without are two numbers, while a part and its mirror image stay one)
+  const finishedKey = (p: PartInfo) => {
+    const c = finished?.[p.index];
+    return c ? `|${[p.T, p.L, p.W].map((v) => Math.round(v * 20)).join("x")}|${Math.round(c.volume)}` : "";
+  };
+  const sig = (p: PartInfo) => (bought(p) ? `fixing|${shape(p)}` : `${p.label}|${shape(p)}`) + finishedKey(p);
   const groups = new Map<string, PartInfo[]>();
   // an arrangement's base is the floor it stands on, not a part to number, cut or label
   const base = m.arrangement?.base?.part;
@@ -445,7 +619,7 @@ export function analyseParts(m: ModelPayload, built: BuiltModel, materialName?: 
     };
     const label = (bought(g[0]) && counts.size > 1 ? shared([...counts.keys()]) : "") || [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
     for (const p of g) p.mark = i + 1;
-    return { mark: i + 1, label, qty: g.length, parts: g.map((p) => p.index), first: g[0], shape: shape(g[0]) };
+    return { mark: i + 1, label, qty: g.length, parts: g.map((p) => p.index), first: g[0], shape: shape(g[0]) + finishedKey(g[0]) };
   });
   const byLabel = new Map<string, Mark[]>();
   for (const mk of marks) byLabel.set(mk.label, [...(byLabel.get(mk.label) ?? []), mk]);

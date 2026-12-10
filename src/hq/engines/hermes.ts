@@ -7,6 +7,7 @@ import { BOT_ID, ENGINE_SILENCE_MS, PORTS, type Bot, type Engine, type EngineCho
 import { EngineParser } from "./parser.js";
 import { SessionParser } from "./session-parser.js";
 import { Sessions, sessionMarks } from "./sessions.js";
+import { defersTools, toolsListing } from "../toolbox/core.js";
 import { engineQuestion } from "./approvals.js";
 import { audit } from "../../store/log.js";
 import { getSettings } from "../../store/settings.js";
@@ -15,6 +16,8 @@ import { ensureComputer, stopComputer } from "../screens/computer.js";
 import { ScreenGuardClient } from "../screens/guard.js";
 import { screenPorts } from "../../guard/fence.js";
 import { twinName, twinSecret, forgetTwin, separateWork } from "../toolbox/lanes.js";
+import { botTurn } from "../toolbox/turns.js";
+import { lookUpOffered, modelRefused, openaiChoice } from "../../guest/openaiModels.js";
 
 export type McpServers = Record<string, { url: string; headers: { Authorization: string }; timeout: number; connect_timeout: number }>;
 export type HermesMcpServers = (botId: string, options: { baseUrl: string; token: string; servers: string[] }) => McpServers;
@@ -66,10 +69,15 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
     if (bot.box.user !== `bot-${bot.id}`) throw new Error("The computer must belong to this bot.");
   }
   const q = (text: string) => JSON.stringify(text);
+  // OpenAI models as his plan offers them now (src/guest/openaiModels.ts): a name it no longer offers is never written.
+  const primary = openaiChoice(bot.primary), fallbacks = bot.fallbacks.map((c) => openaiChoice(c));
   // The session route gives the owner time to read the question and answer.
-  const lines = ["model:", `  default: ${q(bot.primary.model)}`, `  provider: ${q(bot.primary.provider)}`,
-    "agent:", `  reasoning_effort: ${q(bot.primary.effort || "medium")}`,
-    ...(bot.fallbacks.length ? ["fallback_providers:", ...bot.fallbacks.flatMap((c) => [`  - provider: ${q(c.provider)}`, `    model: ${q(c.model)}`])] : ["fallback_providers: []"]),
+  const lines = ["model:", `  default: ${q(primary.model)}`, `  provider: ${q(primary.provider)}`,
+    // One turn does a longer job now (no [MORE] rounds, 11 December 2026), so the engine's own cap on tool steps in a
+    // turn is said, not left to its version's default (the live 0.23.5: 500; 1.0: none): the same 3,000 as
+    // Tavi's own backstop for longer work. The job's time limit and the engine's silence rule end a turn long before.
+    "agent:", `  reasoning_effort: ${q(primary.effort || "medium")}`, "  max_turns: 3000",
+    ...(fallbacks.length ? ["fallback_providers:", ...fallbacks.flatMap((c) => [`  - provider: ${q(c.provider)}`, `    model: ${q(c.model)}`])] : ["fallback_providers: []"]),
     "platform_toolsets:", bot.computer ? "  api_server: [todo, skills, web, terminal, file, browser, vision]" : "  api_server: [todo, skills]",
     ...(bot.computer ? ["terminal:", '  backend: "ssh"', '  ssh_host: "127.0.0.1"', `  ssh_user: ${q(bot.box.user!)}`, "  ssh_port: 2222",
       `  ssh_key: ${q(`/srv/lh/team/keys/${bot.id}`)}`, `  cwd: ${q(`/home/${bot.box.user}/work`)}`, "browser:", `  cdp_url: ${q(`http://127.0.0.1:${bot.box.cdpPort}`)}`] : []),
@@ -77,6 +85,9 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
     // without the look-up tools has no such folder, and the engine then skips it.
     ...(bot.computer ? ["skills:", '  external_dirs: ["/opt/lh/skills"]'] : []),
     "tools:", "  tool_search:", '    enabled: "off"',
+    // Every tool listed up front (tools.listing "all"): a changed listing changes this file, so the engine starts again
+    // and asks the toolbox for its tools afresh (it keeps a server's list from when it connected).
+    ...(toolsListing() === "all" ? ["# Tavi's toolbox lists every tool up front (tools.listing: all)"] : []),
     "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "approvals:", "  mode: manual", `  timeout: ${getSettings()["engine.route"] === "sessions" ? 180 : 20}`,
     "memory:", "  memory_enabled: false", "  user_profile_enabled: false", "curator:", "  enabled: false", ...PLUGINS_OFF,
     ...(Object.keys(servers).length ? ["mcp_servers:"] : ["mcp_servers: {}"]),
@@ -199,6 +210,9 @@ export class HermesEngine implements Engine {
       if (!hermesMcpServers || !toolboxBaseUrl || bot.servers === "all" && !allServers)
         return { ok: false, reason: "engine_down", why: "The bot's toolbox address and tool list have not been set up yet." };
       const groups = botGroups(bot);
+      // What his OpenAI plan offers, asked now if not known (at most half a minute, and never in a test), so the settings
+      // file names a model the plan offers.
+      if ([bot.primary, ...bot.fallbacks].some((c) => c.provider === "openai-codex")) await lookUpOffered();
       const servers = hermesMcpServers(bot.id, { baseUrl: toolboxBaseUrl, token: toolboxToken(bot.id), servers: groups === "all" ? [...allServers!] : groups });
       await this.teamFiles();
       if (!canStart()) return this.blocked();
@@ -328,7 +342,8 @@ export class HermesEngine implements Engine {
     const sessionRoute = getSettings()["engine.route"] === "sessions";
     try {
       if (signal.aborted || !this.allowed()) { on(stopped()); return; }
-      let choices = [input.choice, ...bot.fallbacks].filter((c, i, all) => all.findIndex((a) => a.provider === c.provider) === i);
+      // An OpenAI model his plan no longer offers is never sent (src/guest/openaiModels.ts).
+      let choices = [input.choice, ...bot.fallbacks].map((c) => openaiChoice(c)).filter((c, i, all) => all.findIndex((a) => a.provider === c.provider) === i);
       const limited = this.limits().filter((l) => l.bot === bot.id);
       choices = choices.filter((c) => !limited.some((l) => l.provider === c.provider));
       if (!choices.length) {
@@ -336,7 +351,7 @@ export class HermesEngine implements Engine {
         return;
       }
       if (choices[0].provider !== input.choice.provider) on({ type: "status", text: `${label(input.choice)}'s limit is reached, carrying on with ${label(choices[0])}.` });
-      for (let attempt = 0; attempt < Math.min(2, choices.length); attempt++) {
+      for (let attempt = 0, swapped = false; attempt < Math.min(2, choices.length); attempt++) {
         let canReplay = true;
         const choice = choices[attempt];
         const request = sessionRoute ? this.sessionRequest.bind(this) : this.request.bind(this);
@@ -345,12 +360,25 @@ export class HermesEngine implements Engine {
           on(event);
         }, signal);
         if (!result) return;
+        // OpenAI refused the model: it no longer offers it on his plan. Said once (the problem list and a line in the
+        // lead's conversation), and this turn tried once more on the model the plan offers in its place.
+        const gone = result.refusedModel;
+        if (gone) {
+          const instead = await modelRefused(gone, { bot: bot.id, where: "bot turn", test: botTurn(bot.id, input.lane === "work" ? "work" : "chat")?.test === true });
+          if (instead) choices = choices.map((c) => c.provider === "openai-codex" && c.model === gone ? { ...c, model: instead } : c);
+          if (!swapped && canReplay && instead && choice.provider === "openai-codex" && choice.model === gone && !signal.aborted && this.allowed()) {
+            swapped = true;
+            on({ type: "status", text: `OpenAI no longer offers ${gone} on your plan, carrying on with ${instead}.` });
+            attempt--; continue;
+          }
+        }
         if (result.reason === "limit") {
           const resetsAt = result.resetsAt && Date.parse(result.resetsAt) > this.clock() ? result.resetsAt : new Date(this.clock() + 15 * 60000).toISOString();
           heldLimits.set(`${bot.id}:${choice.provider}`, { bot: bot.id, provider: choice.provider, resetsAt });
         }
-        if (canReplay && attempt === 0 && choices[1] && (result.reason === "limit" || result.reason === "not_signed_in") && !signal.aborted && this.allowed()) {
-          on({ type: "status", text: `${label(choice)}${result.reason === "limit" ? "'s limit is reached" : " needs a sign-in"}, carrying on with ${label(choices[1])}.` });
+        if (canReplay && attempt === 0 && choices[1] && (result.reason === "limit" || result.reason === "not_signed_in" || gone) && !signal.aborted && this.allowed()) {
+          on({ type: "status", text: gone ? `OpenAI no longer offers ${gone} on your plan, carrying on with ${label(choices[1])}${choices[1].provider === "openai-codex" ? ` (${choices[1].model})` : ""}.`
+            : `${label(choice)}${result.reason === "limit" ? "'s limit is reached" : " needs a sign-in"}, carrying on with ${label(choices[1])}.` });
           continue;
         }
         on(result);
@@ -424,8 +452,9 @@ export class HermesEngine implements Engine {
     const abort = () => { if (!this.allowed()) void question?.safety(); stop(); question?.close("The turn was stopped."); controller.abort(); };
     signal.addEventListener("abort", abort, { once: true });
     const off = this.guard.events?.(() => { if (!this.allowed()) { void question?.safety(); abort(); } });
-    // Summing up the bot's tools takes a moment the first time. Do it before the clock for the engine's first word starts.
-    sessionMarks.tools(bot);
+    // Summing up the bot's tools takes a moment the first time. Do it before the clock for the engine's first word starts
+    // (and the sizes that decide what the toolbox lists up front, which the standing words ask: toolbox/core.ts).
+    sessionMarks.tools(bot); defersTools(bot.id);
     const timer = this.streamClock(controller);
     try {
       if (signal.aborted || !this.allowed()) return stopped();
@@ -532,6 +561,7 @@ export class HermesEngine implements Engine {
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
     const off = this.guard.events?.(() => { if (!this.allowed()) abort(); });
+    defersTools(bot.id); // its first time takes a moment: before the clock for the engine's first word, as above
     const timer = this.streamClock(controller);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {

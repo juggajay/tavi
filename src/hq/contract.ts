@@ -57,8 +57,9 @@ export type EngineEvent =
   | { type: "usage"; input: number; output: number; cached?: number; engine: EngineChoice }
   /** The whole answer, once, at the end. */
   | { type: "done"; text: string; engine: EngineChoice }
-  /** `refused`: the model or its service declined the request itself (not a limit, not a fault). */
-  | { type: "failed"; reason: FailReason; message: string; resetsAt?: string | null; refused?: boolean };
+  /** `refused`: the model or its service declined the request itself (not a limit, not a fault). `refusedModel`: the
+   *  service does not offer this model on the plan any more (OpenAI renames them; src/guest/openaiModels.ts). */
+  | { type: "failed"; reason: FailReason; message: string; resetsAt?: string | null; refused?: boolean; refusedModel?: string };
 
 export type FailReason =
   /** Nobody is signed in to this provider for this bot. */

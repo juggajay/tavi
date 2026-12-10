@@ -5,10 +5,11 @@ import { getSecret, putSecret } from "../store/secrets.js";
 import { assistantName } from "../profile/profile.js";
 import { BOT_ID, type Bot, type EngineChoice } from "./contract.js";
 import { CARD_SERVERS, currentCard, saveCard, validateCard, type JobCard } from "./cards/index.js";
+import { OPENAI_MODEL } from "../guest/openaiNames.js";
 
 export const DEFAULT_CHOICES = {
   anthropic: { provider: "anthropic", model: "claude-opus-5-5", effort: "high" },
-  openai: { provider: "openai-codex", model: "gpt-6.1-sol", effort: "high" },
+  openai: { provider: "openai-codex", model: OPENAI_MODEL, effort: "high" },
 } as const satisfies Record<string, EngineChoice>;
 
 const choice = z.object({

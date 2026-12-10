@@ -59,6 +59,8 @@ export function childEnv(from: NodeJS.ProcessEnv = process.env): NodeJS.ProcessE
   // the tests' stand-in reads where to write its log; never set in real use
   if (from.FAKE_CODEX_LOG) env.FAKE_CODEX_LOG = from.FAKE_CODEX_LOG;
   if (from.FAKE_CODEX_MODE) env.FAKE_CODEX_MODE = from.FAKE_CODEX_MODE;
+  if (from.FAKE_CODEX_GONE) env.FAKE_CODEX_GONE = from.FAKE_CODEX_GONE;
+  if (from.FAKE_CODEX_MODELS) env.FAKE_CODEX_MODELS = from.FAKE_CODEX_MODELS;
   return env;
 }
 

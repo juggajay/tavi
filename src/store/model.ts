@@ -4,7 +4,7 @@
 // for the brain, not refusals.
 import { z } from "zod";
 import { outlineProblem } from "../shared/model3d/solids.js";
-import { FACE_AXIS, FACES, edgeWordsProblem, squareTurn } from "../shared/model3d/cadFields.js";
+import { FACE_AXIS, FACES, GROOVE_DEPTH, edgeWordsProblem, squareTurn } from "../shared/model3d/cadFields.js";
 
 export const MAX_PARTS = 60;
 /** A wall frame from the wall maker (src/workshop/wall-frame.ts): a 12 m wall at 300 centres with two nogging rows and
@@ -32,12 +32,17 @@ export const STAIR_RECIPE = "stair";
 export const DECK_RECIPE = "deck";
 export const PERGOLA_RECIPE = "pergola";
 export const CEILING_RECIPE = "ceiling_frame";
+/** A frameless cabinet from the cabinet maker (src/workshop/cabinet.ts): one cabinet, at most 59 parts (its sides, bottom,
+ *  rails, back, plinth, 3 fixed and 8 adjustable shelves, 2 doors and 6 drawers of 6 parts each); the dowels its joints
+ *  add are made by the CAD engine and counted in the cut list, not here. It keeps to an ordinary model's 60. */
+export const CABINET_RECIPE = "cabinet";
 export const MAKERS: Record<string, { most: number; a: string; noun: string; split: string }> = {
   [FLOOR_RECIPE]: { most: 400, a: "a floor frame", noun: "members", split: "Make it as two floors." },
   [STAIR_RECIPE]: { most: 200, a: "a stair", noun: "parts", split: "Make it as two flights." },
   [DECK_RECIPE]: { most: 400, a: "a deck", noun: "members", split: "Make it as two decks." },
   [PERGOLA_RECIPE]: { most: 300, a: "a pergola", noun: "members", split: "Make it as two pergolas." },
   [CEILING_RECIPE]: { most: 400, a: "a ceiling frame", noun: "members", split: "Make it as two ceilings." },
+  [CABINET_RECIPE]: { most: MAX_PARTS, a: "a cabinet", noun: "parts", split: "Make it as two cabinets." },
 };
 /** The most parts a model may have: a recipe-made frame, roof or lattice more than one described by hand. */
 export const partsLimit = (recipe?: string) => (recipe === WALL_RECIPE ? MAX_WALL_PARTS : recipe === LATTICE_RECIPE ? MAX_LATTICE_PARTS : recipe === ROOF_RECIPE ? MAX_ROOF_PARTS : (recipe !== undefined && MAKERS[recipe]?.most) || MAX_PARTS);
@@ -94,16 +99,35 @@ const nonNeg = n.refine((v) => v >= 0, "must be zero or more");
 const whole = (most: number) => z.number({ error: "must be a whole number" }).int("must be a whole number").min(1, "must be 1 or more").max(most, `must be ${most} at most`);
 const face = z.enum(["left", "right", "front", "back", "bottom", "top"], { error: "must be left, right, front, back, bottom or top" });
 const mate = z.string({ error: "needs mate: the id of the part it goes into" }).min(1, "needs mate: the id of the part it goes into").max(MAX_NAME, `mate is ${MAX_NAME} characters at most`);
+/** true for the usual size, or a size in mm. */
+const trueOrSize = (what: string, size: string) =>
+  z.union([z.literal(true), n.refine((v) => v > 0, "must be above zero")], { error: `${what} must be true (the usual size) or ${size}` });
 export const JOINT = z.discriminatedUnion(
   "kind",
   [
-    z.object({ kind: z.literal("tenon"), mate, type: z.enum(["blind", "through"], { error: 'type must be "blind" or "through"' }).optional(), thick: pos.optional(), length: pos.optional(), shoulders: z.tuple([nonNeg, nonNeg], { error: "shoulders must be two sizes [low side, high side] in mm" }).optional() }),
+    z
+      .object({ kind: z.literal("tenon"), mate, type: z.enum(["blind", "through"], { error: 'type must be "blind" or "through"' }).optional(), thick: pos.optional(), length: pos.optional(), shoulders: z.tuple([nonNeg, nonNeg], { error: "shoulders must be two sizes [low side, high side] in mm" }).optional(), haunch: trueOrSize("haunch", "its length in mm, how far it stands out from the shoulder").optional() })
+      .superRefine((j, ctx) => {
+        if (j.haunch !== undefined && j.length !== undefined && typeof j.haunch === "number" && j.haunch >= j.length) ctx.addIssue({ code: "custom", path: ["haunch"], message: `the haunch (${j.haunch}) must be shorter than the tenon (${j.length}); it is the stub beside it` });
+      }),
     z.object({ kind: z.literal("housing"), mate, depth: pos.optional(), stopped: nonNeg.optional() }),
     z.object({ kind: z.literal("dowels"), mate, d: pos.optional(), length: pos.optional(), count: whole(12).optional(), step: pos.optional() }),
     z.object({ kind: z.literal("half_lap"), mate }),
-    z.object({ kind: z.literal("dovetail"), mate, tails: whole(12).optional(), slope: n.refine((v) => v >= 3 && v <= 20, "slope is the 1 in N of the tails' sides: between 3 and 20 (7 is usual)").optional(), pin: pos.optional() }),
+    z.object({ kind: z.literal("dovetail"), mate, tails: whole(12).optional(), slope: n.refine((v) => v >= 3 && v <= 20, "slope is the 1 in N of the tails' sides: between 3 and 20 (7 is usual)").optional(), pin: pos.optional(), lap: trueOrSize("lap", "the thickness left on the pin board's face, in mm").optional() }),
+    z
+      .object({ kind: z.literal("mitre"), mate, dowels: whole(6).optional(), d: pos.optional(), length: pos.optional(), spline: z.literal(true, { error: "spline must be true (a loose spline across the mitre); give its sizes as thick and depth" }).optional(), thick: pos.optional(), depth: pos.optional() })
+      .superRefine((j, ctx) => {
+        if (j.dowels !== undefined && j.spline) ctx.addIssue({ code: "custom", path: ["spline"], message: "a mitre takes dowels or a spline, not both; choose one" });
+        for (const k of ["d", "length"] as const) if (j[k] !== undefined && j.dowels === undefined) ctx.addIssue({ code: "custom", path: [k], message: `${k} is the dowels' size: give dowels (how many) too, or leave ${k} out` });
+        for (const k of ["thick", "depth"] as const) if (j[k] !== undefined && !j.spline) ctx.addIssue({ code: "custom", path: [k], message: `${k} is the spline's size: give spline true too, or leave ${k} out` });
+      }),
+    z
+      .object({ kind: z.literal("groove"), mate, width: pos.optional(), depth: pos.optional(), clearance: nonNeg.optional() })
+      .superRefine((j, ctx) => {
+        if (j.clearance !== undefined && j.clearance >= (j.depth ?? GROOVE_DEPTH)) ctx.addIssue({ code: "custom", path: ["clearance"], message: `a clearance of ${j.clearance} leaves the panel nothing in a ${j.depth ?? GROOVE_DEPTH} deep groove; make it smaller (1 is usual)` });
+      }),
   ],
-  { error: "kind must be tenon, housing, dowels, half_lap or dovetail" },
+  { error: "kind must be tenon, housing, dowels, half_lap, dovetail, mitre or groove" },
 );
 const edgeWords = z.string({ error: 'edge must be words such as "top", "top front", "vertical" or "all"' }).max(40, "edge is 40 characters at most").superRefine((s, ctx) => {
   const p = edgeWordsProblem(s);

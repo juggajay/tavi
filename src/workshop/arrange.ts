@@ -425,6 +425,8 @@ export function changeArrangement(turn: TurnInfo, a: { item?: string; changes?: 
 export function changeArrangement(turn: TurnInfo, a: { item?: string; changes?: unknown; check?: boolean }) {
   const old = workshopModel(turn, a.item), arr = old.payload.arrangement;
   if (!arr) throw new Error(`"${old.title}" isn't an arrangement. Make one with arrange_models.`);
+  // (a run of cabinets keeps its cabinets' values: it changes through its own tools, so it stays a run)
+  if (old.payload.made_by?.recipe === "cabinet_run") throw new Error(`"${old.title}" is a run of cabinets; change it with check_cabinet_run (item and changes), then change_cabinet_run.`);
   if (!Array.isArray(a.changes) || !a.changes.length) throw new Error(`Say what to change: ${words([...CHANGES])}.`);
   let pieces: Piece[] = piecesIn(old);
   let base = arr.base?.size;

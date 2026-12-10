@@ -48,7 +48,9 @@ export const ISO = viewFrom([-1, 1, -1]);
 
 export type Chain = { pts: P2[]; kind: LineKind; part: number; closed?: boolean };
 /** A circle or part of one, counter-clockwise from a0 to a1 (radians); full when a1 - a0 >= 2π. */
-export type Arc2 = { c: P2; r: number; a0: number; a1: number; kind: LineKind; part: number };
+/** exact: from the CAD engine's shapes (step 6): an arc only part of a circle (a rounded corner, an arch) has no centre
+ *  lines, and a dimension may start where it's furthest out (a round top's side, an arch's crown). */
+export type Arc2 = { c: P2; r: number; a0: number; a1: number; kind: LineKind; part: number; exact?: boolean };
 /** A part's cut face, as closed loops (holes included; filled even-odd). */
 export type Hatch = { part: number; loops: P2[][] };
 export type ViewLines = { chains: Chain[]; arcs: Arc2[]; hatches: Hatch[]; min: P2; max: P2; ms: number; dir?: ViewDir };
@@ -226,6 +228,67 @@ export function partEdges(polys: Poly[], part: number): PartEdges {
     for (const s of joinSpans(spans, (a, b) => a.tag === b.tag)) edges.push({ a: at3(g, s.t0), b: at3(g, s.t1), ...(s.tag !== undefined ? { cyl: s.tag } : {}) });
   }
   return { part, edges, cyls, smooth, faces, polys };
+}
+
+/**
+ * A part as the CAD engine made it (src/shared/model3d/cadMesh.ts: its triangles placed in the model, three corners
+ * each with the corner's normal, and its sharp edges as segments), ready to draw as partEdges' parts are: its sharp
+ * edges are its lines; its triangles hide what is behind them; and where two triangles of one curved face meet (their
+ * corners' normals agree there), the edge between them is a silhouette in a view where one faces the viewer and the
+ * other doesn't. shift: moved by this much (pulled apart).
+ */
+export function meshPartEdges(positions: ArrayLike<number>, normals: ArrayLike<number>, sharp: ArrayLike<number>, part: number, shift: V3 = [0, 0, 0]): PartEdges {
+  const P = (i: number): V3 => [positions[i * 3] + shift[0], positions[i * 3 + 1] + shift[1], positions[i * 3 + 2] + shift[2]];
+  const polys: Poly[] = [];
+  const polyOf: number[] = [];
+  for (let t = 0; t < positions.length / 9; t++) {
+    const v = [P(t * 3), P(t * 3 + 1), P(t * 3 + 2)];
+    const n = cross(sub(v[1], v[0]), sub(v[2], v[0]));
+    const L = Math.hypot(n[0], n[1], n[2]);
+    polyOf.push(L < 1e-12 ? -1 : polys.length);
+    if (L >= 1e-12) polys.push({ v, p: { n: scale(n, 1 / L), w: dot(scale(n, 1 / L), v[0]) } });
+  }
+  // each triangle edge by its two ends' places, with the triangles that have it
+  const key = (i: number) => `${Math.round(positions[i * 3] * 1e3)},${Math.round(positions[i * 3 + 1] * 1e3)},${Math.round(positions[i * 3 + 2] * 1e3)}`;
+  const sides = new Map<string, { t: number; i: number; j: number }[]>();
+  for (let t = 0; t < polyOf.length; t++) {
+    if (polyOf[t] < 0) continue;
+    for (let s = 0; s < 3; s++) {
+      const i = t * 3 + s,
+        j = t * 3 + ((s + 1) % 3);
+      const ki = key(i),
+        kj = key(j);
+      const k = ki < kj ? `${ki}|${kj}` : `${kj}|${ki}`;
+      const list = sides.get(k);
+      if (list) list.push({ t, i, j });
+      else sides.set(k, [{ t, i, j }]);
+    }
+  }
+  const cos = Math.cos((30 * Math.PI) / 180);
+  const nd = (i: number, j: number) => normals[i * 3] * normals[j * 3] + normals[i * 3 + 1] * normals[j * 3 + 1] + normals[i * 3 + 2] * normals[j * 3 + 2];
+  const segs: { a: V3; b: V3; f: number }[] = [];
+  const faceNormals: V3[] = [];
+  const facet = new Map<number, number>();
+  const facetOf = (t: number) => {
+    let f = facet.get(t);
+    if (f === undefined) facet.set(t, (f = faceNormals.push(polys[polyOf[t]].p.n) - 1));
+    return f;
+  };
+  for (const list of sides.values()) {
+    if (list.length !== 2) continue;
+    const [x, y] = list;
+    // two triangles of one flat face: never an outline
+    if (dot(polys[polyOf[x.t]].p.n, polys[polyOf[y.t]].p.n) > 1 - 1e-9) continue;
+    // a sharp edge (the corners' normals differ): drawn already, as one of the part's edges
+    const yi = key(y.i) === key(x.i) ? y.i : y.j,
+      yj = yi === y.i ? y.j : y.i;
+    if (nd(x.i, yi) < cos || nd(x.j, yj) < cos) continue;
+    for (const s of [x, y]) segs.push({ a: P(s.i), b: P(s.j), f: facetOf(s.t) });
+  }
+  const edges: PartEdges["edges"] = [];
+  for (let k = 0; k + 5 < sharp.length; k += 6)
+    edges.push({ a: [sharp[k] + shift[0], sharp[k + 1] + shift[1], sharp[k + 2] + shift[2]], b: [sharp[k + 3] + shift[0], sharp[k + 4] + shift[1], sharp[k + 5] + shift[2]] });
+  return { part, edges, cyls: [], smooth: segs.length ? [{ groups: groupByLine(segs), normals: faceNormals }] : [], faces: [], polys };
 }
 
 /** A round face's silhouette in a view: facet edges with a facet facing the viewer on one side and away on the other. */

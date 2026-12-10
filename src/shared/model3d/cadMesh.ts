@@ -9,8 +9,8 @@
 // shape's grain lands exactly where the plain board's was and nothing jumps when it swaps in. A dowel a joint added is
 // drawn with the part whose joint added it (it moves with that part when the model is pulled apart), in hardwood.
 import type { ModelMaterial, ModelPayload } from "../protocol.js";
-import { grainOf, grainWays, longestAxis } from "./build.js";
-import type { CadModelInfo, CadPartArrays, CadPartInfo } from "./cadWire.js";
+import { type BuiltModel, grainOf, grainWays, longestAxis } from "./build.js";
+import { type CadModelInfo, type CadPartArrays, type CadPartInfo, MADE_ID } from "./cadWire.js";
 import { type Box3, type V3, type Xf, AXES, apply, applyDir, boxSize, emptyBox, grow } from "./math.js";
 import { solidPolys } from "./solids.js";
 
@@ -109,10 +109,11 @@ export function sharesOf(n: V3, steady: readonly boolean[]): V3 {
   return [w[0] / s, w[1] / s, w[2] / s];
 }
 
-/** The payload part a dowel belongs to: its id is "<part>~<mate>~dowelN" (the longest id that fits, should one hold "~"). */
+/** The payload part a dowel or spline belongs to: its id is "<part>~<mate>~dowelN" or "~splineN" (the longest id that fits,
+ *  should one hold "~"). */
 function ownerOf(id: string, ids: Map<string, number>): number | undefined {
   let best: [string, number] | undefined;
-  for (const [pid, n] of ids) if (id.startsWith(`${pid}~`) && /~dowel\d+$/.test(id) && (!best || pid.length > best[0].length)) best = [pid, n];
+  for (const [pid, n] of ids) if (id.startsWith(`${pid}~`) && MADE_ID.test(id) && (!best || pid.length > best[0].length)) best = [pid, n];
   return best?.[1];
 }
 
@@ -224,4 +225,27 @@ export function cadDrawn(payload: ModelPayload, info: CadModelInfo, arrays: (Cad
     out.push({ index, id: part.id, positions, normals, uvs, uvB, uvO, grainW, groups, edges: new Float32Array(edges), bbox, materials, triangles: corners / 3 });
   }
   return out;
+}
+
+/**
+ * The plain build of a model with each part's exact shape in place of its plain block, for the files made from what is
+ * drawn (the GLB, STL and room file, src/shared/model3d/glb.ts, the line pictures): its triangles, normals, texture
+ * coordinates and runs of material (CadDrawn.materials: the part's own two, then its dowels'), its sharp edges, and its
+ * box with what the joints added. A part with no exact shape keeps its plain block. The rest is the plain build's.
+ */
+export function withCadMeshes(built: BuiltModel, drawn: CadDrawn[]): BuiltModel {
+  const by = new Map(drawn.map((d) => [d.index, d]));
+  const parts = built.parts.map((p, i) => {
+    const d = by.get(i);
+    if (!d || !p.mesh) return p;
+    return { ...p, mesh: { positions: d.positions, normals: d.normals, uvs: d.uvs, groups: d.groups.map((g) => ({ ...g })) }, edges: d.edges, bbox: d.bbox };
+  });
+  const bbox = emptyBox(),
+    bboxApart = emptyBox();
+  for (const p of parts) {
+    if (!Number.isFinite(p.bbox.min[0])) continue;
+    grow(grow(bbox, p.bbox.min), p.bbox.max);
+    for (const c of [p.bbox.min, p.bbox.max]) grow(bboxApart, [c[0] + p.apart[0], c[1] + p.apart[1], c[2] + p.apart[2]]);
+  }
+  return { ...built, parts, bbox, bboxApart };
 }

@@ -1,6 +1,7 @@
 import type { EngineChoice, EngineEvent } from "../contract.js";
 import { failure, stopped } from "./failures.js";
 import { SseDecoder } from "./sse.js";
+import { unwrapUse } from "../toolbox/unwrap.js";
 
 type Item = { id?: string; call_id?: string; type?: string; name?: string; arguments?: unknown; output?: unknown; phase?: string; content?: { text?: string }[] };
 type Frame = { type?: string; delta?: string; text?: string; item_id?: string; output_index?: number; item?: Item;
@@ -47,6 +48,8 @@ export class EngineParser {
         if (item.id) this.calls.set(item.id, call);
         let input = item.arguments;
         if (typeof input === "string") { try { input = JSON.parse(input); } catch { /* Keep the words if they are not a filled form. */ } }
+        // A tool run through use_tool is reported as the tool itself (toolbox/core.ts), start and end alike.
+        ({ name: call.name, input } = unwrapUse(call.name, input));
         out.push({ type: "tool", phase: "start", ...call, ...(input !== undefined ? { input } : {}) });
       } else if (event === "response.output_item.done" && item?.type === "message") {
         const id = item.id || key;

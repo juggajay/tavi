@@ -5,7 +5,7 @@
 // (or ply edge) ones. The JSON carries what a GLB can't say plainly: materials, grain, how each part pulls apart, sizes.
 import type { ModelPayload } from "../protocol.js";
 import { type V3, apply, applyDir, invert } from "./math.js";
-import { buildModel } from "./build.js";
+import { type BuiltModel, buildModel } from "./build.js";
 
 const toGl = (v: V3, k = 1): [number, number, number] => [v[0] * k, v[2] * k, -v[1] * k];
 
@@ -17,8 +17,9 @@ export type ModelJson = {
   bbox: { min: V3; max: V3 };
 };
 
-export function modelFiles(m: ModelPayload, title: string): { glb: Uint8Array; json: ModelJson } {
-  const built = buildModel(m, { mesh: true, spread: true });
+/** built: the model as made with meshes and spread (buildModel); with the CAD engine's exact shapes in, for a model that
+ *  uses its fields (src/cad/service.ts cadDrawnBuild). Without it, the plain boards, as always. */
+export function modelFiles(m: ModelPayload, title: string, built: BuiltModel = buildModel(m, { mesh: true, spread: true })): { glb: Uint8Array; json: ModelJson } {
   const bin: Uint8Array[] = [];
   let binLen = 0;
   const views: Record<string, unknown>[] = [];

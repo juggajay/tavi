@@ -1,6 +1,9 @@
 // A stand-in for the Codex program (Stage 17 tests): answers in Codex's JSON-lines format and records how it was run.
 //   FAKE_CODEX_LOG   a file: one JSON line per run ({ args, cwd, prompt, env })
 //   FAKE_CODEX_MODE  how to answer: "" (a short echo), slow, tool, signedout, lost, agree, long, against, fail
+//   FAKE_CODEX_GONE  model names OpenAI no longer offers (comma-separated): a turn on one fails as the real service does
+//   FAKE_CODEX_MODELS  what `debug models` prints (the plan's catalog); "fail" exits 1; unset, a catalog offering
+//                    gpt-6-luna and gpt-5.6-luna for picking and gpt-5.6-terra hidden
 // Never reads or writes anything else.
 import { appendFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -9,6 +12,16 @@ const args = process.argv.slice(2);
 const mode = process.env.FAKE_CODEX_MODE ?? "";
 const log = (o) => process.env.FAKE_CODEX_LOG && appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify(o) + "\n");
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+
+if (args[0] === "debug" && args[1] === "models") {
+  log({ args, cwd: process.cwd(), prompt: null, env: Object.keys(process.env).sort() });
+  if (process.env.FAKE_CODEX_MODELS === "fail") { process.stderr.write("Error: could not refresh the model catalog\n"); process.exit(1); }
+  process.stdout.write(process.env.FAKE_CODEX_MODELS ?? JSON.stringify({ models: [
+    { slug: "gpt-5.6-luna", visibility: "list", priority: 9 }, { slug: "gpt-6-luna", visibility: "list", priority: 4 },
+    { slug: "gpt-5.6-terra", visibility: "hide", priority: 8 },
+  ] }));
+  process.exit(0);
+}
 
 if (args[0] === "archive") {
   log({ args, cwd: process.cwd(), prompt: null, env: Object.keys(process.env).sort() });
@@ -25,6 +38,13 @@ process.stdin.on("end", async () => {
   const resumed = r >= 0 ? args[r + 1] : null;
   if (mode === "signedout") {
     process.stderr.write("Error: not logged in. Run `codex login` to sign in.\n");
+    process.exit(1);
+  }
+  const model = args[args.indexOf("-m") + 1];
+  if ((process.env.FAKE_CODEX_GONE ?? "").split(",").includes(model)) {
+    out({ type: "thread.started", thread_id: resumed ?? `fake-${randomUUID()}` });
+    out({ type: "error", message: `{"error":{"message":"The '${model}' model is not supported when using Codex with a ChatGPT account.","type":"invalid_request_error","param":"model","code":"model_not_found"}}` });
+    out({ type: "turn.failed", error: { message: `The '${model}' model is not supported when using Codex with a ChatGPT account.` } });
     process.exit(1);
   }
   if (mode === "fail") {

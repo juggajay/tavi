@@ -28,6 +28,9 @@
 .item-viewer .m3-btn--go:active { background: var(--accent-pressed); }
 .item-viewer .m3-btn--go svg { width: 16px; height: 16px; }
 .item-viewer .m3-btn:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+/* a STEP file kept on the PC: its copy, a link that looks like the buttons beside it */
+.item-viewer a.m3-step { text-decoration: none; }
+.item-viewer a.m3-step svg { width: 16px; height: 16px; }
 /* previewed from Files: its own strip has Work on it, the one way in there */
 .item-viewer:has(> .file-actions .pact-in [data-pa="work"]) .m3-btn--go { display: none; }
 

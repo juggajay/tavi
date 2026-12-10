@@ -295,6 +295,25 @@ export async function handleModelUpload(req: IncomingMessage, res: ServerRespons
   }
 }
 
+/**
+ * A file of a model made here on the PC rather than by the app (a STEP file, from the CAD engine): kept as the app's
+ * are, under models/<day>/ in the folder the app manages, named from the model's title, and answered with its file id.
+ */
+export async function keepModelFile(item: { id: string; title: string }, ext: "step", bytes: Uint8Array): Promise<{ file: string; name: string; path: string }> {
+  const dir = path.join(MODELS_DIR, partsIn(new Date()).ymd);
+  mkdirSync(dir, { recursive: true });
+  const target = await reserveName(dir, `${fileNameOf(item.title)}.${ext}`);
+  try {
+    await writeFile(target, bytes);
+    const doc = await registerMadeFile(target, { item: item.id, title: item.title });
+    audit("brain", "model.saved", doc.id, { name: doc.name, size: bytes.length, item: item.id });
+    return { file: doc.id, name: doc.name, path: target };
+  } catch (e) {
+    await rm(target, { force: true });
+    throw e;
+  }
+}
+
 /** POST /api/v2/model/<item>/pictures?req=…&n=…&view=… (phone or PC): one picture the assistant asked to see. */
 export async function handleModelPicture(req: IncomingMessage, res: ServerResponse, url: URL, itemId: string, h: Pick<H, "send">) {
   const item = getItem(itemId);
@@ -353,7 +372,7 @@ export function traceSummary(tools: { name: string }[]): string {
   else if (count(/^(search_drawings|list_sheets|list_drawing_sets|schedule_rows)$/)) parts.push("Searched the drawings");
   if (count(/^(find_in_reference|read_reference|show_reference)$/)) parts.push("Looked it up in the books");
   if (count(/^(calculate|roof_geometry|set_out|stairs|stair_calc|roof_calc|setout_calc|quantity_calc)$/)) parts.push("Worked it out");
-  if (count(/^(joint_model|show_model|make_wall_frame|change_wall_frame|make_roof_frame|change_roof_frame|make_lattice|make_floor_frame|change_floor_frame|make_stair|change_stair|make_deck|change_deck|make_pergola|change_pergola|make_ceiling_frame|change_ceiling_frame)$/)) parts.push("Built a 3D model");
+  if (count(/^(joint_model|show_model|make_wall_frame|change_wall_frame|make_roof_frame|change_roof_frame|make_lattice|make_floor_frame|change_floor_frame|make_stair|change_stair|make_deck|change_deck|make_pergola|change_pergola|make_ceiling_frame|change_ceiling_frame|make_cabinet|change_cabinet|make_cabinet_run|change_cabinet_run)$/)) parts.push("Built a 3D model");
   else if (count(/^(arrange_models|change_arrangement)$/)) parts.push("Put models together");
   if (count(/^(make_shop_drawing|set_drawing_status)$/)) parts.push("Drew it up");
   if (count(/^(search_email|read_email)$|Gmail/)) parts.push("Checked your email");

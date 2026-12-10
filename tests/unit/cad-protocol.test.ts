@@ -38,7 +38,7 @@ const withPart = (m: ModelPayload, i: number, change: Partial<ModelPart> & Recor
   return c;
 };
 const said = (m: ModelPayload) => modelProblem(m) ?? "";
-assert.match(said(withPart(DOOR, 2, { joints: [{ kind: "mortise", mate: "stile_l" } as never] })), /^Part 3 \(Top rail\), joint 1 \(kind\): kind must be tenon, housing, dowels, half_lap or dovetail\.$/);
+assert.match(said(withPart(DOOR, 2, { joints: [{ kind: "mortise", mate: "stile_l" } as never] })), /^Part 3 \(Top rail\), joint 1 \(kind\): kind must be tenon, housing, dowels, half_lap, dovetail, mitre or groove\.$/);
 assert.match(said(withPart(DOOR, 2, { joints: [{ kind: "tenon", mate: "stile_x" }] })), /^Part 3 \(Top rail\), joint 1 \(mate\): there's no part "stile_x" for it to join; mate is the id of the part it goes into\.$/);
 assert.match(said(withPart(DOOR, 2, { joints: [{ kind: "tenon", mate: "rail_t" }] })), /^Part 3 \(Top rail\), joint 1 \(mate\): a part can't be joined to itself; mate is the id of the part it goes into\.$/);
 assert.match(said(withPart(DOOR, 2, { joints: [{ kind: "tenon", mate: "stile_l", thick: -7 }] })), /^Part 3 \(Top rail\), joint 1 \(thick\): must be above zero\.$/);

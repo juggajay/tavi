@@ -77,7 +77,8 @@ export function turnRecorder(o: { bot: string; lane: RecordLane; choice: EngineC
       else if (terminal?.type === "failed" && terminal.reason === "limit") ended = "limit";
       else if (terminal?.type === "failed" && terminal.refused) ended = "refused";
       else if (terminal?.type === "failed" && terminal.reason === "stopped" || signal?.aborted) ended = "stopped";
-      else { ended = "failed"; why = terminal?.type === "failed" ? terminal.reason : "no answer"; }
+      // model_refused: OpenAI no longer offers the model on his plan (src/guest/openaiModels.ts)
+      else { ended = "failed"; why = terminal?.type === "failed" ? (terminal.refusedModel ? "model_refused" : terminal.reason) : "no answer"; }
       const named = limit ?? (ended === "limit" && terminal?.type === "failed" && terminal.reason === "limit" ? "plan" : undefined);
       written = {
         bot: o.bot, lane: o.lane, provider: choice.provider, model: choice.model, effort: choice.effort ?? null,

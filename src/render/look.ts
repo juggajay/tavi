@@ -1,4 +1,5 @@
-// Line drawings of a model when no app can send its pictures.
+// Line drawings of a model when no app can send its pictures. A part the CAD engine made (joints, rounded edges, holes,
+// curved outlines) is drawn as it made it: its own triangles and sharp edges (cadDrawnBuild in src/cad/service.ts).
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,7 +8,8 @@ import type { ModelPayload } from "../shared/protocol.js";
 import { buildModel, polysBox, type BuiltModel } from "../shared/model3d/build.js";
 import { xf } from "../shared/model3d/math.js";
 import { analyseParts, transformPolys } from "../shared/drawing/parts.js";
-import { drawView, prepare, VIEWS, viewFrom, type P2, type ViewLines } from "../shared/drawing/hlr.js";
+import { drawView, meshPartEdges, partEdges, prepare, VIEWS, viewFrom, type P2, type Prepared, type ViewLines } from "../shared/drawing/hlr.js";
+import type { CadDrawn } from "../shared/model3d/cadMesh.js";
 import { boxesHit, segHitsBox, type Box } from "../shared/drawing/prims.js";
 
 export const LOOK_VIEWS = ["front", "side", "top", "iso", "apart", "hero", "back"] as const;
@@ -37,15 +39,24 @@ export function pullApart(built: BuiltModel): BuiltModel {
 export const LINE_VIEW_PARTS = 400;
 export const tooBigToDraw = (model: ModelPayload) => !!model.arrangement && model.parts.length > LINE_VIEW_PARTS;
 
-/** Draw only the requested views, keeping the same part numbers in every picture. */
-export function modelLineViews(model: ModelPayload, views?: readonly LookView[], built = buildModel(model, { spread: true })): ModelLinePicture[] {
+/** Draw only the requested views, keeping the same part numbers in every picture. exact: the parts the CAD engine made,
+ *  drawn as it made them (the rest as before). */
+export function modelLineViews(model: ModelPayload, views?: readonly LookView[], built = buildModel(model, { spread: true }), exact?: readonly CadDrawn[]): ModelLinePicture[] {
   // an arrangement: a plan from the top to check where each piece sits, and a three-quarter view (only the plan when big)
   const want: readonly LookView[] = tooBigToDraw(model) ? ["top"] : views ?? (model.arrangement ? ["top", "iso"] : model.parts.length > 1 ? ["front", "side", "iso", "apart"] : ["front", "side", "top", "iso"]);
   const selected = [...new Set(want)].filter((v) => v !== "apart" || model.parts.length > 1).slice(0, 4);
   const { parts } = analyseParts(model, built);
   const marks = parts.map((p) => p.mark);
-  const together = prepare(built);
-  const apart = selected.includes("apart") ? prepare(pullApart(built)) : together;
+  const made = new Map((exact ?? []).map((d) => [d.index, d]));
+  const exactly = (b: BuiltModel, apart: boolean): Prepared => ({
+    built: b,
+    parts: b.parts.map((p, i) => {
+      const d = made.get(i);
+      return d ? meshPartEdges(d.positions, d.normals, d.edges, i, apart ? built.parts[i].apart : undefined) : partEdges(p.polys, i);
+    }),
+  });
+  const together = made.size ? exactly(built, false) : prepare(built);
+  const apart = selected.includes("apart") ? (made.size ? exactly(pullApart(built), true) : prepare(pullApart(built))) : together;
   return selected.map((view) => {
     const dir = view === "front" ? VIEWS.front : view === "side" ? VIEWS.right : view === "top" ? VIEWS.top : view === "back" ? VIEWS.back : ABOVE;
     const lines = drawView(view === "apart" ? apart : together, dir);
@@ -134,8 +145,8 @@ function crosses(a: P2, b: P2, c: P2, d: P2): boolean {
 }
 
 /** Use the same drawing worker as sheet pictures. These temporary files are never added to the owner's files. */
-export async function modelLinePictures(model: ModelPayload, views?: readonly LookView[], built?: BuiltModel) {
-  const pictures = modelLineViews(model, views, built);
+export async function modelLinePictures(model: ModelPayload, views?: readonly LookView[], built?: BuiltModel, exact?: readonly CadDrawn[]) {
+  const pictures = modelLineViews(model, views, built, exact);
   if (!pictures.length) return [];
   const dir = await mkdtemp(path.join(tmpdir(), "tavi-model-look-"));
   try {

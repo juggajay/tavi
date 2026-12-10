@@ -175,7 +175,9 @@ export function handleEvent(message: unknown) {
       const s = useStore.getState();
       if (s.space && s.preview?.state === "waiting" && s.viewer?.id === s.preview.item && s.preview.item !== m.item_id) break;
       if (s.viewer?.id === m.item_id && s.viewer.kind === "model") set({ space: true }); else void openItem(m.item_id, { space: true });
-    } break;
+    // a STEP file kept on the PC (save_model as 'step'): the model on screen offers a copy (ItemViewer)
+    } else if (m.cmd === "model_offer" && typeof m.item_id === "string" && typeof m.name === "string") dispatchEvent(new CustomEvent("tavi:model-offer", { detail: { item_id: m.item_id, name: m.name } }));
+    break;
     case "item_update": set(s => { const before = s.items[m.id]; if (!before) return {}; const item = { ...before, ...m.patch } as Item; return { items: { ...s.items, [m.id]: item }, ...(s.viewer?.id === m.id ? { viewer: item } : {}) }; }); break;
     case "outcome": void refresh(); break;
     // Health changed (a set ticked on the phone): the Health space's parts read again

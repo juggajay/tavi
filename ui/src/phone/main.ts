@@ -870,6 +870,7 @@ function onSurface(cmd: SurfaceCommand) {
     case "model":
     case "model_pictures":
     case "model_save":
+    case "model_offer":
       return void ((cmd.cmd === "model" ? v : state.pages.find((p) => p.item.id === cmd.item_id)?.viewer) as ModelView | undefined)?.handle?.(cmd);
     case "pad":
       return void openSketchPad(cmd);

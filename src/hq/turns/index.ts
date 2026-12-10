@@ -15,6 +15,8 @@ import { bus } from "../../events.js";
 import { onBrokerEvent, type BrokerEvent, type Outcome } from "../../broker/broker.js";
 import { addUsage, usageOf } from "./usage.js";
 import { ourToolName } from "../toolbox/config.js";
+/** Looking up a tool (toolbox/core.ts) is not a step of the work: no step row, as for the engine's own tool search. */
+const FINDER = "mcp__team__find_tools";
 import { screenItem } from "../ownership.js";
 import { describeScreen } from "../../gateway/surface.js";
 import { laneReason } from "../toolbox/lanes.js";
@@ -237,7 +239,7 @@ export class TurnQueues extends EventEmitter<Events> {
       tool: (event: Extract<EngineEvent, { type: "tool" }>) => {
         const name = ourToolName(event.name);
         if (test || !bot || finished) return label(name);
-        if (name === "tool_search" || name === "tool_describe") return;
+        if (name === "tool_search" || name === "tool_describe" || name === FINDER) return;
         const step = steps.get(event.id);
         if (event.phase === "start") {
           if (step) return label(name);
@@ -450,7 +452,7 @@ export class TurnQueues extends EventEmitter<Events> {
           // Hermes knows one of our tool servers by another name (see toolbox/config.ts); use ours from here on.
           e = { ...e, name: ourToolName(e.name) };
           if (e.phase === "start" && !e.name.startsWith("mcp__")) this.deps.noteBuiltinTool(bot.id, e.name);
-          if (e.name === "tool_search" || e.name === "tool_describe") break;
+          if (e.name === "tool_search" || e.name === "tool_describe" || e.name === FINDER) break;
           if (e.phase === "start") {
             if (steps.has(e.id)) break;
             const plain = label(e.name);

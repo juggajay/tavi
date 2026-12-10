@@ -9,14 +9,18 @@
 // Everything is in paper millimetres (prims.ts); the PDF, SVG and DXF writers draw it.
 import type { ModelMaterial, ModelPayload } from "../protocol.js";
 import { applyAdded, type Added } from "./added.js";
-import { buildModel, type BuiltModel } from "../model3d/build.js";
-import { type Box3, type V3, apply, dot, emptyBox, grow, invert } from "../model3d/math.js";
+import { buildModel, type BuiltModel, middleMoves } from "../model3d/build.js";
+import { type Box3, type V3, apply, compose, dot, emptyBox, grow, invert } from "../model3d/math.js";
 import { solidPolys } from "../model3d/solids.js";
-import { ISO, VIEWS, type ViewDir, type ViewLines, drawSection, drawView, partEdges, prepare, viewFrom } from "./hlr.js";
+import { type Arc2, ISO, VIEWS, type ViewDir, type ViewLines, drawSection, drawView, partEdges, prepare, viewFrom } from "./hlr.js";
 import { type Feature, type Mark, type PartInfo, analyseParts } from "./parts.js";
 import { type JointInst, type JointSet, type JointType, applyDesign, boughtFixing, findAllJoints, looseInsert, plural } from "./joints.js";
 import { type SlatFamily, endCuts, panelView, slatFamilies, slatSchedule, stripsOf } from "./slats.js";
 import { scheduleLabel } from "../model3d/designRules.js";
+import type { CadFinished } from "../model3d/cadSizes.js";
+import { usesCad } from "../model3d/cadFields.js";
+import type { CadFeat, CadJointFacts, CadMade, CadView, CadViewAsk } from "../model3d/cadWire.js";
+import { cadViewLines, paperBox } from "./exact.js";
 import { type ExtraView, type JointDetail, type MarkerPlan, FROM, detailPages, detailedFeatures, hatchStyles, jointBetween, jointMarkers, jointSchedule, jointVariants, partsNamed, planJointDetails, planMarkers, planOne } from "./details.js";
 import { type DimSpec, type Extent, Occupied, bestSide, cornerAt, footAt, leaderNote, placeDim } from "./dims.js";
 import { type Box, DASH, type DimMeta, type P2, type Prim, type Sheet, type SheetMeta, TH, type Text, type ViewMeta, W, mm, segHitsBox, textBox, textWidth, wrap } from "./prims.js";
@@ -50,14 +54,27 @@ export type SetInput = {
   additions?: Added[];
   /** Room is kept for a logo in the title block (the PDF writer puts it there). */
   logo?: boolean;
+  /** A model the CAD engine made (step 6, src/drawings/exact.ts): see CadSetInput. */
+  cad?: CadSetInput;
 };
+
+/**
+ * What the CAD engine made of a model, for its shop drawings (step 6): each part's finished size and what was made on it
+ * (finished), its joints, and the views it has worked out so far by the drawing's names for them. asks: each view the
+ * set wanted that isn't in views yet, filled in as the set is made (that view is drawn plain meanwhile); the caller
+ * asks the engine for them and makes the set again.
+ */
+export type CadSetInput = { finished: CadFinished; joints: CadJointFacts[]; views: Map<string, CadView>; asks: Map<string, CadViewAsk> };
 
 /**
  * extras: each view he asked for, what it's called on the drawing ("Section D-D", "Detail F") and the sheet it's on.
  * notDrawn: the part numbers with no part view of their own, and the note their schedule row carries (a bought fixing;
  * a part too big to draw on its own).
  */
-export type DrawingSet = { model: ModelPayload; sheets: Sheet[]; parts: PartInfo[]; marks: Mark[]; built: BuiltModel; ms: number; logoAt: [number, number, number, number]; joints: JointSet; details: JointDetail[]; extras: { id: string; label: string; sheet: number }[]; notDrawn?: { mark: number; note: string }[]; frames?: import("./frames.js").FrameInfo };
+export type DrawingSet = { model: ModelPayload; sheets: Sheet[]; parts: PartInfo[]; marks: Mark[]; built: BuiltModel; ms: number; logoAt: [number, number, number, number]; joints: JointSet; details: JointDetail[]; extras: { id: string; label: string; sheet: number }[]; notDrawn?: { mark: number; note: string }[]; frames?: import("./frames.js").FrameInfo; cad?: CadSetFacts; exactNote?: string };
+/** A set drawn from the CAD engine's exact shapes (step 6): its finished parts, its joints, the dowels' schedule rows and
+ *  where each joint's sizes are drawn (part numbers), for the checks. */
+export type CadSetFacts = { finished: CadFinished; joints: CadJointFacts[]; made: { mark: number; qty: number; name: string }[]; views: number; plain: string[] };
 
 /** A schedule row's note for a part with no part view (12.10, the fixings rule and the fallback). */
 export const NOT_DRAWN = { fixing: "BOUGHT FIXING, NOT DRAWN SEPARATELY", big: "DRAWN IN THE GENERAL ARRANGEMENT ONLY" } as const;
@@ -186,10 +203,19 @@ function jointRoles(js: JointSet, parts: PartInfo[], marks: Mark[]): Pick<Ctx, "
 /** A short description of a part's work for the schedule ("2 MORTISES", "TENON BOTH ENDS", "4 HOLES Ø12"). */
 function workNote(p: PartInfo, ctx: Ctx | null = null): string {
   const out: string[] = [];
-  const count = (k: WorkKind) => p.features.filter((_, i) => kindIn(ctx, p, i) === k).length;
+  // (a haunch's slot beside a mortise, a CAD engine's: said as that, not by its shape)
+  const haunchSlot = (f: Feature) => f.note?.one === "HAUNCH SLOT";
+  const count = (k: WorkKind) => p.features.filter((f, i) => !haunchSlot(f) && kindIn(ctx, p, i) === k).length;
   // mitred at an end (or both): where its mitres are, whether the mitre is a cut or its stock's own outline
   const mitred = new Set((ctx?.joints.insts ?? []).filter((j) => j.kind === "mitre" && (j.host === p.index || j.guests.includes(p.index))).map((j) => (apply(p.modelToDraw, [(j.contact.min[0] + j.contact.max[0]) / 2, (j.contact.min[1] + j.contact.max[1]) / 2, (j.contact.min[2] + j.contact.max[2]) / 2])[0] < p.L / 2 ? "a" : "b")));
+  // (a CAD engine's mitre, step 6: the corner square it was cut from, at the end it reaches)
+  for (const f of p.features) if (f.note?.one === "MITRE") mitred.add(f.lo[0] ? "a" : "b");
   if (mitred.size) out.push(mitred.size === 2 ? "MITRE BOTH ENDS" : "MITRE ONE END");
+  // (and its dovetails or their pins, at the ends they reach)
+  for (const [one, word] of [["DOVETAILS,", "DOVETAILS"], ["PINS", "DOVETAIL PINS"]] as const) {
+    const ends = new Set(p.features.filter((f) => f.note?.one === one).map((f) => (f.lo[0] ? "a" : "b")));
+    if (ends.size) out.push(`${word} ${ends.size === 2 ? "BOTH ENDS" : "ONE END"}`);
+  }
   const ends = new Set(p.features.filter((f, i) => f.kind === "tenon" && kindIn(ctx, p, i) === "tenon").map((f) => (f.lo[0] ? "a" : "b")));
   if (ends.size) out.push(ends.size === 2 ? "TENON BOTH ENDS" : "TENON ONE END");
   // housings for loose pieces (a slip tenon each), by the piece's name
@@ -213,10 +239,89 @@ function workNote(p: PartInfo, ctx: Ctx | null = null): string {
   ] as const) {
     const n = count(k);
     if (n) out.push(n === 1 ? one : `${n} ${many}`);
+    if (k === "mortise") {
+      const h = p.features.filter(haunchSlot).length;
+      if (h) out.push(h === 1 ? "HAUNCH SLOT" : `${h} HAUNCH SLOTS`);
+    }
   }
   const byD = new Map<number, number>();
   for (const h of p.features.filter((f) => f.hole)) byD.set(h.hole!.d, (byD.get(h.hole!.d) ?? 0) + 1);
   for (const [d, n] of byD) out.push(`${n === 1 ? "HOLE" : `${n} HOLES`} Ø${mm(d)}`);
+  return out.join(", ");
+}
+
+/** The words for work counted on a part, one and several, in the order the schedule says them. */
+const COUNTED: [string, string, string][] = [
+  ["mortise", "MORTISE", "MORTISES"],
+  ["haunch", "HAUNCH SLOT", "HAUNCH SLOTS"],
+  ["slot", "SLOT", "SLOTS"],
+  ["housing", "HOUSING", "HOUSINGS"],
+  ["rebate", "REBATE", "REBATES"],
+  ["groove", "GROOVE", "GROOVES"],
+  ["lap", "HALF LAP", "HALF LAPS"],
+  ["notch", "NOTCH", "NOTCHES"],
+  ["pocket", "POCKET", "POCKETS"],
+];
+
+/**
+ * A part the CAD engine made (step 6): its work for the schedule from what it really has, never guessed from its
+ * outline. The engine's joints, holes and edges as it records them (p.cad.feats: a tenon only where there is a tenon
+ * joint, an end let into a housing as housed, the housing itself, dowel holes as such), then the model's own plain cuts
+ * by their shape, where a cut reaching an end is a notch (a toe kick's), never a tenon. The edges, arches and panels are
+ * cadNote's.
+ */
+function cadWorkNote(p: PartInfo): string {
+  const feats = p.cad!.feats,
+    own = p.cad!.own;
+  const out: string[] = [];
+  // the end of the part, as drawn, a feature the engine made is at: the datum end (a) or the far one (b)
+  const endOf = (b: { min: V3; max: V3 }) => {
+    let lo = Infinity,
+      hi = -Infinity;
+    for (const i of [0, 1]) for (const j of [0, 1]) for (const k of [0, 1]) {
+      const x = apply(own, [i ? b.max[0] : b.min[0], j ? b.max[1] : b.min[1], k ? b.max[2] : b.min[2]])[0];
+      lo = Math.min(lo, x);
+      hi = Math.max(hi, x);
+    }
+    return (lo + hi) / 2 < p.L / 2 ? "a" : "b";
+  };
+  const atEnds = (fs: { box: { min: V3; max: V3 } }[], word: string) => {
+    const ends = new Set(fs.map((f) => endOf(f.box)));
+    if (ends.size) out.push(`${word} ${ends.size === 2 ? "BOTH ENDS" : "ONE END"}`);
+  };
+  const dovetails = feats.filter((f): f is Extract<CadFeat, { k: "dovetail" }> => f.k === "dovetail");
+  atEnds(feats.filter((f): f is Extract<CadFeat, { k: "mitre" }> => f.k === "mitre"), "MITRE");
+  atEnds(dovetails.filter((f) => f.role === "tails"), "DOVETAILS");
+  atEnds(dovetails.filter((f) => f.role === "pins"), "DOVETAIL PINS");
+  atEnds(feats.filter((f): f is Extract<CadFeat, { k: "tenon" }> => f.k === "tenon"), "TENON");
+  // (an end let into a housing; one stopped short of the front has its front corner notched to suit)
+  const housed = feats.filter((f): f is Extract<CadFeat, { k: "housed" }> => f.k === "housed");
+  atEnds(housed, "HOUSED");
+  const notched = housed.filter((f) => f.stopped > 0);
+  for (const size of [...new Set(notched.map((f) => `${mm(f.depth)} x ${mm(f.stopped)}`))]) {
+    const n = notched.filter((f) => `${mm(f.depth)} x ${mm(f.stopped)}` === size).length;
+    out.push(n === 1 ? `NOTCH ${size} AT THE FRONT CORNER` : `${n} NOTCHES ${size} AT THE FRONT CORNERS`);
+  }
+  // what is cut into it, the engine's and the model's own cuts (by shape; one reaching an end reads as a notch)
+  const count = new Map<string, number>();
+  for (const f of feats) if (f.k === "mortise" || f.k === "haunch" || f.k === "housing" || f.k === "rebate" || f.k === "groove" || f.k === "lap") count.set(f.k, (count.get(f.k) ?? 0) + 1);
+  for (const f of p.features) {
+    if (!f.cut || f.hole) continue;
+    const k = f.kind === "tenon" ? "notch" : f.kind;
+    count.set(k, (count.get(k) ?? 0) + 1);
+  }
+  for (const [k, one, many] of COUNTED) {
+    const n = count.get(k) ?? 0;
+    if (n) out.push(n === 1 ? one : `${n} ${many}`);
+  }
+  // holes: the engine's (dowel holes said as such) and any the model cut itself
+  const holes = new Map<string, number>();
+  for (const f of feats) if (f.k === "hole") holes.set(`${f.dowel ? "DOWEL " : ""}|${mm(f.d)}`, (holes.get(`${f.dowel ? "DOWEL " : ""}|${mm(f.d)}`) ?? 0) + 1);
+  for (const f of p.features) if (f.cut && f.hole) holes.set(`|${mm(f.hole.d)}`, (holes.get(`|${mm(f.hole.d)}`) ?? 0) + 1);
+  for (const [k, n] of holes) {
+    const [dowel, d] = k.split("|");
+    out.push(`${n === 1 ? `${dowel}HOLE` : `${n} ${dowel}HOLES`} Ø${d}`);
+  }
   return out.join(", ");
 }
 
@@ -302,6 +407,11 @@ type Ctx = {
   markerPlan?: MarkerPlan;
   /** The pulled-apart views' sub-assemblies (19.4): the whole piece, or the carcass, the drawers... */
   subs?: Sub[];
+  /** How far each part moves in a pulled-apart view: the model's own moves, or, for a model with none that uses the CAD
+   *  fields, the ones the 3D view gives it (each part out from the middle), so the exploded view is pulled apart and a
+   *  part hidden inside (a panel in its grooves, a drawer bottom) shows its edges for its number. A model without the
+   *  CAD fields keeps its moves as they are (none: drawn together), so its sheets are as they were. */
+  apart: V3[];
   keepHidden: (part: number, a: V3, b: V3) => boolean;
   cache: Map<string, ViewLines>;
   gaFirst?: GAName[];
@@ -318,9 +428,41 @@ type Ctx = {
   partNotes: Map<number, string>;
   /** Loose pieces let into a joint (a slip tenon): part number to the joint detail it's numbered on, not the arrangement. */
   inserts: Map<number, string>;
+  /** A set from the CAD engine's exact shapes (step 6): its views as the engine worked them out, the ones still to ask
+   *  for, and each payload part's place by its id. */
+  exact?: { cad: CadSetInput; index: Map<string, number>; ids: string[]; used: Set<string>; plain: Set<string> };
 };
-/** Linework doesn't depend on the scale: worked out once per view. */
-const cached = (ctx: Ctx, key: string, make: () => ViewLines) => ctx.cache.get(key) ?? (ctx.cache.set(key, make()), ctx.cache.get(key)!);
+/** Linework doesn't depend on the scale: worked out once per view. A set from the CAD engine's exact shapes (step 6)
+ *  takes a view the engine has worked out (ask: what to ask it for; dir: which way it looks; ga: an arrangement's view,
+ *  its hidden lines by the rule in exact.ts); one it hasn't is asked for and drawn plain meanwhile. */
+const cached = (ctx: Ctx, key: string, make: () => ViewLines, ask?: () => { ask: CadViewAsk; dir: ViewDir; ga?: boolean }) => {
+  const have = ctx.cache.get(key);
+  if (have) return have;
+  const x = ctx.exact;
+  if (x && ask) {
+    const view = x.cad.views.get(key);
+    const q = ask();
+    if (view) {
+      const boxes = q.ga ? new Map(ctx.parts.filter((p) => ctx.built.parts[p.index].polys.length).map((p) => [p.index, paperBox(ctx.built.parts[p.index].bbox.min, ctx.built.parts[p.index].bbox.max, q.dir)])) : undefined;
+      const lines = cadViewLines(view, x.index, q.dir, boxes ? { boxes } : undefined);
+      x.used.add(key);
+      ctx.cache.set(key, lines);
+      return lines;
+    }
+    x.cad.asks.set(key, { ...q.ask, key });
+    x.plain.add(key);
+  }
+  ctx.cache.set(key, make());
+  return ctx.cache.get(key)!;
+};
+
+/** The parts drawn in the arrangement (not an arrangement's base, nothing with nothing to draw). */
+const liveParts = (ctx: Ctx) => ctx.parts.filter((p) => ctx.built.parts[p.index].polys.length).map((p) => ({ i: p.index }));
+/** What the engine is asked for a view (step 6): its parts by id, each moved by its shift. */
+function askOf(ctx: Ctx, dir: ViewDir, parts: { i: number; shift?: V3 }[], hidden: boolean): CadViewAsk {
+  const ids = ctx.exact?.ids ?? [];
+  return { key: "", f: [...dir.f], right: [...dir.right], up: [...dir.up], parts: parts.map(({ i, shift }) => ({ id: ids[i], ...(shift && shift.some((v) => Math.abs(v) > 1e-9) ? { shift: [shift[0], shift[1], shift[2]] as V3 } : {}) })), hidden };
+}
 
 /** Edges along a part's stock outline may show hidden on a general arrangement; joinery edges only where seen. */
 function stockEdges(m: ModelPayload, built: BuiltModel) {
@@ -528,7 +670,7 @@ function orthoBlock(ctx: Ctx, scale: number, which: GAName[], taken: Set<string>
   const sig = (w: GAName) => [...mplan.entries()].filter(([, p]) => p.view === w).map(([l, p]) => `${l}${p.inst.index}`).join(",");
   for (const w of which) {
     const je = jointEdge(w);
-    lines[w] = cached(ctx, `ga-${w}-${sig(w)}`, () => drawView((ctx.prep ??= prepare(ctx.built)), dirs[w], { hidden: true, keepHidden: (p, a, b) => ctx.keepHidden(p, a, b) || je(p, a, b), sparseHidden: true, jointEdge: je }));
+    lines[w] = cached(ctx, `ga-${w}-${sig(w)}`, () => drawView((ctx.prep ??= prepare(ctx.built)), dirs[w], { hidden: true, keepHidden: (p, a, b) => ctx.keepHidden(p, a, b) || je(p, a, b), sparseHidden: true, jointEdge: je }), () => ({ dir: dirs[w], ga: true, ask: askOf(ctx, dirs[w], liveParts(ctx), true) }));
   }
   const dims = gaDims(ctx, lines, all, scale);
   ctx.markerOn = markerViews(ctx, which, scale, dirs);
@@ -600,7 +742,7 @@ function orthoBlock(ctx: Ctx, scale: number, which: GAName[], taken: Set<string>
  * A pulled-apart view's parts (Stage 19.4): the whole piece, or, when that would carry more than eight part numbers, a
  * sub-assembly (the carcass with its doors, a drawer), each with its own view, in the order they go together.
  */
-type Sub = { id: string; title: string; parts: Set<number>; qty: number };
+type Sub = { id: string; title: string; parts: Set<number>; qty: number; skip?: Set<number> };
 
 /**
  * The sub-assemblies, when one pulled-apart view would have more than eight part numbers: parts held together by joints
@@ -609,6 +751,8 @@ type Sub = { id: string; title: string; parts: Set<number>; qty: number };
  */
 function subAssemblies(ctx: Ctx): Sub[] {
   const live = ctx.parts.filter((p) => ctx.built.parts[p.index].polys.length).map((p) => p.index);
+  const pieces = pieceSubs(ctx, live);
+  if (pieces) return pieces;
   const all: Sub = { id: "G4", title: "EXPLODED VIEW", parts: new Set(live), qty: 1 };
   if (balloonGroups(ctx).length <= 8) return [all];
   const parent = new Map<number, number>(live.map((i) => [i, i]));
@@ -643,6 +787,75 @@ function subAssemblies(ctx: Ctx): Sub[] {
 }
 
 /**
+ * An arrangement of several pieces (CAD follow-up 2): a pulled-apart view of each piece, about itself; pieces made of
+ * the same parts (two of the same cabinet) are one view, "2 REQ'D" or by their names. A part number is ballooned on the
+ * first view it is in (skip: those numbered on an earlier one), so each is numbered once. Null for anything else.
+ */
+function pieceSubs(ctx: Ctx, live: number[]): Sub[] | null {
+  const A = ctx.m.arrangement;
+  if (!A || A.pieces.length < 2) return null;
+  const index = new Map(ctx.m.parts.map((p, i) => [p.id, i]));
+  const groups = new Map<string, { names: string[]; parts: number[] }>();
+  for (const pc of A.pieces) {
+    const parts = pc.parts.map((id) => index.get(id)!).filter((i) => i !== undefined && live.includes(i));
+    if (!parts.length) continue;
+    const key = parts.map((i) => ctx.parts[i].mark).sort((a, b) => a - b).join(",");
+    const g = groups.get(key) ?? groups.set(key, { names: [], parts }).get(key)!;
+    g.names.push(pc.name.toUpperCase());
+  }
+  if (groups.size < 2 && [...groups.values()].every((g) => g.names.length < 2)) return null;
+  const out: Sub[] = [];
+  const numbered = new Set<number>();
+  const balloons = balloonGroups(ctx);
+  // the balloons a view of these parts would carry: those not numbered on an earlier view (a family of alike parts is one)
+  const carried = (ps: number[]) => balloons.filter((b) => !b.marks.every((m) => numbered.has(m)) && b.marks.some((m) => ctx.marks[m - 1].parts.some((i) => ps.includes(i))));
+  let n = 4;
+  for (const g of groups.values()) {
+    const who = g.names.length === 1 ? g.names[0] : g.names.length <= 3 ? g.names.join(" AND ") : `${g.names[0]}, ${g.names.length} REQ'D`;
+    // a piece with more than eight numbers to carry is split as one model is: parts held by joints together (each on its
+    // own, from the engine's shapes), in the model's order, eight numbers to a view; the first is its carcass
+    const parent = new Map<number, number>(g.parts.map((i) => [i, i]));
+    const find = (i: number): number => (parent.get(i) === i ? i : (parent.set(i, find(parent.get(i)!)), parent.get(i)!));
+    const join = (a: number, b: number | undefined) => b !== undefined && parent.has(a) && parent.has(b) && parent.set(find(a), find(b));
+    for (const j of ctx.joints.insts) for (const p of j.parts.slice(1)) join(p, j.parts[0]);
+    for (const i of g.parts) for (const j of ctx.m.parts[i].joints ?? []) join(i, index.get(j.mate));
+    const comps = new Map<number, number[]>();
+    for (const i of g.parts) comps.set(find(i), [...(comps.get(find(i)) ?? []), i]);
+    const views: number[][] = [];
+    let cur: number[] = [];
+    for (const c of [...comps.values()].sort((a, b) => b.length - a.length || a[0] - b[0])) {
+      if (cur.length && carried([...cur, ...c]).length > 8) (views.push(cur), (cur = []));
+      cur.push(...c);
+    }
+    if (cur.length) views.push(cur);
+    views.forEach((ps, k) => {
+      const labels = [...new Set(ps.map((i) => ctx.parts[i].mark))].sort((a, b) => a - b).map((m) => ctx.marks[m - 1].label);
+      const first = labels.map((l) => l.split(" ")[0]);
+      const many = (w: string) => (labels.length > 1 ? (w === "SHELF" ? "SHELVES" : `${w}S`) : w);
+      const what = k === 0 ? (ps.some((i) => /\b(SIDE|END|TOP|BOTTOM|BACK|SHELF|DIVIDER|KICK|PLINTH)\b/.test(ctx.parts[i].label)) ? "CARCASS" : "FRAME") : first.every((w) => w === first[0]) ? many(first[0]) : labels[0];
+      out.push({ id: `G${n++}`, title: `EXPLODED VIEW, ${who}${views.length > 1 ? `, ${what}` : ""}`, parts: new Set(ps), qty: g.names.length, skip: new Set(numbered) });
+      for (const b of carried(ps)) b.marks.forEach((m) => numbered.add(m));
+    });
+  }
+  return out;
+}
+
+/** An arrangement's pull-apart moves for its drawings: each piece's own, and a piece whose parts all move together (it
+ *  slides out whole, with no moves of its own) has each part moved out from the piece's middle as well. */
+function arrangedMoves(m: ModelPayload, built: BuiltModel): V3[] {
+  const moves = built.parts.map((p) => [...p.apart] as V3);
+  const index = new Map(m.parts.map((p, i) => [p.id, i]));
+  for (const pc of m.arrangement?.pieces ?? []) {
+    const parts = pc.parts.map((id) => index.get(id)!).filter((i) => i !== undefined && built.parts[i].polys.length);
+    if (parts.length < 2 || !parts.every((i) => built.parts[i].apart.every((v, k) => v === built.parts[parts[0]].apart[k]))) continue;
+    const box = emptyBox();
+    for (const i of parts) (grow(box, built.parts[i].bbox.min), grow(box, built.parts[i].bbox.max));
+    middleMoves(parts.map((i) => built.parts[i].bbox), box).forEach((d, k) => (moves[parts[k]] = [moves[parts[k]][0] + d[0], moves[parts[k]][1] + d[1], moves[parts[k]][2] + d[2]]));
+  }
+  return moves;
+}
+
+/**
  * What a pulled-apart view numbers, one balloon each: each part number, but a family of alike slats once (its numbers'
  * run, "7-38"); and bought fixings only while that's eight balloons or fewer (past that they're numbered on their joints'
  * details, where they're called up, and the arrangement keeps to the parts that are made).
@@ -672,10 +885,10 @@ function isoBlock(ctx: Ctx, scale: number, ringSides: "all" | "tb" | "lr" = "all
   const shift = new Map<number, V3>();
   // a sub-assembly pulls apart about itself (a drawer's parts relative to the drawer)
   const mine = [...sb.parts];
-  const mean = [0, 1, 2].map((k) => (sb.id === "G4" ? 0 : mine.reduce((t, i) => t + ctx.built.parts[i].apart[k], 0) / mine.length));
-  ctx.built.parts.forEach((p, i) => shift.set(i, [(p.apart[0] - mean[0]) * spread, (p.apart[1] - mean[1]) * spread, (p.apart[2] - mean[2]) * spread]));
+  const mean = [0, 1, 2].map((k) => (sb.id === "G4" ? 0 : mine.reduce((t, i) => t + ctx.apart[i][k], 0) / mine.length));
+  ctx.apart.forEach((a, i) => shift.set(i, [(a[0] - mean[0]) * spread, (a[1] - mean[1]) * spread, (a[2] - mean[2]) * spread]));
   const subBuilt: BuiltModel = sb.parts.size === ctx.built.parts.length ? ctx.built : { ...ctx.built, parts: ctx.built.parts.map((p, i) => (sb.parts.has(i) ? p : { ...p, polys: [] })) };
-  const lines = cached(ctx, `iso-${spread}-${sb.id}`, () => drawView(prepare(subBuilt, shift), ISO, { hidden: false }));
+  const lines = cached(ctx, `iso-${spread}-${sb.id}`, () => drawView(prepare(subBuilt, shift), ISO, { hidden: false }), () => ({ dir: ISO, ask: askOf(ctx, ISO, [...sb.parts].sort((a, c) => a - c).map((i) => ({ i, shift: shift.get(i) })), false) }));
   const v: ViewBuild = { id: sb.id, lines, min: lines.min, max: lines.max, scale, dims: [], kind: "iso", title: sb.title };
   const b = placeView(v, 0, 0, new Occupied());
   const vm = b.views[0];
@@ -685,6 +898,7 @@ function isoBlock(ctx: Ctx, scale: number, ringSides: "all" | "tb" | "lr" = "all
   const anchors: { mark: number; at: P2; marks: number[]; text: string }[] = [];
   const out = (q: P2) => Math.min(q[0] - vm.box[0], vm.box[2] - q[0], q[1] - vm.box[1], vm.box[3] - q[1]);
   for (const g of balloonGroups(ctx)) {
+    if (sb.skip && g.marks.every((m) => sb.skip!.has(m))) continue;
     const seen: { len: number; at: P2 }[] = [];
     for (const pi of g.marks.flatMap((m) => ctx.marks[m - 1].parts).filter((i) => sb.parts.has(i))) {
       let best: { len: number; at: P2 } | null = null;
@@ -753,7 +967,15 @@ function isoBlock(ctx: Ctx, scale: number, ringSides: "all" | "tb" | "lr" = "all
 
 /** The parts schedule (plan 12.3.5): No., Part, Qty, Material, Thickness, Width, Length, Notes. Finished sizes. */
 function scheduleBlock(ctx: Ctx, maxW: number): Block {
-  const b = emptyBlock();
+  return scheduleBlocks(ctx, maxW, Infinity)[0];
+}
+
+/**
+ * The parts schedule, in as many blocks as it takes for each to go on a sheet (maxH): a schedule longer than a sheet
+ * (a run of cabinets has many different parts) goes on, "PARTS SCHEDULE (CONTINUED)", its columns the same width on
+ * each and the rows shared out evenly. One that goes on a sheet is one block, as it always was.
+ */
+function scheduleBlocks(ctx: Ctx, maxW: number, maxH: number): Block[] {
   const head = ["NO.", "PART", "QTY", "MATERIAL", "THK", "WIDTH", "LENGTH", "NOTES"];
   // (a family of alike slats is one row: its part numbers, how many in all, their section; each length is in the slat
   // schedule)
@@ -785,9 +1007,13 @@ function scheduleBlock(ctx: Ctx, maxW: number): Block {
       const sheets = fam.families.map((f) => slatSheetToken(ctx.families.indexOf(f))).join(" AND ");
       return [[groupId(fam.marks.map((m) => ctx.marks[m - 1])), fam.families[0].label.toUpperCase(), String(total), code ?? spec, mm(p.T), mm(p.W), "VARIES", `LENGTHS AND END CUTS IN THE SLAT SCHEDULE, ${sheets}`]];
     }
-    const note = [workNote(p, ctx), ctx.partNotes.get(mk.mark) ?? "", ctx.notDrawn.get(mk.mark) ?? ""].filter(Boolean).join(", ");
+    // (a part the CAD engine made: its work from what it really has; any other, as it always was)
+    const note = [p.cad ? cadWorkNote(p) : workNote(p, ctx), cadNote(p), ctx.partNotes.get(mk.mark) ?? "", ctx.notDrawn.get(mk.mark) ?? ""].filter(Boolean).join(", ");
     return [[String(mk.mark), mk.label, String(mk.qty), code ?? spec, p.round ? `Ø${mm(p.T)}` : mm(p.T), p.round ? "–" : mm(p.W), mm(p.L), note || "–"]];
   });
+  // the dowels a CAD engine's joints added (step 6), numbered on from the parts as the cut list numbers them
+  // (a dowel by its diameter; a spline, a flat piece, by its thickness and width)
+  for (const r of madeRows(ctx)) rows.push([String(r.mark), r.label, String(r.qty), ctx.code.get(r.material) ?? r.material, r.made === "spline" ? mm(r.T) : `Ø${mm(r.T)}`, r.made === "spline" ? mm(r.W) : "–", mm(r.L), r.note]);
   const h = TH.note;
   const widths = head.map((hd, i) => Math.max(textWidth(hd, h, true), ...rows.map((r) => textWidth(r[i], h, i === 0))) + 3);
   // the material and the notes wrap; the material no wider than 44
@@ -800,30 +1026,187 @@ function scheduleBlock(ctx: Ctx, maxW: number): Block {
   const wrappedM = rows.map((r) => wrap(r[3], h, widths[3] - 3));
   const heights = wrapped.map((w, i) => Math.max(rowH, 1.9 + Math.max(w.length, wrappedM[i].length) * 3.6));
   const titleH = 7;
-  const H = titleH + rowH + heights.reduce((a, c) => a + c, 0);
-  const prims: Prim[] = [];
-  prims.push(text([0, -titleH + 2.2], "PARTS SCHEDULE", TH.head, { bold: true, layer: "TABLES", role: "title" }));
-  prims.push({ t: "poly", pts: [[0, -titleH], [total, -titleH], [total, -H], [0, -H]], closed: true, w: W.visible, layer: "TABLES" });
-  let y = -titleH;
+  // the rows in as few blocks as go, then shared out evenly between them (the last isn't left with a few)
+  const shares = (limit: number): number[][] => {
+    const out: number[][] = [[]];
+    let used = titleH + rowH;
+    heights.forEach((rh, ri) => {
+      if (out[out.length - 1].length && used + rh > limit) (out.push([]), (used = titleH + rowH));
+      out[out.length - 1].push(ri);
+      used += rh;
+    });
+    return out;
+  };
+  let chunks = shares(maxH);
+  if (chunks.length > 1) {
+    const n = chunks.length;
+    for (let limit = titleH + rowH + heights.reduce((a, c) => a + c, 0) / n; limit < maxH; limit += 1) {
+      const even = shares(limit);
+      if (even.length === n) {
+        chunks = even;
+        break;
+      }
+    }
+  }
   const cols: number[] = [0];
   for (const w of widths) cols.push(cols[cols.length - 1] + w);
   const left = (i: number) => i === 1 || i === 3 || i === 7;
-  head.forEach((hd, i) => prims.push(text([left(i) ? cols[i] + 1.5 : (cols[i] + cols[i + 1]) / 2, y - rowH / 2], hd, h, { anchor: left(i) ? "start" : "middle", base: "middle", bold: true, layer: "TABLES", role: "table" })));
-  y -= rowH;
-  prims.push({ t: "line", a: [0, y], b: [total, y], w: W.visible, layer: "TABLES" });
-  rows.forEach((r, ri) => {
-    const rh = heights[ri];
-    r.forEach((c, i) => {
-      if (i === 7) wrapped[ri].forEach((l, li) => prims.push(text([cols[i] + 1.5, y - 1.45 - h - li * 3.6], l, h, { layer: "TABLES", role: "table" })));
-      else if (i === 3) wrappedM[ri].forEach((l, li) => prims.push(text([cols[i] + 1.5, y - 1.45 - h - li * 3.6], l, h, { layer: "TABLES", role: "table" })));
-      else prims.push(text([left(i) ? cols[i] + 1.5 : (cols[i] + cols[i + 1]) / 2, y - 1.45 - h], c, h, { anchor: left(i) ? "start" : "middle", bold: i === 0, layer: "TABLES", role: "table" }));
+  return chunks.map((mine, ci) => {
+    const b = emptyBlock();
+    const H = titleH + rowH + mine.reduce((a, ri) => a + heights[ri], 0);
+    const prims: Prim[] = [];
+    prims.push(text([0, -titleH + 2.2], ci ? "PARTS SCHEDULE (CONTINUED)" : "PARTS SCHEDULE", TH.head, { bold: true, layer: "TABLES", role: "title" }));
+    prims.push({ t: "poly", pts: [[0, -titleH], [total, -titleH], [total, -H], [0, -H]], closed: true, w: W.visible, layer: "TABLES" });
+    let y = -titleH;
+    head.forEach((hd, i) => prims.push(text([left(i) ? cols[i] + 1.5 : (cols[i] + cols[i + 1]) / 2, y - rowH / 2], hd, h, { anchor: left(i) ? "start" : "middle", base: "middle", bold: true, layer: "TABLES", role: "table" })));
+    y -= rowH;
+    prims.push({ t: "line", a: [0, y], b: [total, y], w: W.visible, layer: "TABLES" });
+    mine.forEach((ri, k) => {
+      const r = rows[ri];
+      const rh = heights[ri];
+      r.forEach((c, i) => {
+        if (i === 7) wrapped[ri].forEach((l, li) => prims.push(text([cols[i] + 1.5, y - 1.45 - h - li * 3.6], l, h, { layer: "TABLES", role: "table" })));
+        else if (i === 3) wrappedM[ri].forEach((l, li) => prims.push(text([cols[i] + 1.5, y - 1.45 - h - li * 3.6], l, h, { layer: "TABLES", role: "table" })));
+        else prims.push(text([left(i) ? cols[i] + 1.5 : (cols[i] + cols[i + 1]) / 2, y - 1.45 - h], c, h, { anchor: left(i) ? "start" : "middle", bold: i === 0, layer: "TABLES", role: "table" }));
+      });
+      y -= rh;
+      if (k + 1 < mine.length) prims.push({ t: "line", a: [0, y], b: [total, y], w: W.thin, layer: "TABLES" });
     });
-    y -= rh;
-    if (ri + 1 < rows.length) prims.push({ t: "line", a: [0, y], b: [total, y], w: W.thin, layer: "TABLES" });
+    for (let i = 1; i < cols.length - 1; i++) prims.push({ t: "line", a: [cols[i], -titleH], b: [cols[i], -H], w: W.thin, layer: "TABLES" });
+    addPrims(b, prims);
+    return b;
   });
-  for (let i = 1; i < cols.length - 1; i++) prims.push({ t: "line", a: [cols[i], -titleH], b: [cols[i], -H], w: W.thin, layer: "TABLES" });
-  addPrims(b, prims);
-  return b;
+}
+
+/**
+ * The dowels and splines a CAD engine's joints added (step 6), as the parts schedule lists them: a row for each kind,
+ * counted, numbered on from the parts (as the cut list numbers them), with the parts whose joints they are in.
+ */
+function madeRows(ctx: Ctx): { mark: number; label: string; qty: number; T: number; W: number; L: number; material: string; note: string; made: CadMade }[] {
+  const made = ctx.exact?.cad.finished.made ?? [];
+  return made.map((g, k) => {
+    const label = g.name.toUpperCase();
+    const joined = [...new Set(g.joins.map((i) => ctx.parts[i]?.mark).filter((m): m is number => !!m))].sort((a, b) => a - b);
+    const what = g.made === "spline" ? "LOOSE SPLINE, CUT TO FIT, GRAIN ACROSS THE JOINT" : "FLUTED, BOUGHT READY MADE";
+    return { mark: ctx.marks.length + k + 1, label, qty: g.count, T: g.size[0], W: g.size[1], L: g.size[2], material: ctx.spec({ label, name: g.name, material: g.material } as PartInfo), note: `${what}${joined.length ? `, IN THE JOINTS OF ${andList(joined.map(String))}` : ""}, NOT DRAWN SEPARATELY`, made: g.made };
+  });
+}
+
+/** What a CAD engine made on a part that its sizes don't say (step 6): its edges rounded or chamfered, an arched edge, a
+ *  round or oval outline, a haunched tenon's sizes, a panel's growth into its grooves, the dowels or spline across its
+ *  mitres, in the schedule's words. */
+const cadNote = (p: PartInfo) => cadNotes(p).join(", ");
+
+/** The same, a line each (under a part view's title). */
+function cadNotes(p: PartInfo): string[] {
+  const out: string[] = [];
+  for (const f of p.cad?.feats ?? []) {
+    if (f.k === "edge") out.push(`${f.what === "round" ? "ROUNDED" : "CHAMFERED"} ${mm(f.size)} ${f.edges.toUpperCase()} EDGES`);
+    else if (f.k === "arch") out.push(`ARCHED ${f.edge.toUpperCase()} EDGE, RISE ${mm(f.rise)}, R ${mm(f.radius)}`);
+    else if (f.k === "round") out.push(Math.abs(f.size[0] - f.size[1]) < 1e-6 ? `ROUND, Ø${mm(f.size[0])}` : `OVAL ${mm(f.size[0])} x ${mm(f.size[1])}`);
+    else if (f.k === "tenon" && f.haunch) {
+      // (its length is split at the haunch along the part, so its sizes are said here too)
+      const h = f.haunch;
+      const n = (p.cad?.feats ?? []).filter((g) => g.k === "tenon" && g.haunch && g.thick === f.thick && g.width === f.width && g.length === f.length && g.haunch.width === h.width && g.haunch.length === h.length).length;
+      out.push(`${n > 1 ? `${n} HAUNCHED TENONS` : "HAUNCHED TENON"} ${mm(f.thick)} x ${mm(f.width)}, ${mm(f.length)} LONG, HAUNCH ${mm(h.width)} WIDE, ${mm(h.length)} LONG`);
+    } else if (f.k === "panel") {
+      const into = [...new Set(f.into)],
+        clear = [...new Set(f.clearance)];
+      const sides = f.into.length === 4 ? "ALL ROUND" : `ON ${f.into.length} SIDE${f.into.length === 1 ? "" : "S"}`;
+      // (when they differ, which part takes how much: "9 INTO DRAWER FRONT, 5 INTO DRAWER BACK & DRAWER SIDE")
+      const which = into.map((v) => `${mm(v)} INTO ${f.by ? andList([...new Set(f.by.filter((_, i) => f.into[i] === v))].map((s) => s.toUpperCase())) : `${f.into.filter((x) => x === v).length} OF THEM`}`);
+      out.push(`IN GROOVES ${sides}, ${into.length === 1 ? `${mm(into[0])} INTO EACH` : which.join(", ")}, ${clear.map(mm).join(" & ")} CLEAR`);
+    } else if (f.k === "mitre" && (f.dowels || f.spline)) {
+      const each = (p.cad?.feats ?? []).filter((g) => g.k === "mitre").length > 1 ? "EACH MITRE" : "THE MITRE";
+      if (f.dowels) out.push(`${f.dowels.n === 1 ? "DOWEL HOLE" : `${f.dowels.n} DOWEL HOLES`} Ø${mm(f.dowels.d)}, ${mm(f.dowels.depth)} DEEP, SQUARE TO ${each}`);
+      if (f.spline) out.push(`SPLINE SLOT ${mm(f.spline.thick)} WIDE, ${mm(f.spline.depth)} DEEP, ${mm(f.spline.length)} LONG${f.how === "box" ? ", STOPPED 10 FROM EACH END" : ""}, SQUARE TO ${each}`);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * A CAD engine's rows of holes seen as circles on a part's face (step 6): each run along the part, a hole every so far,
+ * as its first and last centre, how many and how far apart (three or more, evenly spaced).
+ */
+function holeRuns(holes: Feature[]): { a: number; b: number; n: number; step: number; holes: Feature[] }[] {
+  const byLine = new Map<string, Feature[]>();
+  for (const f of holes) {
+    if (f.row === undefined) continue;
+    const k = `${f.row}|${Math.round(f.hole!.c[2] * 100)}`;
+    byLine.set(k, [...(byLine.get(k) ?? []), f]);
+  }
+  const out: { a: number; b: number; n: number; step: number; holes: Feature[] }[] = [];
+  for (const hs of byLine.values()) {
+    const xs = [...new Set(hs.map((f) => Math.round(f.hole!.c[0] * 1000) / 1000))].sort((a, b) => a - b);
+    if (xs.length < 3) continue;
+    const step = xs[1] - xs[0];
+    if (xs.some((x, i) => i && Math.abs(x - xs[i - 1] - step) > 0.01)) continue;
+    out.push({ a: xs[0], b: xs[xs.length - 1], n: xs.length, step, holes: hs });
+  }
+  return out;
+}
+
+/** The longest run of three or more evenly spaced positions whose spaces are too short on the paper (k: paper mm per
+ *  mm) for their own size to stand in them; null if every space has room. */
+function tightRun(positions: number[], k: number): { a: number; b: number; n: number; step: number } | null {
+  const xs = [...new Set(positions.map((x) => Math.round(x * 1000) / 1000))].sort((a, b) => a - b);
+  let best: { a: number; b: number; n: number; step: number } | null = null;
+  for (let i = 0; i + 2 < xs.length; ) {
+    const step = xs[i + 1] - xs[i];
+    let j = i + 1;
+    while (j + 1 < xs.length && Math.abs(xs[j + 1] - xs[j] - step) < 0.01) j++;
+    if (j - i >= 2 && step * k < textWidth(mm(step), TH.note) + 1.6 && (!best || j - i + 1 > best.n)) best = { a: xs[i], b: xs[j], n: j - i + 1, step };
+    i = j;
+  }
+  return best;
+}
+
+/** A CAD engine's arched edges on a part's face (step 6): the arcs of its radius. */
+function archArcs(p: PartInfo, face: ViewLines): Arc2[] {
+  return (p.cad?.feats ?? []).flatMap((f) => (f.k === "arch" ? face.arcs.filter((c) => c.exact && c.kind === "visible" && Math.abs(c.r - f.radius) < 0.5).slice(0, 1) : []));
+}
+
+/** The point on an arc straight above or below x, if it runs there. */
+function onArc(a: Arc2, x: number): P2 | null {
+  const d = (x - a.c[0]) / a.r;
+  if (Math.abs(d) > 1) return null;
+  for (const t0 of [Math.acos(d), -Math.acos(d)]) {
+    const t = t0 - 2 * Math.PI * Math.floor((t0 - a.a0) / (2 * Math.PI));
+    if (t >= a.a0 - 1e-9 && t <= a.a1 + 1e-9) return [x, a.c[1] + a.r * Math.sin(t)];
+  }
+  return null;
+}
+
+/**
+ * A note for each kind of joint, rebate and hole a CAD engine made on a part (step 6), pointing at one of them: on the
+ * face, or the edge view where it opens on the part's top edge or is a hole seen from there. "2 MORTISES 7 x 44, 40 DEEP".
+ */
+function cadLeaders(p: PartInfo, k: number): { at: P2; s: string; edge: boolean }[] {
+  const groups = new Map<string, Feature[]>();
+  for (const f of p.features) {
+    if (!f.note) continue;
+    const k = `${f.note.one}|${f.note.rest}`;
+    groups.set(k, [...(groups.get(k) ?? []), f]);
+  }
+  const out: { at: P2; s: string; edge: boolean }[] = [];
+  // (holes first, as a row of them leaves the least room for a note; pointing at the one furthest up and along, so its
+  // line runs out clear of the others)
+  const order = [...groups.values()].sort((a, b) => Number(!a[0].hole) - Number(!b[0].hole));
+  for (const fs of order) {
+    const f = fs[0].hole ? fs.reduce((m, x) => (x.hole!.c[2] > m.hole!.c[2] + 1e-6 || (Math.abs(x.hole!.c[2] - m.hole!.c[2]) <= 1e-6 && x.hole!.c[0] > m.hole!.c[0]) ? x : m)) : fs[fs.length - 1];
+    const n = f.note!;
+    const edge = n.edge ?? (f.hole ? f.hole.axis === 2 : !f.lo[1] && !f.hi[1] && (f.hi[2] || f.lo[2]));
+    const c: V3 = [(f.box.min[0] + f.box.max[0]) / 2, (f.box.min[1] + f.box.max[1]) / 2, (f.box.min[2] + f.box.max[2]) / 2];
+    // (a hole's: just off its right side, as a circle keeps its own room clear of a leader's line)
+    const r = f.hole ? f.hole.d / 2 + 0.2 / k : 0;
+    // (a long cut, a housing across a side: near its top end, so its note can go above the view rather than across it; a
+    // mitre at the middle of its corner square, which is on the mitre line, corner to corner)
+    const up = (i: number) => (f.hole || n.one === "MITRE" ? c[i] : f.box.min[i] + 0.85 * (f.box.max[i] - f.box.min[i]));
+    const at: P2 = edge ? [c[0] + r, up(1)] : [c[0] + r, up(2)];
+    out.push({ at, s: fs.length > 1 ? `${fs.length} ${n.many} ${n.rest}` : `${n.one} ${n.rest}`, edge });
+  }
+  return out;
 }
 
 /* ---------------- part views ---------------- */
@@ -860,7 +1243,11 @@ function partPlan(ctx: Ctx, mk: Mark, scale: number, maxW: number, group: Mark[]
   const frame = `part${mk.mark}`;
   // (the linework is the same at every scale it's tried at: worked out once)
   let pe: ReturnType<typeof partEdges> | null = null;
-  const look = (name: string, dir: ViewDir) => cached(ctx, `part${p.index}-${name}`, () => drawView([(pe ??= partEdges(p.polys, p.index))], dir, { hidden: true }));
+  const look = (name: string, dir: ViewDir) =>
+    cached(ctx, `part${p.index}-${name}`, () => drawView([(pe ??= partEdges(p.polys, p.index))], dir, { hidden: true }), () => {
+      const own = p.cad?.own ?? compose(p.modelToDraw, ctx.built.parts[p.index].frame);
+      return { dir, ask: { ...askOf(ctx, dir, [{ i: p.index }], true), frame: [...own.r, ...own.t] } };
+    });
   const face = look("face", VIEWS.front);
   const edge = look("edge", VIEWS.top);
   const end = look("end", VIEWS.right);
@@ -895,10 +1282,23 @@ function partPlan(ctx: Ctx, mk: Mark, scale: number, maxW: number, group: Mark[]
   const edgeFeetY = feet(ownZ.map((f) => [r3(f.hole!.c[1]), sideZ === "left" ? f.hole!.c[0] - f.hole!.d / 2 - 2.5 / k : f.hole!.c[0] + f.hole!.d / 2 + 2.5 / k]), sideZ === "left" ? "min" : "max");
   // along the length: what the front shows (feature sides seen, holes seen as circles); the rest from above
   const seenFace = (f: Feature) => !f.hole && (f.lo[1] || (f.lo[1] && f.hi[1]) || f.lo[2] || f.hi[2] || f.lo[0] || f.hi[0]);
-  const xsFace = [...p.features.filter(seenFace).flatMap((f) => stationsOf(f, 0)), ...holesY.map((f) => f.hole!.c[0])];
-  const xsEdge = [...p.features.filter((f) => !f.hole && !seenFace(f)).flatMap((f) => stationsOf(f, 0)), ...holesZ.map((f) => f.hole!.c[0])].filter((x) => !xsFace.some((y) => Math.abs(y - x) < 0.05));
+  let xsFace = [...p.features.filter(seenFace).flatMap((f) => stationsOf(f, 0)), ...holesY.map((f) => f.hole!.c[0])];
+  let xsEdge = [...p.features.filter((f) => !f.hole && !seenFace(f)).flatMap((f) => stationsOf(f, 0)), ...holesZ.map((f) => f.hole!.c[0])].filter((x) => !xsFace.some((y) => Math.abs(y - x) < 0.05));
+  // (a CAD engine's part, step 6: a station along goes where it's seen, the face or else the edge; a row of holes is
+  // set out by its first and last, "11 @ 32 = 352", not hole by hole)
+  const runs = p.cad ? holeRuns(holesY) : [];
+  if (p.cad) {
+    const seen = (x: number) => (footAt(face, "below", x) ?? cornerAt(face, "below", x, 0.01)) !== null;
+    const along = p.features.filter((f) => !f.hole).flatMap((f) => stationsOf(f, 0));
+    xsFace = [...along.filter(seen), ...holesY.filter((f) => !runs.some((r) => r.holes.includes(f))).map((f) => f.hole!.c[0]), ...runs.flatMap((r) => [r.a, r.b])];
+    xsEdge = [...along.filter((x) => !seen(x)), ...holesZ.map((f) => f.hole!.c[0])].filter((x) => !xsFace.some((y) => Math.abs(y - x) < 0.05));
+  }
   const faceDims: DimSpec[] = [];
   const xChain = withRefs(ctx, p, chainSpec(frame, "x", p.L, xsFace, "below", 0, faceFeetX), jf);
+  if (xChain && runs.length) xChain.labelFn = (a, b) => {
+    const r = runs.find((q) => Math.abs(q.a - a) < 0.05 && Math.abs(q.b - b) < 0.05);
+    return r ? `${r.n - 1} @ ${mm(r.step)} = ${mm(r.b - r.a)}` : undefined;
+  };
   if (xChain) faceDims.push(xChain);
   // (an end cut at an angle, a lattice slat's, has no edge square across it: its length runs from its tips)
   const tip = (x: number) => footAt(face, "below", x) ?? cornerAt(face, "below", x) ?? undefined;
@@ -908,32 +1308,68 @@ function partPlan(ctx: Ctx, mk: Mark, scale: number, maxW: number, group: Mark[]
   const zChain = chainSpec(frame, "z", p.W, zs, "left", 0);
   if (zChain) faceDims.push(zChain);
   // hole centres inside the overall when they're on its side: chains in, the overall outermost
-  const zHoles = ownY.length ? chainSpec(`${frame}-c`, "z", p.W, ownY.map((f) => f.hole!.c[2]), sideY, 0, faceFeetZ) : null;
+  // (a CAD engine's part: holes evenly spaced too close for each space's size at this scale, a tall side's dowels at
+  // 1:20, are one size from the first to the last, "4 @ 117.5 = 470")
+  const holeChain = (id: string, axisName: string, size: number, xs: number[], side: DimSpec["side"], tier: number, feet?: Map<number, number>) => {
+    const run = p.cad ? tightRun(xs, k) : null;
+    const c = chainSpec(id, axisName, size, run ? xs.filter((x) => x < run.a + 0.05 || x > run.b - 0.05) : xs, side, tier, feet);
+    // (with its total where that fits between the first and last, else "4 @ 117.5" alone, still inside them)
+    const full = run && `${run.n - 1} @ ${mm(run.step)} = ${mm(run.b - run.a)}`;
+    const label = run && full && textWidth(full, TH.note) + 0.9 < (run.b - run.a) * k ? full : run && `${run.n - 1} @ ${mm(run.step)}`;
+    if (c && run && label) c.labelFn = (a, b) => (Math.abs(a - run.a) < 0.05 && Math.abs(b - run.b) < 0.05 ? label : undefined);
+    return c;
+  };
+  const zHoles = ownY.length ? holeChain(`${frame}-c`, "z", p.W, ownY.map((f) => f.hole!.c[2]), sideY, 0, faceFeetZ) : null;
   if (zHoles) faceDims.push(zHoles);
-  if (!p.round) faceDims.push({ side: "left", stations: [0, p.W], keys: [key(frame, "z", 0, p.W)], overall: true, total: p.W, tier: (zChain ? 1 : 0) + (zHoles && sideY === "left" ? 1 : 0) });
+  // (a CAD engine's holes into a part's end, dowels', step 6: their centres across it, from the end's own edge, on the side
+  // of the view that end is on: across the width here, through the thickness on the edge view)
+  const endHoles = (side: "left" | "right") => (p.cad ? p.features.filter((f) => f.hole?.axis === 0 && Math.abs((side === "left" ? f.box.min[0] : f.box.max[0]) - (side === "left" ? 0 : p.L)) < 0.05) : []);
+  const endChain = (side: "left" | "right", axis: 1 | 2, tier: number) => {
+    const hs = endHoles(side);
+    if (!hs.length) return null;
+    const at = side === "left" ? 0 : p.L;
+    return holeChain(`${frame}-${side === "left" ? "l" : "r"}`, axis === 2 ? "z" : "y", axis === 2 ? p.W : p.T, hs.map((f) => f.hole!.c[axis]), side, tier, new Map(hs.map((f) => [r3(f.hole!.c[axis]), at])));
+  };
+  const zLeft = (zChain ? 1 : 0) + (zHoles && sideY === "left" ? 1 : 0);
+  const zEnds = [endChain("left", 2, zLeft), endChain("right", 2, zHoles && sideY === "right" ? 1 : 0)];
+  for (const c of zEnds) if (c) faceDims.push(c);
+  if (!p.round) faceDims.push({ side: "left", stations: [0, p.W], keys: [key(frame, "z", 0, p.W)], overall: true, total: p.W, tier: zLeft + (zEnds[0] ? 1 : 0) });
   const edgeDims: DimSpec[] = [];
   const ys = p.features.filter((f) => !f.hole && own(f)).flatMap((f) => stationsOf(f, 1));
   const yChain = chainSpec(frame, "y", p.T, ys, "left", 0);
   if (yChain) edgeDims.push(yChain);
-  const yHoles = ownZ.length ? chainSpec(`${frame}-c`, "y", p.T, ownZ.map((f) => f.hole!.c[1]), sideZ, 0, edgeFeetY) : null;
+  const yHoles = ownZ.length ? holeChain(`${frame}-c`, "y", p.T, ownZ.map((f) => f.hole!.c[1]), sideZ, 0, edgeFeetY) : null;
   if (yHoles) edgeDims.push(yHoles);
-  if (!p.round) edgeDims.push({ side: "left", stations: [0, p.T], keys: [key(frame, "y", 0, p.T)], overall: true, total: p.T, tier: (yChain ? 1 : 0) + (yHoles && sideZ === "left" ? 1 : 0) });
+  const yLeft = (yChain ? 1 : 0) + (yHoles && sideZ === "left" ? 1 : 0);
+  const yEnds = [endChain("left", 1, yLeft), endChain("right", 1, yHoles && sideZ === "right" ? 1 : 0)];
+  for (const c of yEnds) if (c) edgeDims.push(c);
+  if (!p.round) edgeDims.push({ side: "left", stations: [0, p.T], keys: [key(frame, "y", 0, p.T)], overall: true, total: p.T, tier: yLeft + (yEnds[0] ? 1 : 0) });
   if (xsEdge.length) {
     const xe = withRefs(ctx, p, chainSpec(`${frame}-e`, "x", p.L, xsEdge, "above", 0, edgeFeetX), jf);
     if (xe) edgeDims.push(xe);
   }
   const leaders: { at: P2; s: string }[] = [];
   const edgeLeaders: { at: P2; s: string }[] = [];
+  // (a CAD engine's part, step 6: each kind of joint, rebate and hole its sizes in a note pointing at one, the arch its
+  // radius; dimensions start where they're seen, a corner or an arc's furthest point where no edge runs across)
+  if (p.cad) {
+    for (const n of cadLeaders(p, k)) (n.edge ? edgeLeaders : leaders).push({ at: n.at, s: n.s });
+    const fill = (ds: DimSpec[], lines: ViewLines) => {
+      for (const d of ds) d.feet = d.stations.map((s, i) => d.feet?.[i] ?? footAt(lines, d.side, s) ?? cornerAt(lines, d.side, s, 0.01) ?? undefined);
+    };
+    fill(faceDims, face);
+    fill(edgeDims, edge);
+  }
   const holeNote = (hs: Feature[]) => {
     const d = hs[0].hole!.d;
     const n = hs.filter((h) => h.hole!.d === d).length;
     return `${n > 1 ? `${n} x ` : ""}Ø${mm(d)}${hs[0].hole!.through ? " THRO" : ""}`;
   };
-  if (holesY.length) {
+  if (holesY.length && !p.cad) {
     const h0 = holesY[holesY.length - 1].hole!;
     leaders.push({ at: [h0.c[0] + (h0.d / 2) * Math.SQRT1_2, h0.c[2] + (h0.d / 2) * Math.SQRT1_2], s: holeNote(holesY) });
   }
-  if (holesZ.length) {
+  if (holesZ.length && !p.cad) {
     const h0 = holesZ[holesZ.length - 1].hole!;
     edgeLeaders.push({ at: [h0.c[0] + (h0.d / 2) * Math.SQRT1_2, h0.c[1] + (h0.d / 2) * Math.SQRT1_2], s: holeNote(holesZ) });
   }
@@ -966,8 +1402,18 @@ function partPlan(ctx: Ctx, mk: Mark, scale: number, maxW: number, group: Mark[]
     if (mid - half < gap.a + 20 / k || mid + half > gap.b - 20 / k) return null;
     faceV.brk = { u0: mid - half, u1: mid + half, gap: 8 };
   }
+  // (an arched edge, step 6: its radius on a note pointing at the arc, a little in from its end, never in the break)
+  for (const a of p.cad ? archArcs(p, face) : []) {
+    const span = [a.c[0] + a.r * Math.cos(a.a0), a.c[0] + a.r * Math.cos(a.a1)].sort((x, y) => x - y);
+    let x = span[0] + 0.15 * (span[1] - span[0]);
+    if (faceV.brk && x > faceV.brk.u0 - 4 / k) x = faceV.brk.u0 - 4 / k;
+    const at = onArc(a, x);
+    if (at) leaders.push({ at, s: `R ${mm(a.r)}` });
+  }
   const views = [faceV];
-  if (!p.round) views.push({ id: `p${mk.mark}e`, lines: edge, min: edge.min, max: edge.max, scale, dims: edgeDims, kind: "part", title: "", mark: mk.mark, leaders: edgeLeaders, ...(faceV.brk ? { brk: faceV.brk } : {}) });
+  // (drawn from the CAD engine's shapes, the edge view of parts drawn as one lists them all, as its face view does: a
+  // note on it, such as a row of dowel holes in the edge, is each one's; plain sets stay as they were)
+  if (!p.round) views.push({ id: `p${mk.mark}e`, lines: edge, min: edge.min, max: edge.max, scale, dims: edgeDims, kind: "part", title: "", mark: mk.mark, ...(p.cad && group.length > 1 ? { marks: group.map((m) => m.mark) } : {}), leaders: edgeLeaders, ...(faceV.brk ? { brk: faceV.brk } : {}) });
   if (hasEnds) views.push({ id: `p${mk.mark}n`, lines: end, min: end.min, max: end.max, scale, dims: [], kind: "part", title: "", mark: mk.mark });
   const spec = ctx.spec(p);
   const tag = ctx.code.get(spec);
@@ -981,7 +1427,8 @@ function partPlan(ctx: Ctx, mk: Mark, scale: number, maxW: number, group: Mark[]
   // a lattice's typical slat: its end cuts under its title, and where every other slat's length and end cuts are (the
   // slat schedule's sheet, filled in once the sheets are numbered)
   const ec = fam ? endCuts(p) : null;
-  const extra = ec && fam ? `ENDS CUT ${ec[0] === ec[1] ? `${ec[0]} BOTH ENDS` : `${ec[0]} AND ${ec[1]}`} OFF SQUARE\nOTHERS AS SLAT SCHEDULE, ${slatSheetToken(ctx.families.indexOf(fam))}` : undefined;
+  const made = cadNotes(p);
+  const extra = made.length ? made.join("\n") : ec && fam ? `ENDS CUT ${ec[0] === ec[1] ? `${ec[0]} BOTH ENDS` : `${ec[0]} AND ${ec[1]}`} OFF SQUARE\nOTHERS AS SLAT SCHEDULE, ${slatSheetToken(ctx.families.indexOf(fam))}` : undefined;
   return { mk, group, scale, views, ...(tag ? { tag } : {}), ...(grain !== undefined && !grainless(spec) ? { grain } : {}), ...(titleW ? { titleW } : {}), ...(extra ? { extra } : {}) };
 }
 
@@ -1098,7 +1545,7 @@ function partAt(ctx: Ctx, group: Mark[], scale: number, maxW: number, maxH: numb
  * 1:100 if it goes on the sheet. Null if it can't be drawn on a sheet of its own at all: the set draws it in the
  * general arrangement only and says so in the schedule, rather than failing.
  */
-function partVariants(ctx: Ctx, group: Mark[], maxW: number, maxH: number): { blocks: Block[]; base: number } | null {
+function partVariants(ctx: Ctx, group: Mark[], maxW: number, maxH: number): { blocks: Block[]; base: number; floor?: number } | null {
   const p = group[0].first;
   const linear = p.L >= 4 * p.W;
   // (a panel of slats cut as one part is a panel, not a plain member, however few cuts it shows: drawn large enough that
@@ -1130,8 +1577,10 @@ function partVariants(ctx: Ctx, group: Mark[], maxW: number, maxH: number): { bl
   if (!baseBlock) return null;
   const at = all.indexOf(baseScale);
   const out: Block[] = [];
-  // (one smaller for a plain part, never past 1:50: 1:100 is only for what won't go at 1:50)
-  if (plain && at + 1 < SCALES.length) {
+  // (one smaller for a plain part, never past 1:50: 1:100 is only for what won't go at 1:50; and for a part drawn from
+  // the CAD engine's shapes, whose cuts are sized in figures, but only to put a small piece all on one sheet: its floor
+  // keeps it at its own scale otherwise, step 6)
+  if ((plain || !!p.cad) && at + 1 < SCALES.length) {
     const b = partAt(ctx, group, all[at + 1], maxW, maxH);
     if (b) out.push(b);
   }
@@ -1142,7 +1591,7 @@ function partVariants(ctx: Ctx, group: Mark[], maxW: number, maxH: number): { bl
     if (!b || blockH(b) > maxH * 0.8) break;
     out.push(b);
   }
-  return { blocks: out, base: own };
+  return { blocks: out, base: own, ...(!plain && own ? { floor: own } : {}) };
 }
 
 /* ---------------- sections he asked for (19.3): see details.ts ---------------- */
@@ -1524,7 +1973,7 @@ function coverPage(ctx: Ctx, inp: SetInput, index: { sheet: string; title: strin
   space.fillBlock(moveBlock(ib, ix, iy), 4);
   // the piece assembled, the largest standard scale with room
   for (const sc of [...SCALES, BIG_SCALE]) {
-    const lines = cached(ctx, "iso-0", () => drawView((ctx.prep ??= prepare(ctx.built)), ISO, { hidden: false }));
+    const lines = cached(ctx, "iso-0", () => drawView((ctx.prep ??= prepare(ctx.built)), ISO, { hidden: false }), () => ({ dir: ISO, ask: askOf(ctx, ISO, liveParts(ctx), false) }));
     const v: ViewBuild = { id: "3D", lines, min: lines.min, max: lines.max, scale: sc, dims: [], kind: "iso", title: "ASSEMBLED VIEW" };
     const b = placeView(v, 0, 0, new Occupied());
     titleUnder(b, b.views[0], "3D", "ASSEMBLED VIEW", sc, "NOT DIMENSIONED");
@@ -1696,7 +2145,7 @@ function extra3d(ctx: Ctx, id: string, parts: number[], apart: boolean, scale: n
   const keep = new Set(parts);
   const sub: BuiltModel = { ...ctx.built, parts: ctx.built.parts.map((p, i) => (keep.has(i) ? p : { ...p, polys: [] })) };
   const shift = new Map<number, V3>();
-  if (apart) ctx.built.parts.forEach((p, i) => shift.set(i, p.apart));
+  if (apart) ctx.apart.forEach((a, i) => shift.set(i, a));
   const lines = cached(ctx, `x3-${id}-${apart}`, () => drawView(prepare(sub, shift), ISO, { hidden: false }));
   const title = apart ? "PULLED APART" : "3D VIEW";
   const v: ViewBuild = { id, lines, min: lines.min, max: lines.max, scale, dims: [], kind: "iso", title, role: "extra" };
@@ -1753,9 +2202,11 @@ function jointBy(t: JointType) {
 export function makeSet(inp: SetInput): DrawingSet {
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const built = buildModel(inp.model);
-  const { parts, marks } = analyseParts(inp.model, built, (p) => materialOf(inp.materials, p));
-  // every joint, grouped into types (19.1); a detail for each type (19.2)
-  const joints = findAllJoints(inp.model, built, parts, marks);
+  // (a set from the CAD engine's shapes: each part at its finished size, numbered as the cut list numbers it)
+  const { parts, marks } = analyseParts(inp.model, built, (p) => materialOf(inp.materials, p), inp.cad?.finished.parts);
+  // every joint, grouped into types (19.1); a detail for each type (19.2). The CAD engine's joints are its own (step 6):
+  // their sizes go on the part views, with no joint details (the plain boards' joints aren't these)
+  const joints = inp.cad ? { insts: [], types: [], buttsInScheduleOnly: false } : findAllJoints(inp.model, built, parts, marks);
   // whose each joint is, and how it's held in his words where the model doesn't say (19.7)
   applyDesign(joints, inp.model.design, inp.model, parts);
   const suggested = joints.types.some((t) => t.by === "assistant");
@@ -1766,7 +2217,11 @@ export function makeSet(inp: SetInput): DrawingSet {
   const spec = (p: PartInfo) => materialOf(inp.materials, p);
   const specs = [...new Set(marks.map((mk) => spec(mk.first)))];
   const code = new Map<string, string>(specs.length > 1 ? specs.map((x, i) => [x, `M${i + 1}`]) : []);
-  const ctx: Ctx = { m: inp.model, built, parts, marks, joints, bbox, details: [], jds: [], jfeats: new Map(), ...jointRoles(joints, parts, marks), jkeys: new Set(), keepHidden: stockEdges(inp.model, built), cache: new Map(), spec, code, notDrawn: new Map(), families: [], partNotes: new Map(), inserts: new Map() };
+  // (a model with no moves of its own that uses the CAD fields is pulled apart as its 3D view pulls it apart)
+  // (an arrangement of several pieces: each piece pulled apart about itself as well, arrangedMoves)
+  const apart = (inp.model.arrangement?.pieces.length ?? 0) > 1 ? arrangedMoves(inp.model, built) : built.parts.some((p) => p.apart.some((v) => v !== 0)) || !usesCad(inp.model) ? built.parts.map((p) => p.apart) : buildModel(inp.model, { spread: true }).parts.map((p) => p.apart);
+  const ctx: Ctx = { m: inp.model, built, parts, marks, joints, bbox, apart, details: [], jds: [], jfeats: new Map(), ...jointRoles(joints, parts, marks), jkeys: new Set(), keepHidden: stockEdges(inp.model, built), cache: new Map(), spec, code, notDrawn: new Map(), families: [], partNotes: new Map(), inserts: new Map() };
+  if (inp.cad) ctx.exact = { cad: inp.cad, index: new Map(inp.model.parts.map((p, i) => [p.id, i])), ids: inp.model.parts.map((p) => p.id), used: new Set(), plain: new Set() };
   ctx.jds = planJointDetails(ctx);
   ctx.jfeats = detailedFeatures(ctx, ctx.jds);
   for (const jd of ctx.jds) jd.keys.forEach((k) => ctx.jkeys.add(k));
@@ -1781,10 +2236,12 @@ export function makeSet(inp: SetInput): DrawingSet {
   //     can say which have none: a bought fixing (a bolt, a screw: its size is in the schedule and on the joint's
   //     detail), or a part that can't go on a sheet of its own at any scale (drawn in the arrangement only). A part
   //     never stops the set being made. ---
-  const partItems: { blocks: Block[]; base: number; name?: string }[] = [];
+  const partItems: { blocks: Block[]; base: number; name?: string; floor?: number }[] = [];
   // alike slats that are separate parts (a lattice from the lattice maker): one view of the panel, one typical slat, a
   // slat schedule; a panel cut into slats as one part: named, and its schedule row says its slats aren't parts
-  ctx.families = slatFamilies(parts, marks, built, (i) => boughtFixing(parts[i], inp.model.parts[i].name));
+  const pieceAt = new Map<string, number>();
+  inp.model.arrangement?.pieces.forEach((pc, n) => pc.parts.forEach((id) => pieceAt.set(id, n)));
+  ctx.families = slatFamilies(parts, marks, built, (i) => boughtFixing(parts[i], inp.model.parts[i].name), pieceAt.size ? (i) => pieceAt.get(inp.model.parts[i].id) ?? -1 : undefined);
   // (each family's slat schedule, to find its sheet once the sheets are numbered)
   const slatScheds: Block[] = [];
   const familyOf = new Map<number, SlatFamily>();
@@ -1829,9 +2286,10 @@ export function makeSet(inp: SetInput): DrawingSet {
   // --- the general arrangement: three ways, the one with the largest scale for the front and plan wins ---
   let sched = scheduleBlock(ctx, 165);
   // a long parts list gets a sheet of its own after the arrangement (plan 12.3.1), as wide as the sheet (its notes wrap
-  // less, so it isn't taller than the sheet)
+  // less, so it isn't taller than the sheet); one longer than a sheet goes on over the next (schedMore)
   let schedOnGA = blockH(sched) <= areaH * 0.45;
-  if (!schedOnGA) sched = scheduleBlock(ctx, areaW - 4);
+  let schedMore: Block[] = [];
+  if (!schedOnGA) [sched, ...schedMore] = scheduleBlocks(ctx, areaW - 4, areaH - 2);
   type Try = { scale: number; rank: number; page: Page; extra: Block[] };
   // the plan alone leads only for something mostly seen from above (a pergola, a deck); else the front leads
   const sz = [bbox.max[0] - bbox.min[0], bbox.max[1] - bbox.min[1], bbox.max[2] - bbox.min[2]];
@@ -1933,17 +2391,18 @@ export function makeSet(inp: SetInput): DrawingSet {
   if (schedOnGA && best && ctx.families.some((fm) => fm.layers.some((l) => l.spacing / best!.scale < 1.5))) {
     const was = { best, sched, first: ctx.gaFirst };
     schedOnGA = false;
-    sched = scheduleBlock(ctx, areaW - 4);
+    [sched, ...schedMore] = scheduleBlocks(ctx, areaW - 4, areaH - 2);
     best = search();
-    if (!best || best.scale >= was.best.scale) ((schedOnGA = true), (sched = was.sched), (best = was.best), (ctx.gaFirst = was.first));
+    if (!best || best.scale >= was.best.scale) ((schedOnGA = true), (sched = was.sched), (schedMore = []), (best = was.best), (ctx.gaFirst = was.first));
   }
   if (!best) throw new LayoutError(`The shop drawings can't be made: the whole piece is ${sz.map((v) => Math.round(v)).join(" x ")} mm, too big for its general arrangement to fit on an A3 sheet even at 1:${BIG_SCALE}.`);
   pages.push(best.page);
   // --- the rest: a long schedule, views off the arrangement, part views (the same part under different names drawn
   //     once), the details; each at a few scales, so a sheet can be filled at the largest that fits (12.10) ---
-  type Item = { variants: Block[]; cur: number; kind: "schedule" | "part" | "detail" | "ga"; order: number; name?: string };
+  type Item = { variants: Block[]; cur: number; kind: "schedule" | "part" | "detail" | "ga"; order: number; name?: string; floor?: number };
   const items: Item[] = [];
   if (!schedOnGA) items.push({ variants: [sched], cur: 0, kind: "schedule", order: items.length });
+  for (const more of schedMore) items.push({ variants: [more], cur: 0, kind: "schedule", order: items.length, name: "PARTS SCHEDULE (CONTINUED)" });
   for (const e of best.extra) items.push({ variants: [e], cur: 0, kind: "ga", order: items.length });
   // sections and 3D views he asked for go with the parts, at the scales they fit
   for (const x of extras.blocks) items.push({ variants: x.variants, cur: x.base, kind: "ga", order: items.length });
@@ -1957,7 +2416,7 @@ export function makeSet(inp: SetInput): DrawingSet {
     const own = vs.map((b, i) => ({ b, i })).filter((x) => blockW(x.b) <= areaW * 0.6 && blockH(x.b) <= areaH * 0.55).pop()?.i ?? 0;
     items.push({ variants: vs, cur: own, kind: "ga", order: items.length });
   }
-  for (const v of partItems) items.push({ variants: v.blocks, cur: v.base, kind: "part", order: items.length, ...(v.name ? { name: v.name } : {}) });
+  for (const v of partItems) items.push({ variants: v.blocks, cur: v.base, kind: "part", order: items.length, ...(v.name ? { name: v.name } : {}), ...(v.floor ? { floor: v.floor } : {}) });
   const blk = (i: number) => items[i].variants[items[i].cur];
   const titledIn = (b: Block) => b.views.filter((v) => v.title).length;
   const titledOf = (pg: number[]) => pg.reduce((t, i) => t + titledIn(blk(i)), 0);
@@ -2011,7 +2470,7 @@ export function makeSet(inp: SetInput): DrawingSet {
       let ok = true;
       for (const i of sheetsL[pi]) {
         let put = false;
-        for (let v = items[i].cur; v >= 0 && !put; v--) {
+        for (let v = items[i].cur; v >= (items[i].floor ?? 0) && !put; v--) {
           items[i].cur = v;
           for (let qi = 0; qi < trial.length && !put; qi++)
             if (qi !== pi && fits([...trial[qi], i].sort((a, b) => a - b))) {
@@ -2219,15 +2678,17 @@ export function makeSet(inp: SetInput): DrawingSet {
     const main = [...area.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? scales[0] ?? 1;
     // (a sheet of tables only, the joint schedule on its own: no scale to claim, and no scale bar)
     meta.scaleText = !scales.length ? "N/A" : scales.length === 1 ? `1:${scales[0]}` : "AS SHOWN";
-    const onSched = pg.blocks.some((bl) => bl.b === sched);
-    if (onSched) meta.schedule = marks.map((mk) => ({ mark: mk.mark, qty: mk.qty, T: mk.first.T, W: mk.first.W, L: mk.first.L, material: spec(mk.first), ...(ctx.notDrawn.has(mk.mark) ? { note: ctx.notDrawn.get(mk.mark) } : {}) }));
+    // (a schedule over more than one sheet: each of its sheets lists every row here, the whole schedule as the checks read it)
+    const onSched = pg.blocks.some((bl) => bl.b === sched || schedMore.includes(bl.b));
+    if (onSched) meta.schedule = [...marks.map((mk) => ({ mark: mk.mark, qty: mk.qty, T: mk.first.T, W: mk.first.W, L: mk.first.L, material: spec(mk.first), ...(ctx.notDrawn.has(mk.mark) ? { note: ctx.notDrawn.get(mk.mark) } : {}) })), ...madeRows(ctx).map((r) => ({ mark: r.mark, qty: r.qty, T: r.T, W: r.W, L: r.L, material: r.material, note: r.note, made: true }))];
     const onJoints = !!jsched && pg.blocks.some((bl) => bl.b === jsched);
     if (onJoints) meta.jointSchedule = joints.types.map((t) => ({ detail: t.letter, places: t.insts.length, kind: t.kind }));
     // the tables on the sheet, for a bot to say where each is without looking at the pictures
     const slatsHere = ctx.families.filter((_, fi) => pg.blocks.some((bl) => bl.b === slatScheds[fi]));
     meta.tables = [
       ...(i === 0 && pg.subtitle.startsWith("COVER") ? ["DRAWING INDEX"] : []),
-      ...(onSched ? ["PARTS SCHEDULE"] : []),
+      ...(pg.blocks.some((bl) => bl.b === sched) ? ["PARTS SCHEDULE"] : []),
+      ...(pg.blocks.some((bl) => schedMore.includes(bl.b)) ? ["PARTS SCHEDULE (CONTINUED)"] : []),
       ...slatsHere.map((f) => `SLAT SCHEDULE (${f.label.toUpperCase()}: ${f.parts.length} SLATS, EACH LENGTH WITH ITS COUNT AND END CUTS)`),
       ...(onJoints ? ["JOINT SCHEDULE"] : []),
     ];
@@ -2277,7 +2738,9 @@ export function makeSet(inp: SetInput): DrawingSet {
   // where each view he asked for ended up
   const sheetOf = (pred: (v: ViewMeta) => boolean) => sheets.find((sh) => sh.meta.views.some(pred))?.meta.sheet ?? 0;
   const out = extras.list.map((x) => ({ id: x.id, label: x.label, sheet: sheetOf((v) => v.id === x.viewId || (!!x.group && v.group === x.group)) }));
-  const set = { model: inp.model, sheets, parts, marks, built, ms, logoAt, joints, details: ctx.jds, extras: out, notDrawn: [...ctx.notDrawn].map(([mark, note]) => ({ mark, note })) };
+  const set: DrawingSet = { model: inp.model, sheets, parts, marks, built, ms, logoAt, joints, details: ctx.jds, extras: out, notDrawn: [...ctx.notDrawn].map(([mark, note]) => ({ mark, note })) };
+  // (from the CAD engine's shapes: what the checks need, and which views were drawn from them and which plain)
+  if (inp.cad && ctx.exact) set.cad = { finished: inp.cad.finished, joints: inp.cad.joints, made: madeRows(ctx).map((r) => ({ mark: r.mark, qty: r.qty, name: r.label })), views: ctx.exact.used.size, plain: [...ctx.exact.plain].filter((k) => !ctx.exact!.used.has(k)) };
   if (inp.additions) applyAdded(set, inp.additions);
   return set;
 }

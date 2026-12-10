@@ -63,10 +63,13 @@ try {
   const toolbox = r.hq.trialState().toolboxAddress!;
   const listed = async (bot: string) => {
     const response = await fetch(`${toolbox}/mcp/${bot}/team`, { method: "POST", headers: { Authorization: `Bearer ${toolboxToken(bot)}`, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
-    return (await response.json()).result.tools as { name: string }[];
+    return (await response.json()).result.tools as { name: string; description: string }[];
   };
-  assert.ok((await listed("pebble")).some((t) => t.name === "set_engine"));
-  assert.ok(!(await listed("tim")).some((t) => t.name === "set_engine"));
+  // Listed up front, or named in find_tools' description for use_tool (the toolbox lists a big set's core only,
+  // toolbox/core.ts, 11 December 2026): offered either way to the lead, neither way to a specialist.
+  const offered = (tools: { name: string; description: string }[]) => tools.some((t) => t.name === "set_engine" || t.name === "find_tools" && /\bset_engine\b/.test(t.description));
+  assert.ok(offered(await listed("pebble")));
+  assert.ok(!offered(await listed("tim")));
   ctx.test = true;
   assert.match(JSON.stringify(await call("set_engine", { ...input, effort: "high" })), /nothing was saved/);
   assert.equal(getBot("tim")!.primary.effort, "minimal");

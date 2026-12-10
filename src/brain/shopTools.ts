@@ -29,6 +29,7 @@ import { drawingAccess, fileAccess, itemAccess, mayUseDrawing, mayUseItem } from
 import { db } from "../store/db.js";
 import type { DocRow } from "../files/library.js";
 import { askOnePiece } from "../workshop/arrange.js";
+import { usesCad } from "../shared/model3d/cadFields.js";
 import { DrawingUnavailable, shopDrawingRefusal } from "../shared/model3d/drawing-support.js";
 
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
@@ -102,6 +103,9 @@ const isFloor = (m: Item | null): m is ModelItem => m?.kind === "model" && m.pay
 const isDeck = (m: Item | null): m is ModelItem => m?.kind === "model" && m.payload.made_by?.recipe === DECK_RECIPE && !m.payload.arrangement;
 const isCeiling = (m: Item | null): m is ModelItem => m?.kind === "model" && m.payload.made_by?.recipe === CEILING_RECIPE && !m.payload.arrangement;
 const isPergola = (m: Item | null): m is ModelItem => m?.kind === "model" && m.payload.made_by?.recipe === PERGOLA_RECIPE && !m.payload.arrangement;
+/** An arrangement drawn as one set, from the CAD engine's exact shapes: every piece uses the CAD fields (a run of
+ *  cabinets). Any other arrangement without walls, roofs or stairs is drawn a piece at a time. */
+const drawnWhole = (m: ModelItem) => !!m.payload.arrangement && m.payload.arrangement.pieces.every((pc) => usesCad({ parts: m.payload.parts.filter((p) => pc.parts.includes(p.id)) }));
 /** A model of a kind that has sheets of its own (or an arrangement, whose walls and roofs do). */
 const frameLike = (m: ModelItem) => [WALL_RECIPE, ROOF_RECIPE, STAIR_RECIPE, FLOOR_RECIPE, DECK_RECIPE, CEILING_RECIPE, PERGOLA_RECIPE].includes(m.payload.made_by?.recipe ?? "") || !!m.payload.arrangement;
 
@@ -239,7 +243,7 @@ export async function makeShopDrawing(turn: TurnInfo, a: MakeArgs) {
     if ("error" in fw) return { error: fw.error };
     ({ walls: frames, others } = fw);
   }
-  if (model.payload.arrangement && !frames.length) return { error: askOnePiece(model, "Shop drawings work on one model at a time") };
+  if (model.payload.arrangement && !frames.length && !drawnWhole(model)) return { error: askOnePiece(model, "Shop drawings work on one model at a time") };
   if (!prev) prev = allDrawings().find((d) => d.model_item === model.id && mayUseDrawing(turn, d)) ?? null;
   if (prev) { const refusal = drawingAccess(turn, prev); if (refusal) return { error: refusal }; }
   // what a drawing needs that the model doesn't say: asked for once, together
@@ -322,9 +326,18 @@ export async function makeShopDrawing(turn: TurnInfo, a: MakeArgs) {
     fixings: fixings.length ? `Part${fixings.length > 1 ? "s" : ""} ${named(fixings)} ${fixings.length > 1 ? "are bought fixings" : "is a bought fixing"}: in the parts schedule with ${fixings.length > 1 ? "their sizes" : "its size"} and in the joint details, with no part view of ${fixings.length > 1 ? "their" : "its"} own.` : undefined,
     not_drawn_alone: tooBig.length ? `Part${tooBig.length > 1 ? "s" : ""} ${named(tooBig)} ${tooBig.length > 1 ? "are" : "is"} too big to draw on a sheet of ${tooBig.length > 1 ? "their" : "its"} own at any scale, so ${tooBig.length > 1 ? "they are" : "it is"} drawn in the general arrangement only, and the parts schedule says so. Tell them that.` : undefined,
     assumed,
+    // (a model with the CAD fields, step 6: drawn from the engine's exact shapes, or as plain boards and why)
+    shapes: made.set.cad ? "Drawn from the exact shapes the model makes: each part as it is cut, its joints, edges and holes, with their sizes on its own sheet; the dowels the joints add are in the parts schedule." : undefined,
+    plain_boards: plainBoards(made.set),
     files: { pdf: fileNameFor(made.drawing, made.rev.rev, "pdf"), dxf: fileNameFor(made.drawing, made.rev.rev, "dxf"), parts: made.files.parts.length, folder: "models/shop-drawings in the folder the app manages" },
     say: "It's on their screen. Say in a sentence or two what you drew and what you assumed. Never say it's checked, certified or structurally adequate; 'checked' stays empty until they say they've checked it.",
   };
+}
+
+/** A set from a model with the CAD fields drawn as plain boards (the engine couldn't be had): why, for
+ *  the bot to say in a sentence (step 6). Nothing for any other set. */
+function plainBoards(set: DrawingSet): string | undefined {
+  return set.exactNote ? `${set.exactNote} Tell them that in one plain sentence.` : undefined;
 }
 
 /** Show a drawing (a revision of it), or the list of drawings by job when it isn't clear which. */
@@ -392,7 +405,7 @@ export async function setDrawingStatus(turn: TurnInfo, a: { drawing?: string; st
   });
   if ("error" in made) return made;
   const it = itemFor(turn, made.drawing, made.rev.rev);
-  return { shown: it.id, number: made.drawing.number, revision: made.rev.rev, status: a.status, was: `${d.rev} ${d.status.toLowerCase()}` };
+  return { shown: it.id, number: made.drawing.number, revision: made.rev.rev, status: a.status, was: `${d.rev} ${d.status.toLowerCase()}`, plain_boards: plainBoards(made.set) };
 }
 
 /** The files for a revision: where they are, and how the owner gets them (the share button on his phone). */
@@ -629,6 +642,7 @@ export async function addDrawingView(turn: TurnInfo, a: ViewArgs) {
     sheet: x.sheet,
     of: made.set.sheets.length,
     note: made.rev.text,
+    plain_boards: plainBoards(made.set),
     say: "It's up on that sheet. Say in one sentence what was added and which sheet it's on.",
   };
 }
@@ -677,7 +691,7 @@ export async function removeDrawingView(turn: TurnInfo, a: { drawing?: string; v
   });
   if ("error" in made) return made;
   const it = itemFor(turn, made.drawing, made.rev.rev);
-  return { shown: it.id, number: made.drawing.number, revision: made.rev.rev, removed: label, note: made.rev.text, say: "Say in one sentence what was taken off." };
+  return { shown: it.id, number: made.drawing.number, revision: made.rev.rev, removed: label, note: made.rev.text, plain_boards: plainBoards(made.set), say: "Say in one sentence what was taken off." };
 }
 
 /** The model a tool means: the one named, the one a drawing named was drawn from, or the one on their screen (or the one the drawing on their screen was drawn from). */
@@ -813,7 +827,7 @@ export async function previewShopDrawing(turn: TurnInfo, a: PreviewArgs) {
     if ("error" in fw) return { error: fw.error };
     frames = fw.walls;
   }
-  if (item.payload.arrangement && !frames.length) return { error: askOnePiece(item, "Shop drawings work on one model at a time") };
+  if (item.payload.arrangement && !frames.length && !drawnWhole(item)) return { error: askOnePiece(item, "Shop drawings work on one model at a time") };
   const last = d ? revisionsOf(d.id).at(-1) : null;
   const materials = a.materials && Object.keys(a.materials).length ? a.materials : last?.input.materials;
   let p: Awaited<ReturnType<typeof previewSet>>;
@@ -866,7 +880,7 @@ async function changeAdded(turn: TurnInfo, a: { drawing?: string; sheet: number 
     const changed = change([...(last.input.additions ?? [])]);
     const made = await makeRevision({ model: last.model, modelItem: d.model_item, title: last.input.title, project: d.project, client: d.client, finish: last.input.finish, materials: last.input.materials, notes: last.input.notes, views: last.input.views, additions: changed.additions, text: changed.text, drawing: d, persist: turn.persist });
     const it = itemFor(turn, made.drawing, made.rev.rev, true, a.sheet);
-    return { shown: it.id, number: d.number, revision: made.rev.rev, sheet: a.sheet, id: changed.id, note: changed.text };
+    return { shown: it.id, number: d.number, revision: made.rev.rev, sheet: a.sheet, id: changed.id, note: changed.text, plain_boards: plainBoards(made.set) };
   } catch (e) {
     if (e instanceof AddedError) return { error: e.message, ...(e.choices ? { choices: e.choices } : {}) };
     const refusal = plainRefusal(e);
@@ -915,7 +929,11 @@ export const shopTools = (ctx: TurnCtx) =>
           "from the conversation; if it says what's missing, ask only what you can't tell, in one question. To reissue after changing the model: change the model (replaces), then call this again with " +
           "drawing: its number and change: one line saying what changed ('Top 50 wider'); that makes the next revision and " +
           "keeps the earlier one. Its answer says what each sheet holds (on_each_sheet: its views and tables, such as a " +
-          "lattice's slat schedule). A wall frame (make_wall_frame) or an " +
+          "lattice's slat schedule). A piece whose parts use joints, edges, holes or a profile is drawn from the exact " +
+          "shapes: each part as it is cut with its joint, hole and edge sizes on its own sheet, the dowels the joints add in " +
+          "the schedule, numbered as the cut list is (an arrangement whose pieces all use them, such as a run of cabinets, is " +
+          "one set: the run's elevations, each piece pulled apart, every part); if those shapes can't be had the " +
+          "answer's plain_boards says why, and the parts are drawn as plain boards. A wall frame (make_wall_frame) or an " +
           "arrangement of them gets frame drawings instead, drawn from the same wall values as the model: the frame plan with " +
           "the sheet list, each wall seen from outside with its set-out, openings, levels and marked members, and the member " +
           "schedule. A roof frame (make_roof_frame), alone or in the arrangement with its walls, gets its own sheets: the roof " +

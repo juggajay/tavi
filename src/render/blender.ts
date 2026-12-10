@@ -14,6 +14,8 @@ import { getSettings } from "../store/settings.js";
 import { createItem, publishItem } from "../store/items.js";
 import { MODELS_DIR, readOneFile, registerMadeFile } from "../files/library.js";
 import { modelFiles } from "../shared/model3d/glb.js";
+import { buildModel } from "../shared/model3d/build.js";
+import { cadDrawnBuild } from "../cad/service.js";
 import { onStop } from "../brain/tasks.js";
 import { bus } from "../events.js";
 import { queueNotification, deliverDue } from "../proactive/notify.js";
@@ -79,12 +81,14 @@ let running: Promise<unknown> = Promise.resolve(); // one Blender at a time; the
 export const blenderProcs = new Set<ChildProcess>();
 
 /** Run our script in Blender on a model, headless with factory settings. */
-function runBlender(item: ModelItem, spec: Record<string, unknown>, opts: { onLine?: (l: string) => void; register?: (stop: () => void) => void; timeoutMs?: number } = {}): Promise<RunResult> {
+async function runBlender(item: ModelItem, spec: Record<string, unknown>, opts: { onLine?: (l: string) => void; register?: (stop: () => void) => void; timeoutMs?: number } = {}): Promise<RunResult> {
   const exe = findBlender();
-  if (!exe) return Promise.resolve({ ok: false, times: {}, saved: [], error: NO_BLENDER });
+  if (!exe) return { ok: false, times: {}, saved: [], error: NO_BLENDER };
+  // the exact shapes for a model that uses the CAD fields (the plain boards when they can't be had)
+  const shapes = await cadDrawnBuild(item.payload, buildModel(item.payload, { mesh: true, spread: true }));
   const work = path.join(WORK, `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`);
   mkdirSync(work, { recursive: true });
-  const files = modelFiles(item.payload, item.title);
+  const files = modelFiles(item.payload, item.title, shapes.built);
   writeFileSync(path.join(work, "model.glb"), files.glb);
   writeFileSync(path.join(work, "model.json"), JSON.stringify(files.json));
   const job = { glb: path.join(work, "model.glb"), model: path.join(work, "model.json"), ...spec };

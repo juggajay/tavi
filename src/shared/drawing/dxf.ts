@@ -1,8 +1,11 @@
 // DXF files (Stage 12.4, plan A.4): our own minimal writer, AutoCAD R12 ASCII (the plainest kind, read by CAD and CNC
 // programs alike). Lines, arcs, circles, polylines and text, on named layers, in millimetres, every view at 1:1, the
 // dimensions exploded to lines and text on their own layer. And one file per part for a CNC shop: its outline only,
-// closed, with through holes as circles. A small reader for the tests (and nothing else).
+// closed, with through holes as circles; for a part the CAD engine made (joints, rounded edges, holes, curved outlines),
+// its true outline from the engine instead, with true circles and arcs, and what is cut into its faces on layers of
+// their own. A small reader for the tests (and nothing else).
 import type { DxfEntity, DxfFile, Layer, Prim, Sheet } from "./prims.js";
+import type { CadOutline } from "../model3d/cadWire.js";
 import { CAP, textWidth } from "./prims.js";
 import type { DrawingSet } from "./sheets.js";
 import { drawView, VIEWS, partEdges } from "./hlr.js";
@@ -28,7 +31,12 @@ const n = (v: number) => {
   return Object.is(r, -0) ? "0" : String(r);
 };
 
+/** Layers only a part made by the CAD engine needs: what is cut into the face it is seen from (a hole that stops inside,
+ *  a housing, a shoulder). What is cut into the far face goes on HIDDEN. */
+const FACE_LAYER = { name: "FACE", color: 30, ltype: "CONTINUOUS" };
+
 class Writer {
+  constructor(private extra: { name: string; color: number; ltype: string }[] = []) {}
   out: string[] = [];
   min: P2 = [Infinity, Infinity];
   max: P2 = [-Infinity, -Infinity];
@@ -108,8 +116,9 @@ class Writer {
       for (const x of pat) h(49, x);
     }
     h(0, "ENDTAB");
-    h(0, "TABLE"), h(2, "LAYER"), h(70, LAYERS.length);
-    for (const l of LAYERS) h(0, "LAYER"), h(2, l.name), h(70, 0), h(62, l.color), h(6, l.ltype);
+    const layers = [...LAYERS, ...this.extra];
+    h(0, "TABLE"), h(2, "LAYER"), h(70, layers.length);
+    for (const l of layers) h(0, "LAYER"), h(2, l.name), h(70, 0), h(62, l.color), h(6, l.ltype);
     h(0, "ENDTAB");
     h(0, "TABLE"), h(2, "STYLE"), h(70, 1);
     h(0, "STYLE"), h(2, "STANDARD"), h(70, 0), h(40, 0), h(41, 1), h(50, 0), h(71, 0), h(42, 2.5), h(3, "txt"), h(4, "");
@@ -240,10 +249,16 @@ function outlineLoops(polys: { v: V3[]; p: { n: V3 } }[]): P2[][] {
   return loops;
 }
 
-/** One part, for a CNC shop: its outline seen face on, closed, at 1:1; a hole right through as a true circle. */
-export function partDxf(set: DrawingSet, mark: number): string {
+/**
+ * One part, for a CNC shop: its outline seen face on, closed, at 1:1; a hole right through as a true circle.
+ * exact: the part as the CAD engine made it, seen the same way (src/cad/engine.ts outlines): its outline as lines, true
+ * arcs and true circles (a hole right through on HOLES); what is cut into the face seen on FACE, into the far face on
+ * HIDDEN; its lower left corner at 0,0.
+ */
+export function partDxf(set: DrawingSet, mark: number, exact?: CadOutline): string {
   const mk = set.marks.find((m) => m.mark === mark);
   if (!mk) throw new Error(`no part ${mark}`);
+  if (exact) return exactPartDxf(mk, exact);
   const w = new Writer();
   for (const loop of outlineLoops(mk.first.polys)) {
     // a loop all the same distance from its middle is a hole's facets: a circle
@@ -260,6 +275,27 @@ export function partDxf(set: DrawingSet, mark: number): string {
   void drawView;
   void VIEWS;
   void partEdges;
+  return w.file();
+}
+
+function exactPartDxf(mk: DrawingSet["marks"][number], o: CadOutline): string {
+  const w = new Writer([FACE_LAYER]);
+  const [ox, oy] = o.min;
+  const P = (p: P2): P2 => [p[0] - ox, p[1] - oy];
+  const whole = (c: P2, r: number) => Math.abs(c[0] - r - ox) < 1e-3 && Math.abs(c[1] - r - oy) < 1e-3 && Math.abs(c[0] + r - o.max[0]) < 1e-3 && Math.abs(c[1] + r - o.max[1]) < 1e-3;
+  let face = false, far = false;
+  for (const it of o.items) {
+    const layer = it.hidden ? "HIDDEN" : it.face ? "FACE" : it.t === "circle" && !whole(it.c, it.r) ? "HOLES" : "OUTLINE";
+    face ||= layer === "FACE";
+    far ||= layer === "HIDDEN";
+    if (it.t === "line") w.line(P(it.a), P(it.b), layer);
+    else if (it.t === "circle") w.circle(P(it.c), it.r, layer);
+    else if (it.t === "arc") w.arc(P(it.c), it.r, it.a0, it.a1, layer);
+    else w.poly(it.pts.map(P), false, layer);
+  }
+  w.text([0, -15], `${mk.label} (PART ${mk.mark}), ${mk.qty} REQ'D, ${mk.first.T} THICK`, 5, 0, 0, "NOTES");
+  const cut = [face ? "FACE: CUT INTO THIS FACE, NOT THROUGH" : "", far ? "HIDDEN: CUT INTO THE FAR FACE" : ""].filter(Boolean);
+  if (cut.length) w.text([0, -25], cut.join(". "), 3.5, 0, 0, "NOTES");
   return w.file();
 }
 
@@ -299,6 +335,8 @@ export function readDxf(src: string): DxfFile {
         if (cc === 10 || cc === 11) xs.push(Number(vv));
         if (cc === 20 || cc === 21) ys.push(Number(vv));
         if (cc === 40) e.r = Number(vv);
+        if (cc === 50 && v === "ARC") e.a0 = Number(vv);
+        if (cc === 51 && v === "ARC") e.a1 = Number(vv);
         if (cc === 1) e.text = vv;
         if (cc === 70 && v === "POLYLINE") e.closed = (Number(vv) & 1) === 1;
       }

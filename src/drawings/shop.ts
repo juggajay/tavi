@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { MODELS_DIR, registerMadeFile } from "../files/library.js";
 import { DRAWINGS_DIR } from "./library.js";
 import { renderOnce, TILE_PX } from "./tiles.js";
-import { makeSet, type DrawingSet } from "../shared/drawing/sheets.js";
+import type { DrawingSet } from "../shared/drawing/sheets.js";
 import type { ExtraView } from "../shared/drawing/details.js";
 import type { Added } from "../shared/drawing/added.js";
 import { setPdf, type Logo } from "./pdf.js";
@@ -23,6 +23,7 @@ import { getSettings } from "../store/settings.js";
 import { type Drawing, type DrawingRev, getDrawing, getRevision, nextNumberIn, revisionsOf, saveRevision, stamp } from "../store/shopdrawings.js";
 import type { ModelPayload, ShopDrawingPayload, ShopDrawingStatus } from "../shared/protocol.js";
 import { DrawingUnavailable, ownFrames, shopDrawingRefusal } from "../shared/model3d/drawing-support.js";
+import { exactOutlines, shopSet } from "./exact.js";
 
 export const SHOP_DIR = path.join(MODELS_DIR, "shop-drawings");
 const CACHE = path.join(DRAWINGS_DIR, ".cache", "shop");
@@ -133,13 +134,14 @@ export async function makeRevision(a: MakeArgs): Promise<Made> {
     logo: !!co.logo,
   });
   const fallback = prev ? (status !== prev.status ? `Issued ${status === "PRELIMINARY" ? "as preliminary" : status.toLowerCase()}` : "Revised") : "Preliminary issue";
-  // wall frames are drawn as a frame set (frames.ts); anything else as before
-  const draw = (inp: ReturnType<typeof input>): DrawingSet => (a.frames?.length ? makeFrameSet({ ...inp, frames: a.frames }) : makeSet(inp));
+  // wall frames are drawn as a frame set (frames.ts); anything else as before, from the CAD engine's exact shapes when
+  // the model uses its fields (step 6, exact.ts)
+  const draw = async (inp: ReturnType<typeof input>): Promise<DrawingSet> => (a.frames?.length ? makeFrameSet({ ...inp, frames: a.frames }) : shopSet(inp));
   // a note worked out from what was drawn ("Section D-D added") needs the set first: drawn once to learn it, then again
   let text = typeof a.text === "string" ? a.text : fallback;
-  if (typeof a.text === "function") text = a.text(draw(input(fallback)));
+  if (typeof a.text === "function") text = a.text(await draw(input(fallback)));
   text = text.slice(0, 60);
-  const set = draw(input(text));
+  const set = await draw(input(text));
   const pdf = setPdf(set.sheets, { title: `${number} ${rev} ${a.title}`, subject: `Shop drawing, ${a.project}` }, co.logo ? { ...co.logo, at: set.logoAt } : undefined);
   const dxf = setDxf(set);
   // a frame set is checked before anything is written or kept: a failed check is said, not issued
@@ -163,9 +165,10 @@ export async function makeRevision(a: MakeArgs): Promise<Made> {
   await writeFile(pdfPath, pdf);
   await writeFile(dxfPath, dxf);
   const parts: string[] = [];
+  const exact = a.frames?.length ? null : await exactOutlines(a.model, set);
   for (const mk of set.marks) {
     const f = path.join(partsDir, `${mk.mark} ${safeName(mk.label)}.dxf`);
-    await writeFile(f, partDxf(set, mk.mark));
+    await writeFile(f, partDxf(set, mk.mark, exact?.[mk.mark - 1]));
     parts.push(f);
   }
   const at = stamp();
@@ -235,7 +238,7 @@ export async function previewSet(a: PreviewArgs): Promise<Preview> {
     additions: a.additions ?? history.at(-1)?.input.additions ?? [],
     logo: !!co.logo,
   };
-  const set = a.frames?.length ? makeFrameSet({ ...inp, frames: a.frames }) : makeSet(inp);
+  const set = a.frames?.length ? makeFrameSet({ ...inp, frames: a.frames }) : await shopSet(inp);
   const pdf = setPdf(set.sheets, { title: `Preview ${a.title}`, subject: `Shop drawing preview, ${a.project}` }, co.logo ? { ...co.logo, at: set.logoAt } : undefined);
   const files = { pdf, dxf: readDxf(setDxf(set)) };
   const failed = (a.frames?.length ? checkFrameSet(set, files) : checkSet(set, files)).filter((c) => !c.ok);

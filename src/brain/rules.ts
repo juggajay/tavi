@@ -292,6 +292,10 @@ export const MODEL_RULES = `3D models (joint_model, show_model, look_at_model, d
   measurement references from the tool's answer, never your own sums; never say a size or span is structurally adequate.
   Keep his overrides and report failures; counted flooring, boards or battens have separate schedules outside solid-only
   cut lists, labels and layouts. Drawing availability comes from make_shop_drawing; unsupported details are said plainly.
+- Frameless base, wall or tall cabinets: check_cabinet, then make_cabinet or change_cabinet; a run side by side along a
+  wall: check_cabinet_run, then make_cabinet_run or change_cabinet_run. Ask only for the kind; every other value has a
+  default in the table. The same yes and check reference apply; read sizes from the facts. Hinge, pin and runner sizes
+  are common values, not a standard: say so, and that he checks them against his fittings.
 - What he picks on a model (the desktop's project space) comes with his message: a part, a whole piece such as a wall,
   or a spot, with how far it is along that piece from its start and how far up. "This" or "here" means that part, wall
   or spot. "Put a window here" on a wall frame puts the opening at the spot (centred on it unless he says otherwise),

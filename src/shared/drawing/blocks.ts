@@ -3,7 +3,7 @@
 // view's linework placed at a scale with its dimensions and notes kept clear of it; free space on a sheet in 2 mm cells.
 import type { ViewLines } from "./hlr.js";
 import { type DimSpec, type Extent, Occupied, bestSide, leaderNote, placeDim } from "./dims.js";
-import { type Box, DASH, type DimMeta, type P2, type Prim, TH, type Text, type ViewMeta, W, segHitsBox, textBox, textWidth } from "./prims.js";
+import { type Box, DASH, type DimMeta, type P2, type Prim, TH, type Text, type ViewMeta, W, arcBox, segHitsBox, textBox, textWidth } from "./prims.js";
 import { type Break, type HatchStyle, type Placement, breakSymbol, drawLines, text, toPage, viewTitle } from "./render.js";
 
 /**
@@ -44,6 +44,8 @@ export function primBox(p: Prim): Box {
       return [x0, y0, x1, y1];
     }
     case "arc":
+      if (p.exact) return arcBox(p);
+      return [p.c[0] - p.r, p.c[1] - p.r, p.c[0] + p.r, p.c[1] + p.r];
     case "circle":
       return [p.c[0] - p.r, p.c[1] - p.r, p.c[0] + p.r, p.c[1] + p.r];
     case "text":

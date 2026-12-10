@@ -1040,7 +1040,7 @@ gw.on("*", (m: ServerMessage) => {
       else if (m.cmd === "pad_change" || m.cmd === "pad_picture") onPadChange?.(m);
       else if (m.cmd === "clear") closePane();
       else if (m.cmd === "model" && pane.item?.kind === "model") void (pane.viewer as ModelView | null)?.handle(m);
-      else if ((m.cmd === "model_pictures" || m.cmd === "model_save") && pane.item?.id === m.item_id) void (pane.viewer as ModelView | null)?.handle(m);
+      else if ((m.cmd === "model_pictures" || m.cmd === "model_save" || m.cmd === "model_offer") && pane.item?.id === m.item_id) void (pane.viewer as ModelView | null)?.handle(m);
       else if ((m.cmd === "next" || m.cmd === "prev") && pane.item?.kind === "shopdrawing") {
         paneSheet.set(pane.item.id, (paneSheet.get(pane.item.id) ?? 1) + (m.cmd === "next" ? 1 : -1));
         renderPane();

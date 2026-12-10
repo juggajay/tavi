@@ -31,9 +31,9 @@ const mode = (m: string) => (process.env.FAKE_CODEX_MODE = m);
 const s = getSettings();
 assert.equal(s["guest.enabled"], true);
 assert.equal(s["guest.name"], "Echo");
-assert.equal(s["guest.model"], "gpt-6.1-terra");
+assert.equal(s["guest.model"], "gpt-6-luna", "the model his plan offers since 11 December (src/guest/openaiNames.ts)");
 assert.equal(s["guest.effort"], "low");
-assert.equal(s["guest.deep_model"], "gpt-6-astra");
+assert.equal(s["guest.deep_model"], "gpt-6-luna", "the same model; the review is careful by its effort");
 assert.equal(s["guest.deep_effort"], "xhigh");
 assert.equal(s["guest.rounds"], 2);
 assert.equal(s["guest.timeout_s"], 25);
@@ -43,9 +43,9 @@ assert.throws(() => updateSettings({ "guest.name": "Tim" }, "remote"), /only be 
 
 // ---- the exact arguments: read-only, his config ignored, every tool feature off, nothing else
 const OFF = TOOLS_OFF.flatMap((f) => ["--disable", f]);
-const BASE = ["exec", "--skip-git-repo-check", "-s", "read-only", "--ignore-user-config", "--ignore-rules", "--json", "-m", "gpt-6.1-terra", "-c", 'model_reasoning_effort="low"', "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0", ...OFF];
-assert.deepEqual(codexArgs({ model: "gpt-6.1-terra", effort: "low" }), [...BASE, "-"]);
-assert.deepEqual(codexArgs({ model: "gpt-6.1-terra", effort: "low", session: "abc-123" }), [...BASE, "resume", "abc-123", "-"]);
+const BASE = ["exec", "--skip-git-repo-check", "-s", "read-only", "--ignore-user-config", "--ignore-rules", "--json", "-m", "gpt-6-luna", "-c", 'model_reasoning_effort="low"', "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0", ...OFF];
+assert.deepEqual(codexArgs({ model: "gpt-6-luna", effort: "low" }), [...BASE, "-"]);
+assert.deepEqual(codexArgs({ model: "gpt-6-luna", effort: "low", session: "abc-123" }), [...BASE, "resume", "abc-123", "-"]);
 for (const f of ["shell_tool", "unified_exec", "code_mode_host", "apps", "plugins", "computer_use", "browser_use", "multi_agent"]) assert.ok((TOOLS_OFF as readonly string[]).includes(f), f);
 const every = codexArgs({ model: "gpt-6-astra", effort: "xhigh", session: "s1" }).join(" ");
 for (const bad of ["--dangerously", "--add-dir", "--enable", "--full-auto", "workspace-write", "danger-full-access", "-C ", "--cd", "--profile", "-p ", "--oss", "--image", "--approve"]) assert.ok(!every.includes(bad), `no ${bad}`);

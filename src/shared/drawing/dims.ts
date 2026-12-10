@@ -6,7 +6,7 @@
 // Placing them: tiers 10 mm off the object then 8 mm steps, 45° ticks, a 2 mm gap before each extension line and 2 mm
 // past, text above the line; a value too small for its space goes outside, kept clear of other text and of the lines.
 import type { ViewLines } from "./hlr.js";
-import { type Box, type DimMeta, type P2, type Prim, TH, W, boxesHit, mm, segHitsBox, textBox, textWidth } from "./prims.js";
+import { type Box, type DimMeta, type P2, type Prim, TH, W, arcBox, boxesHit, mm, segHitsBox, textBox, textWidth } from "./prims.js";
 import { type Placement, arrow, toPage } from "./render.js";
 
 export type Side = "below" | "above" | "left" | "right";
@@ -36,6 +36,8 @@ export type DimSpec = {
   refSegs?: [number, number][];
   /** What a segment measures, from its two stations (so a station left out in this view can't shift the keys). */
   keyFn?: (a: number, b: number) => string;
+  /** Text for a segment instead of its length, from its two stations (a row of holes: "11 @ 32 = 352"). */
+  labelFn?: (a: number, b: number) => string | undefined;
 };
 
 const OPP: Record<Side, Side> = { below: "above", above: "below", left: "right", right: "left" };
@@ -93,9 +95,20 @@ export function footAt(lines: ViewLines, side: Side, s: number, tol = 1e-3): num
       const v = side === "below" || side === "left" ? cj - c.r : cj + c.r;
       if (better(v)) best = v;
     }
+    // (the CAD engine's arcs, step 6: also where one is furthest out along the axis, a round part's side or an arch's crown)
+    if (c.exact)
+      for (const [ang, at] of (hor ? [[0, ci + c.r], [Math.PI, ci - c.r]] : [[Math.PI / 2, ci + c.r], [1.5 * Math.PI, ci - c.r]]) as [number, number][])
+        if (Math.abs(at - s) < Math.max(tol, 0.01) && covers(c, ang) && better(cj)) best = cj;
   }
   return best;
 }
+
+/** Whether an arc runs through an angle (radians). */
+const covers = (c: { a0: number; a1: number }, ang: number) => {
+  if (c.a1 - c.a0 >= 2 * Math.PI - 1e-6) return true;
+  const t = ang - 2 * Math.PI * Math.floor((ang - c.a0) / (2 * Math.PI));
+  return t >= c.a0 - 1e-6 && t <= c.a1 + 1e-6;
+};
 
 /**
  * Where an extension line can start from a corner: the end, nearest the dimension's side, of a visible edge ending at
@@ -120,6 +133,7 @@ export class Occupied {
       if (p.t === "text") this.texts.push(textBox(p));
       else if (p.t === "line" && p.layer !== "HATCH") this.lines.push([p.a, p.b]);
       else if (p.t === "poly" && !p.fill) for (let i = 0; i + 1 < p.pts.length + (p.closed ? 1 : 0); i++) this.lines.push([p.pts[i], p.pts[(i + 1) % p.pts.length]]);
+      else if (p.t === "arc" && p.exact) this.texts.push(arcBox(p));
       else if (p.t === "circle" || p.t === "arc") this.texts.push([p.c[0] - p.r, p.c[1] - p.r, p.c[0] + p.r, p.c[1] + p.r]);
     }
   }
@@ -226,7 +240,7 @@ export function placeDim(spec: DimSpec, lines: ViewLines, pl: Placement, ext: Ex
       b = pts[i + 1];
     const value = Math.abs(b.s - a.s);
     const isRef = !!spec.ref || !!spec.refSegs?.some(([p, q]) => Math.abs(Math.min(p, q) - a.s) < 0.05 && Math.abs(Math.max(p, q) - b.s) < 0.05);
-    const label = spec.labels?.[i] ?? (isRef ? `(${mm(value)})` : mm(value));
+    const label = spec.labels?.[i] ?? spec.labelFn?.(a.s, b.s) ?? (isRef ? `(${mm(value)})` : mm(value));
     // a reference (in brackets) measures the same thing as the size it repeats, marked as a reference
     const segKey = (k: number) => {
       const base = spec.keyFn ? spec.keyFn(a.s, b.s) : (spec.keys[k] ?? `${chainId}:${k}`);

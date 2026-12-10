@@ -242,6 +242,7 @@ export function drawLines(lines: ViewLines, pl: Placement, o: DrawOpts = {}): Pr
   if (o.centres !== false) {
     const seen = new Set<string>();
     for (const a of lines.arcs) {
+      if (a.exact && a.a1 - a.a0 < 2 * Math.PI - 1e-6) continue;
       if (a.kind === "hidden" && lines.arcs.some((b) => b !== a && b.kind !== "hidden" && Math.hypot(b.c[0] - a.c[0], b.c[1] - a.c[1]) < 1e-6)) continue;
       const c = toPage(pl, a.c);
       const k = `${c[0].toFixed(2)},${c[1].toFixed(2)}`;
@@ -262,9 +263,22 @@ function arcPrims(a: Arc2, pl: Placement, clip?: Clip): Prim[] {
   const r = a.r * pl.k;
   const full = a.a1 - a.a0 >= 2 * Math.PI - 1e-6;
   const deg = (x: number) => (x * 180) / Math.PI;
+  // across a long member's break (an arch along a rail, step 6): as short straight pieces either side of it
+  if (pl.brk && !oneSide(a, pl.brk)) {
+    const n = 96;
+    const pts: P2[] = [];
+    for (let i = 0; i <= n; i++) {
+      const t = a.a0 + ((full ? 2 * Math.PI : a.a1 - a.a0) * i) / n;
+      pts.push([a.c[0] + a.r * Math.cos(t), a.c[1] + a.r * Math.sin(t)]);
+    }
+    return breakChain(pts, false, pl.brk).flatMap((run) => {
+      const pg = run.map((p) => toPage(pl, p));
+      return (clip ? clipRun(pg, clip) : [pg]).map((r) => ({ t: "poly" as const, pts: r, ...st, view: pl.view }));
+    });
+  }
   if (!clip || (c[0] - r >= clip[0] && c[0] + r <= clip[2] && c[1] - r >= clip[1] && c[1] + r <= clip[3])) {
     if (full) return [{ t: "circle", c, r, ...st, view: pl.view }];
-    return [{ t: "arc", c, r, a0: deg(a.a0), a1: deg(a.a1), ...st, view: pl.view }];
+    return [{ t: "arc", c, r, a0: deg(a.a0), a1: deg(a.a1), ...st, view: pl.view, ...(a.exact ? { exact: true } : {}) }];
   }
   // partly outside the clip: as short straight pieces, clipped
   const n = 48;
@@ -274,6 +288,14 @@ function arcPrims(a: Arc2, pl: Placement, clip?: Clip): Prim[] {
     pts.push([c[0] + r * Math.cos(t), c[1] + r * Math.sin(t)]);
   }
   return clipRun(pts, clip).map((run) => ({ t: "poly" as const, pts: run, ...st, view: pl.view }));
+}
+
+/** Whether an arc and its centre are all on one side of a break (so it's drawn as an arc, moved with that side). */
+function oneSide(a: Arc2, brk: Break): boolean {
+  const us: number[] = [a.c[0]];
+  const full = a.a1 - a.a0 >= 2 * Math.PI - 1e-6;
+  for (let i = 0; i <= 32; i++) us.push(a.c[0] + a.r * Math.cos(a.a0 + ((full ? 2 * Math.PI : a.a1 - a.a0) * i) / 32));
+  return us.every((u) => u <= brk.u0) || us.every((u) => u >= brk.u1);
 }
 
 /** The long-break symbol across a member at page x, from y0 to y1: a thin line with a Z in the middle, past the edges. */

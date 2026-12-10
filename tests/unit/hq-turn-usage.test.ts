@@ -7,6 +7,7 @@ import { botTurn } from "../../src/hq/toolbox/turns.js";
 import { runTool } from "../../src/hq/toolbox/calls.js";
 import { newTurnCtx } from "../../src/brain/turn.js";
 import { createJob } from "../../src/store/jobs.js";
+import { steerWork } from "../../src/brain/tasks.js";
 import { db } from "../../src/store/db.js";
 import { createQuietTurns } from "../../src/hq/turns/quiet.js";
 import { LimitStop, type TurnRecord } from "../../src/hq/turns/record.js";
@@ -32,7 +33,10 @@ const engine: Engine = { kind: "hermes", ready: async () => ({ ok: true }), asyn
     read(await runTool(bot.id, "team", "hand_back", { summary: answer, made: [], sources: [], unsure: "", proposals: [] }, () => "open"));
   } else if (input.conversation.includes("-work-")) {
     workInstructions.push(input.instructions);
-    answer = input.text === "Carry on with the next part, or give the result if finished." ? "All done." : "First part. [MORE]";
+    // One turn does the job (no [MORE] rounds since 11 December 2026); what the owner adds while it runs reaches it in
+    // one more turn when it ends, so this job has two turns, each with its own record.
+    if (input.text === "Two parts") steerWork(ctx.turn.job_id!, "Add the second part too.");
+    answer = input.text.startsWith("The owner added to this job") ? "All done." : "First part.";
   }
   else if (input.text === "What is your name?") answer = "Pebble.";
   else if (ctx.background) answer = JSON.stringify({ notify: false, title: "Checked", spoken: "Nothing new.", priority: "low" });

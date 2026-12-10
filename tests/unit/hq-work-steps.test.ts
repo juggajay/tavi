@@ -6,6 +6,7 @@ import { createJob } from "../../src/store/jobs.js";
 import { rowsOf } from "../../src/hq/rows.js";
 import { getBot } from "../../src/hq/bots.js";
 import { botTurn } from "../../src/hq/toolbox/turns.js";
+import { steerWork } from "../../src/brain/tasks.js";
 
 const held = new Map<string, { event: (event: EngineEvent) => void; release: () => void }>();
 const limitedJobs = new Set<string>();
@@ -27,7 +28,7 @@ const engine: Engine = { kind: "hermes", ready: async () => ({ ok: true }), asyn
   if (signal.aborted) { event({ type: "failed", reason: "stopped", message: "Stopped." }); return; }
   if (input.text === "Limited") {
     limitedJobs.add(id);
-    event({ type: "done", text: "I checked two options. The third still needs a closer look. [MORE]", engine: bot.primary });
+    event({ type: "done", text: "I checked two options. The third still needs a closer look.", engine: bot.primary });
     return;
   }
   if (limitedJobs.has(id)) {
@@ -36,7 +37,7 @@ const engine: Engine = { kind: "hermes", ready: async () => ({ ok: true }), asyn
   }
   event({ type: "tool", phase: "end", id: "read", name: "read_file", ok: true });
   event({ type: "tool", phase: "end", id: "read", name: "read_file", ok: true });
-  event({ type: "done", text: input.text === "Two parts" ? "First part. [MORE]" : "The result is ready.", engine: bot.primary });
+  event({ type: "done", text: input.text === "Two parts" ? "First part." : "The result is ready.", engine: bot.primary });
 } };
 const r = await rig(engine);
 const events: Row[] = [];
@@ -55,6 +56,8 @@ try {
   assert.equal(steps("pebble", first.id).length, 0, "Work belongs only to its own conversation.");
   const row = steps("tim", first.id)[0];
   assert.equal(row.body.kind === "step" && row.body.state, "running");
+  // One turn does a job (no [MORE] rounds since 11 December 2026); what he adds meanwhile is a second turn.
+  assert.equal(steerWork(first.id, "And the second part."), true);
   held.get(first.id)!.release();
   await until(() => steps("tim", first.id).length === 2 && held.has(first.id));
   const ended = steps("tim", first.id)[0];
@@ -74,6 +77,7 @@ try {
 
   const limited = start("tim", "Limited");
   await until(() => held.has(limited.id));
+  assert.equal(steerWork(limited.id, "Look at the third one too."), true);
   held.get(limited.id)!.release();
   await until(() => held.has(limited.id));
   held.get(limited.id)!.release(); await limited.done;

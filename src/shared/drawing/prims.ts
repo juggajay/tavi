@@ -18,7 +18,8 @@ export type Layer = "BORDER" | "TITLE" | "OUTLINE" | "HIDDEN" | "CUT" | "HATCH" 
 export type Line = { t: "line"; a: P2; b: P2; w: number; dash?: readonly number[]; layer: Layer; view?: string };
 export type Poly = { t: "poly"; pts: P2[]; closed?: boolean; w: number; dash?: readonly number[]; layer: Layer; fill?: boolean; view?: string };
 /** Angles in degrees, counter-clockwise from a0 to a1. */
-export type Arc = { t: "arc"; c: P2; r: number; a0: number; a1: number; w: number; dash?: readonly number[]; layer: Layer; view?: string };
+/** exact: one of the CAD engine's arcs (step 6), which takes up only the room it runs through, not its whole circle's. */
+export type Arc = { t: "arc"; c: P2; r: number; a0: number; a1: number; w: number; dash?: readonly number[]; layer: Layer; view?: string; exact?: boolean };
 export type Circle = { t: "circle"; c: P2; r: number; w: number; dash?: readonly number[]; layer: Layer; fill?: boolean; view?: string };
 /**
  * Text: at is the anchor point; h the capital height in mm; anchor along the line, base across it (baseline, middle of
@@ -181,7 +182,8 @@ export type SheetMeta = {
   markers: { letter: string; toSheet: number; view?: string; at?: P2; r?: number }[];
   balloons: { mark: number; at: P2; view?: string }[];
   /** note: why a part has no part view of its own, as its row says (a bought fixing; too big to draw alone). */
-  schedule?: { mark: number; qty: number; T: number; W: number; L: number; material: string; note?: string }[];
+  /** made: a row of parts a CAD engine's joints added (dowels, step 6): no part of the model of their own. */
+  schedule?: { mark: number; qty: number; T: number; W: number; L: number; material: string; note?: string; made?: boolean }[];
   /** The joint schedule (19.2.5), on the sheet it's on: each joint type's detail letter (null: in the schedule only),
    *  its places, its kind. */
   jointSchedule?: { detail: string | null; places: number; kind: string }[];
@@ -199,5 +201,15 @@ export type SheetMeta = {
 };
 
 /** A DXF file as read back (dxf.ts readDxf): its version, units, layers and entities. */
-export type DxfEntity = { type: string; layer: string; pts: P2[]; r?: number; text?: string; closed?: boolean };
+export type DxfEntity = { type: string; layer: string; pts: P2[]; r?: number; a0?: number; a1?: number; text?: string; closed?: boolean };
 export type DxfFile = { version: string; units: number | null; layers: string[]; entities: DxfEntity[] };
+
+/** The box an arc runs through (angles in degrees, anticlockwise from a0 to a1). */
+export function arcBox(p: { c: P2; r: number; a0: number; a1: number }): Box {
+  let a1 = p.a1;
+  while (a1 <= p.a0) a1 += 360;
+  const at = (d: number): P2 => [p.c[0] + p.r * Math.cos((d * Math.PI) / 180), p.c[1] + p.r * Math.sin((d * Math.PI) / 180)];
+  const pts = [at(p.a0), at(a1)];
+  for (let q = Math.ceil(p.a0 / 90) * 90; q < a1; q += 90) pts.push(at(q));
+  return [Math.min(...pts.map((q) => q[0])), Math.min(...pts.map((q) => q[1])), Math.max(...pts.map((q) => q[0])), Math.max(...pts.map((q) => q[1]))];
+}

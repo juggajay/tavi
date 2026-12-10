@@ -1,6 +1,7 @@
 import type { EngineChoice, EngineEvent } from "../contract.js";
 import { SseDecoder } from "./sse.js";
 import { failure, stopped } from "./failures.js";
+import { unwrapUse } from "../toolbox/unwrap.js";
 
 export type Question = { id: string; command: string; description: string; pattern_key: string };
 type Part = Record<string, any>;
@@ -18,6 +19,8 @@ export class SessionParser {
   private reply?: string;
   private ending?: EngineEvent[];
   private calls = new Map<string, string[]>();
+  /** A step run through use_tool, by its id: the tool itself (toolbox/core.ts), for its start and its end. */
+  private real = new Map<string, string>();
   private count = 0;
   private choice: EngineChoice;
   /** The engine's own id for this turn, once it has said it: needed to answer a question or to stop. */
@@ -51,13 +54,15 @@ export class SessionParser {
           open.push(id); this.calls.set(name, open);
           let input = p.args;
           if (typeof input === "string") { try { input = JSON.parse(input); } catch { /* A tool can supply words instead of a filled form. */ } }
-          out.push({ type: "tool", phase: "start", id, name, ...(input !== undefined && input !== null ? { input } : {}) }); break;
+          const tool = unwrapUse(name, input);
+          if (tool.name !== name) { this.real.set(id, tool.name); input = tool.input; }
+          out.push({ type: "tool", phase: "start", id, name: tool.name, ...(input !== undefined && input !== null ? { input } : {}) }); break;
         }
         case "tool.completed": case "tool.failed": {
           // Steps of the same name are closed in the order they opened.
           const id = this.calls.get(name)?.shift();
           if (!id) { this.note("a step ended that never started"); break; }
-          out.push({ type: "tool", phase: "end", id, name, ok: frame.event === "tool.completed" }); break;
+          out.push({ type: "tool", phase: "end", id, name: this.real.get(id) ?? name, ok: frame.event === "tool.completed" }); break;
         }
         case "approval.request":
           out.push({ type: "question", question: { id: words(p.request_id).slice(0, 256), command: words(p.command).slice(0, 30000), description: words(p.description).slice(0, 10000), pattern_key: words(p.pattern_key).slice(0, 200) } }); break;
@@ -78,7 +83,7 @@ export class SessionParser {
         case "run.cancelled": case "run.interrupted": this.ending = [stopped()]; break;
         case "error": this.ending ??= [failure(words(p.message), undefined, this.now)]; break;
         case "done":
-          for (const [step, open] of this.calls) for (const id of open) out.push({ type: "tool", phase: "end", id, name: step, ok: !!this.ending?.some(e => e.type === "done") });
+          for (const [step, open] of this.calls) for (const id of open) out.push({ type: "tool", phase: "end", id, name: this.real.get(id) ?? step, ok: !!this.ending?.some(e => e.type === "done") });
           this.calls.clear();
           out.push(...(this.ending ?? [failure("", undefined, this.now)])); this.terminal = true; break;
         default: this.note(`event ${frame.event}`);

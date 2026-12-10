@@ -18,7 +18,8 @@ function shorten(value: string, width: number, height: number, bold = false) {
 }
 export function labelPages(list: CutList, size: LabelSize, date: string) {
   const stock = LABEL_STOCK[size], perPage = stock.columns * stock.rows;
-  const labels = list.rows.flatMap(r => Array.from({ length: r.quantity }, (_, n) => ({ row: r, n: n + 1 })));
+  // (one for every piece cut; not for the dowels the joints added, bought ready made)
+  const labels = list.rows.flatMap(r => r.made ? [] : Array.from({ length: r.quantity }, (_, n) => ({ row: r, n: n + 1 })));
   const pages: { sheet: Sheet; labels: { box: Box; texts: Text[] }[] }[] = [];
   labels.forEach(({ row, n }, index) => {
     const pageIndex = Math.floor(index / perPage), cell = index % perPage;

@@ -2,7 +2,7 @@
 // set. Each returns pass or fail with the reasons, so a test can show exactly what's wrong and on which sheet. B1 to B12
 // are judged by eye.
 import { AREA, COL_X, FRAME, type DrawingSet, gaHiddenLengths } from "./sheets.js";
-import { type Box, type DxfFile, PAGE, type Prim, type Text, segHitsBox, textBox } from "./prims.js";
+import { type Box, type DxfFile, PAGE, type Prim, type Text, arcBox, segHitsBox, textBox } from "./prims.js";
 import { BIG_SCALE, SCALES, TITLE_LINE_STEP } from "./render.js";
 import { jointMust, looseInsert } from "./joints.js";
 
@@ -84,7 +84,9 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
       // no PDF yet: every primitive is a vector one, on the page
       for (const sh of sheets)
         for (const p of sh.prims) {
-          const pts = p.t === "line" ? [p.a, p.b] : p.t === "poly" ? p.pts : p.t === "text" ? [p.at] : [p.c];
+          // (a CAD engine's arc, step 6, whose centre may be far off its part: the box it runs through)
+          const ab = p.t === "arc" && p.exact ? arcBox(p) : null;
+          const pts = p.t === "line" ? [p.a, p.b] : p.t === "poly" ? p.pts : p.t === "text" ? [p.at] : ab ? [[ab[0], ab[1]] as [number, number], [ab[2], ab[3]] as [number, number]] : [p.c];
           if (pts.some((q) => q[0] < 0 || q[1] < 0 || q[0] > PAGE[0] || q[1] > PAGE[1])) {
             why.push(`sheet ${sh.meta.sheet}: something off the page`);
             break;
@@ -323,8 +325,12 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
     const why: string[] = [];
     const schedule = sheets.find((s) => s.meta.schedule)?.meta.schedule ?? [];
     const live = set.built.parts.filter((p) => p.polys.length).length;
-    const total = schedule.reduce((t, r) => t + r.qty, 0);
+    // (the dowels a CAD engine's joints added, step 6, are rows of their own: each as many as the engine made)
+    const total = schedule.filter((r) => !r.made).reduce((t, r) => t + r.qty, 0);
     if (total !== live) why.push(`schedule counts ${total} parts; the model has ${live}`);
+    const made = set.cad?.made ?? [];
+    for (const r of schedule.filter((x) => x.made)) if (!made.some((g) => g.mark === r.mark && g.qty === r.qty)) why.push(`row ${r.mark}: no ${r.qty} such parts made by the joints`);
+    for (const g of made) if (!schedule.some((r) => r.made && r.mark === g.mark && r.qty === g.qty)) why.push(`${g.name}: ${g.qty} made by the joints, not in the schedule as that`);
     for (const mk of set.marks) {
       if (!schedule.some((r) => r.mark === mk.mark && r.qty === mk.qty)) why.push(`part ${mk.mark} (${mk.label}) not in the schedule as ${mk.qty}`);
       const n = sheets.flatMap((s) => s.meta.balloons).filter((b) => b.mark === mk.mark).length;
@@ -354,6 +360,14 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
       ] as const)
         if (!(v > 0)) why.push(`part ${mk.mark}: no ${k}`);
       for (const pi of mk.parts) {
+        // (drawn from a CAD engine's shapes, step 6: its finished size, tenons and all, is the one to match)
+        const fin = set.cad?.finished.parts[pi];
+        if (fin) {
+          const want = [...fin.size].sort((a, b) => a - b);
+          const mine = [r.T, r.W, r.L].sort((a, b) => a - b);
+          if (want.some((v, i) => Math.abs(v - mine[i]) > 0.05)) why.push(`part ${mk.mark}: schedule ${mine.join(" x ")} vs finished ${want.map((v) => Math.round(v * 10) / 10).join(" x ")}`);
+          continue;
+        }
         const s = set.built.parts[pi].size;
         const sorted = [...s].sort((a, b) => a - b);
         const mine = [r.T, r.W, r.L].sort((a, b) => a - b);
@@ -408,10 +422,12 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
     for (const pd of files.partDxf ?? []) {
       const mk = set.marks.find((m) => m.mark === pd.mark)!;
       const d = pd.dxf;
-      const outline = d.entities.filter((e) => e.layer === "OUTLINE" && e.type === "POLYLINE");
-      if (!outline.length || !outline.every((e) => e.closed)) why.push(`part ${pd.mark}: outline not closed`);
-      const xs = outline.flatMap((e) => e.pts.map((p) => p[0])),
-        ys = outline.flatMap((e) => e.pts.map((p) => p[1]));
+      // (a CAD engine's outline, step 6, is lines, arcs and circles: closed when every end meets another end)
+      const outline = d.entities.filter((e) => e.layer === "OUTLINE" && ["POLYLINE", "LINE", "ARC", "CIRCLE"].includes(e.type));
+      if (!outline.length || !outline.every((e) => e.type !== "POLYLINE" || e.closed) || !endsMeet(outline)) why.push(`part ${pd.mark}: outline not closed`);
+      const pts = outline.flatMap((e) => entityPoints(e));
+      const xs = pts.map((p) => p[0]),
+        ys = pts.map((p) => p[1]);
       const w = Math.max(...xs) - Math.min(...xs),
         h = Math.max(...ys) - Math.min(...ys);
       if (Math.abs(w - mk.first.L) > 0.01 || Math.abs(h - mk.first.W) > 0.01) why.push(`part ${pd.mark}: DXF outline ${w.toFixed(2)} x ${h.toFixed(2)}, model ${mk.first.L} x ${mk.first.W}`);
@@ -655,7 +671,98 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
     for (const [k, set1] of per) if (set1.size > 8) why.push(`sheet ${k.split(":")[0]} view ${k.split(":")[1]}: ${set1.size} part numbers on one pulled-apart view`);
     add("A28", why);
   }
+
+  // A29 (step 6): drawn from a CAD engine's shapes, each part's joints, rebates and holes have their sizes on the sheet
+  // its own views are on (a tenon's thickness, width and length, and its haunch's; a mortise's, haunch slot's, housing's,
+  // rebate's or groove's sizes and depth; a half-blind dovetail's tail length, socket depth and lap; a mitre's angle, its short point and
+  // what crosses it; a panel's growth into its grooves; a hole's diameter and depth; a row's spacing; an arch's radius),
+  // as dimensions or in its notes
+  if (want("A29") && set.cad) {
+    const why: string[] = [];
+    for (const mk of set.marks) {
+      const sh = sheets.find((x) => x.meta.views.some((v) => v.kind === "part" && (v.mark === mk.mark || v.marks?.includes(mk.mark))));
+      if (!sh) continue;
+      // (the words and sizes on its own views only: its dimensions, notes and title)
+      const ids = new Set(sh.meta.views.filter((v) => v.kind === "part" && (v.mark === mk.mark || v.marks?.includes(mk.mark))).map((v) => v.id));
+      const nums = sh.prims.filter((p): p is Text => p.t === "text" && !!p.view && ids.has(p.view)).flatMap((p) => [...p.s.matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0])));
+      const has = (v: number) => nums.some((n) => Math.abs(n - v) < 0.051);
+      for (const f of mk.first.cad?.feats ?? []) {
+        const sizes = (b: { min: number[]; max: number[] }) => [0, 1, 2].map((i) => b.max[i] - b.min[i]);
+        // (a mitre's short point: the part's length less what each mitre along it took off)
+        const fin = set.cad.finished.parts[mk.first.index];
+        const shortPoint = (along: number) => (fin ? fin.size[along] - (mk.first.cad?.feats ?? []).reduce((t, g) => t + (g.k === "mitre" && g.along === along ? g.cut : 0), 0) : NaN);
+        const want: [string, number][] =
+          f.k === "tenon"
+            ? [["tenon thickness", f.thick], ["tenon width", f.width], ["tenon length", f.length], ...(f.haunch ? ([["haunch width", f.haunch.width], ["haunch length", f.haunch.length]] as [string, number][]) : [])]
+            : f.k === "mortise" || f.k === "haunch"
+              ? sizes(f.box).map((v): [string, number] => [`${f.k === "haunch" ? "haunch slot" : "mortise"} size`, v])
+            : f.k === "groove"
+              ? [["groove width", f.width], ["groove depth", f.depth]]
+            : f.k === "dovetail" && f.lap
+              ? f.role === "tails"
+                ? [["tail length", f.depth ?? NaN]]
+                : [["socket depth", f.depth ?? NaN], ["lap", f.lap]]
+            : f.k === "mitre"
+              ? [["mitre angle", f.angle], ["short point", shortPoint(f.along)], ...(f.dowels ? ([["dowel hole diameter", f.dowels.d], ["dowel hole depth", f.dowels.depth]] as [string, number][]) : []), ...(f.spline ? ([["spline slot width", f.spline.thick], ["spline slot depth", f.spline.depth], ["spline slot length", f.spline.length]] as [string, number][]) : [])]
+            : f.k === "panel"
+              ? f.into.map((v): [string, number] => ["how far it goes into its grooves", v])
+              : f.k === "housing" || f.k === "rebate"
+                ? [...sizes(f.box).sort((x, y) => x - y).slice(0, 2).map((v): [string, number] => [`${f.k} size`, v]), ...(f.k === "housing" && f.stopped ? [["where the housing stops", f.stopped] as [string, number]] : [])]
+              : f.k === "hole"
+                ? [["hole diameter", f.d], ["hole depth", f.depth]]
+                : f.k === "row"
+                  ? [["hole spacing", f.step]]
+                  : f.k === "arch"
+                    ? [["arch radius", f.radius], ["arch rise", f.rise]]
+                    : [];
+        for (const [what, v] of want) if (!has(Math.round(v * 10) / 10)) why.push(`sheet ${sh.meta.sheet}, part ${mk.mark}: no ${what} (${Math.round(v * 10) / 10})`);
+      }
+    }
+    add("A29", [...new Set(why)]);
+  }
+
+  // A30: every part number on a sheet (balloons, part views) is a row of the parts schedule
+  if (want("A30")) {
+    const why: string[] = [];
+    const rows = new Set((sheets.find((s) => s.meta.schedule)?.meta.schedule ?? []).map((r) => r.mark));
+    if (rows.size)
+      for (const sh of sheets) {
+        for (const b of sh.meta.balloons) if (!rows.has(b.mark)) why.push(`sheet ${sh.meta.sheet}: part ${b.mark} ballooned, not in the schedule`);
+        for (const v of sh.meta.views) for (const m of [v.mark, ...(v.marks ?? [])]) if (m !== undefined && !rows.has(m)) why.push(`sheet ${sh.meta.sheet}: view of part ${m}, not in the schedule`);
+      }
+    add("A30", [...new Set(why)]);
+  }
   return out;
+}
+
+type Entity = DxfFile["entities"][number];
+/** Where a DXF line, arc or circle runs on the paper: its ends, and an arc's or circle's furthest points each way. */
+function entityPoints(e: Entity): [number, number][] {
+  if (e.type !== "ARC" && e.type !== "CIRCLE") return e.pts;
+  const c = e.pts[0],
+    r = e.r ?? 0;
+  if (!c) return [];
+  const at = (deg: number): [number, number] => [c[0] + r * Math.cos((deg * Math.PI) / 180), c[1] + r * Math.sin((deg * Math.PI) / 180)];
+  if (e.type === "CIRCLE") return [0, 90, 180, 270].map(at);
+  const a0 = e.a0 ?? 0;
+  let a1 = e.a1 ?? 360;
+  while (a1 <= a0) a1 += 360;
+  const out = [at(a0), at(a1)];
+  for (let q = Math.ceil(a0 / 90) * 90; q < a1; q += 90) out.push(at(q));
+  return out;
+}
+
+/** Whether lines and arcs close up: every end meets another end (within 0.01 mm). */
+function endsMeet(es: Entity[]): boolean {
+  const ends: [number, number][] = [];
+  for (const e of es) {
+    if (e.type === "LINE") ends.push(e.pts[0], e.pts[1]);
+    else if (e.type === "ARC") {
+      const p = entityPoints(e);
+      ends.push(p[0], p[1]);
+    }
+  }
+  return ends.every((p, i) => p && ends.some((q, j) => j !== i && q && Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.01));
 }
 
 /**

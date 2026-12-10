@@ -12,7 +12,7 @@ import { fakeAccountProtection } from "../fake-hermes.js";
 fakeAccountProtection();
 // Pin the general instructions after the wording cleanup; tool and permission coverage is checked below.
 const hash = () => createHash("sha256").update(buildSystemPrompt("Test soul.", "Test user.", "Pebble")).digest("hex");
-const before = "42bf1b74b9fd4562c43d69cc13c7e3303d4379c839c28375c83f8a5e2f607a15"; // harness audit B2: one home for each rule
+const before = "383ab9ca8a28cc6e8426d69175f91399ea1a4ca0a360c1aa9e35e992c4a91d68"; // the cabinet and cabinet-run rule line (11 December 2026), after harness audit B2
 assert.equal(hash(), before);
 const bot = createBot({ id: "first", name: "First", role: "Check the work", soul: "Owner's extra words." });
 createBot({ id: "second", name: "Second", role: "A second opinion" });

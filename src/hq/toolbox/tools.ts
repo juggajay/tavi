@@ -101,12 +101,12 @@ const marks = new Map<string, string>();
  * the tool had changed (it was told a search had no dates when it had). A conversation is kept to the word it began
  * with (see engines/sessions.ts), so changed tools start a fresh one that carries the recent words over.
  */
-export function toolsMark(servers: readonly string[], bot?: string): string {
-  const names = [...new Set(servers)].sort(), key = names.join(",") + "|" + (bot ?? "");
+export function toolsMark(servers: readonly string[], bot?: string, listing = ""): string {
+  const names = [...new Set(servers)].sort(), key = names.join(",") + "|" + (bot ?? "") + "|" + listing;
   let mark = marks.get(key);
   if (!mark) {
     const told = names.map((server) => [server, listedTools(server, bot).map(describeTool)]);
-    marks.set(key, (mark = createHash("sha256").update(JSON.stringify(told)).digest("hex").slice(0, 10)));
+    marks.set(key, (mark = createHash("sha256").update(JSON.stringify(told) + listing).digest("hex").slice(0, 10)));
   }
   return mark;
 }

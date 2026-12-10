@@ -7,6 +7,8 @@
 // has no such model.
 import type { CadDrawn } from "../../../../src/shared/model3d/cadMesh";
 import { cadDrawn } from "../../../../src/shared/model3d/cadMesh";
+// (the files made from what is drawn take the exact shapes too: the GLB, STL and room file, viewer.ts exportRoot)
+export { withCadMeshes } from "../../../../src/shared/model3d/cadMesh";
 import { decodeCad, partsText } from "../../../../src/shared/model3d/cadWire";
 import type { ModelPayload } from "../../../../src/shared/protocol";
 

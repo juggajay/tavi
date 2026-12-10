@@ -3,6 +3,7 @@ import { access, lstat, mkdtemp, readFile, readdir, realpath, rmdir, unlink, rm 
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
 import { childEnv } from "../guest/codex.js";
+import { modelRefused, openaiModel, refusedModel } from "../guest/openaiModels.js";
 import { imageForScreen } from "../drawings/engine.js";
 import { checkedImage } from "./pictures.js";
 import { privacyReason, privateWords, type PrivateWords } from "../web/privacy.js";
@@ -28,7 +29,8 @@ export function pictureProgram(): Promise<string | null> {
   })();
 }
 export class MadeProblem extends Error {
-  constructor(public why: "missing" | "signed_out" | "model" | "timeout" | "failed", message: string) { super(message); }
+  /** gone: the model OpenAI said it no longer offers on his plan (src/guest/openaiModels.ts). */
+  constructor(public why: "missing" | "signed_out" | "model" | "timeout" | "failed", message: string, public gone: string | null = null) { super(message); }
 }
 const active = new Set<AbortController>();
 export function stopMadePictures() { for (const c of active) c.abort(); }
@@ -93,14 +95,21 @@ export async function runMadePicture(request: { prompt: string; style: string; w
           } catch { failed = true; }
           if (controller.signal.aborted) return reject(new MadeProblem("timeout", "The picture stopped before it was ready."));
           if (/not signed in|unauthorized|authentication|login required|401/i.test(error)) return reject(new MadeProblem("signed_out", "Sign in to the picture program on the PC to have pictures made."));
-          if (failed) return reject(new MadeProblem(model && /model/i.test(error) ? "model" : "failed", "The picture could not be made just now."));
+          if (failed) return reject(new MadeProblem(model && /model/i.test(error) ? "model" : "failed", "The picture could not be made just now.", model ? refusedModel(error) : null));
           if (!thread) return reject(new MadeProblem("failed", "The picture reply did not name its file."));
           resolve();
         });
         child.stdin.end(picturePrompt(request.prompt, request.style));
       });
     };
-    try { await attempt(request.model); } catch (e) { if (request.model && e instanceof MadeProblem && e.why === "model") await attempt(); else throw e; }
+    // The model his plan offers (src/guest/openaiModels.ts); a model refused now is said once and the one offered in its
+    // place is tried, and any other model fault falls back to the picture program's own default, as before.
+    const model = request.model ? openaiModel(request.model) : undefined;
+    try { await attempt(model); } catch (e) {
+      if (!(model && e instanceof MadeProblem && e.why === "model")) throw e;
+      const instead = e.gone ? await modelRefused(e.gone, { where: "page pictures" }) : null;
+      await attempt(instead && instead !== model ? instead : undefined);
+    }
     controller.signal.throwIfAborted();
     return await takeMadePicture(home, thread, path.join(cwd, "picture.jpg"), request.width, deps.resize);
   } finally { clearTimeout(timer); request.signal?.removeEventListener("abort", abort); active.delete(controller); await rm(cwd, { recursive: true, force: true }); }

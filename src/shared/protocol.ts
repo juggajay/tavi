@@ -265,14 +265,28 @@ export type ModelPart = {
  * ninth of its width (at least 5), or a quarter (at least 12) where it is flush with the mate's end, and shortened to
  * clear another tenon met in the mate; a housing is a third of the mate deep (stopped: how far short of the mate's
  * front it stops); dowels are 8 across and 40 long at 32 centres; a dovetail's tails are about 60 apart at 1 in 7.
+ * haunch (on a tenon at the end of its mate, a door's top rail): the outer third of the tenon cut back to a short stub,
+ * 10 long or the mate's groove depth, filling the groove's end; true for those, or its length. A dovetail's lap
+ * (half-blind, a drawer front): the thickness left on the pin board's face, true for the larger of 5 and a quarter of
+ * the pin board; the tail board is placed running to the outside as for a through dovetail and comes out shorter by it.
+ * mitre: two parts at right angles, both placed running to the outside corner (they cross in the corner square); each
+ * is cut on the line from the inside corner to the outside corner (45° when their widths match), across the width for
+ * a frame or through the thickness for a box corner, and listed at its long point. Options: dowels (how many, d across,
+ * length; 8 across, 6 in parts under 20 thick) or spline (true; thick a quarter of the parts, depth into each part 10
+ * or what fits), set square to the mitre and stopped clear of its ends. groove (on the panel): the mate gets a groove
+ * its whole length where the panel touches it, as wide as the panel is thick (width) and 10 deep, or half the mate
+ * when that is less (depth); the panel is placed touching the frame's inside edges and grows into each groove less a
+ * clearance of 1 (clearance).
  */
 export type CadFace = "left" | "right" | "front" | "back" | "bottom" | "top";
 export type CadJoint =
-  | { kind: "tenon"; mate: string; type?: "blind" | "through"; thick?: number; length?: number; shoulders?: [number, number] }
+  | { kind: "tenon"; mate: string; type?: "blind" | "through"; thick?: number; length?: number; shoulders?: [number, number]; haunch?: true | number }
   | { kind: "housing"; mate: string; depth?: number; stopped?: number }
   | { kind: "dowels"; mate: string; d?: number; length?: number; count?: number; step?: number }
   | { kind: "half_lap"; mate: string }
-  | { kind: "dovetail"; mate: string; tails?: number; slope?: number; pin?: number };
+  | { kind: "dovetail"; mate: string; tails?: number; slope?: number; pin?: number; lap?: true | number }
+  | { kind: "mitre"; mate: string; dowels?: number; d?: number; length?: number; spline?: true; thick?: number; depth?: number }
+  | { kind: "groove"; mate: string; width?: number; depth?: number; clearance?: number };
 /** round and chamfer: edge names the edges by the sides they lie on: one side ("top": every edge of it), two that meet
  *  ("top front"), "vertical" (every edge running up and down) or "all" (the default); size 3 by default. rebate: a step
  *  width wide (in from the edge along) and depth deep (into the face), the part's whole length. */
@@ -411,6 +425,8 @@ export type SurfaceCommand =
   | { cmd: "model_pictures"; item_id: string; req: string; views: ModelShot[] }
   /** Make a file of a model and post it to /api/v2/upload?as=model (save_model). */
   | { cmd: "model_save"; item_id: string; req: string; as: "picture" | "glb" | "stl"; name: string }
+  /** A file of the model kept on the PC (save_model's STEP file): offer a copy, fetched from /api/v2/model/<item>/step. */
+  | { cmd: "model_offer"; item_id: string; as: "step"; name: string }
   /** The desktop's file viewer (Stage 15.1), opened at a group, a job or the words searched for ("everything for Example Lake"). */
   | { cmd: "files"; group?: string; job?: string; q?: string }
   /** The desktop's live view of the assistant's browser (Stage 15.2), in the right-hand pane. */

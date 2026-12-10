@@ -8,6 +8,8 @@ type Problem = { bot: string; name: string; kind: string; tool: string | null; d
 const KIND: Record<string, string> = {
   tool_failed: "A tool failed", wrong_result: "A tool gave a wrong result", missing_tool: "A tool it needed is missing",
   missing_file: "A file it needed is missing", sign_in_broken: "A sign-in stopped working", instructions_conflict: "Its instructions conflict", other: "Something else",
+  // the app's own line (src/guest/openaiModels.ts), never a bot's
+  model_refused: "OpenAI stopped offering a model",
 };
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 

@@ -33,12 +33,18 @@ export type SlatLayer = { parts: number[]; angle: number; count: number; spacing
 /** A family of alike slats, each its own part: its layers, section and part numbers; typical: the longest's mark. */
 export type SlatFamily = { id: number; parts: number[]; marks: number[]; typical: number; T: number; W: number; material: string; t: number; layers: SlatLayer[]; label: string };
 
-/** The families of alike slats among a set's parts (six or more, separate parts, one section, in one or more layers). */
-export function slatFamilies(parts: PartInfo[], marks: Mark[], built: BuiltModel, fixing: (i: number) => boolean): SlatFamily[] {
+/** The families of alike slats among a set's parts (six or more, separate parts, one section, in one or more layers).
+ *  pieceOf: in an arrangement, the piece a part is in; alike parts of different pieces (a run's cabinets' rails) are
+ *  not one family. */
+export function slatFamilies(parts: PartInfo[], marks: Mark[], built: BuiltModel, fixing: (i: number) => boolean, pieceOf?: (i: number) => number): SlatFamily[] {
   const live = parts.filter((p) => built.parts[p.index].polys.length && !fixing(p.index) && !p.round);
   const units = panelUnits(live, built);
-  const byUnit = new Map<number, number[]>();
-  for (const [i, u] of units) byUnit.set(u, [...(byUnit.get(u) ?? []), i]);
+  const byKey = new Map<string, [number, number[]]>();
+  for (const [i, u] of units) {
+    const k = `${u}:${pieceOf?.(i) ?? 0}`;
+    byKey.set(k, [u, [...(byKey.get(k)?.[1] ?? []), i]]);
+  }
+  const byUnit = [...byKey.values()];
   const out: SlatFamily[] = [];
   for (const [u, ps] of byUnit) {
     if (ps.length < 6 || ps.some((i) => panelLike(parts[i]))) continue;

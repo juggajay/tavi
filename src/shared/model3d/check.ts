@@ -8,6 +8,8 @@ import { type Contact, contactOf } from "../drawing/joints.js";
 import { type Poly, intersect, volumeOf } from "./csg.js";
 import { type BuiltModel, buildModel, polysBox } from "./build.js";
 import { lappedPairs } from "./cadFields.js";
+import type { CadModelInfo } from "./cadWire.js";
+import { cadFinished } from "./cadSizes.js";
 
 export const CLASH_MM3 = 1;
 export const TOUCH_MM = 0.5;
@@ -25,6 +27,13 @@ export type ModelFacts = {
   pulled_apart?: string;
   ms: number;
 };
+
+/**
+ * What the CAD engine made of a model that uses its fields (src/cad/service.ts): its file's header (it made every
+ * joint, edge and hole, and found no two finished parts of one piece passing into each other, measured exactly), the
+ * plain sentence it refused the model with, or the plain sentence why it couldn't be had.
+ */
+export type CadChecked = { info: CadModelInfo } | { refused: string } | { unavailable: string };
 
 const r1 = (v: number) => Math.round(v * 10) / 10;
 const r1v = (v: V3): V3 => [r1(v[0]), r1(v[1]), r1(v[2])];
@@ -177,8 +186,17 @@ export function pieceOfParts(m: ModelPayload): number[] | null {
 /** A part's name for the checks: in an arrangement, with its piece ("Upright 3 in Left"). */
 export const partLabels = (m: ModelPayload, piece = pieceOfParts(m)) => m.parts.map((p, i) => (piece && piece[i] >= 0 ? `${p.name} in ${m.arrangement!.pieces[piece[i]].name}` : p.name));
 
-export function checkModel(m: ModelPayload, built?: BuiltModel): ModelFacts {
+/**
+ * cad: the CAD engine's word on a model that uses its fields. With its model, the parts of one piece are not measured
+ * against each other again here on the plain boards (the engine measured the finished parts exactly, with the joints,
+ * edges and holes made: a fixing in a hole it drilled is in a hole), each part's size and volume are its finished ones,
+ * and its warnings are added. Refused, its sentence is the first error. Not to be had, the checks are on the plain
+ * boards and say so. Without it, as before.
+ */
+export function checkModel(m: ModelPayload, built?: BuiltModel, cad?: CadChecked): ModelFacts {
   const t0 = performance.now();
+  const exact = cad && "info" in cad ? cad.info : undefined;
+  const finished = exact ? cadFinished(m, exact).parts : undefined;
   const b = built ?? buildModel(m);
   const parts = b.parts;
   // an arrangement: each piece was checked when it was made and pieces may stand apart, so only parts of different
@@ -191,14 +209,19 @@ export function checkModel(m: ModelPayload, built?: BuiltModel): ModelFacts {
   // a half lap or a dovetail (the CAD fields): its two parts are placed crossing on purpose, and the joint takes the
   // crossing out of them, so their overlap here (stock without the joint) is no clash
   const lapped = lappedPairs(m);
+  // an arrangement the engine worked out a piece at a time measured its pieces against each other on their finished
+  // shapes (src/cad/members.ts): two parts it made are not measured again here on the plain boards
+  const between = exact?.between && piece ? exact.between : undefined;
+  const madeHere = between ? new Set(exact!.parts.filter((p) => !p.made).map((p) => p.id)) : undefined;
   for (let i = 0; i < parts.length; i++)
     for (let j = i + 1; j < parts.length; j++) {
       const A = parts[i],
         B = parts[j];
       if (!A.polys.length || !B.polys.length || (piece && piece[i] >= 0 && piece[i] === piece[j])) continue;
+      if (madeHere?.has(A.id) && madeHere.has(B.id)) continue;
       let clash = false;
       const crossing = lapped.has(`${i}|${j}`) && boxesOverlap(A.bbox, B.bbox, 1e-6);
-      if (!crossing && boxesOverlap(A.bbox, B.bbox, 1e-6)) {
+      if (!crossing && !(exact && !piece) && boxesOverlap(A.bbox, B.bbox, 1e-6)) {
         const both = intersect(A.polys, B.polys);
         const v = volumeOf(both);
         if (v > CLASH_MM3) {
@@ -209,17 +232,36 @@ export function checkModel(m: ModelPayload, built?: BuiltModel): ModelFacts {
       }
       if (!piece && (clash || crossing || (boxesOverlap(A.bbox, B.bbox, -TOUCH_MM) && near(tris[i], tris[j], TOUCH_MM)))) touching[i] = touching[j] = true;
     }
+  // (a dowel the engine made is named with the part it was made for)
+  if (between) {
+    const index = new Map(m.parts.map((p, i) => [p.id, i]));
+    const owner = (id: string) => index.get(id) ?? [...index].filter(([pid]) => id.startsWith(`${pid}~`)).sort((x, y) => y[0].length - x[0].length)[0]?.[1];
+    const named = (id: string) => {
+      const n = owner(id)!;
+      const made = exact!.parts.find((p) => p.id === id && p.made);
+      return made ? `${made.name} in ${label[n]}` : label[n];
+    };
+    for (const c of between) {
+      if (owner(c.a) === undefined || owner(c.b) === undefined) continue;
+      clashes.push({ a: named(c.a), b: named(c.b), overlap_mm3: c.mm3, overlap_size_mm: c.size });
+      pairs.push([owner(c.a)!, owner(c.b)!]);
+    }
+  }
   const cuts: ModelFacts["cuts"] = [];
   const solid = parts.filter((p) => p.polys.length);
   const noMoves = solid.length > 1 && solid.every((p) => p.apart.every((v) => v === 0));
   parts.forEach((p, i) => p.cutEffects.forEach((e) => cuts.push({ part: label[i], cut: e.cut, problem: e.problem })));
+  const fixings = fixingProblems(m, b, clashes, pairs, !!exact);
+  if (cad && "refused" in cad) fixings.errors.unshift(cad.refused);
+  if (exact) fixings.warnings.push(...exact.warnings);
+  if (cad && "unavailable" in cad) fixings.warnings.push(`${cad.unavailable} So these checks are on the plain boards, without the joints, edges and holes.`);
   return {
     size_mm: Number.isFinite(b.bbox.min[0]) ? r1v(boxSize(b.bbox)) : [0, 0, 0],
-    parts: parts.map((p, i) => ({ id: p.id, name: label[i], size_mm: r1v(p.size), volume_cm3: Math.round(p.volume / 100) / 10 })),
+    parts: parts.map((p, i) => ({ id: p.id, name: label[i], size_mm: r1v(finished?.[i]?.size ?? p.size), volume_cm3: Math.round((finished?.[i]?.volume ?? p.volume) / 100) / 10 })),
     clashes,
     floating: parts.length > 1 && !piece ? parts.filter((p, i) => !touching[i] && p.polys.length).map((p) => p.name) : [],
     cuts,
-    ...fixingProblems(m, b, clashes, pairs),
+    ...fixings,
     ...(noMoves && !piece ? { pulled_apart: "No part has a move for the pulled-apart view (apart), so each part just moves straight out from the middle. To pull it apart the way it goes together, show it again with apart set on the parts." } : {}),
     ms: Math.round(performance.now() - t0 + b.ms),
   };
@@ -279,7 +321,9 @@ function onPolygon(q: V3, pts: V3[], n: V3, tol: number) {
  * face where they meet (not along it, not inside one piece); a hole that reaches another part carried on into it; solid
  * parts not overlapping (an interference), by more than a whisker; a hole with nothing in it, when the model has fixings.
  */
-export function fixingProblems(m: ModelPayload, b: BuiltModel, clashes: ModelFacts["clashes"], pairs?: [number, number][]): { errors: string[]; warnings: string[] } {
+/** exact: the CAD engine measured the finished parts against each other (checkModel), so a fixing's place in a hole it
+ *  drilled is not measured again on the plain boards, which have no such hole. */
+export function fixingProblems(m: ModelPayload, b: BuiltModel, clashes: ModelFacts["clashes"], pairs?: [number, number][], exact = false): { errors: string[]; warnings: string[] } {
   const errors: string[] = [];
   const warnings: string[] = [];
   const parts = b.parts;
@@ -301,17 +345,20 @@ export function fixingProblems(m: ModelPayload, b: BuiltModel, clashes: ModelFac
     axes.set(i, ax);
     // in a hole (or in free space) in every other part, never cutting into solid timber
     let cuts = false;
+    // (with the engine's word: a fixing in a part's plain board is in a hole the engine drilled, so it is in that part)
+    const inside = new Set<number>();
     parts.forEach((q, j) => {
       if (j === i || fix[j] || !q.polys.length || !boxesOverlap(bp.bbox, q.bbox, 1e-6)) return;
       const v = volumeOf(intersect(bp.polys, q.polys));
       if (v > Math.max(2, 0.002 * bp.volume)) {
+        if (exact) return void inside.add(j);
         errors.push(`${name(i)} cuts into ${the(j)}: there's no hole for it there.`);
         cuts = true;
       }
     });
     if (cuts) return;
     // through two parts at least, and across the face where they meet
-    const through = parts.map((_, j) => j).filter((j) => j !== i && !fix[j] && (contact(i, j)?.area ?? 0) > 1);
+    const through = parts.map((_, j) => j).filter((j) => j !== i && !fix[j] && (inside.has(j) || (contact(i, j)?.area ?? 0) > 1));
     if (!through.length) return void errors.push(`${name(i)} doesn't pass through anything: it has to go through the pieces it joins.`);
     if (through.length === 1) return void errors.push(`${name(i)} is only in ${the(through[0])}; it has to go through both pieces it joins.`);
     let crossed = false;

@@ -148,8 +148,15 @@ try {
   };
   const listed = await rpc("pebble", { jsonrpc: "2.0", id: 1, method: "tools/list" });
   const names = JSON.parse(listed.text).result.tools.map((t: { name: string }) => t.name);
-  assert.deepEqual(names.slice(0, 2), ["pc_access", "pc_ask_for_access"]);
-  assert.equal(names.length, 24, "the switch's two, then the file, command and hands tools");
+  // Listed up front: the switch's own two; the rest by name in find_tools' description, for use_tool, which reaches them
+  // only for a bot with the pc group (toolbox/core.ts, 11 December 2026).
+  assert.deepEqual(names, ["pc_access", "pc_ask_for_access"]);
+  const { listedTools } = await import("../../src/hq/toolbox/tools.js");
+  const all = listedTools("pc").map((t) => t.name);
+  assert.equal(all.length, 24, "the switch's two, then the file, command and hands tools");
+  const team = await fetch(`${toolbox}/mcp/pebble/team`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${toolboxToken("pebble")}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+  const finder = (await team.json()).result.tools.find((t: { name: string }) => t.name === "find_tools");
+  for (const name of all.slice(2)) assert.ok(new RegExp(`\\b${name}\\b`).test(finder.description), name);
   assert.equal((await rpc("drafter", { jsonrpc: "2.0", id: 1, method: "tools/list" })).status, 404, "a bot without the PC tools has no pc group");
   const busy = beginBotTurn("pebble", { job_id: `lh-pebble-${randomUUID()}`, origin: null, test: false, background: false });
   noteRequester(busy.turn.job_id!, true);

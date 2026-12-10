@@ -30,6 +30,7 @@ const Space = lazy(() => import("../space/Space").then(m => ({ default: m.Space 
   dispatchEvent(new Event("tavi:part-missing"));
   return { default: () => <div className="space-veil is-error" role="alert"><span>I couldn't load the project space. Close the app fully and open it again.</span><button className="space-btn" onClick={() => set({ space: false, spaceChip: null })}>Back to Tavi</button></div> };
 }));
+const SAVE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>';
 const EXPAND = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
 export function ItemViewer({ item, preview }: { item: Item | null; preview?: Preview | null }) {
   const host = useRef<HTMLDivElement>(null), pane = useRef<HTMLElement>(null), viewer = useRef<Zoomable | null>(null);
@@ -80,6 +81,7 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
     if (!parent || !item) return;
     const el = document.createElement("div"); el.className = "viewer-canvas"; parent.appendChild(el);
     let view: Zoomable | null = null, dead = false, wait = 0;
+    const offFns: (() => void)[] = [];
     const onView = () => {
       setZoom(view?.zoomPct ?? 100);
       report.current();
@@ -112,6 +114,32 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
         if (coming && retired.current === coming) (coming.view.destroy(), coming.el.remove(), (retired.current = null));
         el.classList.remove("is-next");
       };
+      // a STEP file of it kept on the PC (save_model as 'step'): a copy offered beside its other buttons, gone once
+      // taken (waiting for the model to draw if it hasn't yet); fetched and saved as the shared viewer's offer does, so
+      // a file the PC can't give leaves the button there to try again
+      let stepName: string | null = null;
+      const offerStep = () => {
+        const bar = el.querySelector(".m3-bar");
+        if (!bar || !stepName) return;
+        bar.querySelector(".m3-step")?.remove();
+        const name = stepName, a = document.createElement("a");
+        a.className = "m3-btn m3-step"; a.href = `/api/v2/model/${encodeURIComponent(item.id)}/step`; a.download = name;
+        a.title = `Save a copy of ${name}`; a.innerHTML = `${SAVE}<span>STEP copy</span>`;
+        a.onclick = (e) => {
+          e.preventDefault();
+          if (a.dataset.busy) return;
+          a.dataset.busy = "1";
+          void fetch(a.href).then(async (r) => {
+            if (!r.ok) throw new Error(String(r.status));
+            const url = URL.createObjectURL(await r.blob()), save = document.createElement("a");
+            save.href = url; save.download = name; save.click();
+            setTimeout(() => URL.revokeObjectURL(url), 10_000);
+            a.remove();
+          }).catch(() => delete a.dataset.busy);
+        };
+        bar.append(a);
+        stepName = null;
+      };
       const open = document.createElement("button");
       open.type = "button"; open.className = "m3-btn m3-btn--go"; open.innerHTML = `${EXPAND}<span>Open project space</span>`;
       open.onclick = () => set({ space: true });
@@ -129,12 +157,19 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
             if (kept) v.setCameraState(kept, true);
             finish();
             shown.current = v; setModel3d(v); setModelState({ apart: v.apartOn, sizes: v.sizesOn }); report.current();
+            offerStep();
           } });
         viewer.current = view;
       };
       // over the old one, let the veil show first: building a big model holds the screen for a moment
       if (coming) wait = requestAnimationFrame(() => (wait = requestAnimationFrame(() => ((wait = 0), dead || make()))));
       else make();
+      const offer = (e: Event) => {
+        const d = (e as CustomEvent<{ item_id: string; name: string }>).detail;
+        if (!dead && d?.item_id === item.id && typeof d.name === "string") ((stepName = d.name), offerStep());
+      };
+      addEventListener("tavi:model-offer", offer);
+      offFns.push(() => removeEventListener("tavi:model-offer", offer));
     }
     if (view && place?.view && item.kind !== "model") view.setView(place.view);
     viewer.current = view;
@@ -142,6 +177,7 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
     return () => {
       dead = true;
       cancelAnimationFrame(wait);
+      for (const off of offFns) off();
       if (view && place) place.save(view.getView(), item.kind === "model" ? (view as ModelView).camera() ?? null : null, sheet);
       // where it was looked at from, for the next version of it or the same one drawn again
       if (item.kind === "model" && shown.current) keep(item.id, { camera: shown.current.cameraState() });

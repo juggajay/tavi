@@ -48,6 +48,12 @@ export function askSave(itemId: string, clientId: string, as: "picture" | "glb" 
   });
 }
 
+/** A file of a model made and kept here on the PC (a STEP file): the app showing the model offers a copy of it, in the same
+ *  place as the files it makes itself ("Saved. Tap to share ..."), fetched from /api/v2/model/<item>/step. */
+export function offerSaved(itemId: string, clientId: string, as: "step", name: string) {
+  bus.emit("surface", { client_id: clientId, cmd: { cmd: "model_offer", item_id: itemId, as, name } });
+}
+
 /** Whether a save request is still waiting (the upload route checks before keeping a file it was asked for). */
 export const saveWaiting = (req: string, itemId: string) => {
   const w = waiting.get(req);

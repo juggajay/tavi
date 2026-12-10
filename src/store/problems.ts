@@ -5,11 +5,12 @@
 // owner anything; the desktop shows a quiet weekly count, and scripts/turn-usage.mjs lists them.
 import { db } from "./db.js";
 import { localDay } from "../time.js";
-import { getBot } from "../hq/bots.js";
+import { getBot, leadBot } from "../hq/bots.js";
 import { privacyReason, privateWords } from "../web/privacy.js";
 
 export const PROBLEM_KINDS = ["tool_failed", "wrong_result", "missing_tool", "missing_file", "sign_in_broken", "instructions_conflict", "other"] as const;
-export type ProblemKind = (typeof PROBLEM_KINDS)[number];
+/** model_refused is the app's own, never a bot's: OpenAI refused a model (src/guest/openaiModels.ts). */
+export type ProblemKind = (typeof PROBLEM_KINDS)[number] | "model_refused";
 type Saved = { bot: string; kind: ProblemKind; tool: string | null; detail: string; count: number; day: string; first: string; last: string };
 export type Problem = { bot: string; name: string; kind: ProblemKind; tool: string | null; detail: string; count: number; days: number; last: string };
 
@@ -33,6 +34,14 @@ export function reportProblem(input: { bot: string; kind: ProblemKind; tool?: st
   const saved: Saved = { bot: input.bot, kind: input.kind, tool, detail, count: 1, day, first: at, last: at };
   db.prepare("INSERT INTO audit_log (ts, actor, event, ref, detail) VALUES (?, 'system', 'problem.reported', ?, ?)").run(at, ref, JSON.stringify(saved));
   return { count: 1 };
+}
+
+/** OpenAI refused a model (src/guest/openaiModels.ts tells once for each model name): a line in the same list, under
+ *  the bot whose work it refused, or the lead for the app's own uses (the round table, look-ups, page pictures). The
+ *  words are the app's own, so nothing private is in them. */
+export function reportModelRefused(input: { bot: string | null; model: string; detail: string }, now = new Date()): void {
+  const bot = (input.bot && getBot(input.bot) ? input.bot : leadBot()?.id) ?? "tavi";
+  reportProblem({ bot, kind: "model_refused", tool: input.model, detail: input.detail }, now);
 }
 
 const since = (days: number, now: Date) => new Date(now.getTime() - days * 86_400_000).toISOString();

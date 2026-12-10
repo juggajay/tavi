@@ -7,6 +7,7 @@ import { getBot, toolboxToken } from "../../src/hq/bots.js";
 import { twinName, twinSecret } from "../../src/hq/toolbox/lanes.js";
 import { standingFor } from "../../src/hq/engines/standing.js";
 import { createJob } from "../../src/store/jobs.js";
+import { steerWork } from "../../src/brain/tasks.js";
 import { rowsOf } from "../../src/hq/rows.js";
 import { memoryScope } from "../../src/memory/scope.js";
 import { ScreenGuardClient } from "../../src/hq/screens/guard.js";
@@ -36,7 +37,7 @@ const engine: Engine = { kind: "hermes", ready: async () => ({ ok: true }), asyn
   });
   if (signal.aborted) { on({ type: "failed", reason: "stopped", message: "Stopped." }); return; }
   on({ type: "usage", input: 10, output: 5, engine: input.choice });
-  on({ type: "done", text: work ? repeat ? "One part is ready. [MORE]" : "The browser check is finished." : `Reply to ${input.text}`, engine: input.choice });
+  on({ type: "done", text: work ? repeat ? "One part is ready." : "The browser check is finished." : `Reply to ${input.text}`, engine: input.choice });
 } };
 const r = await rig(engine, { screenGuard: new Screens(), screenReady: async () => {} });
 const bot = () => getBot("tim")!;
@@ -85,6 +86,8 @@ try {
   assert.equal(r.hq.turns.live("tim").work?.find((w) => w.id === first.id)?.doing, "Job progress only");
   assert.equal((await tool(twinName("tim"), twinSecret("tim", "toolbox-token")!, "computers", "Cannot drive the computer")).status, 404);
   gates.get(chatId)!(); await held;
+  // One turn does a job (no [MORE] rounds since 11 December 2026); what he adds while it runs is one more turn.
+  assert.equal(steerWork(first.id, "Check the second date too."), true);
   gates.get(first.id)!();
   await until(() => seen.filter((s) => s.job === first.id).length === 2);
   assert.match(seen.at(-1)!.input.instructions, /Reply to How is it going by voice/);

@@ -94,7 +94,7 @@ export type CamState = { pos: [number, number, number]; target: [number, number,
 /** realLook: false keeps the drawn look whatever the setting says. cad: false keeps the plain blocks (a change shown
  *  before it is saved, which the PC's CAD engine has no file for); otherwise a saved model (itemId) that uses the CAD
  *  fields gets its exact shapes. */
-export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusPiece?: string; assembly?: boolean; room?: boolean; actions?: HTMLElement[]; onReady?: (v: Viewer3D) => void; onError?: (message: string) => void; make?: MakeOpts; realLook?: boolean; cad?: boolean };
+export type ViewerOpts = { title?: string; camera?: CamState; onView?: () => void; onState?: () => void; phone?: boolean; source?: string; itemId?: string; focusMark?: string; focusIndex?: number; focusParts?: number[]; focusPiece?: string; assembly?: boolean; room?: boolean; actions?: HTMLElement[]; onReady?: (v: Viewer3D) => void; onError?: (message: string) => void; make?: MakeOpts; realLook?: boolean; cad?: boolean };
 type P3 = [number, number, number];
 /** What the project space asks to see: parts lit (picked), one under the pointer, and parts hidden; the rest dim while any are lit. */
 /** marks: a change drawn before it is saved: parts that would be new, changed, and removed (those as ghosts), each in its colour. */
@@ -195,6 +195,8 @@ export class Viewer3D {
   private lookMaking: RealLook | null = null;
   /** Each part's box with what its joints added, once its exact shape is in (the plain block's until then). */
   private cadBoxes: (Box3 | undefined)[] = [];
+  /** The model with its exact shapes in, once they are drawn: what the GLB, STL and room file are made from. */
+  private exact: BuiltModel | null = null;
   private cadAbort: AbortController | null = null;
   /** Parts faded to see-through (a part asked for by its number) or ghosts (a part a change would take away): the
    *  soft shading is left out then, as it would show through them. */
@@ -380,7 +382,8 @@ export class Viewer3D {
     this.root.dataset.ready = "1";
     this.marks = analyseParts(payload, this.built).parts.map(p => p.mark);
     const piece = opts.focusPiece ? new Set(payload.arrangement?.pieces.find((p) => p.name === opts.focusPiece)?.parts) : null;
-    const lights = opts.focusMark ? (n: number) => String(this.marks[n]) === opts.focusMark && (opts.focusIndex === undefined || opts.focusIndex === n)
+    const named = opts.focusParts;
+    const lights = opts.focusMark ? (n: number) => named ? named.includes(n) : String(this.marks[n]) === opts.focusMark && (opts.focusIndex === undefined || opts.focusIndex === n)
       : piece?.size ? (n: number) => piece.has(this.parts[n].id) // a piece of an arrangement, by its name
       : null;
     if (lights) {
@@ -495,8 +498,8 @@ export class Viewer3D {
     if (this.dead) return;
     const phone = !!this.opts.phone;
     const look = new mod.RealLook(this.renderer, phone ? "phone" : "desktop", Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
-    // (the dowels a joint adds come with the exact shapes, in hardwood: its pictures are fetched with the rest)
-    const dowels = this.wantsCad() && this.payload.parts.some((p) => p.joints?.some((j) => j.kind === "dowels"));
+    // (the dowels a joint adds, a mitre's too, come with the exact shapes, in hardwood: its pictures are fetched with the rest)
+    const dowels = this.wantsCad() && this.payload.parts.some((p) => p.joints?.some((j) => j.kind === "dowels" || (j.kind === "mitre" && j.dowels !== undefined)));
     const used = [...new Set([...this.parts.flatMap((v) => v.kinds), ...(dowels ? (["hardwood"] as const) : [])])];
     if (!(await look.load(used)) || this.dead) {
       look.dispose();
@@ -570,8 +573,9 @@ export class Viewer3D {
     this.root.dataset.cad = "loading";
     this.cadAbort = new AbortController();
     let r: Awaited<ReturnType<typeof import("./cad-view")["fetchCad"]>>;
+    let mod: typeof import("./cad-view") | undefined;
     try {
-      const mod = await import("./cad-view");
+      mod = await import("./cad-view");
       if (this.dead) return;
       r = await mod.fetchCad(itemId, this.payload, this.cadAbort.signal);
     } catch {
@@ -585,6 +589,7 @@ export class Viewer3D {
       return;
     }
     this.useCad(r.parts);
+    this.exact = mod!.withCadMeshes(this.built, r.parts);
     this.root.dataset.cadBytes = String(r.bytes);
   }
   /** One plain line under the model (where its note is), once. */
@@ -669,8 +674,10 @@ export class Viewer3D {
     this.root.dataset.lit = lit.join(","); this.renderer.shadowMap.needsUpdate = true; this.request();
   }
 
-  /** The true-size room file, as it has always been made (the one saved on the PC). */
-  async usdz() { return roomFile(this.payload, {}, this.built); }
+  /** What the files are made from: the exact shapes once they are drawn, else the plain blocks. */
+  private drawnBuild() { return this.exact ?? this.built; }
+  /** The true-size room file (the one saved on the PC), of what is drawn. */
+  async usdz() { return roomFile(this.payload, {}, this.drawnBuild()); }
   /** See it in the room: one button, which opens the sheet of choices (room-sheet.ts) with the link into Apple's viewer
    *  at its foot. The first time it opens, the true-size file is saved on the PC and offered, as before the sheet. */
   private addRoomButton() {
@@ -683,10 +690,10 @@ export class Viewer3D {
       button.setAttribute("aria-expanded", "true");
       this.roomSheet = openRoomSheet(this.root, {
         payload: this.payload,
-        built: this.built,
+        built: this.drawnBuild(),
         looking: () => { const v = this.camera.position.clone().sub(this.controls.target); return [v.x, v.y]; },
         picture: () => this.blob(this.shoot(192, 192, null, false)),
-        file: (o) => roomFile(this.payload, o, this.built),
+        file: (o) => roomFile(this.payload, o, this.drawnBuild()),
         save: () => (this.roomSaved ??= this.saveRoom().catch((e) => { this.roomSaved = null; throw e; })),
       }, () => {
         this.roomSheet = null;
@@ -1222,7 +1229,7 @@ export class Viewer3D {
     return this.blob(this.shoot(Math.round(r.width * k), Math.round(r.height * k), null, this.sizesOn));
   }
   /** The model put together, its meshes only, for a 3D file. glb: metres and y up, as glTF wants; stl: millimetres, z up.
-   *  The files keep the drawn look's materials, as before the real look. */
+   *  The files keep the drawn look's materials, as before the real look, and the shapes drawn: the exact ones once in. */
   private exportRoot(gltf: boolean) {
     const root = new THREE.Group();
     root.name = this.opts.title ?? "Model";
@@ -1236,7 +1243,7 @@ export class Viewer3D {
       const mesh = p.group.children.find((c) => (c as THREE.Mesh).isMesh) as THREE.Mesh | undefined;
       if (!mesh) continue;
       // the shape's own attributes only (the real look's eased-edge ones stay out of the file)
-      const src = this.built.parts[p.index].mesh!, g = new THREE.BufferGeometry();
+      const src = this.drawnBuild().parts[p.index].mesh!, g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.BufferAttribute(src.positions, 3));
       g.setAttribute("normal", new THREE.BufferAttribute(src.normals, 3));
       g.setAttribute("uv", new THREE.BufferAttribute(src.uvs, 2));
@@ -1267,6 +1274,12 @@ export class Viewer3D {
       await Promise.all(
         pics.map((b, n) => fetch(`/api/v2/model/${encodeURIComponent(itemId)}/pictures?req=${encodeURIComponent(cmd.req)}&n=${n}&view=${cmd.views[n]}`, { method: "POST", headers: { "Content-Type": "image/png" }, body: b })),
       );
+      return;
+    }
+    if (cmd.cmd === "model_offer") {
+      // a file kept on the PC (a STEP file from the CAD engine): a copy offered as the ones made here are
+      const r = await fetch(`/api/v2/model/${encodeURIComponent(itemId)}/step`).catch(() => null);
+      if (r?.ok && !this.dead) this.offer(await r.blob(), cmd.name);
       return;
     }
     if (cmd.cmd === "model_save") {
