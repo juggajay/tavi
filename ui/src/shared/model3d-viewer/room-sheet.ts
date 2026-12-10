@@ -62,7 +62,7 @@ export function openRoomSheet(layer: HTMLElement, host: RoomHost, done: () => vo
     `<div class="rs-turns" role="group" aria-labelledby="${id}-face"><button type="button" class="rs-look" data-look aria-pressed="true">As I'm looking at it now</button>` +
     `<button type="button" class="rs-turn" data-turn="15" aria-label="Turn 15° anticlockwise">${TURN_ICON.left}15°</button><button type="button" class="rs-turn" data-turn="-15" aria-label="Turn 15° clockwise">${TURN_ICON.right}15°</button>` +
     `<button type="button" class="rs-turn" data-turn="90" aria-label="Turn 90° anticlockwise">${TURN_ICON.left}90°</button><button type="button" class="rs-turn" data-turn="-90" aria-label="Turn 90° clockwise">${TURN_ICON.right}90°</button></div></div></div>` +
-    `<div class="rs-part">${toggle("buttons", "Buttons in the room (trial)")}<p class="rs-note">Discs by the model turn it, move it and change its size when you tap them. Untried: they may do nothing yet.</p></div>` +
+    `<div class="rs-part">${toggle("buttons", "Buttons in the room (trial)")}<p class="rs-note">Discs on the floor in front of the model turn it, move it and change its size when you tap them. Better on a big model than a small one.</p></div>` +
     `<p class="rs-note rs-saved" role="status"></p>` +
     `</div>` +
     `<footer class="rs-foot"><a class="rs-go" rel="ar" aria-disabled="true" data-ready="0"><img alt="" width="34" height="34"><span class="rs-go-words">Preparing…</span></a></footer>`;

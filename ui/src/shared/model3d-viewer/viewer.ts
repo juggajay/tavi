@@ -254,16 +254,22 @@ export class Viewer3D {
     this.overlay.style.visibility = "hidden";
     canvas.after(this.overlay);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const room = new RoomEnvironment();
-    this.env = pmrem.fromScene(room, 0.04).texture;
-    room.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (m.isMesh) (m.geometry.dispose(), (m.material as THREE.Material).dispose());
-    });
-    pmrem.dispose();
+    this.env = this.roomLight();
     this.scene.environment = this.env;
     this.scene.environmentIntensity = 0.75;
+    // A phone takes a page's graphics away when it has many open or the app goes to the background, and gives them
+    // back empty. Pictures are sent again by themselves, but the room's light and the shadow are made on the graphics
+    // card and came back black: everything the key light doesn't reach went black (legs and aprons under a table
+    // top). When the graphics come back, both are made again.
+    canvas.addEventListener("webglcontextrestored", () => {
+      if (this.dead) return;
+      this.env.dispose();
+      this.env = this.roomLight();
+      this.scene.environment = this.env;
+      this.renderer.shadowMap.needsUpdate = true;
+      this.root.dataset.restored = String(Number(this.root.dataset.restored ?? 0) + 1);
+      this.request();
+    });
     this.tex = new TextureCache(Math.min(8, this.renderer.capabilities.getMaxAnisotropy()));
 
     // The model: one group per part (its mesh and its edge lines), so pulling apart moves both.
@@ -444,6 +450,18 @@ export class Viewer3D {
     this.fill.intensity = real ? real.fill : DRAWN.fill;
     this.scene.environmentIntensity = real ? real.env : DRAWN.env;
     this.fitShadow();
+  }
+  /** The room's soft light and reflections: three's RoomEnvironment, worked out once on the graphics card. */
+  private roomLight(): THREE.Texture {
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const room = new RoomEnvironment();
+    const env = pmrem.fromScene(room, 0.04).texture;
+    room.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) (m.geometry.dispose(), (m.material as THREE.Material).dispose());
+    });
+    pmrem.dispose();
+    return env;
   }
   /** The key light's shadow reaches ±1.1 R about the model's centre (the whole model, from any side) and far enough that
    *  the floor within that reach never meets its far end (R 5 unless the light is low enough to need more): the real
