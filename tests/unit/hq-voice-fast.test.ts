@@ -58,7 +58,7 @@ try {
   };
 
   // Off by default: the call's session is made with exactly the words it always had.
-  assert.equal(getSettings()["voice.fast_talk"], false); assert.equal(getSettings()["voice.quick_thinking"], false);
+  assert.equal(getSettings()["voice.fast_talk"], false); assert.equal(getSettings()["conversation.quick_thinking"], false);
   const plain = await startCall();
   assert.deepEqual(Object.keys(plain).sort(), ["audio", "delegation", "instructions", "model"]);
   assert.equal(plain.instructions, teamVoiceInstructions("Pebble"), "off: the same words as before");
@@ -128,7 +128,7 @@ try {
   refreshBriefing();
   assert.equal(events.slice(briefed).filter((e) => e.type === "session.instructions.append").length, 1, "nothing new: nothing sent");
 
-  // Quicker thinking: off, his call turn thinks at the bot's own effort; on, at medium at most. Typed turns are untouched.
+  // Quicker thinking: off, his call turn thinks at the bot's own effort; on, at medium at most, typed lines as well.
   const ownEffort = getBot("pebble")!.primary.effort;
   assert.equal(ownEffort, "high", "the bots think at high by default");
   assert.equal(check.call, true); assert.equal(check.choice.effort, "high", "off: the bot's own effort, as before");
@@ -142,7 +142,8 @@ try {
   const typed = await r.request("/bots/pebble/messages", "POST", { text: "And on Saturday?" });
   assert.ok(typed.status < 300, typed.text);
   await until(() => inputs.at(-1) !== quick);
-  assert.equal(inputs.at(-1)!.call, undefined); assert.equal(inputs.at(-1)!.choice.effort, ownEffort, "typed: the bot's own effort");
+  // (since later on 11 December quicker thinking covers his typed lines too: hq-voice-effort.test.ts)
+  assert.equal(inputs.at(-1)!.call, undefined); assert.equal(inputs.at(-1)!.choice.effort, "medium", "typed: medium too");
 
   // He asks to go back: the next call is made as before.
   assert.equal((await answer({ fast_talk: false, quick_thinking: false })).fast_talk, false);

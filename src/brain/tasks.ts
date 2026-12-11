@@ -78,9 +78,10 @@ export const runningTaskCount = () => (db.prepare("SELECT COUNT(*) n FROM jobs W
  * the conversation turn it was started in, whose record it starts from; open: what it makes opens on the asker's screen
  * (as a conversation turn's would, so it can look at it), rather than only being listed. ownerAsked: the turn that started
  * it was his own request (toolbox/turns.ts ownersOwnRequest), so the work counts as his while it runs; a turn from another
- * bot, a routine or the system can start work too, but that work is never his own request.
+ * bot, a routine or the system can start work too, but that work is never his own request. thinkHarder: the request that
+ * started it asked to think harder (hq/turns/effort.ts), so the work thinks at the most the bot can too.
  */
-export type TaskSpec = { id: string; title: string; brief: string; origin: Origin | null; understood?: string; howLong?: string; fromTurn?: string | null; open?: boolean; ownerAsked?: boolean };
+export type TaskSpec = { id: string; title: string; brief: string; origin: Origin | null; understood?: string; howLong?: string; fromTurn?: string | null; open?: boolean; ownerAsked?: boolean; thinkHarder?: boolean };
 type Runner = (t: TaskSpec, signal: AbortSignal) => Promise<void>;
 let runner: Runner | null = null;
 /** brain.ts registers how a task is run (it owns the model sessions and tools). */
@@ -112,7 +113,7 @@ export function workDoing(jobId: string, doing: string) {
 /** Hand work to the background. Returns its job id at once. */
 export function startTask(t: Omit<TaskSpec, "id">): string {
   const id = createJob("task", t.title.slice(0, 120), t.brief);
-  db.prepare("UPDATE jobs SET summary = ? WHERE id = ?").run(JSON.stringify({ origin: t.origin, ...(t.understood ? { understood: t.understood } : {}), ...(t.howLong ? { how_long: t.howLong } : {}), ...(t.fromTurn ? { from_turn: t.fromTurn } : {}), ...(t.ownerAsked !== undefined ? { owner_asked: t.ownerAsked } : {}) }), id);
+  db.prepare("UPDATE jobs SET summary = ? WHERE id = ?").run(JSON.stringify({ origin: t.origin, ...(t.understood ? { understood: t.understood } : {}), ...(t.howLong ? { how_long: t.howLong } : {}), ...(t.fromTurn ? { from_turn: t.fromTurn } : {}), ...(t.ownerAsked !== undefined ? { owner_asked: t.ownerAsked } : {}), ...(t.thinkHarder ? { think_harder: true } : {}) }), id);
   audit("brain", "task.started", id, { title: t.title, ...(t.understood ? { understood: t.understood } : {}) });
   queue.push({ id, ...t });
   bus.emit("activity");

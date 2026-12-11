@@ -17,11 +17,15 @@ import { HermesEngine, BuiltinEngine, limits, standingFor } from "./engines/inde
 import type { HermesOptions } from "./engines/hermes.js";
 import { hermesPin } from "./engines/pin.js";
 import { endJobAllow } from "./engines/approvals.js";
+import { setTaskSwitch } from "../broker/broker.js";
+import { ownersOwnRequest } from "./toolbox/turns.js";
+import type { TurnCtx } from "../brain/turn.js";
 import { getSettings } from "../store/settings.js";
 import { logConversation } from "../store/log.js";
 import { toolboxAccess } from "./toolbox/access.js";
 import { startToolbox, wslHostAddress, hermesMcpServers, ALL_SERVERS, beginBotTurn, endBotTurn, botTurn, noteBuiltinTool } from "./toolbox/index.js";
-import { createTurns, quickChoice, type Ask, type TurnResult } from "./turns/index.js";
+import { createTurns, type Ask, type TurnResult } from "./turns/index.js";
+import { deepChoice, turnChoice } from "./turns/effort.js";
 import { sentPictures, picturesGiven } from "./turns/pictures.js";
 
 /** The engine version this app is set up and checked against: read from box/install-hermes.sh, which installs exactly
@@ -265,9 +269,10 @@ export class Hq extends EventEmitter {
             await this.setups.get(b.id);
             const current = getBot(b.id);
             if (current) { b = { ...b, computer: current.computer, primary: current.primary, fallbacks: current.fallbacks }; input = { ...input, choice: current.primary }; }
-            // voice.quick_thinking (off by default): his own words on a call think at medium at most; work taken away,
-            // hand-overs and routines keep the bot's own effort. Off: the bot's own effort, as before.
-            if (input.call && !managed && getSettings()["voice.quick_thinking"]) input = { ...input, choice: quickChoice(input.choice) };
+            // How hard it thinks (turns/effort.ts), from the bot as it is now: his own line thinks at medium at most with
+            // conversation.quick_thinking on, and at the most it can when the line asks to think harder; work taken away,
+            // hand-overs and routines keep the bot's own effort.
+            if (current && !managed) input = { ...input, choice: turnChoice(current, { own: input.own, deeper: input.deeper }) };
             const lane = conversationLane(b, [...this.workRuns.values()].some((r) => r.bot === b.id));
             this.chatLanes.set(b.id, lane);
             if (lane === "work") this.quietTurns.stop(b.id);
@@ -406,6 +411,8 @@ export class Hq extends EventEmitter {
   }
   async start() {
     seedTeam();
+    // His yes for the whole task on Tavi's own cards holds only while the safety switch is open (broker.ts TaskWide).
+    setTaskSwitch(() => this.guard.level() === "open");
     // Drawings a bot brought in and the owner had not answered before a restart are removed now (drawings/bringIn.ts).
     // A result that arrives after the bot's request has ended goes into its conversation as a short line.
     this.offBringIn = installBringIn({
@@ -498,6 +505,8 @@ export class Hq extends EventEmitter {
       allowed: mayHaveAccess,
       pinSet: () => safetyOf(this.state).pinSet,
       name: (bot) => getBot(bot)?.name ?? "The bot",
+      // Lasting the task: his own requests running now for this bot (access.ts stillFinishing).
+      ownTasks: (bot) => (["chat", "work"] as const).map((lane) => botTurn(bot, lane)).filter((ctx): ctx is TurnCtx => !!ctx && !ctx.test && ownersOwnRequest(ctx)),
       changed: () => {
         if (publishing) return;
         publishing = true;
@@ -977,7 +986,9 @@ export class Hq extends EventEmitter {
     db.prepare("UPDATE jobs SET summary=? WHERE id=?").run(JSON.stringify({ ...kept, bot: botId }), spec.id);
     // Whether the engine's command questions in this job reach him as a card (engines/approvals.ts): said to the bot up
     // front, so it never takes an automatic refusal for his "no".
+    // His own job runs them with no card (11 December 2026), unless he has asked to be asked each time.
     const commandWords = run.test ? "This is a practice job, so a command the engine asks about is refused automatically, with no card: the owner is not asked and has not said no."
+      : kept.owner_asked === true && !getSettings()["commands.ask_each_time"] ? "He asked for this job, so a command on your own computer needs no permission: do the work, then check it."
       : kept.owner_asked === true ? "A command the engine asks about in this job goes to the owner as a permission card, on his phone too (Allow for this job, Just this once, or No): wait for his answer. If no answer comes in time, the command did not run and he did not say no."
       : "The owner did not start this job himself, so a command the engine asks about is refused automatically, with no card: he is not asked and has not said no. Do what you can without it, and say in your answer what you wanted to run.";
     this.publishWork(botId);
@@ -1045,14 +1056,17 @@ export class Hq extends EventEmitter {
         const commands = current.engine === "hermes" && getSettings()["engine.route"] === "sessions" ? `${commandWords}\n` : "";
         const instructions = `${recent}\n\n${WORK_GO(spec.title, spec.understood ?? spec.brief, minutes)}\n\n${clock}\n${commands}Do the whole job in this turn, then give the finished result in plain words, including the key facts.\n${run.messages.splice(0).map((s) => `The owner added: ${s}`).join("\n")}`;
         let ended = false, ran = false;
-        const record = turnRecorder({ bot: botId, lane: "work", choice: current.primary, test: run.test, ref: spec.id, round: step + 1 });
+        // Work started from a request that asked to think harder thinks at the most the bot can (turns/effort.ts); other
+        // work keeps the bot's own effort. The record keeps the effort it used.
+        const asked = kept.think_harder === true ? deepChoice(current) : current.primary;
+        const record = turnRecorder({ bot: botId, lane: "work", choice: asked, test: run.test, ref: spec.id, round: step + 1 });
         // This turn's own stop: the job's (a limit keeps its name) or "the quick version, now".
         const stopTurn = new AbortController(), passOn = () => stopTurn.abort(run.controller.signal.reason);
         turnStop = stopTurn; hurried = false;
         run.controller.signal.addEventListener("abort", passOn, { once: true });
         await this.withBot(botId, stopTurn.signal, () => { ran = true; return base.run(current, {
           text: step ? "The owner added to this job while you worked (above). Take it in, then give the finished result." : spec.brief,
-          instructions, conversation, choice: current.primary, lane,
+          instructions, conversation, choice: asked, lane,
         }, (e) => {
           record.event(e);
           const stepLabel = e.type === "tool" ? workSteps?.tool({ ...e, id: `${step}:${e.id}` }) : undefined;
@@ -1158,7 +1172,7 @@ export class Hq extends EventEmitter {
     this.offWays();
     this.offModels();
     this.offLogins();
-    this.closed = true; this.offGuard(); this.offTeam?.(); this.offProactive?.(); this.offBringIn?.();
+    this.closed = true; this.offGuard(); this.offTeam?.(); this.offProactive?.(); this.offBringIn?.(); setTaskSwitch(null);
     this.pc?.close(); this.pc = undefined;
     await connectionsService().close();
     await this.emergencyStop();

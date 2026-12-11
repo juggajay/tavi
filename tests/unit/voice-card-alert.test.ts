@@ -11,7 +11,7 @@ const until = async (ok: () => boolean, ms = 8000) => {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) if (ok()) return;
   throw new Error("timed out");
 };
-const CARD = "Pebble wants to run a command on its own computer. The permission card is waiting on your phone: tap your answer there.";
+const CARD = "Pebble wants to delete some of its own working files. The permission card is waiting on your phone: tap your answer there.";
 const commentary = (sent: Record<string, unknown>[]) => sent.filter((e) => e.type === "session.commentary.append");
 const alerts = () => (db.prepare("SELECT ref, detail FROM audit_log WHERE event = 'commentary' ORDER BY id").all() as { ref: string; detail: string }[])
   .map((r) => ({ ref: r.ref, ...JSON.parse(r.detail) })).filter((r) => r.kind === "alert");

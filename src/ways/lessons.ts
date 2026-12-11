@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { db, newId, nowIso } from "../store/db.js";
 import { getBot } from "../hq/bots.js";
-import { registerOperation, requestOperationApproval } from "../broker/broker.js";
+import { approvalNote, registerOperation, requestOperationApproval } from "../broker/broker.js";
+import { ownersOwnRequest } from "../hq/toolbox/turns.js";
 import { ownerRequested } from "../hq/turns/requester.js";
 import type { TurnCtx } from "../brain/turn.js";
 import type { Lesson } from "./shape.js";
@@ -51,6 +52,7 @@ function room(bot: string, key: string) {
 const grantShape = LESSON_INPUT.extend({ bot: z.string(), scope: z.string() }).strip();
 registerOperation("team.lesson", {
   account: "Tavi",
+  // a lesson is never covered by a yes for the whole task (broker.ts TaskWide): it lasts beyond the task
   view: grant => {
     const g = grantShape.parse(grant);
     return { subject: "Keep a lesson for next time?", rows: [{ label: "Bot", value: getBot(g.bot)?.name ?? g.bot }, { label: "Next time", value: g.rule }, { label: "You said", value: g.prompted }] };
@@ -80,8 +82,9 @@ export function proposeLesson(ctx: TurnCtx, value: unknown) {
     if (g.scope === scope && lessonKey(g.rule) === key) throw new Error(row.status === "rejected" ? "That lesson was declined. Do not raise it again in this conversation." : "That lesson is already waiting for the owner's tap.");
   }
   if (ctx.test) return { message: "This is a test turn. No lesson was proposed or kept." };
-  const approval = requestOperationApproval("team.lesson", { ...input, bot: bot.id, scope }, { jobId: ctx.turn.job_id ?? undefined });
-  return { approval: approval.id, message: "The owner can keep or bin this lesson. If declined, do not raise the same lesson again in this conversation." };
+  const approval = requestOperationApproval("team.lesson", { ...input, bot: bot.id, scope }, { jobId: ctx.turn.job_id ?? undefined, own: ownersOwnRequest(ctx) });
+  return approval.allowed ? { approval: approval.id, ...approvalNote(approval) }
+    : { approval: approval.id, message: "The owner can keep or bin this lesson. If declined, do not raise the same lesson again in this conversation." };
 }
 export function lessonWords(bot: string) {
   const lessons = lessonsFor(bot);

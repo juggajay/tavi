@@ -255,6 +255,8 @@ function settleDraft(approvalId: string, status: DraftPayload["status"], message
 onBrokerEvent((e) => {
   if (e.type === "approval") {
     const v = e.approval;
+    // Covered by his yes for the whole task (broker.ts TaskWide): no card on either app; its outcome is told below.
+    if (v.allowed) return;
     const title = v.kind === "email" ? (v.subject || `Email to ${v.to.join(", ")}`) : v.subject;
     let item = e.replaces ? draftItemFor(e.replaces) : null;
     if (item) {
@@ -285,7 +287,7 @@ onBrokerEvent((e) => {
       : o.status === "failed" || o.status === "unknown" ? "failed"
       : null; // refused: a wrong nonce or a second tap; the draft stays as it was
     if (status) settleDraft(o.approvalId, status, o.message);
-    const note = `System: the user ${e.outcome.status === "rejected" ? "declined" : "acted on"} approval ${e.outcome.approvalId}. Result: ${e.outcome.message}`;
+    const note = `System: ${e.outcome.status === "rejected" ? "the user declined" : e.outcome.allowed ? "under the user's yes for the whole task," : "the user acted on"} approval ${e.outcome.approvalId}. Result: ${e.outcome.message}`;
     remember(note);
     logConversation("system", "system", e.outcome.message);
     live.sideband?.send({ type: "session.instructions.append", delegation_id: null, content: `Status update for this conversation: ${e.outcome.message}` });
@@ -1625,7 +1627,8 @@ wss.on("connection", (ws) => {
         return;
       }
       if (msg.type === "decide" && typeof msg.id === "string" && typeof msg.nonce === "string" && (msg.decision === "approve" || msg.decision === "reject")) {
-        void decide(msg.id, msg.nonce, msg.decision);
+        // (scope "task": his Allow for this task, which the broker honours only where it may: broker.ts allowForTask)
+        void decide(msg.id, msg.nonce, msg.decision, msg.decision === "approve" && msg.scope === "task" ? "task" : undefined);
         return;
       }
       if (msg.type === "screen" && me.v === 2) {

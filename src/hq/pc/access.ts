@@ -3,6 +3,14 @@
 // taps Close, when the bot closes it, when its time runs out, when Tavi restarts, when the safety switch leaves open,
 // when he opens it for another bot, and when the bot leaves the team or loses its PC tools. Its time is also checked on
 // every call. Whatever is running stops at once: the file, command and hands parts listen with onClose.
+//
+// Lasting the task (11 December 2026: "If it's doing something on my computer and I have to give it permission, I want to
+// give permission for the whole task"): when its time runs out while a request of his own is still running for that bot
+// (his conversation turn, or work he asked for), it is not cut off halfway. It stays open for those requests only, and
+// closes the moment none of them is still running, or at the latest when as long again as he chose has passed (30
+// minutes at most). Nothing else gets in: a new message, new work, a routine or another bot finds it closed. If nothing
+// of his is running when the time is up, it closes then, as before. It never opens by itself, and "Until I close it" is
+// unchanged.
 import { randomBytes } from "node:crypto";
 import type { TurnCtx } from "../../brain/turn.js";
 import type { SafetyLevel } from "../contract.js";
@@ -41,7 +49,13 @@ export type SwitchDeps = {
   /** A line in the bot's conversation (an ask, or his taking the mouse and keyboard). */
   notice?(bot: string, text: string): void;
   name?(bot: string): string;
+  /** The bot's requests of his own running now (his conversation turn, work he asked for), for lasting the task. None
+   *  given: access closes when its time is up, whatever is running. */
+  ownTasks?(bot: string): TurnCtx[];
 };
+
+/** Lasting the task: how often it looks whether his task is done, and the most it may run on past his chosen time. */
+export const finishTimes = { pollMs: 1_000, maxMs: 30 * 60_000 };
 
 /** Tests move these; nothing else does. */
 export const askTimes = { waitMs: 120_000, pollMs: 500 };
@@ -55,6 +69,8 @@ export class PcSwitch implements PcAccess {
   private openers = new Set<(g: Grant) => void>();
   private waiting: { id: string; end: (why: AskEnd) => void } | null = null;
   private lines = 0;
+  /** Its time ran out while these requests of his were running: open for them only, until cap at the latest. */
+  private finishing: { held: Set<TurnCtx>; cap: number } | null = null;
   hands: Hands = { ...idle };
   asked: Asked | null = null;
   constructor(private deps: SwitchDeps) {}
@@ -63,11 +79,38 @@ export class PcSwitch implements PcAccess {
   check(): void {
     const g = this.grant;
     if (!g) return;
-    if (g.until !== null && this.deps.now() >= g.until) this.close("timer");
-    else if (this.deps.level() !== "open") this.close("safety");
+    if (this.deps.level() !== "open") this.close("safety");
     else if (!this.deps.allowed(g.bot)) this.close("bot-gone");
+    else if (g.until !== null && this.deps.now() >= g.until && !this.stillFinishing(g)) this.close("timer");
   }
-  current(): Grant | null { this.check(); return this.grant ? { ...this.grant } : null; }
+  /**
+   * Its time is up: whether it stays open a little longer for his task. Only for requests of his that were already
+   * running when the time ran out (held then, never added to), only while at least one of them is still running and his
+   * own, and never past the cap.
+   */
+  private stillFinishing(g: Grant): boolean {
+    if (g.until === null) return false;
+    const now = this.deps.now();
+    if (!this.finishing) {
+      const running = this.deps.ownTasks?.(g.bot) ?? [];
+      if (!running.length) return false;
+      const cap = g.until + Math.min(g.until - g.openedAt, finishTimes.maxMs);
+      if (now >= cap) return false;
+      this.finishing = { held: new Set(running), cap };
+      try { record.finish(record.line(g, { bot: g.bot, job: null, tool: "access", kind: "look", words: "Its time ran out while his task was running: kept open for that task only, then it closes", at: now }), true, 0); }
+      catch { /* the record is history */ }
+      this.deps.notice?.(g.bot, `Its time with your PC is up, so ${this.deps.name?.(g.bot) ?? "the bot"} is only finishing the task it was doing. Access closes the moment that is done.`);
+      this.cancelTimer?.();
+      const look = () => { if (this.grant === g) { this.check(); if (this.grant === g) this.cancelTimer = this.deps.later(look, finishTimes.pollMs); } };
+      this.cancelTimer = this.deps.later(look, finishTimes.pollMs);
+      this.deps.changed();
+      return true;
+    }
+    if (now >= this.finishing.cap) return false;
+    const live = new Set(this.deps.ownTasks?.(g.bot) ?? []);
+    return [...this.finishing.held].some((ctx) => live.has(ctx));
+  }
+  current(): Grant | null { this.check(); return this.grant ? { ...this.grant, ...(this.finishing ? { finishing: true } : {}) } : null; }
   /** The switch's own clock, for the words about time left. */
   now(): number { return this.deps.now(); }
 
@@ -80,8 +123,8 @@ export class PcSwitch implements PcAccess {
     const now = this.deps.now();
     const g: Grant = { id: `acc_${randomBytes(8).toString("hex")}`, bot: o.bot, level: o.level, openedAt: now, until: o.minutes ? now + o.minutes * 60_000 : null, from: o.from };
     record.opened(g);
-    this.grant = g; this.hands = { ...idle }; this.lines = 0;
-    if (g.until !== null) this.cancelTimer = this.deps.later(() => { if (this.grant === g) this.close("timer"); }, g.until - now);
+    this.grant = g; this.hands = { ...idle }; this.lines = 0; this.finishing = null;
+    if (g.until !== null) this.cancelTimer = this.deps.later(() => { if (this.grant === g) this.check(); }, g.until - now);
     if (this.asked?.bot === g.bot) this.endAsk("opened");
     this.deps.changed();
     for (const fn of [...this.openers]) { try { fn({ ...g }); } catch { /* access is open whatever a listener does */ } }
@@ -93,7 +136,7 @@ export class PcSwitch implements PcAccess {
   close(why: Closed): Grant | null {
     const g = this.grant;
     if (!g) return null;
-    this.grant = null; this.cancelTimer?.(); this.cancelTimer = undefined; this.hands = { ...idle };
+    this.grant = null; this.cancelTimer?.(); this.cancelTimer = undefined; this.hands = { ...idle }; this.finishing = null;
     try { record.closed(g, why, this.deps.now()); } catch { /* the record failing never keeps access open */ }
     for (const stop of [...this.closers]) { try { stop({ ...g }, why); } catch { /* every listener is told */ } }
     try { this.deps.closed?.({ ...g }, why); } catch { /* as above */ }
@@ -103,11 +146,15 @@ export class PcSwitch implements PcAccess {
 
   gate(ctx: TurnCtx, need: Level): Gate {
     this.check();
-    const result = gateFor(this.grant, ctx, need, { now: this.deps.now(), safety: this.deps.level() });
+    // While finishing, only the requests that were running when its time ran out get in: for them, until the cap.
+    const grant = this.grant && this.finishing?.held.has(ctx) ? { ...this.grant, until: this.finishing.cap, finishing: true } : this.grant;
+    const result = gateFor(grant, ctx, need, { now: this.deps.now(), safety: this.deps.level() });
     // A refusal while access is open goes in the record, so he can see what was turned away. Never for a test turn.
     if (!result.ok && this.grant && !ctx.test && result.refusal !== "safety") {
       const words = result.refusal === "not-his" ? "Refused: not his own request (a routine, a quiet look or another bot)"
-        : result.refusal === "too-low" ? "Refused: it needs more than was opened" : "Refused: access is open for another bot";
+        : result.refusal === "too-low" ? "Refused: it needs more than was opened"
+        : this.finishing && this.grant.bot === ctx.bot ? "Refused: its time is up; it was open only to finish the task already running"
+        : "Refused: access is open for another bot";
       try { this.note(this.grant, ctx, "gate", "refused", words).done(true); } catch { /* the refusal stands */ }
     }
     return result.ok ? { ok: true, grant: { ...result.grant } } : { ok: false, why: result.why };
@@ -181,9 +228,9 @@ export class PcSwitch implements PcAccess {
 
   view(): AccessView {
     this.check();
-    const left = this.grant?.until != null ? Math.max(0, this.grant.until - this.deps.now()) : null;
+    const left = this.grant?.until != null ? Math.max(0, (this.finishing?.cap ?? this.grant.until) - this.deps.now()) : null;
     const choice = handsChoice();
-    return { grant: this.grant ? { ...this.grant } : null, asked: this.asked ? { ...this.asked } : null, hands: { ...this.hands }, pinSet: this.deps.pinSet(), recorded: this.lines, left,
+    return { grant: this.grant ? { ...this.grant, ...(this.finishing ? { finishing: true } : {}) } : null, asked: this.asked ? { ...this.asked } : null, hands: { ...this.hands }, pinSet: this.deps.pinSet(), recorded: this.lines, left,
       handsMode: choice.mode, cuaReady: choice.path !== "" && cuaPathOk(choice.path) };
   }
 }

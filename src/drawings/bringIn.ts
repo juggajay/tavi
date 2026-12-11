@@ -261,7 +261,7 @@ type Grant = {
 };
 
 /** Put a checked, held file in front of the owner. The approval waits 30 minutes; the file goes if he says no. */
-export function askOwner(r: Received & { pages: number }, o: { name: string; set: SetChoice; source: Source; bot: { id: string; name: string }; jobId: string | null; fromJob?: string }): ApprovalView {
+export function askOwner(r: Received & { pages: number }, o: { name: string; set: SetChoice; source: Source; bot: { id: string; name: string }; jobId: string | null; fromJob?: string; own?: boolean }): ApprovalView {
   const grant: Grant = {
     held: r.id, sha256: r.sha256, size: r.size, pages: r.pages, name: o.name, set: o.set.name, folder: o.set.folder, new_set: o.set.isNew,
     same_name: sameName(o.set, o.name), bot: o.bot.id, bot_name: o.bot.name, ...o.source, ...(o.fromJob ? { from_job: o.fromJob } : {}),
@@ -271,7 +271,8 @@ export function askOwner(r: Received & { pages: number }, o: { name: string; set
   entry.timer.unref();
   held.set(r.id, entry);
   try {
-    const view = requestOperationApproval(OPERATION, grant, { jobId: o.jobId ?? undefined, waitMs: OWNER_WAIT });
+    // own: his own request (the caller checked), so his yes for the whole task may cover it (broker.ts TaskWide)
+    const view = requestOperationApproval(OPERATION, grant, { jobId: o.jobId ?? undefined, waitMs: OWNER_WAIT, own: o.own });
     entry.approval = view.id;
     audit("system", "drawings.held", view.id, { bot: o.bot.id, set: o.set.name, size: r.size, pages: r.pages, host: o.source.host, sha256: r.sha256.slice(0, 16) });
     return view;
@@ -415,6 +416,9 @@ async function addToLibrary(g: Grant, approvalId: string) {
 
 registerOperation(OPERATION, {
   account: "Drawings",
+  // a yes for the whole task may cover the other drawings brought in in it (broker.ts TaskWide): each is added, never
+  // replacing a file already there
+  task: { kind: "drawings brought in" },
   view: (grant) => view(grant as unknown as Grant),
   run: (grant, approvalId) => addToLibrary(grant as unknown as Grant, approvalId),
   declined: "Nothing was added. The copy that was waiting has been removed.",

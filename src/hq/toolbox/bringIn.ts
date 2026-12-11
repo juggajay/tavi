@@ -83,6 +83,8 @@ async function whileArriving<T>(bot: string, work: () => Promise<T>): Promise<T>
 /** Everything of this bot's waiting: open addresses, files arriving, and files waiting for the owner. */
 const waitingFor = (bot: string) => { expire(); return slots.filter((s) => s.bot === bot).length + (arriving.get(bot) ?? 0) + heldFor(bot); };
 
+/** His yes for the whole task already covers it (broker.ts TaskWide). */
+const COVERED = "He already said yes for this whole task, so no tap is needed: it is being added now. You will be told the result.";
 const reply = (value: unknown, isError = false) => ({ isError, content: [{ type: "text" as const, text: JSON.stringify(value) }] });
 const sizeWords = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`);
 const pageWords = (n: number) => `${n} ${n === 1 ? "page" : "pages"}`;
@@ -111,12 +113,12 @@ async function fromWebsiteJob(job: string, plan: Plan, bot: { id: string; name: 
   const got = await receive(createReadStream(newest.file));
   const sameRequest = () => (["chat", "work", "finds"] as const).some((lane) => botTurn(bot.id, lane) === ctx);
   const { pages } = await checkHeld(got, sameRequest);
-  askOwner({ ...got, pages }, { ...plan, bot, jobId: ctx.turn.job_id, fromJob: job });
+  const view = askOwner({ ...got, pages }, { ...plan, bot, jobId: ctx.turn.job_id, fromJob: job, own: ownersOwnRequest(ctx) });
   return {
-    status: "waiting_for_owner",
+    status: view.allowed ? "being_added" : "waiting_for_owner",
     will_be_added_as: { name: plan.name, drawing_set: plan.set.name, ...(plan.set.isNew ? { new_set: true } : {}) },
     size: sizeWords(got.size), pages,
-    note: "It is on the owner's screen for his OK. Nothing is added until he approves. Tell him it is there, then wait: you will be told the result.",
+    note: view.allowed ? COVERED : "It is on the owner's screen for his OK. Nothing is added until he approves. Tell him it is there, then wait: you will be told the result.",
   };
 }
 
@@ -241,9 +243,9 @@ export async function receiveBringIn(req: IncomingMessage, res: ServerResponse, 
       const got: Received = await receive(req);
       const { pages } = await checkHeld(got, still);
       const bot = getBot(slot.bot)!;
-      const approval = askOwner({ ...got, pages }, { ...plan, bot: { id: bot.id, name: bot.name }, jobId: slot.jobId });
+      const approval = askOwner({ ...got, pages }, { ...plan, bot: { id: bot.id, name: bot.name }, jobId: slot.jobId, own: ownersOwnRequest(slot.ctx) });
       audit("system", "drawings.bring_in_received", slot.ref, { approval: approval.id, size: got.size, pages });
-      say(200, `Received "${plan.name}" (${sizeWords(got.size)}, ${pageWords(pages)}). It is on the owner's screen for his OK; nothing is added until he approves. Tell him it is there, then wait: you will be told the result.`);
+      say(200, `Received "${plan.name}" (${sizeWords(got.size)}, ${pageWords(pages)}). ${approval.allowed ? COVERED : "It is on the owner's screen for his OK; nothing is added until he approves. Tell him it is there, then wait: you will be told the result."}`);
     });
   } catch (err) {
     if (err instanceof Refused) return say(err.status, err.message);

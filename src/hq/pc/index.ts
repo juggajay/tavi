@@ -14,7 +14,7 @@ import { pcHands } from "./cua/index.js";
 
 const reply = (status: string, isError = false) => ({ isError, content: [{ type: "text" as const, text: JSON.stringify({ status }) }] });
 /** "42 min left: all of it (files, commands, ...)". He opens all of it; a lower level is only possible from code. */
-const openFor = (level: Level, until: number | null) => `${timeLeft(until, pcSwitch()?.now() ?? Date.now(), "bot")}: ${openWhat(level)}`;
+const openFor = (level: Level, until: number | null, finishing = false) => `${finishing ? "only to finish the task you were doing when its time ran out" : timeLeft(until, pcSwitch()?.now() ?? Date.now(), "bot")}: ${openWhat(level)}`;
 /** Every ask is for all of it: he opens access whole or not at all. */
 const ALL: Level = 3;
 
@@ -36,7 +36,7 @@ function switchTools(ctx: TurnCtx) {
         }
         if (!mine) return reply(`Access to his PC is closed for you. ${CLOSED_RULES}`);
         const took = s!.hands.ownerHasControl ? " He has taken the mouse and keyboard: stop, say where you were, and wait." : "";
-        return reply(`Access to his PC is open for you, ${openFor(mine.level, mine.until)}. He opened it with his PIN, for what he asks in his own messages.${took}`);
+        return reply(`Access to his PC is open for you, ${openFor(mine.level, mine.until, mine.finishing)}. He opened it with his PIN, for what he asks in his own messages.${took}`);
       },
     ),
     tool(
@@ -55,7 +55,7 @@ function switchTools(ctx: TurnCtx) {
         if (!s) return reply("Access to his PC cannot be asked for just now. Nothing was done.", true);
         if (!ctx.bot || !ownersOwnRequest(ctx)) return reply(startedBeforeOwnerAsked(ctx) ? OLD_WORK : NOT_HIS, true);
         const g = s.current();
-        if (g && g.bot === ctx.bot && g.level >= ALL) return reply(`Access is already open for you, ${openFor(g.level, g.until)}. Go ahead with what he asked.`);
+        if (g && g.bot === ctx.bot && g.level >= ALL) return reply(`Access is already open for you, ${openFor(g.level, g.until, g.finishing)}. Go ahead with what he asked.`);
         ctx.note?.("Waiting for him to open access to the PC");
         const end: AskEnd = await s.ask(ctx, { level: ALL, minutes: a.minutes ?? 15, why: a.why });
         if (end === "opened") {

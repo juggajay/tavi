@@ -7,6 +7,7 @@ const saved = () => db.prepare("SELECT text, revision FROM about_card WHERE id =
 export const aboutCard = (): string => saved().text;
 registerOperation("team.about", {
   account: "Tavi",
+  // never covered by a yes for the whole task (broker.ts TaskWide): it lasts beyond the task
   view: (grant) => {
     const g = change.parse(grant);
     return { subject: `About you: proposed by ${g.by}`, rows: [{ label: "New words", value: g.text }, { label: "Why", value: g.why }] };
@@ -18,8 +19,8 @@ registerOperation("team.about", {
     return Number(result.changes) === 1 ? { status: "verified", message: "The about card has been updated." } : { status: "refused", message: "The about card changed while this was waiting. Please review a fresh copy." };
   },
 });
-export function proposeAboutChange(by: string, text: string, why: string) {
+export function proposeAboutChange(by: string, text: string, why: string, opts: { jobId?: string; own?: boolean } = {}) {
   const result = change.safeParse({ by, text, why, base: saved().revision });
   if (!result.success) throw new Error("The about card must be no more than 1,500 characters, with a reason for the change.");
-  return requestOperationApproval("team.about", result.data);
+  return requestOperationApproval("team.about", result.data, opts);
 }

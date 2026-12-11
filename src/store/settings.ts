@@ -5,6 +5,7 @@ import { z } from "zod";
 import { bus } from "../events.js";
 import { audit } from "./log.js";
 import { getSetting, setSetting } from "./proactive.js";
+import { db } from "./db.js";
 import { CODE_EDITION_DEFAULT } from "../shared/calc/ncc.js";
 import { OPENAI_DEEP_MODEL, OPENAI_MODEL } from "../guest/openaiNames.js";
 
@@ -118,12 +119,20 @@ const DEFS = {
    *  exactly as before. Read when a call starts, so a change applies from the next call. Changed by asking a bot
    *  (call_settings) or here. */
   "voice.fast_talk": { schema: z.boolean(), def: false, raw: false },
-  /** On a call, a bot's own conversational turns think at medium effort at most (longer work it takes away keeps the
-   *  bot's own effort). Off: every turn thinks at the bot's own effort, as before. Read at each turn. */
-  "voice.quick_thinking": { schema: z.boolean(), def: false, raw: false },
+  /** His own lines to a bot, typed or spoken, think at medium effort at most (hq/turns/effort.ts); work he hands over,
+   *  hand-overs between bots, routines and quiet looks keep the bot's own effort. Off: every turn thinks at the bot's own
+   *  effort, as before. "Think harder" in his own line goes above it for that one request either way. Read at each turn.
+   *  Until 11 December 2026 it was voice.quick_thinking and covered calls only; the stored value moves across (RENAMED). */
+  "conversation.quick_thinking": { schema: z.boolean(), def: false, raw: false },
   /** On a call, a bot's answer is said a sentence at a time as it is written, instead of once it is complete
    *  (brain/spoken.ts AsWritten). Off: the whole answer, as before. Read at each turn. */
   "voice.speak_as_written": { schema: z.boolean(), def: false, raw: false },
+  /** Commands a bot's engine stops to ask about on the bot's OWN computer (hq/engines/approvals.ts). Off, the default
+   *  since 11 December 2026: in his own request, or work he asked for, they run with no card ("I'm just going to click
+   *  yes anyway"). On ("ask me each time"): each one waits for his tap as before. Work he did not ask for is refused
+   *  either way. Changed by asking a bot (command_settings): on whenever he asks, off again only on his own request.
+   *  Read at each command. */
+  "commands.ask_each_time": { schema: z.boolean(), def: false, raw: false },
   /** The Brain (separate service): whether the assistant may start it when a job needs it, where it lives (empty:
    *  not set up), and the day's spend after which each step needs his OK again (US dollars, as it reports). */
   "brainlink.autostart": { schema: z.boolean(), def: true, raw: false },
@@ -158,6 +167,16 @@ export type Settings = { [K in SettingKey]: z.infer<Defs[K]["schema"]> };
 export type By = "phone" | "desktop" | "brain" | "local" | "remote";
 
 export const SETTING_KEYS = Object.keys(DEFS) as SettingKey[];
+
+/** Settings given a new name: the stored value moves to the new name once, at start, and the old row goes. */
+export const RENAMED: Partial<Record<SettingKey, string>> = { "conversation.quick_thinking": "voice.quick_thinking" };
+for (const [now, was] of Object.entries(RENAMED) as [SettingKey, string][]) {
+  const old = db.prepare("SELECT value FROM settings WHERE key = ?").get(was) as { value: string } | undefined;
+  if (!old) continue;
+  db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING").run(now, old.value);
+  db.prepare("DELETE FROM settings WHERE key = ?").run(was);
+  audit("system", "settings.renamed", now, { was });
+}
 export const isUiKey = (k: string) => k.startsWith("ui.");
 
 /** These exact owner requests can change the microphone switch during a call. */

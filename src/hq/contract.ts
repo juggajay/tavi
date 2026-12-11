@@ -86,8 +86,12 @@ export type TurnInput = {
   /** Conversation key. Same key = the engine remembers the earlier turns. */
   conversation: string;
   choice: EngineChoice;
-  /** His own words on a voice call (the conversation, not work taken away): voice.quick_thinking may lower the effort. */
+  /** His own words on a voice call (the conversation, not work taken away). */
   call?: boolean;
+  /** His own line in his conversation with the bot, typed or spoken (turns/effort.ts): conversation.quick_thinking may
+   *  lower the effort. deeper: the line asks to think harder, so this one request thinks at the most the bot can. */
+  own?: boolean;
+  deeper?: boolean;
 };
 
 export interface Engine {

@@ -27,7 +27,7 @@ export function createPhoneAccess(root: HTMLElement, app: HTMLElement, s: Sheet)
   let access: HqAccess | null = null, ticking: ReturnType<typeof setInterval> | undefined, shownRecord = "";
   // Counted from what the PC says is left when it said it, not the phone's own clock (which may differ from the PC's).
   let until: number | null = null;
-  const words = () => access?.grant ? bandWords(s.name(access.grant.bot), { until }, Date.now()) : "";
+  const words = () => access?.grant ? bandWords(s.name(access.grant.bot), { until, finishing: access.grant.finishing }, Date.now()) : "";
 
   function paint() {
     const grant = access?.grant, asked = access?.asked;

@@ -58,10 +58,16 @@ export type ApprovalView = {
   image?: string;
   expires_at: string;
   revision?: { original_id: string; request_id: string };
+  /** Raised inside his own request, or a job he asked for, for a change a yes for the whole task may cover: the plain
+   *  words for that kind of change ("drawings brought in"). Only then do the apps offer "Allow for this task". */
+  task?: string;
+  /** Covered by his yes for this task (Allow for this task on the card he tapped): no card, it runs at once. */
+  allowed?: { card: string };
 };
 
 export type ActionStatus = "pending" | "executing" | "accepted" | "verified" | "failed" | "unknown";
-export type Outcome = { approvalId: string; status: ActionStatus | "rejected" | "expired" | "refused"; message: string; providerRef?: string; terminal?: boolean };
+/** allowed: done on his yes for the whole task (Allow for this task on another card), not a tap on this one. */
+export type Outcome = { approvalId: string; status: ActionStatus | "rejected" | "expired" | "refused"; message: string; providerRef?: string; terminal?: boolean; allowed?: boolean };
 
 /** approval: a new one (replaces: the earlier approval it supersedes, after an edit). expired: timed out unanswered. */
 export type BrokerEvent =
@@ -176,6 +182,7 @@ function closeAsRevised(id: string) {
 export function expireDue(now = nowIso()): string[] {
   const due = db.prepare("SELECT id FROM approvals WHERE status = 'pending' AND expires_at <= ? AND operation != 'browser.submit'").all(now) as { id: string }[];
   for (const { id } of due) {
+    raisedIn.delete(id);
     const r = db.prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'").run(nowIso(), id);
     if (Number(r.changes) !== 1) continue;
     audit("broker", "approval.expired", id);
@@ -187,7 +194,9 @@ export function expireDue(now = nowIso()): string[] {
 /** A stopped job's approvals are closed, so nothing it asked for can go out after the owner stopped it. */
 export function rejectForJob(jobId: string): string[] {
   const ids = (db.prepare("SELECT id FROM approvals WHERE job_id = ? AND status = 'pending'").all(jobId) as { id: string }[]).map((r) => r.id);
+  endTaskAllow(jobId);
   for (const id of ids) {
+    raisedIn.delete(id);
     const r = db.prepare("UPDATE approvals SET status = 'rejected', decided_at = ? WHERE id = ? AND status = 'pending'").run(nowIso(), id);
     if (Number(r.changes) !== 1) continue;
     audit("broker", "approval.cancelled", id, { job_id: jobId });
@@ -309,6 +318,8 @@ export type RegisteredOperation = {
   view: (grant: Record<string, unknown>) => { subject: string; rows: { label: string; value: string }[] };
   run: (grant: Record<string, unknown>, approvalId: string) => Promise<{ status: "accepted" | "verified" | "failed" | "unknown" | "refused"; message: string; ref?: string }>;
   declined: string;
+  /** A change his one yes for the whole task may cover (below). Left out: never; every one has its own card. */
+  task?: TaskWide;
 };
 const operations = new Map<string, RegisteredOperation>();
 export function registerOperation(operation: string, op: RegisteredOperation) {
@@ -316,11 +327,69 @@ export function registerOperation(operation: string, op: RegisteredOperation) {
   operations.set(operation, op);
 }
 
+/* ---------------- one yes for the whole task (11 December 2026) ---------------- */
+
+/**
+ * "If it's doing something on my computer and I have to give it permission, I want to give permission for the whole
+ * task." On the card for a change raised inside his own request, or a job he asked for, he can tap Allow for this task:
+ * it approves this one, the others of the same kind already waiting in that task, and every later one of the same kind
+ * in that task with no card. It ends when the task ends (his conversation turn, or the job: engines/approvals.ts
+ * endJobAllow), when the safety switch leaves open (dropJobAllows), and at a restart (kept only here, in memory).
+ *
+ * Never covered (no task here): spending or ordering (home.order, home.settings, brain.start, brain.answer,
+ * browser.submit), sending anything to anyone as him (email.send, connector.call, connection.change), the safety switch,
+ * his PIN or his PC (none goes through here), deleting his own things for good (none does), Tavi's own personality file
+ * (soul.edit: the words every conversation starts from), and anything that lasts beyond the task: changes to the team
+ * (a bot's job card, its computer, the shared about card), lessons kept for next time and set-up suggestions (a
+ * routine, useful finds, a pinned website). Words a bot read from outside during the task must not be able to change
+ * what the bots may do tomorrow with no card. Today only drawings brought in may be covered.
+ *
+ * What bounds it, since a bot may read words from outside during the task that ask for another change: only an
+ * operation that says it may be covered, only the same kind as the card he tapped, only the same task (the approval's
+ * job id), only while that task is still his own request and the safety switch is open, and each one in the record
+ * with why and the card he tapped. Words from outside can never start a task: his own request is checked by the caller
+ * (ownersOwnRequest) at each request.
+ *
+ * kind: the plain words for the kind of change, shown under the button. covers(grant): false for a grant that is never
+ * covered even so.
+ */
+export type TaskWide = { kind: string; covers?: (grant: Record<string, unknown>) => boolean };
+/** Whether the safety switch is open (installed by the team at start; with none installed, nothing is covered). */
+let switchOpen: () => boolean = () => false;
+export function setTaskSwitch(open: (() => boolean) | null) { switchOpen = open ?? (() => false); }
+/** Approvals raised inside a task of his that a yes for the whole task may cover: approval id to its task and kind. */
+const raisedIn = new Map<string, { job: string; kind: string }>();
+/** Tasks of his still running that have raised such an approval (ended by endTaskAllow). */
+const liveTasks = new Set<string>();
+type TaskGrant = { job: string; kind: string; card: string; count: number };
+const taskGrants = new Map<string, TaskGrant>();
+const taskKey = (job: string, kind: string) => `${job}\n${kind}`;
+/** His request or the job ended: nothing more is covered for it. */
+export function endTaskAllow(job: string) { liveTasks.delete(job); for (const [key, g] of taskGrants) if (g.job === job) taskGrants.delete(key); }
+/** The safety switch left open: every yes for a whole task ends. */
+export function dropTaskAllows() { taskGrants.clear(); liveTasks.clear(); }
+export const allowedForTask = (job: string, kind: string) => taskGrants.has(taskKey(job, kind));
+/** The kind of change a yes for the whole task may cover for this operation (and this grant, when given); null: never. */
+export function taskKindOf(operation: string, grant?: Record<string, unknown>): string | null {
+  const task = operations.get(operation)?.task;
+  if (!task) return null;
+  if (grant && task.covers) { try { if (!task.covers(grant)) return null; } catch { return null; } }
+  return task.kind;
+}
+/** Every operation registered here, with the kind a yes for the whole task may cover (null: never). For the record. */
+export const taskKinds = () => Object.fromEntries([...operations.keys()].map(name => [name, taskKindOf(name)]));
+/** What a tool tells the bot after asking: covered (no tap, it runs now) or waiting for his tap. */
+export const approvalNote = (v: ApprovalView) => v.allowed
+  ? { allowed_for_this_task: true, note: "He already said yes for this whole task, so no tap is needed: it is being done now. You will be told the result." }
+  : {};
+
 /**
  * Ask the owner to approve a registered operation with this exact grant. waitMs: how long it waits for him, when an
- * operation needs longer than the usual 15 minutes (a held drawing waits 30); never more than an hour.
+ * operation needs longer than the usual 15 minutes (a held drawing waits 30); never more than an hour. own: the request
+ * that raised it is his own (the caller checked ownersOwnRequest), so Allow for this task may be offered, or may already
+ * cover it.
  */
-export function requestOperationApproval(operation: string, grant: Record<string, unknown>, opts: { jobId?: string; waitMs?: number } = {}): ApprovalView {
+export function requestOperationApproval(operation: string, grant: Record<string, unknown>, opts: { jobId?: string; waitMs?: number; own?: boolean } = {}): ApprovalView {
   const op = operations.get(operation);
   if (!op) throw new Error(`no operation ${operation}`);
   const full = { ...grant, operation, version: 1 };
@@ -331,14 +400,40 @@ export function requestOperationApproval(operation: string, grant: Record<string
   db.prepare(
     "INSERT INTO approvals (id, nonce, operation, draft_id, account, grant_json, grant_hash, status, expires_at, job_id, created_at) VALUES (?, ?, ?, NULL, ?, ?, ?, 'pending', ?, ?, ?)",
   ).run(id, nonce, operation, op.account, stableJson(full), sha256(stableJson(full)), expires, opts.jobId ?? null, nowIso());
-  audit("broker", "approval.requested", id, { operation, summary: op.view(full).subject });
+  const kind = opts.own === true && opts.jobId && switchOpen() ? taskKindOf(operation, full) ?? undefined : undefined;
+  if (kind) { raisedIn.set(id, { job: opts.jobId!, kind }); liveTasks.add(opts.jobId!); }
+  const covered = kind && switchOpen() ? taskGrants.get(taskKey(opts.jobId!, kind)) : undefined;
+  audit("broker", "approval.requested", id, { operation, summary: op.view(full).subject, ...(covered ? { allowed_for_task: covered.card } : {}) });
   const view = toView(id)!;
+  if (covered) {
+    // His yes for this task covers it: no card. The conversation and the bot still hear the outcome.
+    covered.count++;
+    view.allowed = { card: covered.card };
+    delete view.task;
+    emit({ type: "approval", approval: view });
+    void approveCovered(id, covered.card);
+    return view;
+  }
   emit({ type: "approval", approval: view });
   return view;
 }
 
-/** Run an approved registered operation: exactly the stored grant, once. */
-async function executeRegistered(a: { id: string; operation: string; grant_json: string; grant_hash: string }, op: RegisteredOperation): Promise<Outcome> {
+/** A change his yes for the whole task covers: approved for him, exactly as his tap would, with why in the record. */
+async function approveCovered(approvalId: string, card: string): Promise<Outcome> {
+  const a = db.prepare("SELECT id, operation, grant_json, grant_hash, status, expires_at FROM approvals WHERE id = ?").get(approvalId) as
+    | { id: string; operation: string; grant_json: string; grant_hash: string; status: string; expires_at: string } | undefined;
+  const op = a && operations.get(a.operation);
+  raisedIn.delete(approvalId);
+  if (!a || !op || a.status !== "pending" || a.expires_at <= nowIso() || !switchOpen()) {
+    audit("broker", "approval.refused", approvalId, { reason: "no longer covered by his yes for this task", card });
+    return { approvalId, status: "refused", message: "That one is no longer waiting." };
+  }
+  return settle(approvalId, { ...await executeRegistered(a, op, { card }), allowed: true }, true);
+}
+
+/** Run an approved registered operation: exactly the stored grant, once. covered: approved by his yes for the whole
+ *  task (the card he tapped), not a tap on this one. */
+async function executeRegistered(a: { id: string; operation: string; grant_json: string; grant_hash: string }, op: RegisteredOperation, covered?: { card: string }): Promise<Outcome> {
   const approvalId = a.id;
   if (sha256(a.grant_json) !== a.grant_hash) {
     db.prepare("UPDATE approvals SET status = 'rejected', decided_at = ? WHERE id = ?").run(nowIso(), a.id);
@@ -347,7 +442,8 @@ async function executeRegistered(a: { id: string; operation: string; grant_json:
   }
   const consumed = db.prepare("UPDATE approvals SET status = 'used', decided_at = ? WHERE id = ? AND status = 'pending'").run(nowIso(), a.id);
   if (Number(consumed.changes) !== 1) return { approvalId, status: "refused", message: "That one has already been handled." };
-  audit("user", "approval.approved", a.id);
+  if (covered) audit("system", "approval.approved", a.id, { who: "automatic", why: "allowed for this task", card: covered.card });
+  else audit("user", "approval.approved", a.id);
   const actionId = newId("act");
   db.prepare("INSERT INTO actions (id, approval_id, operation, status, created_at, updated_at) VALUES (?, ?, ?, 'executing', ?, ?)").run(actionId, a.id, a.operation, nowIso(), nowIso());
   audit("broker", "action.executing", actionId, { approval: a.id, operation: a.operation });
@@ -398,7 +494,8 @@ function toView(approvalId: string): ApprovalView | undefined {
   const registered = operations.get(a.operation);
   if (registered) {
     const v = registered.view(JSON.parse(a.grant_json) as Record<string, unknown>);
-    return { id: a.id, nonce: a.nonce, operation: a.operation, kind: "action", account: a.account, to: [], cc: [], subject: v.subject, body: "", rows: v.rows, expires_at: a.expires_at };
+    const task = raisedIn.get(a.id)?.kind;
+    return { id: a.id, nonce: a.nonce, operation: a.operation, kind: "action", account: a.account, to: [], cc: [], subject: v.subject, body: "", rows: v.rows, expires_at: a.expires_at, ...(task ? { task } : {}) };
   }
   const d = a.draft_id ? loadDraft(a.draft_id) : undefined;
   if (!d) return undefined;
@@ -457,24 +554,46 @@ function setAction(id: string, status: ActionStatus, fields: { provider_ref?: st
 }
 
 /**
+ * His Allow for this task, on this approval: the others of the same kind already waiting in that task are approved now,
+ * and later ones of that kind are covered while the task is still running. Only from decide(), so only from his tap; only
+ * for an approval raised inside a task of his for a change that may be covered, and only with the safety switch open.
+ */
+function allowForTask(approvalId: string) {
+  const r = raisedIn.get(approvalId);
+  if (!r || !switchOpen()) { audit("user", "approval.task_refused", approvalId, { why: r ? "the safety switch is not open" : "not a change a yes for the whole task may cover" }); return; }
+  const live = liveTasks.has(r.job);
+  if (live) taskGrants.set(taskKey(r.job, r.kind), { job: r.job, kind: r.kind, card: approvalId, count: 0 });
+  const waiting = [...raisedIn].filter(([id, o]) => id !== approvalId && o.job === r.job && o.kind === r.kind).map(([id]) => id);
+  audit("user", "approval.task_allowed", approvalId, { job: r.job, kind: r.kind, later: live, waiting: waiting.length });
+  for (const id of waiting) void approveCovered(id, approvalId);
+}
+
+/**
  * The owner's answer to an approval. ONLY the owner's tap reaches this with "approve": the gateway calls it for a
  * decide message from the app, and nothing else may (not the brain, not the voice fast path, not a background job).
  * tests/unit/draft-items.test.ts checks that no other code calls it.
  */
-export async function decide(approvalId: string, nonce: string, decision: "approve" | "reject"): Promise<Outcome> {
+/** Say how an approval ended: kept on the approval when it is final, and told to everything listening. */
+function settle(approvalId: string, o: Outcome, valid: boolean): Outcome {
+  const status = (db.prepare("SELECT status FROM approvals WHERE id=?").get(approvalId) as { status: string } | undefined)?.status;
+  if (valid && status !== "pending" && !["pending", "executing"].includes(o.status)) {
+    o.terminal = true;
+    db.prepare("UPDATE approvals SET outcome_json=? WHERE id=?").run(JSON.stringify(o), approvalId);
+  }
+  emit({ type: "outcome", outcome: o });
+  return o;
+}
+
+/**
+ * scope "task": his Allow for this task, on a card raised inside his own request or a job he asked for, for a change
+ * that may be covered (above). Anything else approves this one only, as a plain Approve.
+ */
+export async function decide(approvalId: string, nonce: string, decision: "approve" | "reject", scope?: "task"): Promise<Outcome> {
   const a = db.prepare("SELECT * FROM approvals WHERE id = ?").get(approvalId) as
     | { id: string; nonce: string; operation: string; draft_id: string; grant_hash: string; grant_json: string; status: string; expires_at: string }
     | undefined;
   let validDecision = false;
-  const done = (o: Outcome) => {
-    const status = (db.prepare("SELECT status FROM approvals WHERE id=?").get(approvalId) as { status: string } | undefined)?.status;
-    if (validDecision && status !== "pending" && !["pending", "executing"].includes(o.status)) {
-      o.terminal = true;
-      db.prepare("UPDATE approvals SET outcome_json=? WHERE id=?").run(JSON.stringify(o), approvalId);
-    }
-    emit({ type: "outcome", outcome: o });
-    return o;
-  };
+  const done = (o: Outcome) => settle(approvalId, o, validDecision);
 
   if (!a || a.nonce !== nonce) {
     audit("broker", "approval.refused", approvalId, { reason: "unknown approval or wrong nonce" });
@@ -491,6 +610,7 @@ export async function decide(approvalId: string, nonce: string, decision: "appro
   if (a.operation === "browser.submit") return done(decideBrowser(a, decision));
   const registered = operations.get(a.operation);
   if (decision === "reject") {
+    raisedIn.delete(a.id);
     db.prepare("UPDATE approvals SET status = 'rejected', decided_at = ? WHERE id = ?").run(nowIso(), a.id);
     audit("user", "approval.rejected", a.id);
     const message = registered
@@ -500,6 +620,8 @@ export async function decide(approvalId: string, nonce: string, decision: "appro
   }
   if (a.operation === "connector.call") return done(await executeConnectorCall(a));
   if (a.operation === "soul.edit") return done(executeSoulEdit(a));
+  if (registered && scope === "task") allowForTask(a.id);
+  raisedIn.delete(a.id);
   if (registered) return done(await executeRegistered(a, registered));
   if (a.operation !== "email.send") return done({ approvalId, status: "refused", message: "I don't know how to do that one any more, so I didn't." });
 

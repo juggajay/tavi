@@ -76,7 +76,8 @@ export type ClientHello = { type: "hello"; v: 2; client: ClientKind; id: string;
 /** by_app: words a button wrote (Make…, a sketch or pad sent, a Health page's fixed words), not his own typing: never his
  *  own words for his PC (src/hq/turns/requester.ts madeByApp). */
 export type ClientTyped = { type: "typed"; text: string; request_id: string; test?: boolean; files?: string[]; bot?: string; by_app?: boolean };
-export type ClientDecide = { type: "decide"; id: string; nonce: string; decision: "approve" | "reject" };
+/** scope "task": Allow for this task, offered only on an approval with task set (Approval.task). */
+export type ClientDecide = { type: "decide"; id: string; nonce: string; decision: "approve" | "reject"; scope?: "task" };
 export type ClientSeen = { type: "seen"; ids: string[] };
 export type ClientScreen = { type: "screen" } & ScreenState;
 /** Stop a running job (Stage 5; accepted and ignored before then). */
@@ -110,6 +111,9 @@ export type Approval = {
   expires_at: string;
   /** Identifies the owner's edit that produced this live replacement. */
   revision?: { original_id: string; request_id: string };
+  /** Raised inside his own request or a job he asked for, for a change one yes may cover for the whole task: the plain
+   *  words for that kind of change. Only then is "Allow for this task" offered (broker.ts). */
+  task?: string;
 };
 export type Outcome = { approvalId: string; status: string; message: string; providerRef?: string };
 export type Notice = { id: string; title: string; spoken: string; card: unknown; priority: "urgent" | "normal" | "low"; created_at: string };
@@ -540,7 +544,8 @@ export type HqEngine = {
  * lines the open access has (so "What it did" can read again). Never a PIN.
  */
 export type HqAccess = {
-  grant: { id: string; bot: string; level: 1 | 2 | 3; openedAt: number; until: number | null; from: "pc" | "phone" } | null;
+  /** finishing: its time is up, but the task of his it was doing is still running; open for that task only. */
+  grant: { id: string; bot: string; level: 1 | 2 | 3; openedAt: number; until: number | null; from: "pc" | "phone"; finishing?: boolean } | null;
   asked: { id: string; bot: string; level: 1 | 2 | 3; minutes: 15 | 60 | null; why: string; at: number } | null;
   hands: { driving: boolean; ownerHasControl: boolean; locked: boolean };
   pinSet: boolean;

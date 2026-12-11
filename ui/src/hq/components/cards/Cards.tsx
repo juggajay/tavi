@@ -42,7 +42,7 @@ export function ApprovalCard({ card }: { card: Card }) {
   const subjectValue = subject ?? approval?.subject ?? payload?.subject ?? "";
   const bodyValue = body ?? approval?.body ?? payload?.body ?? "";
   const sent = !!approval && sentFor === approval.id;
-  const decide = async (decision: "approve" | "reject") => {
+  const decide = async (decision: "approve" | "reject", task = false) => {
     if (!approval || busy || sent) return;
     setBusy(true); setError(null);
     try {
@@ -53,7 +53,7 @@ export function ApprovalCard({ card }: { card: Card }) {
         try { sendSocket({ type: "revise", id: approval.id, nonce: approval.nonce, subject: subjectValue, body: bodyValue, request_id: requestId }); current = await next.promise; }
         finally { next.cancel(); }
       }
-      sendSocket({ type: "decide", id: current.id, nonce: current.nonce, decision });
+      sendSocket({ type: "decide", id: current.id, nonce: current.nonce, decision, ...(task && current.task ? { scope: "task" as const } : {}) });
       setSentFor(current.id);
     } catch (err) { setError(err instanceof Error ? err.message : "Nothing was sent. Please try again."); }
     finally { setBusy(false); }
@@ -67,7 +67,7 @@ export function ApprovalCard({ card }: { card: Card }) {
       <p><b>CC: </b><span>{(approval?.cc ?? payload?.cc ?? []).join(", ") || "None"}</span></p>
       <p><b>BCC: </b><span>{(approval?.bcc ?? payload?.bcc ?? []).join(", ") || "None"}</span></p>
     </div>}
-    {waiting ? <><div className="button-row"><button className="btn btn--primary" disabled={busy || sent} onClick={() => void decide("approve")}>Approve</button><button className="btn btn--secondary" disabled={busy || sent} onClick={() => void decide("reject")}>Don't</button></div>{sent && <p className="quiet" role="status">Sent. The result shows here when it's done.</p>}</> :<p role="status">{card.state === "approved" ? "Approved" : card.state === "declined" ? "Not approved" : "This one is no longer waiting for your OK."}</p>}
+    {waiting ? <><div className="button-row"><button className="btn btn--primary" disabled={busy || sent} onClick={() => void decide("approve")}>Approve</button>{approval?.task && <button className="btn btn--secondary" disabled={busy || sent} onClick={() => void decide("approve", true)}>Allow for this task</button>}<button className="btn btn--secondary" disabled={busy || sent} onClick={() => void decide("reject")}>Don't</button></div>{approval?.task && !sent && <p className="quiet approval-task-note">Allow for this task also covers the other {approval.task} in this task, with no more taps.</p>}{sent && <p className="quiet" role="status">Sent. The result shows here when it's done.</p>}</> :<p role="status">{card.state === "approved" ? "Approved" : card.state === "declined" ? "Not approved" : "This one is no longer waiting for your OK."}</p>}
       {approval?.operation !== "connection.change" && <button className="link-btn approval-details-toggle" aria-expanded={detailsOpen} onClick={() => showDetails(!detailsOpen)}>{detailsOpen ? "Hide details" : "Show details"}</button>}
       {(detailsOpen || approval?.operation === "connection.change") && <div className="approval-details">{email && <><label>Subject<input className="text-input" value={subjectValue} disabled={!waiting || busy} onChange={e => setSubject(e.target.value)} /></label><label>Email text<textarea value={bodyValue} disabled={!waiting || busy} onChange={e => setBody(e.target.value)} /></label></>}{approval?.rows?.map(row => <p key={row.label}><b>{row.label}: </b>{row.value}</p>)}<p className="quiet">Nothing goes out until you approve.</p></div>}
     {error && <p className="error" role="alert">{error}</p>}

@@ -8,8 +8,9 @@ import type { TurnCtx } from "../../brain/turn.js";
 
 /** 1 look, 2 look and change files, 3 full hands (commands, the screen, the mouse and the keyboard). */
 export type Level = 1 | 2 | 3;
-/** Access he has opened for one bot. until: when it closes by itself (ms), or null until he closes it. */
-export type Grant = { id: string; bot: string; level: Level; openedAt: number; until: number | null; from: "pc" | "phone" };
+/** Access he has opened for one bot. until: when it closes by itself (ms), or null until he closes it. finishing: its
+ *  time is up, but a task of his that was running then is still finishing; open for that task only (access.ts). */
+export type Grant = { id: string; bot: string; level: Level; openedAt: number; until: number | null; from: "pc" | "phone"; finishing?: boolean };
 export type Closed = "owner" | "bot" | "timer" | "restart" | "safety" | "replaced" | "bot-gone";
 /** why: plain words for the bot, saying what was refused and what would work. */
 export type Gate = { ok: true; grant: Grant } | { ok: false; why: string };

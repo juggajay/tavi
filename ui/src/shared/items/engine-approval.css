@@ -10,6 +10,11 @@
 .engine-permission button:disabled { opacity:.5; cursor:wait; }
 .engine-permission button:focus-visible { outline:2px solid currentColor; outline-offset:3px; }
 .engine-permission > p.engine-permission-note { margin:12px 0 0; font-size:13px; }
+/* the command and the engine's reason, closed until he opens them */
+.engine-permission-details { margin-top:24px; }
+.engine-permission-details > summary { cursor:pointer; font-size:14px; color:var(--ink-2, inherit); min-height:44px; display:flex; align-items:center; }
+.engine-permission-details > summary:focus-visible { outline:2px solid currentColor; outline-offset:3px; }
+.engine-permission-details > p { font-size:14px; color:var(--ink-2, inherit); }
 /* a phone: the three answers one above the other, each the full width, easy to hit */
 @media (max-width:520px) {
   .engine-permission-actions.is-job { flex-direction:column; gap:10px; }

@@ -48,7 +48,7 @@ export function AccessBand() {
       {asked && <div className="access-band is-ask" role="status"><Icon name="monitor" /><span className="access-band__words">{askWords(name(asked.bot), asked)}</span>
         <button className="btn btn--primary btn--sm" onClick={() => set({ accessSheet: { bot: asked.bot, minutes: asked.minutes } })}>Open</button>
         <button className="btn btn--secondary btn--sm" disabled={busy} onClick={() => void act("/pc-access/decline", "POST")}>No</button></div>}
-      {grant && <div className="access-band is-open" role="status" aria-label="Access to this PC"><Icon name="monitor" /><span className="access-band__words">{bandWords(name(grant.bot), { until }, now)}</span>
+      {grant && <div className="access-band is-open" role="status" aria-label="Access to this PC"><Icon name="monitor" /><span className="access-band__words">{bandWords(name(grant.bot), { until, finishing: grant.finishing }, now)}</span>
         {note && <span className="access-band__note">{note}</span>}
         {access?.hands.ownerHasControl && <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void act("/pc-access/hand-back", "POST")}>Hand back</button>}
         <button className="link-btn" onClick={() => set({ accessRecord: grant.id })}>What it did</button>

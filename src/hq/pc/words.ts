@@ -21,9 +21,11 @@ export function askWords(name: string, a: { minutes: Minutes; why: string }): st
   return `${name} asks to use your PC ${a.minutes ? `for ${timeName(a.minutes).replace(/^1 hour$/, "an hour")}` : "until you close it"}: ${a.why}`;
 }
 /** "Pebble has access to your PC · 42 min left". */
-export function bandWords(name: string, g: { until: number | null }, now: number): string {
-  return `${name} has access to your PC · ${timeLeft(g.until, now)}`;
+export function bandWords(name: string, g: { until: number | null; finishing?: boolean }, now: number): string {
+  return `${name} has access to your PC · ${g.finishing ? FINISHING : timeLeft(g.until, now)}`;
 }
+/** Its time is up while a task of his is still running (access.ts): open for that task only, then it closes. */
+export const FINISHING = "finishing its task, then it closes";
 
 /** "42 min left", "under a minute left", or "until you close it" (for him) / "until he closes it" (for a bot). */
 export function timeLeft(until: number | null, now: number, who: "owner" | "bot" = "owner"): string {
@@ -77,7 +79,9 @@ export function openRules(level: Level): string {
   ].join("\n");
 }
 /** With each turn while access is open for this bot: "Access to his PC: open for you, 42 min left." */
-export const accessLine = (until: number | null, now: number) => `Access to his PC: open for you, ${timeLeft(until, now, "bot")}.`;
+export const accessLine = (until: number | null, now: number, finishing = false) => finishing
+  ? `Access to his PC: its time is up. It stays open only to finish the task you were doing when it ran out, then closes; for anything new, ask him to open it again.`
+  : `Access to his PC: open for you, ${timeLeft(until, now, "bot")}.`;
 export const CLOSED_RULES ="Your pc tools reach his PC only while he opens access with his PIN. Access is all or nothing: if he asks for something there, use pc_ask_for_access, say why, and wait.";
 
 /** The second set of hands (Cua Driver, the pcx_ tools), in the standing rules while access is open and they are listed. */

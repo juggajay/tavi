@@ -12,16 +12,20 @@ const REQUEST_CHOICES = [["Allow for this request", "request"], ["Just this once
 const TURN_CHOICES = [["Allow once", "once"], ["No", "deny"]] as const;
 export function engineApprovalView(host: HTMLElement, initial: EngineApproval, id: string) {
   const root = el("section"); root.className = "engine-permission"; host.append(root);
-  const heading = el("h2", `${initial.botName} wants to run this on its own computer`);
+  // One plain sentence first (11 December 2026: "I don't even know what that command is"); the command and the engine's
+  // reason only behind Details, closed until he opens it. A card from before has no sentence: the old heading.
+  const heading = el("h2", initial.plain ?? `${initial.botName} wants to run this on its own computer`);
   const job = initial.job !== undefined ? el("p", `For the job “${initial.job}”`) : null;
   if (job) job.className = "engine-permission-job";
+  const details = el("details"), summary = el("summary", "Details"); details.className = "engine-permission-details"; details.append(summary);
   const label = el("p", "Command · quoted outside text"), command = el("blockquote"); command.append(el("pre", initial.command));
   const reasonLabel = el("p", "Engine's reason · quoted outside text"), reason = el("blockquote", initial.description);
+  details.append(label, command, reasonLabel, reason);
   const message = el("p"), actions = el("div"); message.role = "status"; actions.className = "engine-permission-actions";
   const covers = el("p", initial.job !== undefined ? `Covers every command in this one job, on ${initial.botName}'s own computer. Ends when the job ends.`
     : `Covers every command while ${initial.botName} works on this one request, on its own computer. Ends when it answers.`);
   covers.className = "engine-permission-note";
-  root.append(heading, ...(job ? [job] : []), label, command, reasonLabel, reason, message, actions);
+  root.append(heading, ...(job ? [job] : []), message, actions, details);
   let state = initial, busy = false, closed = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let checking = false;

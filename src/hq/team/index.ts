@@ -1,6 +1,7 @@
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import { registerOperation, requestOperationApproval } from "../../broker/broker.js";
+import { approvalNote, registerOperation, requestOperationApproval } from "../../broker/broker.js";
+import { ownersOwnRequest } from "../toolbox/turns.js";
 import { newId } from "../../store/db.js";
 import { testSafe, type TurnCtx } from "../../brain/turn.js";
 import { BOT_ID, type Bot } from "../contract.js";
@@ -81,6 +82,7 @@ export function createTeam(deps: TeamDeps) {
   let closed = false;
   const operation = `team.card.${newId("request")}`;
   const computerOperation = `team.computer.${newId("request")}`;
+  // Changes to the team are never covered by a yes for the whole task (broker.ts TaskWide): it lasts beyond the task.
   registerOperation(computerOperation, {
     account: "Tavi", declined: "No computer was changed.",
     view: g => ({ subject: `${g.on ? "Give" : "Switch off"} ${getBot(String(g.bot))?.name ?? "the bot"}'s computer`, rows: [
@@ -280,7 +282,8 @@ export function createTeam(deps: TeamDeps) {
         const card = validateCard(a.card, { acknowledgedRisk: true });
         if (getBot(a.id)) throw new Error("That bot is already on the team.");
         if (TRIAL_ID.test(a.id)) throw new Error("That name is kept for Tavi's own trial copies. Choose another.");
-        return { approval: requestOperationApproval(operation, { ...a, card, kind: "make", by }, { jobId: ctx.turn.job_id ?? undefined }).id };
+        const view = requestOperationApproval(operation, { ...a, card, kind: "make", by }, { jobId: ctx.turn.job_id ?? undefined, own: ownersOwnRequest(ctx) });
+        return { approval: view.id, ...approvalNote(view) };
       }),
       wrap("change_job_card", "Put a revised card to the owner, then replay its trial examples.", changeSchema.shape, (a) => {
         const by = onlyLead(ctx).id;
@@ -288,7 +291,8 @@ export function createTeam(deps: TeamDeps) {
         const kept = currentCard(a.bot)?.trials ?? [];
         const examples = [...new Map([...kept, ...a.card.trials].map((t) => [t.ask, t])).values()];
         const card = validateCard({ ...a.card, trials: examples }, { acknowledgedRisk: true });
-        return { approval: requestOperationApproval(operation, { ...a, card, kind: "change", by, base: currentCard(a.bot)?.version ?? 0 }, { jobId: ctx.turn.job_id ?? undefined }).id };
+        const view = requestOperationApproval(operation, { ...a, card, kind: "change", by, base: currentCard(a.bot)?.version ?? 0 }, { jobId: ctx.turn.job_id ?? undefined, own: ownersOwnRequest(ctx) });
+        return { approval: view.id, ...approvalNote(view) };
       }),
       wrap("hand_over", "Start a separate job with a written brief. minutes is how long it may take, at most 60; the job stops then and both bots are told.", briefSchema.shape, (brief) => {
         const from = caller(ctx);
@@ -345,14 +349,18 @@ export function createTeam(deps: TeamDeps) {
         deps.message(job.returnTo, receiptMessage(caller(ctx).name, receipt), job.unasked ? { unasked: true } : undefined);
         return { handedBack: job.id };
       }),
-      wrap("propose_shared_note", "Propose exact words for the about card; the owner's tap is required.", { text: text.max(1500), why: text }, (a) => ({ approval: proposeAboutChange(caller(ctx).name, a.text, a.why).id })),
+      wrap("propose_shared_note", "Propose exact words for the about card; the owner's tap is required.", { text: text.max(1500), why: text }, (a) => {
+        const view = proposeAboutChange(caller(ctx).name, a.text, a.why, { jobId: ctx.turn.job_id ?? undefined, own: ownersOwnRequest(ctx) });
+        return { approval: view.id, ...approvalNote(view) };
+      }),
       wrap("ask_owner", "Ask the owner one question, shown as coming from this bot.", { question: text.max(1000), why: text }, async (a) => { await deps.askOwner({ bot: caller(ctx).id, ...a, ...(ctx.unasked ? { unasked: true } : {}) }); return { asked: true }; }),
     ];
     if (getBot(ctx.turn.bot ?? ctx.bot ?? "")?.lead) all.push(
       wrap("give_computer", "Ask the owner to give a bot a computer or switch it off. Wait for their tap.", { bot: z.string().regex(BOT_ID), on: z.boolean() }, a => {
         const by = onlyLead(ctx).id;
         if (!getBot(a.bot)) throw new Error("That bot is no longer on the team.");
-        return { approval: requestOperationApproval(computerOperation, { ...a, by }, { jobId: ctx.turn.job_id ?? undefined }).id };
+        const view = requestOperationApproval(computerOperation, { ...a, by }, { jobId: ctx.turn.job_id ?? undefined, own: ownersOwnRequest(ctx) });
+        return { approval: view.id, ...approvalNote(view) };
       }),
     );
     if (!ctx.bot || getBot(ctx.bot)?.lead) all.push(

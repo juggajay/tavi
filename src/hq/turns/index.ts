@@ -22,7 +22,8 @@ import { describeScreen } from "../../gateway/surface.js";
 import { mayBeQuiet, quietReply } from "../../gateway/fastTalk.js";
 import { laneReason } from "../toolbox/lanes.js";
 import { noteRequester, forgetRequester } from "./requester.js";
-import { endJobAllow, ownerMovedOn, waitingForEngine } from "../engines/approvals.js";
+import { asksToThinkHarder, forgetDeeper, noteDeeper, turnChoice } from "./effort.js";
+import { dropJobAllows, endJobAllow, ownerMovedOn, waitingForEngine } from "../engines/approvals.js";
 
 export type TurnDeps = {
   engineFor(bot: Bot): Engine;
@@ -79,7 +80,9 @@ type Events = { row: [Row]; "row-dropped": [DroppedRow]; live: [Live]; "turn-end
 type Job = { id: string; bot: Bot; ask: Ask; rows: RowOptions; hops: number; chain?: string[]; contextSeq?: number };
 type Active = { job: Job; abort: AbortController; safety: boolean };
 type Lane = { queue: Job[]; active?: Active; live: Live; draining: boolean };
-type Approval = { job: Job; row: Row; settled: boolean };
+/** row: the card in the conversation; none for one his yes for the whole task covered (broker.ts TaskWide), whose
+ *  result still reaches the bot. */
+type Approval = { job: Job; row: Row | null; settled: boolean; title?: string };
 const providerName = (p: EngineChoice["provider"]) => p === "anthropic" ? "Claude" : p === "openrouter" ? "OpenRouter" : "OpenAI";
 const switched = (text: string) => /\b(switch(?:ed|ing)?|carrying on with|fall(?:ing)? back|using .* instead|changed? (?:engine|model|provider))\b/i.test(text);
 function label(name: string) {
@@ -102,7 +105,6 @@ export const AS_WRITTEN = "On this call your words are read out as you write the
 export const ALOUD = "You are being read aloud on a call, and to the owner the voice is you: one person. Any hello, how-are-you or thanks has already been answered in your voice, so do not greet, do not answer or ask a pleasantry, and do not ask how their day is; go straight to what they asked. Everything you write is read out, all of it, and it is the only part the owner is sure to take in: he may not be looking at the screen. So write for the ear: the answer first, then whatever else he needs to hear, in plain spoken sentences, as long as that takes and no longer. Leave nothing he needs for the text alone. Write nothing you would not want read out: no headings, bullet marks, tables or web addresses (say who it is from and put the address on screen). Something to look at rather than hear (a long list, a table, many exact figures, a picture) goes on screen with a show tool: say its main points aloud and say that the rest is on screen. Do not recap earlier work unless asked. If they only name a job or a thing without asking anything, say in a sentence that you have it and ask what they need. One question back at most.";
 /** Siri reads a short answer and hands the phone back, so its answers are still kept to a sentence or two. */
 export const ALOUD_SHORT = "You are being read aloud on a call, and to the owner the voice is you: one person. Any hello, how-are-you or thanks has already been answered in your voice, so do not greet, do not answer or ask a pleasantry, and do not ask how their day is; go straight to what they asked. Answer the way a person would across a table: the answer first, in one or two short sentences, about ten seconds of speech. More than two short sentences will be cut off when read out; the rest only shows as text. If more is worth having (exact figures, several items, a list, your reasoning, what you are unsure of), put it on screen with a show tool and say in a few words that it is there; do not read it out and do not recap earlier work unless asked. If they only name a job or a thing without asking anything, say in a sentence that you have it and ask what they need. One question back at most.";
-const aloud = (via: string) => via === "voice" || via === "siri";
 /** Said as it is written: his own words on a call, never a check of what the call's voice said (that may still be
  *  "nothing to add" or a correction, known only from the whole reply), never a question between bots. */
 const asWritten = (a: Ask) => !!a.speak && a.via === "voice" && !a.voiceSaid && !a.background && a.question === undefined && (!a.from || a.from === "owner");
@@ -124,9 +126,7 @@ export function inWords(said: { text: string }, piece: string): string | null {
  * A spoken turn thinks at medium at most: on a call he is waiting in silence, and anything that needs longer thought is
  * taken away as longer work, which runs at the bot's full setting. (His main bot at high took 14 to 35 seconds a reply.)
  */
-export function quickChoice(choice: EngineChoice): EngineChoice {
-  return choice.effort === "high" || choice.effort === "xhigh" || (choice.effort as string) === "max" ? { ...choice, effort: "medium" } : choice;
-}
+export { quickChoice } from "./effort.js";
 
 export class TurnQueues extends EventEmitter<Events> {
   private lanes = new Map<string, Lane>();
@@ -376,6 +376,8 @@ export class TurnQueues extends EventEmitter<Events> {
     if (level === this.lastLevel) return;
     this.wallNotices.clear();
     this.lastLevel = level;
+    // every allowance for a request or a task ends when the switch leaves open (each engine also does this itself)
+    if (level !== "open") dropJobAllows();
     if (level !== "open") for (const q of [...this.questions]) q.cancel("The safety switch stopped the question.");
     if (level !== "open") for (const lane of this.lanes.values()) if (lane.active) {
       lane.active.safety = true;
@@ -525,6 +527,11 @@ export class TurnQueues extends EventEmitter<Events> {
       const instructions = this.instructions(job);
       const engine = level === "walled" ? this.deps.chatOnlyEngine() : this.deps.engineFor(bot);
       noteRequester(job.id, (!ask.from || ask.from === "owner") && ["typed", "voice", "siri"].includes(ask.via), !!ask.byApp);
+      // His own line in his conversation with the bot (typed, spoken or Siri; not a routine, a quiet look, a question
+      // between bots or a system line), and whether it asks to think harder (effort.ts): set before the request goes.
+      const own = (!ask.from || ask.from === "owner") && ["typed", "voice", "siri"].includes(ask.via) && !ask.background && !ask.unasked && ask.question === undefined;
+      const deeper = own && !ask.byApp && asksToThinkHarder(ask.text);
+      if (deeper) noteDeeper(job.id);
       began = true;
       const ctx = this.deps.beginBotTurn(bot.id, { job_id: job.id, origin: ask.origin, test: !!ask.test, background: !!ask.background || ask.via === "routine", ...(ask.unasked ? { unasked: true } : {}), ...(ask.question !== undefined ? { question: true } : {}), given_items: ask.given_items, note: (line) => {
         if (!active.abort.signal.aborted && !terminal) this.update(bot.id, { doing: line });
@@ -536,14 +543,14 @@ export class TurnQueues extends EventEmitter<Events> {
       const sent = ownWords && level === "open" && bot.engine === "hermes" && !active.abort.signal.aborted
         ? await this.deps.sentPictures?.(bot.id, conversation, 4 - (ask.images?.length ?? 0)).catch(() => undefined) : undefined;
       const images = sent?.images.length ? [...(ask.images ?? []), ...sent.images] : ask.images;
-      if (!active.abort.signal.aborted) await engine.run(bot, { text: ask.text, images, instructions: sent?.images.length ? `${instructions}\n\n${sent.words}` : instructions, conversation, choice: aloud(ask.via) ? quickChoice(bot.primary) : bot.primary, ...(ask.via === "voice" && !ask.background && (!ask.from || ask.from === "owner") ? { call: true } : {}) }, event, active.abort.signal);
+      if (!active.abort.signal.aborted) await engine.run(bot, { text: ask.text, images, instructions: sent?.images.length ? `${instructions}\n\n${sent.words}` : instructions, conversation, choice: turnChoice(bot, { own, deeper }), ...(own ? { own: true } : {}), ...(deeper ? { deeper: true } : {}), ...(ask.via === "voice" && !ask.background && (!ask.from || ask.from === "owner") ? { call: true } : {}) }, event, active.abort.signal);
       if (sent?.ids.length && (terminal as { type?: string } | undefined)?.type === "done") this.deps.picturesGiven?.(conversation, sent.ids);
       if (active.abort.signal.aborted) terminal = { type: "failed", reason: "stopped", message: "" };
       terminal ??= { type: "failed", reason: "engine_down", message: "" };
     } catch (e) {
       terminal = { type: "failed", reason: active.abort.signal.aborted ? "stopped" : "error", message: e instanceof Error ? e.message : String(e) };
     } finally {
-      forgetRequester(job.id);
+      forgetRequester(job.id); forgetDeeper(job.id);
       // Allow for this request ends with the turn it was given in: never his next message.
       endJobAllow(job.id);
       if (began) {
@@ -598,7 +605,7 @@ export class TurnQueues extends EventEmitter<Events> {
     this.add(job, { kind: "notice", tone: failure.reason === "stopped" ? "info" : "warn", text: message, ...(failure.reason === "not_signed_in" ? { action: "sign_in" as const } : {}) });
     return finish(this.result(job, false, message, failure.reason));
   }
-  private waiting(botId: string) { return waitingForEngine(botId) || [...this.approvals.values()].some((a) => a.job.bot.id === botId && !a.settled); }
+  private waiting(botId: string) { return waitingForEngine(botId) || [...this.approvals.values()].some((a) => a.job.bot.id === botId && !a.settled && a.row !== null); }
   private item = (event: Parameters<typeof bus.emit<"item">>[1]) => {
     const id = event.turn?.job_id ?? event.item.job_id;
     const job = id ? this.jobs.get(id) : undefined;
@@ -611,9 +618,14 @@ export class TurnQueues extends EventEmitter<Events> {
       const jobId = (db.prepare("SELECT job_id FROM approvals WHERE id = ?").get(id) as { job_id: string | null } | undefined)?.job_id;
       const job = jobId ? this.jobs.get(jobId) : undefined;
       if (!job || this.lanes.get(job.bot.id)?.active?.job !== job || this.lanes.get(job.bot.id)?.active?.abort.signal.aborted || this.approvals.has(id)) return;
+      if (event.approval.allowed) {
+        // His yes for the whole task covers it: no card and nothing waits; the bot still hears the result.
+        this.approvals.set(id, { job, row: null, settled: false, title: event.approval.subject || "A change" });
+        return;
+      }
       if (event.replaces) {
         const previous = this.approvals.get(event.replaces);
-        if (previous) {
+        if (previous?.row) {
           previous.settled = true;
           previous.row = this.rewrite(previous.job, previous.row, { kind: "card", card: "approval", ref: event.replaces, title: previous.row.body.kind === "card" ? previous.row.body.title : "Earlier request", state: "declined" });
           this.approvals.delete(event.replaces);
@@ -631,13 +643,14 @@ export class TurnQueues extends EventEmitter<Events> {
     if ((status === "refused" && (event.type !== "outcome" || !event.outcome.terminal)) || status === "pending" || status === "executing") return;
     const state = status === "expired" ? "expired" : status === "rejected" || status === "refused" ? "declined" : "approved";
     const message = event.type === "expired" ? "That one timed out. Ask me again and I'll redo it." : event.outcome.message;
-    const title = approval.row.body.kind === "card" ? approval.row.body.title : "Request";
+    const title = approval.row?.body.kind === "card" ? approval.row.body.title : approval.title ?? "Request";
     db.exec("SAVEPOINT settle_turn_approval");
     try {
-      approval.row = this.rewrite(approval.job, approval.row, { kind: "card", card: "approval", ref: id, title, state });
+      if (approval.row) approval.row = this.rewrite(approval.job, approval.row, { kind: "card", card: "approval", ref: id, title, state });
       const job = approval.job;
+      const said = status === "refused" ? "The action was refused" : !approval.row ? "Under his yes for this whole task, with no tap" : `The owner ${state}`;
       if (followUp && !this.closed && this.deps.getBot(job.bot.id)?.generation === job.bot.generation) this.enqueue(job.bot.id, {
-        text: `${status === "refused" ? "The action was refused" : `The owner ${state}`}: ${title}. Result: ${message.replace(/[.!]+$/, "")}.`, from: "system", via: "bot", origin: job.ask.origin, test: job.ask.test, background: job.ask.background, unasked: job.ask.unasked,
+        text: `${said}: ${title}. Result: ${message.replace(/[.!]+$/, "")}.`, from: "system", via: "bot", origin: job.ask.origin, test: job.ask.test, background: job.ask.background, unasked: job.ask.unasked,
       }, job.hops, job.chain);
       db.exec("RELEASE settle_turn_approval");
     } catch (error) { db.exec("ROLLBACK TO settle_turn_approval; RELEASE settle_turn_approval"); throw error; }

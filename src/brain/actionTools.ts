@@ -15,6 +15,7 @@ import { screenOf } from "./showTools.js";
 import { clientById } from "../gateway/clients.js";
 import { command } from "../gateway/surface.js";
 import { ownersOwnRequest } from "../hq/toolbox/turns.js";
+import { deeperTurn } from "../hq/turns/effort.js";
 
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
 
@@ -122,7 +123,7 @@ export const actionTools = (ctx: TurnCtx) =>
       async ({ title, understood, how_long }) => {
         if (ctx.background) return json({ error: "This turn already runs in the background (a piece of work, a routine, or a question from one), so no separate work was started: do it here." });
         // The work is his own request only when this turn is (another bot's message or the system can start work too).
-        const id = startTask({ title, brief: `${title}. ${understood}`, origin: ctx.turn.origin, understood, howLong: how_long, fromTurn: ctx.turn.job_id, open: true, ownerAsked: ownersOwnRequest(ctx) });
+        const id = startTask({ title, brief: `${title}. ${understood}`, origin: ctx.turn.origin, understood, howLong: how_long, fromTurn: ctx.turn.job_id, open: true, ownerAsked: ownersOwnRequest(ctx), ...(deeperTurn(ctx.turn.job_id) ? { thinkHarder: true } : {}) });
         return json({
           started: id,
           now: "Answer with only this: what you understood (in your own words, not a stock phrase), that you're on it, and roughly how long. Don't start the work in this answer: it carries on separately from here, with everything you know.",

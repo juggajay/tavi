@@ -8,6 +8,9 @@ import { createItem, getItem, publishItem, updateItem } from "../../store/items.
 import { audit } from "../../store/log.js";
 import { db } from "../../store/db.js";
 import { deliverDue, queueNotification } from "../../proactive/notify.js";
+import { getSettings } from "../../store/settings.js";
+import { alwaysAsks, plainCommand } from "./plain-command.js";
+import { dropTaskAllows, endTaskAllow } from "../../broker/broker.js";
 
 type Answer = "once" | "deny";
 /** What his tap can say. "job" is Allow for this job and "request" Allow for this request: "once" to the engine now, and
@@ -42,9 +45,13 @@ type Grant = { bot: string; lane: "chat" | "work"; job: string; scope: Scope; ca
 const grants = new Map<string, Grant>();
 const grantKey = (bot: string, job: string) => `${bot}\n${job}`;
 /** The job, or his conversation turn, ended (hq.ts work, turns/index.ts run): nothing it was allowed carries on. */
-export function endJobAllow(job: string) { for (const [key, grant] of grants) if (grant.job === job) grants.delete(key); }
+/** (and his yes for the whole task on Tavi's own cards: broker.ts TaskWide) */
+export function endJobAllow(job: string) { for (const [key, grant] of grants) if (grant.job === job) grants.delete(key); endTaskAllow(job); }
 /** The safety switch left open: every allowance ends. */
-export function dropJobAllows() { grants.clear(); }
+export function dropJobAllows() { grants.clear(); dropTaskAllows(); }
+
+/** "Ask me each time" (commands.ask_each_time): his own requests bring cards again, as before 11 December 2026. */
+const askEachTime = () => getSettings()["commands.ask_each_time"] === true;
 export const allowedForJob = (bot: string, job: string) => grants.has(grantKey(bot, job));
 
 /**
@@ -113,6 +120,20 @@ export async function engineQuestion(bot: Bot, lane: "chat" | "work", run: strin
   // Passed the checks above in the background: a job he started himself. Otherwise his own conversation turn.
   const forJob = ctx.background || ctx.turn.background;
   const scope: Scope = forJob ? "job" : "request";
+  const plain = plainCommand(bot.name, question.description, question.pattern_key);
+  // His own request needs no card (11 December 2026): "I'm just going to click yes anyway ... I want to give permission for
+  // the whole task." His own typed, voice or Siri words, or work he started from them that is still running
+  // (ownersOwnRequest: never words the app wrote for him, a routine, a quiet look, another bot or the system). The engine
+  // hears "once" for this exact question, by its own name; no card, no notice, nothing said on a call. The trade-off he
+  // accepted: a bot that read something bad on a page could run a bad command on its own computer unseen; that computer
+  // is where it stops. With "ask me each time" on, a question with no name, or one of the two kinds that always ask
+  // (the engine's security scan found something made to deceive; a forced push to an outside site), a card as before.
+  if (question.id && !askEachTime() && !alwaysAsks(question.description, question.pattern_key) && ownersOwnRequest(ctx)) {
+    let status = 0;
+    try { status = await send("once"); }
+    finally { audit("system", "engine.answer", run, { ...detail, choice: "once", who: "automatic", why: "his own request", scope: forJob ? "a job he asked for" : "his conversation", plain, status }); }
+    return none;
+  }
   const grant = grants.get(grantKey(bot.id, job));
   if (grant && grant.scope === scope && grant.lane === lane && question.id) {
     // His Allow for this job (or request): the engine hears "once" for this exact question, by its own name.
@@ -134,7 +155,7 @@ export async function engineQuestion(bot: Bot, lane: "chat" | "work", run: strin
   }
   const title = forJob ? jobTitle(job) : undefined;
   const item = createItem(ctx.turn, { kind: "engine_approval", title: "Command permission", source: "Quoted words from the engine",
-    payload: { bot: bot.id, botName: bot.name, command: question.command, description: question.description, state: "open", message: "Waiting for your OK", ...(title ? { job: title } : { request: true as const }) } });
+    payload: { bot: bot.id, botName: bot.name, plain, command: question.command, description: question.description, state: "open", message: "Waiting for your OK", ...(title ? { job: title } : { request: true as const }) } });
   let closed = false;
   // The engine says how long it waits (else the setting Tavi wrote): every card stays that long. At the end the engine's
   // own wait has ended too, and it tells the bot itself ("timed out without user response"), so Tavi sends nothing.
@@ -194,9 +215,10 @@ export async function engineQuestion(bot: Bot, lane: "chat" | "work", run: strin
   // reaches his phone as a notice (a push, and said aloud on a call at once, even while the turn waits: gateway/server.ts),
   // the way anything urgent that needs him does. The card itself is in the bot's conversation and on his screen.
   try {
+    // The plain sentence first, as on the card; never the command itself.
     queueNotification({ title: `${bot.name} needs your OK`, priority: "urgent", source: `command:${item.id}`,
-      spoken: title ? `${bot.name} wants to run a command on its own computer for "${title}". Open the permission card to answer.`
-        : `${bot.name} wants to run a command on its own computer. The permission card is waiting on your phone: tap your answer there.` });
+      spoken: title ? `${plain} It is for "${title}". Open the permission card to answer.`
+        : `${plain} The permission card is waiting on your phone: tap your answer there.` });
     void deliverDue(new Date()).catch(() => undefined);
   } catch { /* the card still shows on both screens */ }
   return { close, safety: value.safety };

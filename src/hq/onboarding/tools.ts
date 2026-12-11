@@ -3,11 +3,12 @@ import { z } from "zod";
 import { newTurnCtx, type TurnCtx, type testSafe } from "../../brain/turn.js";
 import { getBot } from "../bots.js";
 import { ownerRequested } from "../turns/requester.js";
+import { ownersOwnRequest } from "../toolbox/turns.js";
 import { AREAS, changeMap, mapWords, readMap, writeMap, type KnowledgeMap } from "./map.js";
 import { onboardingBrief } from "./brief.js";
 import { userLines, USER_SECTIONS } from "../../profile/profile.js";
 import type { PageInput } from "../../shared/pages/shape.js";
-import { registerOperation, requestOperationApproval } from "../../broker/broker.js";
+import { approvalNote, registerOperation, requestOperationApproval } from "../../broker/broker.js";
 import { aboutCard } from "../about.js";
 import { isConversationStart, isMaterialTurn } from "./sources.js";
 import { db } from "../../store/db.js";
@@ -56,6 +57,7 @@ export const proposal = z.discriminatedUnion("kind", [
 ]);
 registerOperation("onboarding.proposal", {
   account: "Tavi", declined: "Nothing was added or switched on.",
+  // a set-up suggestion (a routine, useful finds, a pinned website) is never covered by a yes for the whole task (broker.ts TaskWide): it lasts beyond the task
   view: g => { const p = proposal.parse(g.proposal); return { subject: p.kind === "routine" ? `Add routine: ${p.title}` : p.kind === "finds" ? `${p.enabled ? "Allow" : "Stop"} useful finds` : `Pin ${p.name} on a bot's computer`, rows: [{ label: "Why", value: p.why }, ...Object.entries(p).filter(([k]) => !["kind", "why"].includes(k)).map(([label, value]) => ({ label, value: typeof value === "string" ? value : JSON.stringify(value) }))] }; },
   run: async g => {
     if (!getBot(String(g.by))?.lead) return { status: "refused", message: "Your main bot changed. Ask for a fresh proposal." };
@@ -118,7 +120,8 @@ export function onboardingTools(ctx: TurnCtx): Parameters<typeof testSafe>[1] {
     wrap("onboarding_proposal", "Offer one routine, useful-finds choice or pinned website, with its reason. Always asks for a separate approval tap; a suggestion does nothing by itself. Specialists use draft_job_card and propose_bot instead.", { proposal }, a => {
       const bot = lead(ctx, true);
       if (ctx.test) return { test: true, message: "Nothing was added and no approval was saved." };
-      return { approval: requestOperationApproval("onboarding.proposal", { proposal: a.proposal, by: bot.id }, { jobId: ctx.turn.job_id ?? undefined }).id };
+      const view = requestOperationApproval("onboarding.proposal", { proposal: a.proposal, by: bot.id }, { jobId: ctx.turn.job_id ?? undefined, own: ownersOwnRequest(ctx) });
+      return { approval: view.id, ...approvalNote(view) };
     }),
   ];
 }
