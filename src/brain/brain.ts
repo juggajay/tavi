@@ -131,7 +131,8 @@ export const brainInfo = {
 };
 
 export type Card = { title: string; rows: { label: string; value: string }[]; source: string };
-export type BrainResult = { spoken: string; card?: Card; ms: number; costUsd?: number; model?: string };
+/** quiet: talking fast on a call, the bot had nothing to add to what the call's voice already said (gateway/fastTalk.ts). */
+export type BrainResult = { spoken: string; card?: Card; ms: number; costUsd?: number; model?: string; quiet?: boolean; failed?: boolean };
 type ThinkOpts = {
   onProgress?: (label: string, tool?: string) => void;
   signal?: AbortSignal;

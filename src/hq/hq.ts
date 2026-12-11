@@ -18,9 +18,10 @@ import type { HermesOptions } from "./engines/hermes.js";
 import { hermesPin } from "./engines/pin.js";
 import { endJobAllow } from "./engines/approvals.js";
 import { getSettings } from "../store/settings.js";
+import { logConversation } from "../store/log.js";
 import { toolboxAccess } from "./toolbox/access.js";
 import { startToolbox, wslHostAddress, hermesMcpServers, ALL_SERVERS, beginBotTurn, endBotTurn, botTurn, noteBuiltinTool } from "./toolbox/index.js";
-import { createTurns, type Ask, type TurnResult } from "./turns/index.js";
+import { createTurns, quickChoice, type Ask, type TurnResult } from "./turns/index.js";
 import { sentPictures, picturesGiven } from "./turns/pictures.js";
 
 /** The engine version this app is set up and checked against: read from box/install-hermes.sh, which installs exactly
@@ -89,7 +90,9 @@ export function checkedEngine(engine: Engine): Engine {
     let done: Extract<EngineEvent, { type: "done" }> | undefined;
     let failed = false;
     const take = (e: EngineEvent) => {
-      if (e.type === "text") return;
+      // (held back until the check below; passed on only as a draft, which is never shown, for a call's answer said as it
+      // is written: AsWritten says no sentence that could be a claim)
+      if (e.type === "text") { on({ type: "draft", delta: e.delta }); return; }
       if (e.type === "done") { done = e; return; }
       if (e.type === "failed") failed = true;
       on(e);
@@ -262,12 +265,16 @@ export class Hq extends EventEmitter {
             await this.setups.get(b.id);
             const current = getBot(b.id);
             if (current) { b = { ...b, computer: current.computer, primary: current.primary, fallbacks: current.fallbacks }; input = { ...input, choice: current.primary }; }
+            // voice.quick_thinking (off by default): his own words on a call think at medium at most; work taken away,
+            // hand-overs and routines keep the bot's own effort. Off: the bot's own effort, as before.
+            if (input.call && !managed && getSettings()["voice.quick_thinking"]) input = { ...input, choice: quickChoice(input.choice) };
             const lane = conversationLane(b, [...this.workRuns.values()].some((r) => r.bot === b.id));
             this.chatLanes.set(b.id, lane);
             if (lane === "work") this.quietTurns.stop(b.id);
+            // (The recent conversation and the current work are in the turn's own instructions, once: turns/index.ts. Until
+            // 11 December they were added here a second time, in every step.)
             input = { ...input, lane, instructions: input.instructions +
-              (lane === "work" && b.computer ? "\nYour computer is busy with the running job. You have no computer tools here; offer to wait for that job or stop it first." : "") +
-              (!this.pendingTurns.get(b.id)?.test ? "\n\n" + base.conversationContext(b) : "") };
+              (lane === "work" && b.computer ? "\nYour computer is busy with the running job. You have no computer tools here; offer to wait for that job or stop it first." : "") };
             // One record per engine turn (turns/record.ts), in the lane it belongs to.
             const pending = this.pendingTurns.get(b.id);
             const record = turnRecorder({ bot: b.id, choice: input.choice, test: !!pending?.test, ref: managed?.job ?? job ?? null,
@@ -812,7 +819,9 @@ export class Hq extends EventEmitter {
     if (!response.ok) throw new Error("The team's known models could not be read. Try again when the engine is running.");
     return readEngineOptions(await response.json());
   }
-  async answer(text: string, o: { bot?: string; via: Ask["via"]; origin: Origin; test?: boolean; request?: string; signal?: AbortSignal; onProgress?: (label: string, tool?: string) => void; onSpoken?: (text: string) => void; byApp?: boolean }) {
+  /** voiceSaid: talking fast, what the call's voice already answered by itself; the bot may reply that it has nothing to
+   * add (gateway/fastTalk.ts), and then the result is quiet and the conversation keeps what the voice said. */
+  async answer(text: string, o: { bot?: string; via: Ask["via"]; origin: Origin; test?: boolean; request?: string; signal?: AbortSignal; onProgress?: (label: string, tool?: string) => void; onSpoken?: (text: string) => void; byApp?: boolean; voiceSaid?: string; speak?: Ask["speak"] }) {
     const picked = this.pick(text, o.bot);
     if (o.signal?.aborted) return { ok: false, text: "Stopped.", spoken: "Stopped.", failed: "stopped" as const };
     let jobId: string | undefined;
@@ -829,7 +838,7 @@ export class Hq extends EventEmitter {
     o.signal?.addEventListener("abort", stop, { once: true });
     try {
       const result = await new Promise<TurnResult>((resolve) => {
-        const queued = this.ask(picked.bot.id, { text: picked.text, via: o.via, origin: o.origin, test: o.test, onDone: resolve, ...(o.byApp ? { byApp: true } : {}) });
+        const queued = this.ask(picked.bot.id, { text: picked.text, via: o.via, origin: o.origin, test: o.test, onDone: resolve, ...(o.byApp ? { byApp: true } : {}), ...(o.voiceSaid ? { voiceSaid: o.voiceSaid } : {}), ...(o.speak ? { speak: o.speak } : {}) });
         jobId = queued.job_id;
         if (o.request) this.requestContext.set(jobId, o.request);
       });
@@ -838,6 +847,29 @@ export class Hq extends EventEmitter {
     } finally {
       this.turns.off("row", row); this.turns.off("live", live); o.signal?.removeEventListener("abort", stop);
     }
+  }
+  /**
+   * Talking fast (voice.fast_talk): a line of a call that the call's voice answered by itself, kept in the bot's own
+   * conversation as his spoken words and its answers are, so the bot reads it with the rest: one memory.
+   */
+  callLine(botId: string, from: "owner" | "bot", text: string) {
+    const t = text.replace(/\s+/g, " ").trim();
+    if (!t || this.closed || !getBot(botId)) return;
+    this.turns.post(botId, { kind: "message", from, text: t, ...(from === "owner" ? { via: "voice" as const } : {}) });
+    logConversation(from === "owner" ? "user" : "assistant", "voice", t, null, botId);
+  }
+  /** Talking fast: what the call's voice is told about a bot (gateway/briefing.ts): who it is, its conversation's latest
+   * messages (oldest first; only those after afterSeq when given) and its work in progress. */
+  callFacts(botId: string, afterSeq = 0) {
+    const bot = getBot(botId);
+    if (!bot) return null;
+    const messages = rowsOf(bot.id, bot.generation, { afterSeq }).filter((r) => r.body.kind === "message");
+    // (an answer still being written at the end is for next time; an older one never finished is left out)
+    let end = messages.length;
+    while (end > 0 && messages[end - 1].body.kind === "message" && (messages[end - 1].body as { streaming?: boolean }).streaming) end--;
+    const exchanges: { seq: number; from: string; via?: string; text: string }[] = [];
+    for (const r of messages.slice(0, end)) if (r.body.kind === "message" && !r.body.streaming) exchanges.push({ seq: r.seq, from: r.body.from, ...(r.body.via ? { via: r.body.via } : {}), text: r.body.text });
+    return { name: bot.name, role: bot.role, persona: bot.soul, exchanges: exchanges.slice(-40), work: (this.turns.live(bot.id).work ?? []).map((w) => ({ title: w.title, doing: w.doing })) };
   }
   fresh(id: string) { this.turns.stop(id); const bot = newConversation(id); this.turns.cancelQueued(id); this.botsChanged(); return publicBot(bot); }
   stopBot(id: string) {

@@ -482,12 +482,10 @@ export class HermesEngine implements Engine {
         await response.body?.cancel();
         sessions.save(next); return next;
       };
-      if (record) {
-        const response = await call(`/api/sessions/${encodeURIComponent(record.session)}`, "GET");
-        await response.body?.cancel();
-        if (response.status === 404) record = undefined;
-        else if (!response.ok) return response.status >= 500 ? engineDown() : failure("", response.status, this.clock());
-      }
+      // A recorded session is not asked about first (until 11 December a GET before every turn): the engine's turn
+      // request makes the same check and answers 404 for a session it no longer has, and 409 for one it won't take; then
+      // one fresh session, carrying the recent words over, and the turn once more (below). Another model or other tools
+      // need no request: current() already gives none for those.
       record ??= await create();
       let response: Response | undefined;
       for (let attempt = 0, tries = 1; attempt < 2; attempt++) {

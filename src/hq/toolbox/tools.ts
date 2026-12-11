@@ -38,6 +38,7 @@ import { eatingTools } from "./eating.js";
 import { bodyMeasureTools } from "./body-measure.js";
 import { pcTools } from "../pc/index.js";
 import { problemTools } from "./problems.js";
+import { callSettingsTools } from "./callSettings.js";
 
 const factories = {
   site: siteTools,
@@ -53,7 +54,7 @@ const factories = {
   shop: shopTools,
   computers: computerTools,
   brainlink: brainLinkTools,
-  team: (ctx: TurnCtx) => [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx), ...watchTools(ctx), ...routeTools(ctx), ...problemTools(ctx)],
+  team: (ctx: TurnCtx) => [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx), ...watchTools(ctx), ...routeTools(ctx), ...problemTools(ctx), ...callSettingsTools(ctx)],
   web: (ctx: TurnCtx) => [...webTools(ctx), ...travelTools(ctx), ...xTools(ctx)],
   home: homeTools,
   connections: connectionTools,
@@ -82,7 +83,7 @@ listingCtx.turn.persist = false;
 export const listedTools = (server: string, bot?: string) => {
   if (server !== "team" || !bot) return toolsFor(listingCtx, server);
   const ctx = newTurnCtx(); ctx.bot = bot; ctx.test = true; ctx.turn.persist = false;
-  return [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx), ...watchTools(ctx), ...routeTools(ctx), ...problemTools(ctx)];
+  return [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx), ...watchTools(ctx), ...routeTools(ctx), ...problemTools(ctx), ...callSettingsTools(ctx)];
 };
 export const toolNames = (server: string): string[] => listedTools(server).map((t) => t.name);
 

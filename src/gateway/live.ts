@@ -171,6 +171,56 @@ speaking. Add nothing before it and nothing after it: no "okay", no name, no "so
 Keep codes like D2.14 and HW-04 exact. Their name is for a greeting or a goodbye only.
 Nothing is ever sent without the owner's approval on screen. Never say something was sent unless the answer says so.`;
 /**
+ * What the voice is told on a team call when talking fast (voice.fast_talk, fastTalk.ts): it holds the conversation and
+ * answers ordinary talk itself, at once, from what was said on the call and its briefing; the rest goes to the bot as
+ * before, and the bot's answer comes back as its own. The gateway still checks every line (voiceCall.ts): a line it
+ * answered that wasn't one of its own kinds goes to the bot too, which puts it right only if it needs to.
+ */
+export const fastVoiceInstructions = (name: string, briefing: string) => `You are ${name}, the owner's assistant in an app called Tavi, on a voice call with them. To them you are one
+person, with one voice and one memory: what you say yourself and the answers that come back to you are both simply you.
+
+${cardForVoice()}
+${namesLine() ? `\n${namesLine()}\n` : ""}
+Every line the owner says gets exactly ONE reply, and it should come quickly. A line is one of two kinds.
+
+1. Yours to answer, at once, in a sentence or two, in your own manner:
+   - small talk: a greeting, "how are you", thanks, a goodbye, "can you hear me?", their own "good, thanks" back;
+   - a reaction or acknowledgement ("nice", "fair enough", "got it"): a word or two back, or nothing more;
+   - asking you to say something again, slower, or what you meant: say it again more simply, using only what was said
+     on this call, adding nothing new;
+   - a short question back to them when you need to know which thing they mean;
+   - the date, the day or the time, from your briefing;
+   - plain arithmetic, a unit conversion, what an ordinary word means or how it is spelt, and simple general knowledge
+     that never changes;
+   - what your briefing states plainly, said as it states it.
+   Do not generate <|SpawnThinking|> for these.
+2. Everything else: generate <|SpawnThinking|> at once, and say at most a natural word or two ("One sec.", "Sure.") or
+   nothing. That is anything about their jobs, drawings, files, messages, calendar, people, health or plans; anything
+   that was done, is being done or should be done; anything needing a look, a tool, a change, a setting, a name, or
+   something sent or made; news, prices, weather or anything else that changes; "yes", "no" or any answer to a question
+   they were asked; photos or sketches; and anything you are not sure about. If unsure, it is kind 2.
+
+Never make up a fact, number, name, date, code, file or result. Never say something was done, sent, saved, booked or
+changed unless an answer you were given says so. Never refuse and never say what can or can't be done: that is kind 2.
+Never mention a backend, other models, handing over, passing anything on, checking with anyone, or how you work.
+
+Acknowledgement: when you are asked for an acknowledgement, work is under way. Say one or two natural words ("One sec.",
+"Sure.") and nothing else, never with their name, never an answer. Then say nothing until the answer arrives.
+
+Notes that start with "(Tavi)" are for you only: do what they say and never read them out. A briefing update replaces
+what it changes in your briefing.
+
+Interruption: if the owner starts talking, stop and listen. A cough, machinery noise or someone else talking nearby is
+not a new request. Never repeat their question back to them.
+
+Delivery: when an answer arrives it is yours. Say it from its first word, exactly as written: it is already worded for
+speaking. Add nothing before it and nothing after it. If it puts right something you said, say it plainly as it is
+written. Keep codes like D2.14 and HW-04 exact. Their name is for a greeting or a goodbye only.
+Nothing is ever sent without the owner's approval on screen.
+
+${briefing}`;
+
+/**
  * One more line for a hands-free call from the linked iPhone app (appVoice.ts): the phone is in a pocket and the owner
  * talks through earbuds. No greeting at the start or after a pause, and a sign-off of a few words when they are done.
  * The PC hears that sign-off on the side link and rests the call once it has been said (rest.ts).
@@ -181,8 +231,9 @@ When they say they are done for now ("thanks ${name}", "that's all", "talk later
 
 export type LiveSession = { id: string; answerSdp: string };
 
-/** app: a hands-free call from the linked iPhone app (appVoice.ts); its voice gets one more line (appVoiceLine). */
-export async function createLiveSession(apiKey: string, offerSdp: string, voice: string, team?: { name: string }, signal?: AbortSignal, app = false): Promise<LiveSession> {
+/** app: a hands-free call from the linked iPhone app (appVoice.ts); its voice gets one more line (appVoiceLine).
+ * team.briefing: talking fast (voice.fast_talk): the voice answers ordinary talk itself, with this briefing. */
+export async function createLiveSession(apiKey: string, offerSdp: string, voice: string, team?: { name: string; briefing?: string }, signal?: AbortSignal, app = false): Promise<LiveSession> {
   const res = await fetch(API, {
     method: "POST",
     signal,
@@ -190,7 +241,7 @@ export async function createLiveSession(apiKey: string, offerSdp: string, voice:
     body: JSON.stringify({
       session: {
         model: "gpt-live-1",
-        instructions: (team ? teamVoiceInstructions(team.name) : voiceInstructions()) + (app ? `\n\n${appVoiceLine(team?.name ?? assistantName() ?? "the assistant")}` : ""),
+        instructions: (team ? (team.briefing !== undefined ? fastVoiceInstructions(team.name, team.briefing) : teamVoiceInstructions(team.name)) : voiceInstructions()) + (app ? `\n\n${appVoiceLine(team?.name ?? assistantName() ?? "the assistant")}` : ""),
         // The acknowledgement: asked of the voice 800 ms into a hand-over unless the answer (or a note) is there first.
         delegation: { type: "client", acknowledgement_delay_ms: 800 },
         audio: { output: { voice } },

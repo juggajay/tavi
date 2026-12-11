@@ -664,7 +664,8 @@ export function createTeamPhone(h: Hooks) {
       close(); h.open(item);
     } catch (e) { error((e as Error).message); }
   }
-  const openChat = () => conversation(!h.voice.on);
+  // Opening a new reply is reading, so the keyboard stays down; with nothing new, tapping the bar is to write.
+  const openChat = () => conversation(!h.voice.on && !unread(selected));
   find(".team-chat").onclick = openChat;
   homeMic.onclick = () => { if (!dictationReady || h.voice.on) return; conversation(); panel.querySelector<HTMLButtonElement>(".team-dictate")!.click(); };
   function jobs(): Work[] {

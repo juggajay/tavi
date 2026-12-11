@@ -1,5 +1,6 @@
 // What the voice is given to say: cleaned of stray markup, without a second "okay" in front (Stage 10.2), and, while
 // the brain is still writing, a whole sentence at a time (Stage 10.5).
+import { adequacyClaim } from "./claims.js";
 
 /**
  * What the voice will say, without markup the model sometimes leaks into its answer ("...map links.</spoken></invoke>").
@@ -54,7 +55,9 @@ export class SpokenPieces {
   private seen = ""; // the raw text so far
   private closed = false;
   private sent: string[] = [];
-  constructor(private o: { question: string; names: string[]; emit: (piece: string) => void; voice?: boolean }) {}
+  /** strip: take a leading "okay" off the first sentence (the default); false for words after a step, which the whole
+   *  answer's own "okay" rule never reaches. */
+  constructor(private o: { question: string; names: string[]; emit: (piece: string) => void; voice?: boolean; strip?: boolean }) {}
 
   get pieces() {
     return [...this.sent];
@@ -78,7 +81,7 @@ export class SpokenPieces {
       const m = /^[\s\S]*?[.!?]["'’”)\]]*\s+(?=\S)/.exec(rest);
       if (!m) return;
       let piece = cleanSpoken(m[0]);
-      if (!this.sent.length) {
+      if (!this.sent.length && this.o.strip !== false) {
         // the first piece: one leading "okay" comes off, and it waits until there's something left to say
         const head = stripOpening(piece, this.o.question, this.o.names);
         if (head === piece && wordCount(piece) < 3 && /^\s*\p{L}+(?:\s+\p{L}+)?[.!?]\s*$/u.test(piece)) {
@@ -129,6 +132,98 @@ export function partialSpoken(json: string): string | null {
   }
   return out;
 }
+
+/** For comparing what was said with what was written: letters and digits only, lower case, single spaces. */
+const bare = (s: string) => s.toLowerCase().replace(/[’']/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/**
+ * A call's answer said as it is written (voice.speak_as_written, off by default): his own words on a call only, never a
+ * check of what the call's voice said (that may still turn out to be "nothing to add" or a correction), and only with
+ * the bot the call's voice speaks for. Given the engine's words and its steps as they come:
+ *
+ * - whole sentences only, cleaned, the first without a leading "okay" (SpokenPieces). A sentence is whole only once
+ *   the next one has begun, so the last words written before a step (most often "Let me check your calendar.") are
+ *   followed by the step, not by more words, and are never said early;
+ * - a step starts afresh after it. What was already said before the step stands, and is kept at the front of the answer
+ *   when the engine's final reply leaves it out (kept()), so the conversation holds exactly what he heard;
+ * - the strength wall (claims.ts) holds: as soon as anything written so far could be a claim that something is strong
+ *   enough, nothing more is said early; the checked answer is said at the end, as it always is;
+ * - say() returning false (he cut in, the answer was replaced, he is talking) stops it for the rest of the turn.
+ */
+export class AsWritten {
+  private stretch = "";
+  private written = "";
+  private pieces: SpokenPieces;
+  private stopped = false;
+  /** Every sentence said early, in order, and those of them a step came after. */
+  readonly said: string[] = [];
+  private beforeStep: string[] = [];
+  private inStretch = 0;
+  constructor(private o: { question: string; names: string[]; say: (sentence: string) => boolean; stepped?: () => void }) {
+    this.pieces = this.fresh(true);
+  }
+  private fresh(strip: boolean) {
+    return new SpokenPieces({ question: this.o.question, names: this.o.names, voice: true, strip, emit: (sentence) => this.whole(sentence) });
+  }
+  private whole(sentence: string) {
+    if (this.stopped) return;
+    if (adequacyClaim(sentence) || adequacyClaim(this.written)) { this.stop(); return; }
+    if (!this.o.say(sentence)) { this.stop(); return; }
+    this.said.push(sentence);
+    this.inStretch++;
+  }
+  /** The engine wrote more words. */
+  text(delta: string) {
+    if (this.stopped || !delta) return;
+    this.stretch += delta;
+    this.written += delta;
+    this.pieces.update(this.stretch);
+  }
+  /** The engine began a step: the words after it are a new stretch. */
+  step() {
+    if (this.stopped) return;
+    this.pieces.close();
+    if (this.inStretch) { this.beforeStep.push(...this.said.slice(-this.inStretch)); this.o.stepped?.(); }
+    this.inStretch = 0;
+    this.stretch = "";
+    this.pieces = this.fresh(!this.said.length);
+  }
+  stop() {
+    this.stopped = true;
+    this.pieces.close();
+  }
+  /** The answer to keep: the engine's final reply, with what was said before a step in front when the reply leaves it out. */
+  kept(final: string) {
+    const all = bare(final);
+    const missing = this.beforeStep.filter((s) => !all.includes(bare(s)));
+    return missing.length ? `${missing.join(" ")}\n\n${final}`.trim() : final;
+  }
+}
+
+/**
+ * What is left to say of the final answer once the sentences already said as it was written are taken off: everything
+ * after the last of its sentences he has heard (compared in order on letters and digits, so spacing, case and a dropped
+ * "okay" don't matter). A sentence of the reply before that point that was not said is the bot's line before a step
+ * ("Let me check your calendar."), which is never said after the answer has begun. When none of it was said (it
+ * changed), it is said whole.
+ */
+export function leftToSay(final: string, said: string[]): string {
+  const heard = bare(said.join(" "));
+  let rest = heard;
+  const all = sentences(final.trim());
+  let last = -1;
+  for (let i = 0; i < all.length && rest; i++) {
+    const forms = [bare(all[i]), bare(withoutAck(all[i]))].filter(Boolean);
+    const at = forms.find((f) => rest === f || rest.startsWith(`${f} `));
+    if (at) { rest = rest.slice(at.length).trim(); last = i; continue; }
+    // (said in another form: a sentence merged with the one before it, or tidied by the engine)
+    if (forms.some((f) => ` ${heard} `.includes(` ${f} `))) last = i;
+  }
+  return all.slice(last + 1).join(" ");
+}
+const ACK_FRONT = new RegExp(`^\\s*(?:${STOCK_ACKS.map((a) => esc(a).replace(/ /g, "\\s+")).join("|")})\\b[\\s,.!:;—–-]*`, "i");
+/** A sentence without a stock "okay" at its front ("Okay, you have nothing." -> "you have nothing."). */
+const withoutAck = (s: string) => s.replace(ACK_FRONT, "");
 
 /** What's left of the final answer once the pieces already sent are taken off its front; null when it doesn't start
  * with them (it changed: nothing more is sent, so nothing is said twice). */

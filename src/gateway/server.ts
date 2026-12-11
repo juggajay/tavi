@@ -95,6 +95,9 @@ import { clipFor, fakeVoices, RATE, realtimeVoices } from "../guest/voice.js";
 import { guestConfig } from "../guest/guest.js";
 import { voiceSaidNote } from "./promises.js";
 import { asksProgress, smallTalk } from "./smalltalk.js";
+import { chatLine, checkedNote, fastCheckNote } from "./fastTalk.js";
+import { briefing, briefingUpdate, toldOf, type Told } from "./briefing.js";
+import { nowLine } from "../time.js";
 import type { Hq } from "../hq/hq.js";
 
 let hq: Hq | undefined;
@@ -173,6 +176,14 @@ const call = new VoiceCall({
   ...(process.env.LH_V3 === "1" ? {
     talk: (text: string) => !table.on && smallTalk(text, (hq?.members() ?? []).filter((b) => b.id === callBot).map((b) => b.name), [...(hq?.members() ?? []).filter((b) => b.id !== callBot).map((b) => b.name), guestConfig().name]),
     progress: asksProgress,
+    // talking fast (voice.fast_talk, fastTalk.ts): the voice's own kinds of line, and its own exchanges kept in the bot's
+    // conversation (one memory). Only asked on a call that is talking fast.
+    chat: (text: string) => !table.on && chatLine(text, (hq?.members() ?? []).filter((b) => b.id === callBot).map((b) => b.name)),
+    own: ({ heard, said }: { heard?: string; said?: string }) => {
+      if (!callBot || !hq) return;
+      if (heard) hq.callLine(callBot, "owner", heard);
+      if (said) hq.callLine(callBot, "bot", said);
+    },
   } : {}),
   remember,
   sitdown: sitdownOn,
@@ -313,7 +324,23 @@ type Ask = {
   onNote?: (line: string) => void;
   /** Words a button wrote (the phone's Make…, its sketch and pad sends): never his own words for his PC. */
   byApp?: boolean;
+  /** Talking fast: what the call's voice already answered by itself; the bot may have nothing to add (fastTalk.ts). */
+  voiceSaid?: string;
+  /** His call turn said as it is written (voice.speak_as_written): each whole sentence to the call as it comes. */
+  speak?: { say: (sentence: string) => boolean; stepped: () => void };
 };
+
+/**
+ * The request as the team reads it ("Details supplied with this request", hq.ts). A bot's turn already has the recent
+ * conversation and, for words read aloud, the rule for them (turns/index.ts), so the request's copies go: its recent
+ * conversation is only a heading with a placeholder that the single brain fills in (brain.ts RECENT), and the team never
+ * did, so the bot read the bare placeholder. Everything else in it stays as it was.
+ */
+function teamDetails(request: string, aloud: boolean) {
+  let out = request.replace(`\n\nRecent conversation:\n${RECENT}`, "");
+  if (aloud) out = out.replace(`\n\n${SPOKEN_AFTER_HANDOVER}`, "");
+  return out;
+}
 
 /** v2 clients get the turn's ids and origin on every brain event; v1 clients get the event exactly as before. */
 function brainEvent(a: Ask & { jobId: string }, v1: Record<string, unknown>, v2only: Record<string, unknown> = {}) {
@@ -356,9 +383,10 @@ async function askBrain(ask: Ask): Promise<BrainResult | undefined> {
       let res: BrainResult;
       if (process.env.LH_V3 === "1") {
         if (!hq) throw new Error("The bot team is not available.");
-        const result = await hq.answer(said, { bot: a.bot ?? (voice ? callBot : undefined), via: voice ? "voice" : "client" in a.origin && a.origin.id.startsWith("shortcut:") ? "siri" : "typed",
-          origin: a.origin, test, request, signal: ac.signal, onProgress, onSpoken: ask.onSpoken, ...(a.byApp ? { byApp: true } : {}) });
-        res = { spoken: result.spoken, ms: Date.now() - t0 };
+        const via = voice ? "voice" : "client" in a.origin && a.origin.id.startsWith("shortcut:") ? "siri" : "typed";
+        const result = await hq.answer(said, { bot: a.bot ?? (voice ? callBot : undefined), via,
+          origin: a.origin, test, request: teamDetails(request, via !== "typed"), signal: ac.signal, onProgress, onSpoken: ask.onSpoken, ...(a.byApp ? { byApp: true } : {}), ...(a.voiceSaid ? { voiceSaid: a.voiceSaid } : {}), ...(a.speak ? { speak: a.speak } : {}) });
+        res = { spoken: result.spoken, ms: Date.now() - t0, ...(result.quiet ? { quiet: true } : {}), ...(a.voiceSaid && !result.ok ? { failed: true } : {}) };
       } else res = await think(request, { onProgress, said, test, turn, voice, onSpoken: ask.onSpoken, signal: ac.signal, recent: (skip) => recentConversation(16, 6, skip, jobId) });
       // where the conversation's record stood at this answer: a piece of work started in this turn begins from here (21.3)
       turnFinished(jobId, mindRecord());
@@ -546,7 +574,7 @@ const shortcutTurns: ShortcutTurn = {
 
 /** A hand-over from the voice (voiceCall.ts has already logged the words and made the job): screen commands at once,
  * everything else to the brain. The answer goes back to the voice from voiceCall.ts. */
-async function answerHandOver({ delegationId, utterance, jobId, corrects, carried, speak, note, by, voiceSaid, heard }: HandOver): Promise<Answer> {
+async function answerHandOver({ delegationId, utterance, jobId, corrects, carried, speak, early, note, by, voiceSaid, heard, check, checked }: HandOver): Promise<Answer> {
   hq?.seen();
   const switched = !table.on && hq?.switchCall(utterance);
   if (switched) {
@@ -591,8 +619,10 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, carrie
       "While you were working they also said the words below. They may correct or add to what they asked, or may not have been meant for you. Answer everything still unanswered as one. If the new words were clearly not for you, carry on with what was asked.",
       ...(carried?.length ? [`Earlier unanswered lines, in order:\n${carried.map(line => JSON.stringify(line)).join("\n")}`] : []),
     ] : corrects && by !== "added" ? [`Just before this they asked ${(carried?.length ? carried : [corrects]).map(line => JSON.stringify(line)).join("\n")}. That hasn't been answered, and won't be on its own: this may correct it or add to it. Answer them as one.`] : []),
-    // Stage 18.2: the voice answered by itself and didn't hand it over; the gateway did
-    ...(by && voiceSaid ? [voiceSaidNote(voiceSaid)] : []),
+    // Stage 18.2: the voice answered by itself and didn't hand it over; the gateway did. Talking fast, a real answer of
+    // its own is checked: the bot puts it right or adds what is missing, or has nothing to add (fastTalk.ts).
+    ...(by && voiceSaid ? [check ? fastCheckNote(voiceSaid) : voiceSaidNote(voiceSaid)] : []),
+    ...(checked?.length ? [checkedNote(checked)] : []),
     `The user said (by voice, transcribed, may contain errors): "${utterance || "(transcript missing)"}"`,
   ].join("\n\n");
   db.prepare("UPDATE jobs SET request = ? WHERE id = ?").run(request, jobId);
@@ -602,6 +632,10 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, carrie
   // saved 0.1 to 0.7 s, and the voice dropped most of the last sentence of 2 answers in 29 sent in parts (0 in 33 sent
   // whole).
   const pieces = speak && process.env.LH_V3 !== "1" && process.env.LH_VOICE_STREAM === "1" ? new SpokenPieces({ question: utterance, names: ownerNames(), emit: speak, voice: true }) : null;
+  // On the team (voice.speak_as_written, off unless he asks): the answer a sentence at a time as the bot writes it, only
+  // when the call's own voice speaks for that bot (another bot's words are played in its own voice), never for a check
+  // of what the voice said, and never at a round table. The rule for what may be said early is brain/spoken.ts AsWritten.
+  const asWritten = process.env.LH_V3 === "1" && early && !check && !table.on && callBot === callVoiceBot && getSettings()["voice.speak_as_written"] ? early : undefined;
   const res = await askBrain({
     request,
     said: utterance,
@@ -610,8 +644,14 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, carrie
     jobId,
     onNote: note,
     ...(pieces ? { onSpoken: (soFar: string) => pieces.update(soFar), streamed: () => pieces.pieces.length > 0 } : {}),
+    ...(check && voiceSaid ? { voiceSaid } : {}),
+    ...(asWritten ? { speak: asWritten } : {}),
   });
   pieces?.close();
+  // talking fast: nothing to add to what the voice already said, so nothing more is said (and a check that failed leaves
+  // the voice's answer as it was: no "sorry" after an answer he already has)
+  if (res?.quiet) return { silent: "", quiet: true };
+  if (check && (res?.failed || !res)) return { silent: "" };
   if (res) return { spoken: res.spoken };
   // the plan's limit: the voice says what it is in one sentence, not "Sorry, I couldn't get that done" (Stage 21)
   const failed = (db.prepare("SELECT error FROM jobs WHERE id = ?").get(jobId) as { error: string | null } | undefined)?.error;
@@ -622,6 +662,7 @@ function endLive(usage?: unknown, reason?: string) {
   live.generation++;
   live.setup?.abort();
   live.setup = undefined;
+  endBriefing();
   call.end(usage, reason);
   live.sideband?.close();
   live.sideband = undefined;
@@ -653,9 +694,11 @@ async function startCall(o: { sdp: unknown; clientId: unknown; bot: unknown; mic
   callVoiceBot = callBot;
   const asked = Date.now();
   const onCall = hq?.pick("", callBot).bot;
+  // Talking fast (voice.fast_talk, off unless he asked for it): the voice answers ordinary talk itself, with a briefing.
+  const told = process.env.LH_V3 === "1" && onCall && getSettings()["voice.fast_talk"] ? callBriefing(onCall.id) : null;
   let session;
   try {
-    session = await createLiveSession(openaiKey(), o.sdp, onCall?.voice ?? VOICE, process.env.LH_V3 === "1" && onCall ? { name: onCall.name } : undefined, pendingSetup.signal, !!o.app);
+    session = await createLiveSession(openaiKey(), o.sdp, onCall?.voice ?? VOICE, process.env.LH_V3 === "1" && onCall ? { name: onCall.name, ...(told ? { briefing: told.text } : {}) } : undefined, pendingSetup.signal, !!o.app);
   } catch (error) {
     if (pendingSetup.signal.aborted) return { status: 409, body: { error: "That call has ended." } };
     throw error;
@@ -675,8 +718,13 @@ async function startCall(o: { sdp: unknown; clientId: unknown; bot: unknown; mic
     appVoice.lost(sb.sessionId);
   });
   live.sideband = sb;
-  call.attach(sb, session.id);
-  audit("voice", "call.setup", session.id, setup);
+  call.attach(sb, session.id, told ? { fast: true } : undefined);
+  audit("voice", "call.setup", session.id, told ? { ...setup, fast: true, briefing_chars: told.text.length } : setup);
+  if (told) {
+    Object.assign(brief, { told: told.told, afterSeq: told.last, timeAt: Date.now() });
+    brief.timer = setInterval(refreshBriefing, 10_000);
+    brief.timer.unref();
+  }
   if (callBot) hq?.callChanged(callBot);
   if (table.on) muteCallVoice(true); // a round table already on: the call's voice is muted from the start (18.1)
   sb.attach().then(
@@ -694,6 +742,47 @@ async function startCall(o: { sdp: unknown; clientId: unknown; bot: unknown; mic
     },
   );
   return { status: 201, body: { session: { id: session.id }, transport: { type: "webrtc", sdp: session.answerSdp } } };
+}
+
+/* ---------- talking fast (voice.fast_talk): the voice's briefing, given at the start and kept up to date ---------- */
+/** What the call's voice was last told (briefing.ts), the last of the bot's messages it knows of, and when it was last
+ * told the time. */
+const brief = { told: null as Told | null, afterSeq: 0, timeAt: 0, timer: undefined as ReturnType<typeof setInterval> | undefined };
+
+/** The briefing for a call with this bot, or null when there is no bot to brief about. */
+function callBriefing(botId: string) {
+  const facts = hq?.callFacts(botId);
+  if (!facts) return null;
+  const f = { name: facts.name, role: facts.role, persona: facts.persona, now: nowLine(), exchanges: facts.exchanges, screen: voiceOwner ? describeScreen(voiceOwner) : null, work: facts.work };
+  return { text: briefing(f), told: toldOf(f), last: facts.exchanges.at(-1)?.seq ?? 0 };
+}
+
+/** Every ten seconds on a call that is talking fast: anything the voice was told that has changed (its work, his
+ * screen, words said to the bot outside the call), and the time every two minutes, at a moment nobody is speaking. */
+function refreshBriefing() {
+  if (!call.fastTalk || !callBot || !brief.told) return;
+  const facts = hq?.callFacts(callBot, brief.afterSeq);
+  if (!facts) return;
+  // (the call's own words the voice heard itself: only what was typed to the bot meanwhile, and its answers, are news)
+  const outside: string[] = [];
+  let typed = false;
+  for (const r of facts.exchanges) {
+    if (r.seq <= brief.afterSeq) continue;
+    if (r.from === "owner") typed = r.via !== "voice";
+    if (r.from === "owner" ? typed : typed || r.from === "system" || r.from === "other-bot") outside.push(`${r.from === "owner" ? "Owner" : r.from === "bot" ? facts.name : "Note"}: ${r.text}`);
+  }
+  const now = toldOf({ now: nowLine(), screen: voiceOwner ? describeScreen(voiceOwner) : null, work: facts.work }, outside);
+  const text = briefingUpdate(brief.told, now, Date.now() - brief.timeAt >= 120_000);
+  if (!text || !call.brief(text)) return; // (nothing new, or not a good moment: next time)
+  brief.told = { ...now, outside: [] };
+  brief.afterSeq = facts.exchanges.at(-1)?.seq ?? brief.afterSeq;
+  brief.timeAt = Date.now();
+}
+
+function endBriefing() {
+  if (brief.timer) clearInterval(brief.timer);
+  brief.timer = undefined;
+  brief.told = null;
 }
 
 /* ---------- setup app helpers ---------- */
@@ -1820,4 +1909,4 @@ server.listen(PORT, HOST, () => {
 });
 
 /** For tests that run the gateway in-process (tests/gateway.ts); voiceCall takes a scripted call. */
-export { server, call as voiceCall, table as roundTable, appVoice };
+export { server, call as voiceCall, table as roundTable, appVoice, refreshBriefing };

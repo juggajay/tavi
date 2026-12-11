@@ -309,6 +309,7 @@ Job cards, trials, bounded hand-overs, questions, engine settings, optional find
 | `stop_watch` | [src/hq/toolbox/watches.ts](../src/hq/toolbox/watches.ts) |
 | `engine_route` | [src/hq/engines/route-tool.ts](../src/hq/engines/route-tool.ts) |
 | `report_problem` | [src/hq/toolbox/problems.ts](../src/hq/toolbox/problems.ts) |
+| `call_settings` | [src/hq/toolbox/callSettings.ts](../src/hq/toolbox/callSettings.ts) |
 
 ## web
 

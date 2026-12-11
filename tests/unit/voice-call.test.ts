@@ -69,6 +69,7 @@ assert.deepEqual(shape, [
   "voice commentary",
   "voice answered",
   "voice appended",
+  "voice replied", // (how soon he heard something back, and when the answer began: written as it begins to be said)
   "voice said after Door 7 is 720 wide.",
   "user heard Thanks.",
   "voice said - No worries.",

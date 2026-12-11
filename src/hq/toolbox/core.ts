@@ -49,7 +49,7 @@ export const GROUP_SUMMARY: Readonly<Record<string, string>> = Object.freeze({
   shop: "shop drawings from a model: make, look at, show, dimensions, notes, status, export",
   computers: "his other computers, through their helper: folders, find, read, bring a file over",
   brainlink: "the Brain link: status, jobs, gates, results",
-  team: "the team: bots, job cards, hand-overs, questions, engines, finds, looks, logins, saved ways, watches, problems",
+  team: "the team: bots, job cards, hand-overs, questions, engines, finds, looks, logins, saved ways, watches, problems, call settings",
   web: "the public web: search, read a page, travel time, X posts",
   home: "home: the pantry, the grocery trolley, reviews and orders",
   connections: "the services he connected and their tools",

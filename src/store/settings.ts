@@ -113,6 +113,17 @@ const DEFS = {
    *  change applies from the next call without a new app. Within what the app accepts (5-120 s, 60-3600 s). */
   "app.quiet_s": { schema: z.number().int().min(5).max(120), def: 20, raw: false },
   "app.away_s": { schema: z.number().int().min(60).max(3600), def: 600, raw: false },
+  /** Talking fast on a call (gateway/fastTalk.ts): the call's own voice answers ordinary talk itself at once, with a
+   *  short briefing; everything else still goes to the bot, and the gateway still checks every line. Off: calls work
+   *  exactly as before. Read when a call starts, so a change applies from the next call. Changed by asking a bot
+   *  (call_settings) or here. */
+  "voice.fast_talk": { schema: z.boolean(), def: false, raw: false },
+  /** On a call, a bot's own conversational turns think at medium effort at most (longer work it takes away keeps the
+   *  bot's own effort). Off: every turn thinks at the bot's own effort, as before. Read at each turn. */
+  "voice.quick_thinking": { schema: z.boolean(), def: false, raw: false },
+  /** On a call, a bot's answer is said a sentence at a time as it is written, instead of once it is complete
+   *  (brain/spoken.ts AsWritten). Off: the whole answer, as before. Read at each turn. */
+  "voice.speak_as_written": { schema: z.boolean(), def: false, raw: false },
   /** The Brain (separate service): whether the assistant may start it when a job needs it, where it lives (empty:
    *  not set up), and the day's spend after which each step needs his OK again (US dollars, as it reports). */
   "brainlink.autostart": { schema: z.boolean(), def: true, raw: false },

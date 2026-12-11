@@ -20,11 +20,12 @@ export function audit(actor: Actor, event: string, ref?: string | null, detail?:
  * a round table (Stage 17), the assistant's (role assistant) or the guest's (role guest). */
 export type Channel = "voice" | "typed" | "system" | "test" | "proactive" | "siri" | "table";
 
-export function logConversation(role: "user" | "assistant" | "system" | "guest", channel: Channel, text: string, jobId: string | null = null) {
+/** botId: the bot the line belongs to when there is no turn of its own to tell (a call's line the voice answered itself). */
+export function logConversation(role: "user" | "assistant" | "system" | "guest", channel: Channel, text: string, jobId: string | null = null, botId: string | null = null) {
   const t = text.trim();
   if (!t) return;
   const at = nowIso();
-  const bot = botForJob(jobId);
+  const bot = botForJob(jobId) ?? botId;
   const existing = jobId ? db.prepare("SELECT conversation_key FROM conversation_log WHERE job_id = ? AND bot_id IS ? ORDER BY id LIMIT 1").get(jobId, bot) as { conversation_key: string | null } | undefined : undefined;
   const record = bot ? db.prepare("SELECT generation FROM bots WHERE id = ? AND removed_at IS NULL").get(bot) as { generation: number } | undefined : undefined;
   const conversation = existing ? existing.conversation_key : record ? `${bot}:${record.generation}` : null;

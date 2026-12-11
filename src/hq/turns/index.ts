@@ -6,7 +6,7 @@ import type { Origin } from "../../shared/protocol.js";
 import { appendRow, dropRow, rewriteRow, rowsOf, type DroppedRow, type RowOptions } from "../rows.js";
 import { buildContext } from "../../brain/context.js";
 import { progressLabel } from "../../brain/brain.js";
-import { cleanSpoken, stripOpening, shortenSpoken } from "../../brain/spoken.js";
+import { AsWritten, cleanSpoken, stripOpening, shortenSpoken } from "../../brain/spoken.js";
 import { SPOKEN_AFTER_HANDOVER } from "../../brain/rules.js";
 import { limitIn, limitSentence, noteMissedForLimit } from "../../brain/limit.js";
 import { audit, logConversation, type Channel } from "../../store/log.js";
@@ -19,6 +19,7 @@ import { ourToolName } from "../toolbox/config.js";
 const FINDER = "mcp__team__find_tools";
 import { screenItem } from "../ownership.js";
 import { describeScreen } from "../../gateway/surface.js";
+import { mayBeQuiet, quietReply } from "../../gateway/fastTalk.js";
 import { laneReason } from "../toolbox/lanes.js";
 import { noteRequester, forgetRequester } from "./requester.js";
 import { endJobAllow, ownerMovedOn, waitingForEngine } from "../engines/approvals.js";
@@ -38,7 +39,8 @@ export type TurnDeps = {
   now?: () => Date;
   stopWork?(bot: string): void;
 };
-export type TurnResult = { ok: boolean; text: string; spoken: string; failed?: FailReason };
+/** quiet: talking fast, the bot had nothing to add to what the call's voice already answered (Ask.voiceSaid). */
+export type TurnResult = { ok: boolean; text: string; spoken: string; failed?: FailReason; quiet?: boolean };
 export type BotQuestion = {
   from: string; to: string; question: string; instructions: string; test: boolean;
   /** The asking turn was a routine or other background work, or a quiet look nobody asked for: so is the answering turn. */
@@ -64,6 +66,13 @@ export type Ask = {
   question?: string;
   onUsage?: (used: number) => void;
   onDone?: (result: TurnResult) => void;
+  /** Talking fast on a call (gateway/fastTalk.ts): what the call's voice already answered by itself. If the bot replies
+   *  that it has nothing to add, those words are its answer in the conversation and the result is quiet. */
+  voiceSaid?: string;
+  /** His own words on a call, said as the answer is written (voice.speak_as_written, brain/spoken.ts AsWritten): each
+   *  whole sentence goes to say() as soon as the one after it has begun; false back stops it for the rest of the turn.
+   *  stepped(): words were said and then a step began. */
+  speak?: { say: (sentence: string) => boolean; stepped?: () => void };
 };
 export type TurnEnded = { bot: string; job_id: string; generation: number; test: boolean; background: boolean; result: TurnResult };
 type Events = { row: [Row]; "row-dropped": [DroppedRow]; live: [Live]; "turn-ended": [TurnEnded] };
@@ -88,10 +97,15 @@ function label(name: string) {
  */
 // On a call the whole answer is read out. It used to be cut after about two sentences ("The rest is in the
 // conversation."), and the owner found he had been missing most of what was said without knowing it.
+/** Added to his call turns when the answer is said as it is written. */
+export const AS_WRITTEN = "On this call your words are read out as you write them, a sentence at a time. Before a step (a look, a search, any tool), write nothing; write the answer once you have what it needs, and never say something is so before you know it.";
 export const ALOUD = "You are being read aloud on a call, and to the owner the voice is you: one person. Any hello, how-are-you or thanks has already been answered in your voice, so do not greet, do not answer or ask a pleasantry, and do not ask how their day is; go straight to what they asked. Everything you write is read out, all of it, and it is the only part the owner is sure to take in: he may not be looking at the screen. So write for the ear: the answer first, then whatever else he needs to hear, in plain spoken sentences, as long as that takes and no longer. Leave nothing he needs for the text alone. Write nothing you would not want read out: no headings, bullet marks, tables or web addresses (say who it is from and put the address on screen). Something to look at rather than hear (a long list, a table, many exact figures, a picture) goes on screen with a show tool: say its main points aloud and say that the rest is on screen. Do not recap earlier work unless asked. If they only name a job or a thing without asking anything, say in a sentence that you have it and ask what they need. One question back at most.";
 /** Siri reads a short answer and hands the phone back, so its answers are still kept to a sentence or two. */
 export const ALOUD_SHORT = "You are being read aloud on a call, and to the owner the voice is you: one person. Any hello, how-are-you or thanks has already been answered in your voice, so do not greet, do not answer or ask a pleasantry, and do not ask how their day is; go straight to what they asked. Answer the way a person would across a table: the answer first, in one or two short sentences, about ten seconds of speech. More than two short sentences will be cut off when read out; the rest only shows as text. If more is worth having (exact figures, several items, a list, your reasoning, what you are unsure of), put it on screen with a show tool and say in a few words that it is there; do not read it out and do not recap earlier work unless asked. If they only name a job or a thing without asking anything, say in a sentence that you have it and ask what they need. One question back at most.";
 const aloud = (via: string) => via === "voice" || via === "siri";
+/** Said as it is written: his own words on a call, never a check of what the call's voice said (that may still be
+ *  "nothing to add" or a correction, known only from the whole reply), never a question between bots. */
+const asWritten = (a: Ask) => !!a.speak && a.via === "voice" && !a.voiceSaid && !a.background && a.question === undefined && (!a.from || a.from === "owner");
 /**
  * A bot's own words reach us a few letters at a time. Shown as they came, the "what it's doing" line flickered through
  * half-words ("I'm sett", "leaners clos"). Keep what has arrived and show the sentence it is on, cut at a whole word.
@@ -282,7 +296,7 @@ export class TurnQueues extends EventEmitter<Events> {
     if (!bot) throw new Error("That bot could not be found.");
     const lane = this.lane(botId);
     const id = `lh-${botId}-${randomUUID()}`;
-    const job: Job = { id, bot: structuredClone(bot), ask: structuredClone({ ...ask, onDone: undefined, onUsage: undefined }), rows: { test: !!ask.test, scope: id }, hops, chain };
+    const job: Job = { id, bot: structuredClone(bot), ask: structuredClone({ ...ask, onDone: undefined, onUsage: undefined, speak: undefined }), rows: { test: !!ask.test, scope: id }, hops, chain };
     if (!ask.background && ["typed", "voice", "siri"].includes(ask.via) && (!ask.from || ask.from === "owner")) {
       const open = screenItem({ origin: ask.origin });
       job.ask.given_items = open ? [open] : [];
@@ -301,6 +315,7 @@ export class TurnQueues extends EventEmitter<Events> {
     if (message) this.emit("row", message);
     job.ask.onDone = ask.onDone;
     job.ask.onUsage = ask.onUsage;
+    if (ask.speak) job.ask.speak = ask.speak;
     const position = lane.queue.length + (lane.active ? 1 : 0);
     const owner = !ask.from || ask.from === "owner";
     const question = owner ? lane.queue.findIndex((j) => j.ask.question !== undefined) : -1;
@@ -400,6 +415,7 @@ export class TurnQueues extends EventEmitter<Events> {
       `Recent conversation:\n${recent.map((r) => r.body.kind === "message" ? `${r.body.who ?? r.body.from}: ${r.body.text}` : "").join("\n")}`,
       `Current work:\n${(this.live(job.bot.id).work ?? []).map((w) => `${w.title}: ${w.state}; ${w.doing ?? "waiting to start"}; ${w.steps} steps`).join("\n") || "Nothing running."}`,
       ...(a.via === "voice" || a.via === "siri" ? [SPOKEN_AFTER_HANDOVER] : []),
+      ...(asWritten(a) ? [AS_WRITTEN] : []),
       ...(a.images?.length ? [`Sent with this message: ${a.images.length} ${a.images.length === 1 ? "picture" : "pictures"}. Look at them before answering about them.`] : []),
       ...(a.question !== undefined ? [a.question] : []),
     ].join("\n\n");
@@ -412,10 +428,6 @@ export class TurnQueues extends EventEmitter<Events> {
   private conversationMessages(bot: Bot) {
     const waiting = new Set(this.lane(bot.id).queue.filter(job => job.bot.generation === bot.generation && job.ask.question === undefined).map(job => job.contextSeq));
     return rowsOf(bot.id, bot.generation).filter(r => !waiting.has(r.seq) && r.body.kind === "message" && !r.body.streaming);
-  }
-  conversationContext(bot: Bot) {
-    const recent = this.conversationMessages(bot).slice(-17);
-    return `Recent conversation:\n${recent.map((r) => r.body.kind === "message" ? `${r.body.who ?? r.body.from}: ${r.body.text}` : "").join("\n")}\n\nCurrent work:\n${(this.live(bot.id).work ?? []).map((w) => `${w.title}: ${w.state}; ${w.doing ?? "waiting to start"}; ${w.steps} steps`).join("\n") || "Nothing running."}`;
   }
   private async run(active: Active): Promise<TurnResult> {
     const { job } = active;
@@ -447,16 +459,24 @@ export class TurnQueues extends EventEmitter<Events> {
     const said = { text: "" };
     let began = false;
     let used = 0;
+    /** Talking fast: the bot had nothing to add to what the call's voice already said (its words are the answer). */
+    let quiet = false;
+    const early = asWritten(ask) ? new AsWritten({ question: ask.text, names: [], say: ask.speak!.say, stepped: ask.speak!.stepped }) : null;
     const flush = (final = false) => {
       if (ask.question !== undefined) return;
       if (!text && !answer && !final) return;
-      const body: RowBody = { kind: "message", from: "bot", text, streaming: !final, ...(final ? { engine: choice } : {}) };
+      // (talking fast, a reply that may still be "nothing to add" is kept off his screen until it is clear; what the
+      // voice already said comes first in the message, as it did on the call)
+      if (!final && ask.voiceSaid && mayBeQuiet(text)) return;
+      const shown = ask.voiceSaid && !quiet ? `${ask.voiceSaid}\n\n${text}`.trim() : text;
+      const body: RowBody = { kind: "message", from: "bot", text: shown, streaming: !final, ...(final ? { engine: choice } : {}) };
       answer = answer ? this.rewrite(job, answer, body) : this.add(job, body);
       lastFlush = this.now().getTime();
     };
     const event = (e: EngineEvent) => {
       if (active.abort.signal.aborted || terminal) return;
       switch (e.type) {
+        case "draft": early?.text(e.delta); break;
         case "text":
           text += e.delta;
           this.update(bot.id, { state: this.waiting(bot.id) ? "waiting_for_owner" : "working" });
@@ -466,6 +486,7 @@ export class TurnQueues extends EventEmitter<Events> {
           // Hermes knows one of our tool servers by another name (see toolbox/config.ts); use ours from here on.
           e = { ...e, name: ourToolName(e.name) };
           if (e.phase === "start" && !e.name.startsWith("mcp__")) this.deps.noteBuiltinTool(bot.id, e.name);
+          if (e.phase === "start") early?.step(); // (looking a tool up is a step too: what comes after is new words)
           if (e.name === "tool_search" || e.name === "tool_describe" || e.name === FINDER) break;
           if (e.phase === "start") {
             if (steps.has(e.id)) break;
@@ -515,7 +536,7 @@ export class TurnQueues extends EventEmitter<Events> {
       const sent = ownWords && level === "open" && bot.engine === "hermes" && !active.abort.signal.aborted
         ? await this.deps.sentPictures?.(bot.id, conversation, 4 - (ask.images?.length ?? 0)).catch(() => undefined) : undefined;
       const images = sent?.images.length ? [...(ask.images ?? []), ...sent.images] : ask.images;
-      if (!active.abort.signal.aborted) await engine.run(bot, { text: ask.text, images, instructions: sent?.images.length ? `${instructions}\n\n${sent.words}` : instructions, conversation, choice: aloud(ask.via) ? quickChoice(bot.primary) : bot.primary }, event, active.abort.signal);
+      if (!active.abort.signal.aborted) await engine.run(bot, { text: ask.text, images, instructions: sent?.images.length ? `${instructions}\n\n${sent.words}` : instructions, conversation, choice: aloud(ask.via) ? quickChoice(bot.primary) : bot.primary, ...(ask.via === "voice" && !ask.background && (!ask.from || ask.from === "owner") ? { call: true } : {}) }, event, active.abort.signal);
       if (sent?.ids.length && (terminal as { type?: string } | undefined)?.type === "done") this.deps.picturesGiven?.(conversation, sent.ids);
       if (active.abort.signal.aborted) terminal = { type: "failed", reason: "stopped", message: "" };
       terminal ??= { type: "failed", reason: "engine_down", message: "" };
@@ -533,11 +554,25 @@ export class TurnQueues extends EventEmitter<Events> {
     for (const step of steps.values()) if (step.row.body.kind === "step" && step.row.body.state === "running") {
       step.row = this.rewrite(job, step.row, { ...step.row.body, state: terminal?.type === "done" ? "ok" : "failed", ms: Math.max(0, this.now().getTime() - step.at) });
     }
+    early?.stop();
     if (terminal?.type === "done") {
+      // Said as it was written: what he heard before a step stays in the answer, even if the final reply leaves it out.
+      if (early) text = early.kept(text);
+      // Talking fast: nothing to add to what the call's voice already said. Its words are the answer in the conversation.
+      quiet = !!ask.voiceSaid && quietReply(text);
+      if (quiet) text = ask.voiceSaid!;
       flush(true);
-      return finish(this.result(job, true, text));
+      // (otherwise the voice's own answer was said first, and is kept first)
+      if (keepLog && ask.voiceSaid && !quiet) logConversation("assistant", channel, ask.voiceSaid, job.id);
+      return finish(quiet ? { ...this.result(job, true, text), quiet: true } : this.result(job, true, text));
     }
-    if (answer) {
+    if (early?.said.length) {
+      // (it failed after some of it was said aloud: what he heard stays in the conversation, as said; the words of a
+      // checked engine come only at the end, so there may be no answer row yet)
+      text = early.said.join(" ");
+      flush(true);
+      if (keepLog) logConversation("assistant", channel, text, job.id);
+    } else if (answer) {
       const dropped = dropRow(answer.bot, answer.generation, answer.seq, job.rows);
       if (dropped) this.emit("row-dropped", dropped);
     }

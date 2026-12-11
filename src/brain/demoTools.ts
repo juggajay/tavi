@@ -241,4 +241,5 @@ export const TOOL_LABELS: Record<string, string> = {
   finds_settings: "Changing how much it looks",
   find_reaction: "Noting what you made of it",
   sent_finds: "Checking what it has sent before",
+  call_settings: "Changing how calls work",
 };

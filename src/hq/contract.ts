@@ -46,6 +46,10 @@ export type Bot = {
 /** What comes out of an engine while it works on one message. The turn layer turns these into rows. */
 export type EngineEvent =
   | { type: "text"; delta: string }
+  /** The answer's words as the engine writes them, before the whole answer has passed the strength check (hq.ts
+   *  checkedEngine holds "text" back until then). Never shown; only a call's answer said as it is written reads them,
+   *  sentence by sentence, and stops at the first that could be a claim (brain/spoken.ts AsWritten). */
+  | { type: "draft"; delta: string }
   /** A short line of its reasoning, when the engine shares one. Never shown as the answer. */
   | { type: "thinking"; delta: string }
   /** It started or finished using a tool. `name` is the full name the model used (e.g. mcp__drawings__read_sheet, or a
@@ -82,6 +86,8 @@ export type TurnInput = {
   /** Conversation key. Same key = the engine remembers the earlier turns. */
   conversation: string;
   choice: EngineChoice;
+  /** His own words on a voice call (the conversation, not work taken away): voice.quick_thinking may lower the effort. */
+  call?: boolean;
 };
 
 export interface Engine {
