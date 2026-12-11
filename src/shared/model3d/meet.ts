@@ -60,10 +60,17 @@ export type Touch = {
   /** The contact patches inside the box he drew (for the mark on the model); an overlap is its region. */
   patches: Patch[];
   joint: JointThere;
+  /**
+   * Whether this contact is at the meeting point: in the main place, and (inside the box he drew) reaching the point's
+   * region. A stud further along that also ends on the plate touches it away from the joint, not in it.
+   */
+  here: boolean;
 };
 export type Meet = {
   ids: string[];
   touches: Touch[];
+  /** The picked parts in the joint (indices into ids): those with a contact at the meeting point. */
+  joint: number[];
   /** Picked parts that touch none of the others (indices into ids). */
   loose: number[];
   /** How many separate places the picked parts meet in. */
@@ -207,7 +214,7 @@ function boxFaces(b: Box3): V3[][] {
   ];
 }
 
-type Found = Omit<Touch, "a" | "b" | "joint">;
+type Found = Omit<Touch, "a" | "b" | "joint" | "here">;
 /** How two parts meet, or null when they don't: faces within tol, or running into each other by more than tol. */
 function touchOf(A: BuiltPart, B: BuiltPart, ia: PartInfo, ib: PartInfo, tol: number, focus?: Half[]): Found | null {
   if (!A.polys.length || !B.polys.length || !boxesOverlap(A.bbox, B.bbox, -(tol + 1e-6))) return null;
@@ -291,13 +298,15 @@ function jointThere(t: Found, inst: JointInst | undefined, by: "owner" | "assist
  * Where these parts meet. built: the model as already built (the app's viewer has it); without it only the picked
  * parts are built. focus: the box he drew, as half-spaces in the model's mm put together: the meeting point and the
  * mark are worked out from the contact inside it (two plates lying on each other along a whole wall meet at the corner
- * he boxed, not half way along). More than JOINT_MAX parts: nothing is worked out (every part loose).
+ * he boxed, not half way along). point: where the app found they meet (the gateway has no box): when it is on their
+ * contact (within 2 mm), the joint is worked out there rather than at the biggest place. More than JOINT_MAX parts:
+ * nothing is worked out (every part loose).
  */
-export function meetOf(payload: ModelPayload, ids: string[], built?: BuiltModel, focus?: Half[]): Meet {
+export function meetOf(payload: ModelPayload, ids: string[], built?: BuiltModel, focus?: Half[], point?: Vec3): Meet {
   const index = new Map(payload.parts.map((p, i) => [p.id, i]));
   const at = [...new Set(ids)].map((id) => index.get(id)).filter((n): n is number => n !== undefined);
   const list = at.map((i) => payload.parts[i]);
-  const out: Meet = { ids: list.map((p) => p.id), touches: [], loose: list.map((_, i) => i), places: 0, at: null, region: null };
+  const out: Meet = { ids: list.map((p) => p.id), touches: [], joint: [], loose: list.map((_, i) => i), places: 0, at: null, region: null };
   if (list.length < 2 || list.length > JOINT_MAX) return out;
   const parts = at.map((i) => built?.parts[i] ?? buildPart(payload.parts[i]));
   const sub: ModelPayload = { ...payload, parts: list, dims: undefined, arrangement: undefined };
@@ -318,7 +327,7 @@ export function meetOf(payload: ModelPayload, ids: string[], built?: BuiltModel,
   out.touches = found.map((t) => {
     const inst = instOf(t.a, t.b);
     const by = inst ? js.types[inst.type]?.by : undefined;
-    return { ...t, joint: jointThere(t, inst, sub.design ? by : undefined, recordOf(sub.design, list[t.a], list[t.b])) };
+    return { ...t, joint: jointThere(t, inst, sub.design ? by : undefined, recordOf(sub.design, list[t.a], list[t.b])), here: false };
   });
   // the places: parts joined by touches; the main one has the most parts (then the most contact)
   const group = list.map((_, i) => i);
@@ -329,7 +338,10 @@ export function meetOf(payload: ModelPayload, ids: string[], built?: BuiltModel,
   const roots = [...new Set([...touched].map(find))];
   out.places = roots.length;
   const size = (r: number) => [[...touched].filter((i) => find(i) === r).length, out.touches.filter((t) => find(t.a) === r).reduce((s, t) => s + t.area + (t.how === "into" ? 1e6 : 0), 0)];
-  const mainRoot = roots.sort((x, y) => size(y)[0] - size(x)[0] || size(y)[1] - size(x)[1])[0];
+  // (the app's point, when it is on their contact: the place there, else the biggest)
+  const on = point ? out.touches.filter((t) => boxGap(t.region, point) <= 2) : [];
+  const pointed = on.length ? new Set(on.map((t) => find(t.a))) : null;
+  const mainRoot = roots.filter((r) => !pointed || pointed.has(r)).sort((x, y) => size(y)[0] - size(x)[0] || size(y)[1] - size(x)[1])[0];
   const mine = out.touches.filter((t) => find(t.a) === mainRoot);
   // a joint is where members end on each other: those say where it is (two plates lying on each other all along a wall,
   // or two studs side by side, only run through it); only the part of them inside the box he drew; and where most of
@@ -340,17 +352,32 @@ export function meetOf(payload: ModelPayload, ids: string[], built?: BuiltModel,
   const use = boxes.length ? boxes : pool.map((t) => ({ t, b: t.region }));
   const reach = Math.max(150, 1.5 * Math.max(...use.map((x) => Math.max(...boxSize(x.b)))));
   let best: typeof use = [],
-    score = -1;
+    score = -Infinity;
   for (const x of use) {
     const c = boxCentre(x.b),
       near = use.filter((y) => dist(boxCentre(y.b), c) <= reach);
-    const s = new Set(near.flatMap((y) => [y.t.a, y.t.b])).size * 1e9 + near.reduce((t, y) => t + y.t.area, 0);
+    // (around the contact nearest the app's point, when there is one)
+    const s = pointed && point ? -boxGap(x.b, point) : new Set(near.flatMap((y) => [y.t.a, y.t.b])).size * 1e9 + near.reduce((t, y) => t + y.t.area, 0);
     if (s > score) (score = s), (best = near);
   }
   out.region = best.map((x) => x.b).reduce((b, r) => boxUnion(b, r));
   out.at = boxCentre(out.region).map(r1) as V3;
+  // the parts in the joint: those where members end there, and those with a contact within a member's thickness of
+  // it (the part of it inside the box he drew, as the point was found): the second of two top plates lying on the
+  // first is in it, a stud further along ending on the plate is not
+  const inBest = new Set(best.map((x) => x.t)),
+    g = Math.max(...best.flatMap((x) => [infos[x.t.a].T, infos[x.t.b].T])) + MEET_MM,
+    near = { min: out.region.min.map((v) => v - g) as V3, max: out.region.max.map((v) => v + g) as V3 },
+    shownUsed = !!focus && boxes.length > 0;
+  for (const t of out.touches) {
+    const b = shownUsed ? t.shown : t.region;
+    t.here = inBest.has(t) || (find(t.a) === mainRoot && !!b && boxesOverlap(b, near, -1e-6));
+  }
+  out.joint = [...new Set(out.touches.filter((t) => t.here).flatMap((t) => [t.a, t.b]))].sort((x, y) => x - y);
   return out;
 }
+/** How far a point is outside a box (0 inside it or on it). */
+const boxGap = (b: Box3, p: Vec3) => Math.hypot(...[0, 1, 2].map((k) => Math.max(0, b.min[k] - p[k], p[k] - b.max[k])));
 /** Where a member ends on another (its end on a face, or its end run into it): what makes a joint, not a run along. */
 export const endsHere = (t: Touch) => (t.how === "into" ? t.end !== null && t.end !== undefined : !!t.faces?.includes("end"));
 

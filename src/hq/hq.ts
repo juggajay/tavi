@@ -16,6 +16,8 @@ import { readEngineOptions } from "./team/engines.js";
 import { HermesEngine, BuiltinEngine, limits, standingFor } from "./engines/index.js";
 import type { HermesOptions } from "./engines/hermes.js";
 import { hermesPin } from "./engines/pin.js";
+import { endJobAllow } from "./engines/approvals.js";
+import { getSettings } from "../store/settings.js";
 import { toolboxAccess } from "./toolbox/access.js";
 import { startToolbox, wslHostAddress, hermesMcpServers, ALL_SERVERS, beginBotTurn, endBotTurn, botTurn, noteBuiltinTool } from "./toolbox/index.js";
 import { createTurns, type Ask, type TurnResult } from "./turns/index.js";
@@ -939,7 +941,13 @@ export class Hq extends EventEmitter {
     const run: WorkRun = { bot: botId, computer: bot.computer, spec, controller: new AbortController(), test: from?.test ?? false, messages: [], total: 0, done, started: false, doing: null, since: new Date().toISOString(), steps: 0 };
     this.workRuns.set(spec.id, run);
     const summary = db.prepare("SELECT summary FROM jobs WHERE id=?").get(spec.id) as { summary: string | null } | undefined;
-    db.prepare("UPDATE jobs SET summary=? WHERE id=?").run(JSON.stringify({ ...(summary?.summary ? JSON.parse(summary.summary) : {}), bot: botId }), spec.id);
+    const kept = summary?.summary ? JSON.parse(summary.summary) as Record<string, unknown> : {};
+    db.prepare("UPDATE jobs SET summary=? WHERE id=?").run(JSON.stringify({ ...kept, bot: botId }), spec.id);
+    // Whether the engine's command questions in this job reach him as a card (engines/approvals.ts): said to the bot up
+    // front, so it never takes an automatic refusal for his "no".
+    const commandWords = run.test ? "This is a practice job, so a command the engine asks about is refused automatically, with no card: the owner is not asked and has not said no."
+      : kept.owner_asked === true ? "A command the engine asks about in this job goes to the owner as a permission card, on his phone too (Allow for this job, Just this once, or No): wait for his answer. If no answer comes in time, the command did not run and he did not say no."
+      : "The owner did not start this job himself, so a command the engine asks about is refused automatically, with no card: he is not asked and has not said no. Do what you can without it, and say in your answer what you wanted to run.";
     this.publishWork(botId);
     const progress = (line: string) => { run.doing = line; workDoing(spec.id, line); this.publishWork(botId); };
     const abort = () => run.controller.abort();
@@ -1002,7 +1010,8 @@ export class Hq extends EventEmitter {
         // The real time limit, said at the start and at each round with what is used and left (harness audit, 9 December).
         const minutes = Math.max(1, Math.round(lim.ms / 60_000)), used = Math.floor((Date.now() - begun) / 60_000);
         const clock = `Time so far: ${used} of about ${minutes} minutes used, about ${Math.max(0, minutes - used)} left.`;
-        const instructions = `${recent}\n\n${WORK_GO(spec.title, spec.understood ?? spec.brief, minutes)}\n\n${clock}\nDo the whole job in this turn, then give the finished result in plain words, including the key facts.\n${run.messages.splice(0).map((s) => `The owner added: ${s}`).join("\n")}`;
+        const commands = current.engine === "hermes" && getSettings()["engine.route"] === "sessions" ? `${commandWords}\n` : "";
+        const instructions = `${recent}\n\n${WORK_GO(spec.title, spec.understood ?? spec.brief, minutes)}\n\n${clock}\n${commands}Do the whole job in this turn, then give the finished result in plain words, including the key facts.\n${run.messages.splice(0).map((s) => `The owner added: ${s}`).join("\n")}`;
         let ended = false, ran = false;
         const record = turnRecorder({ bot: botId, lane: "work", choice: current.primary, test: run.test, ref: spec.id, round: step + 1 });
         // This turn's own stop: the job's (a limit keeps its name) or "the quick version, now".
@@ -1030,6 +1039,8 @@ export class Hq extends EventEmitter {
           }
           if (e.type === "tool" && e.phase === "end") { const tool = tools.get(`${step}:${e.id}`); if (tool) tool.ms = Date.now() - tool.at; }
           if (e.type === "status") progress(e.text);
+          // its command card opened or closed: the bot shows Needs your OK on both apps while it is open
+          if (e.type === "status" && (e.text === "Waiting for your OK" || e.text === "The permission question has closed.")) this.turns.engineWait(botId);
           if (e.type === "usage") {
             choice = e.engine;
             // Token totals come from Hermes. The subscription has no dollar price per token.
@@ -1085,6 +1096,8 @@ export class Hq extends EventEmitter {
         if (!run.test) { queueNotification({ title: spec.title, spoken, priority: "normal", source: `task:${spec.id}` }); await deliverDue(new Date()); }
       }
     } finally {
+      // Allow for this job ends with the job.
+      endJobAllow(spec.id);
       workSteps?.finish(false);
       bus.off("item", onItem as never);
       clearTimeout(timer); offSteer(); signal.removeEventListener("abort", abort);

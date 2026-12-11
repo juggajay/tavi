@@ -1,6 +1,6 @@
 // What phone and desktop both need to say about an item: its caption, a short line, its icon, and the HTML-safe text
 // helpers. No DOM, no framework.
-import type { DraftPayload, Item, ReferencePayload, SheetPayload } from "../../../../src/shared/protocol";
+import type { DraftPayload, ImagePayload, Item, ReferencePayload, SheetPayload } from "../../../../src/shared/protocol";
 
 export const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
@@ -85,5 +85,15 @@ export function refViewer(it: { title: string; source: string; payload: Referenc
   return {
     sheet: { sheet_id: `${p.book_id}-${p.page}`, sheet_no: it.source, title: it.title, revision: null, status: "current", project: "", aspect: p.aspect, marks: p.marks, view: p.view },
     base: `/api/reference/${encodeURIComponent(p.book_id)}/${p.page}`,
+  };
+}
+
+/** A picture (an image item: a photo, a screenshot of his PC) as the sheet viewer takes it, so it zooms and pans like a
+ *  sheet: the one picture, its shape from the size it came with, opening on the whole of it. */
+export function pictureViewer(it: { id: string; payload: ImagePayload }): { sheet: SheetPayload; picture: string } {
+  const p = it.payload;
+  return {
+    sheet: { sheet_id: it.id, sheet_no: null, title: p.alt, revision: null, status: "", project: "", aspect: p.w > 0 && p.h > 0 ? p.w / p.h : 4 / 3, marks: [], view: [0, 0, 1, 1] },
+    picture: p.src,
   };
 }

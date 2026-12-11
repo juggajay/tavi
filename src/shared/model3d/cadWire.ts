@@ -94,13 +94,14 @@ export type CadBox = { min: Vec3; max: Vec3 };
  * mate; a half-blind dovetail's lap and how deep its tails go; a mitre (the corner square it was cut from, its angle
  * off square, which own axis its length runs along, what it took off that way, and the dowels or spline across it); a
  * panel groove (its box, depth and width) and the panel let into its grooves (how far into each, and the clearance
- * left in each).
+ * left in each). Since engine rev 6: a stopped groove's stops (how far short of the part's low and high end along it,
+ * in its own frame).
  */
 export type CadFeat =
   | { k: "tenon"; box: CadBox; mate: string; type: string; thick: number; width: number; length: number; shoulders: [number, number]; haunch?: { box: CadBox; width: number; length: number } }
   | { k: "housed"; box: CadBox; mate: string; depth: number; stopped: number }
   | { k: "mortise" | "housing" | "rebate" | "lap" | "haunch"; box: CadBox; by?: string; depth?: number; stopped?: number }
-  | { k: "groove"; box: CadBox; by: string; depth: number; width: number }
+  | { k: "groove"; box: CadBox; by: string; depth: number; width: number; stopped?: [number, number] }
   | { k: "hole"; box: CadBox; axis: 0 | 1 | 2; d: number; depth: number; dowel?: boolean }
   | { k: "row"; along: 0 | 1 | 2; across: 0 | 1 | 2; axis: 0 | 1 | 2; first: number; step: number; n: number; at: number[]; d: number; depth: number }
   | { k: "dovetail"; box: CadBox; mate: string; role: "tails" | "pins"; tails: number; slope: string; lap?: number; depth?: number }

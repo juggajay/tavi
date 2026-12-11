@@ -8,7 +8,7 @@ import { EngineParser } from "./parser.js";
 import { SessionParser } from "./session-parser.js";
 import { Sessions, sessionMarks } from "./sessions.js";
 import { defersTools, toolsListing } from "../toolbox/core.js";
-import { engineQuestion } from "./approvals.js";
+import { dropJobAllows, engineQuestion, ENGINE_WAIT_SECONDS } from "./approvals.js";
 import { audit } from "../../store/log.js";
 import { getSettings } from "../../store/settings.js";
 import { engineDown, failure, stopped, type Failure } from "./failures.js";
@@ -71,7 +71,8 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
   const q = (text: string) => JSON.stringify(text);
   // OpenAI models as his plan offers them now (src/guest/openaiModels.ts): a name it no longer offers is never written.
   const primary = openaiChoice(bot.primary), fallbacks = bot.fallbacks.map((c) => openaiChoice(c));
-  // The session route gives the owner time to read the question and answer.
+  // The session route gives the owner time to read the question and answer: ten minutes, so a job's card can wait for him
+  // (engines/approvals.ts ENGINE_WAIT_SECONDS; a card in his conversation still closes at three and answers for him).
   const lines = ["model:", `  default: ${q(primary.model)}`, `  provider: ${q(primary.provider)}`,
     // One turn does a longer job now (no [MORE] rounds, 11 December 2026), so the engine's own cap on tool steps in a
     // turn is said, not left to its version's default (the live 0.23.5: 500; 1.0: none): the same 3,000 as
@@ -88,7 +89,7 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
     // Every tool listed up front (tools.listing "all"): a changed listing changes this file, so the engine starts again
     // and asks the toolbox for its tools afresh (it keeps a server's list from when it connected).
     ...(toolsListing() === "all" ? ["# Tavi's toolbox lists every tool up front (tools.listing: all)"] : []),
-    "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "approvals:", "  mode: manual", `  timeout: ${getSettings()["engine.route"] === "sessions" ? 180 : 20}`,
+    "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "approvals:", "  mode: manual", `  timeout: ${getSettings()["engine.route"] === "sessions" ? ENGINE_WAIT_SECONDS : 20}`,
     "memory:", "  memory_enabled: false", "  user_profile_enabled: false", "curator:", "  enabled: false", ...PLUGINS_OFF,
     ...(Object.keys(servers).length ? ["mcp_servers:"] : ["mcp_servers: {}"]),
   ];
@@ -431,6 +432,19 @@ export class HermesEngine implements Engine {
     await answer.body?.cancel();
     return answer.status;
   }
+  /**
+   * A short note from the app into a running turn (the engine's POST /v1/runs/{id}/steer, Hermes 0.23.5
+   * gateway/platforms/api_server_runs.py: it reaches the model after the step it is on). Used only to say that a command
+   * was refused automatically, or that no answer came: the engine's own words for any "no" are "denied by user", and
+   * the owner must never be said to have declined what he never saw. An answer cannot carry words of its own (the engine
+   * takes exactly the question, the turn and the choice). Best effort: the status is kept in the record, nothing waits on it.
+   */
+  private async steerRun(base: string, headers: Record<string, string>, run: string, text: string): Promise<number> {
+    const response = await fetch(base + `/v1/runs/${encodeURIComponent(run)}/steer`, { method: "POST", redirect: "error", headers,
+      body: JSON.stringify({ text }), signal: AbortSignal.timeout(this.options.requestTimeoutMs ?? 10000) });
+    await response.body?.cancel();
+    return response.status;
+  }
   private async sessionRequest(bot: Bot, input: TurnInput, on: (event: EngineEvent) => void, signal: AbortSignal): Promise<Failure | undefined> {
     const controller = new AbortController();
     const work = input.lane === "work", base = this.url(bot, work);
@@ -444,14 +458,14 @@ export class HermesEngine implements Engine {
     let run: string | undefined, reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let question: Awaited<ReturnType<typeof engineQuestion>> | undefined;
     const receiveQuestion = (value: Parameters<typeof engineQuestion>[3]) => engineQuestion(bot, work ? "work" : "chat", run!, value, () => this.allowed() && !signal.aborted,
-      choice => this.answerQuestion(base, headers, run!, value.id, choice), on);
+      choice => this.answerQuestion(base, headers, run!, value.id, choice), on, text => this.steerRun(base, headers, run!, text));
     let stopping: Promise<unknown> | undefined;
     const stop = () => {
       if (run) stopping ??= fetch(base + `/v1/runs/${encodeURIComponent(run)}/stop`, { method: "POST", redirect: "error", headers, signal: AbortSignal.timeout(this.options.requestTimeoutMs ?? 10000) }).then(r => r.body?.cancel()).catch(() => {});
     };
     const abort = () => { if (!this.allowed()) void question?.safety(); stop(); question?.close("The turn was stopped."); controller.abort(); };
     signal.addEventListener("abort", abort, { once: true });
-    const off = this.guard.events?.(() => { if (!this.allowed()) { void question?.safety(); abort(); } });
+    const off = this.guard.events?.(() => { if (!this.allowed()) { dropJobAllows(); void question?.safety(); abort(); } });
     // Summing up the bot's tools takes a moment the first time. Do it before the clock for the engine's first word starts
     // (and the sizes that decide what the toolbox lists up front, which the standing words ask: toolbox/core.ts).
     sessionMarks.tools(bot); defersTools(bot.id);

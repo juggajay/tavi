@@ -251,7 +251,7 @@ export function placeDim(spec: DimSpec, lines: ViewLines, pl: Placement, ext: Ex
     const mid = (a.at + b.at) / 2;
     const above = lowSide ? 0.9 : 0.9; // text sits above the line (to its left for a vertical one)
     // candidate positions along the line: centred; else outside at the chain's end; else below the line
-    const cands: { c: number; across: number; anchor: "start" | "middle" | "end"; ext?: number }[] = [];
+    const cands: { c: number; across: number; anchor: "start" | "middle" | "end"; ext?: number; row2?: boolean }[] = [];
     if (tw + 0.9 < len) cands.push({ c: mid, across: above, anchor: "middle" });
     // (a short segment: centred a little further off the line, clear of its ticks; 19.5, a 6 mm shoulder at 1:2)
     if (tw + 0.9 < len) cands.push({ c: mid, across: TICK + 0.9, anchor: "middle" });
@@ -262,28 +262,48 @@ export function placeDim(spec: DimSpec, lines: ViewLines, pl: Placement, ext: Ex
     cands.push({ c: mid, across: -(0.9 + h), anchor: "middle" });
     for (const dx of [1, -1, 2, -2, 3, -3]) cands.push({ c: mid + dx * (tw / 2 + 1.5), across: -(0.9 + h), anchor: "middle" });
     if (tw + 1.6 >= len) for (const dx of [1, -1]) cands.push({ c: mid + dx * (tw / 2 + 1.5), across: above, anchor: "middle" });
-    let placed = false;
-    for (const cd of cands) {
+    // (a crowded run of small values, none of those clear: a second row further out from the object, with a leader
+    // from the segment's middle; away from the object is below the text row under a chain below or right of it, above
+    // the values over a chain above or left of it)
+    // (its boxes clear of the first row's, each with its 0.4 round it, by more than the 0.2 kept between texts)
+    const row2 = spec.side === "below" || spec.side === "right" ? -(2 * h + 2.2) : h + 2.1;
+    const second = [0, 1, -1, 2, -2, 3, -3].map((dx) => ({ c: mid + dx * (tw / 2 + 1.5), across: row2, anchor: "middle" as const, row2: true }));
+    const tryAt = (cd: (typeof cands)[number]): boolean => {
       const t = textAt(hor, cd.c, lineAt, cd.across, cd.anchor, label, h, view);
       const box = textBox(t);
       const mine = cd.c === mid && cd.across === above ? [ticks[i], ticks[i + 1]] : [];
       const tight: Box = [box[0] + 0.35, box[1] + 0.35, box[2] - 0.35, box[3] - 0.35];
-      if (!occ.free(box, mine) || mine.some(([p, q]) => segHitsBox(p, q, tight))) continue;
+      if (!occ.free(box, mine) || mine.some(([p, q]) => segHitsBox(p, q, tight))) return false;
+      // (the second row's leader: from the segment's middle to the nearest point of the value's box, across no words)
+      const tip2 = dimPt(mid);
+      const end2: P2 = [Math.min(Math.max(tip2[0], box[0] - 0.3), box[2] + 0.3), Math.min(Math.max(tip2[1], box[1] - 0.3), box[3] + 0.3)];
+      if (cd.row2 && occ.texts.some((b) => segHitsBox(tip2, end2, b))) return false;
       prims.push(t);
       occ.texts.push(box);
       if (cd.ext !== undefined) {
         if (cd.ext < lo) lo = cd.ext;
         if (cd.ext > hi) hi = cd.ext;
       }
-      if (cd.across < 0 && Math.abs(cd.c - mid) > tw / 2 + 0.5) {
+      if (cd.row2) {
+        prims.push({ t: "line", a: tip2, b: end2, w: W.thin, layer: "DIMS", view });
+        occ.lines.push([tip2, end2]);
+      } else if (cd.across < 0 && Math.abs(cd.c - mid) > tw / 2 + 0.5) {
         // moved off its segment: a short leader from the segment's middle to the text
         const tip = dimPt(mid);
         const end: P2 = hor ? [cd.c - Math.sign(cd.c - mid) * (tw / 2 + 0.3), lineAt - 0.9 - h / 2] : [lineAt - 0.9 - h / 2, cd.c - Math.sign(cd.c - mid) * (tw / 2 + 0.3)];
         prims.push({ t: "line", a: tip, b: end, w: W.thin, layer: "DIMS", view });
       }
       metas.push({ view, line: [dimPt(a.at), dimPt(b.at)], text: box, value, key: segKey(i), ...(isRef ? { ref: true } : {}), chain: chainId, ...(spec.overall ? { overall: true } : {}), feet: [hor ? [a.at, a.foot] : [a.foot, a.at], hor ? [b.at, b.foot] : [b.foot, b.at]] });
-      placed = true;
-      break;
+      return true;
+    };
+    let placed = cands.some(tryAt);
+    // none clear: centred on its segment, across its own chain's lines, as long as it isn't on other words (as the
+    // drawing checks see it: the words themselves, without the room round them, more than 0.25 into each other);
+    // where it would be, the second row
+    if (!placed) {
+      const c = textBox(textAt(hor, mid, lineAt, above, "middle", label, h, view));
+      const on = (x: Box) => Math.min(x[2] - 0.4, c[2] - 0.4) - Math.max(x[0] + 0.4, c[0] + 0.4) > 0.25 && Math.min(x[3] - 0.4, c[3] - 0.4) - Math.max(x[1] + 0.4, c[1] + 0.4) > 0.25;
+      if (occ.texts.some(on)) placed = second.some(tryAt);
     }
     if (!placed) {
       // nowhere clear: centred anyway (the checks will find it)

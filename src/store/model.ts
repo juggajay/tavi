@@ -122,7 +122,7 @@ export const JOINT = z.discriminatedUnion(
         for (const k of ["thick", "depth"] as const) if (j[k] !== undefined && !j.spline) ctx.addIssue({ code: "custom", path: [k], message: `${k} is the spline's size: give spline true too, or leave ${k} out` });
       }),
     z
-      .object({ kind: z.literal("groove"), mate, width: pos.optional(), depth: pos.optional(), clearance: nonNeg.optional() })
+      .object({ kind: z.literal("groove"), mate, width: pos.optional(), depth: pos.optional(), clearance: nonNeg.optional(), stopped: z.union([nonNeg, z.tuple([nonNeg, nonNeg])], { error: "stopped must be how far short of the mate's ends the groove stops: one size for both ends, or two, [low end, high end]" }).optional() })
       .superRefine((j, ctx) => {
         if (j.clearance !== undefined && j.clearance >= (j.depth ?? GROOVE_DEPTH)) ctx.addIssue({ code: "custom", path: ["clearance"], message: `a clearance of ${j.clearance} leaves the panel nothing in a ${j.depth ?? GROOVE_DEPTH} deep groove; make it smaller (1 is usual)` });
       }),

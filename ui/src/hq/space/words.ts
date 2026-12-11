@@ -137,16 +137,27 @@ function counted(labels: string[]) {
   for (const l of labels) m.set(l, (m.get(l) ?? 0) + 1);
   return [...m];
 }
-/** Parts as the card lists them: "Top plate (W1), Top plate (W2), Stud"; "2 top plates (W1)". */
-export const listWords = (labels: string[]) => counted(labels).map(([l, n]) => (n === 1 ? l : `${n} ${lower(pluralLabel(l, n))}`)).join(", ");
+/**
+ * Parts as the card lists them: "Top plate (W1), Top plate (W2), Stud"; "2 top plates (W1)". most: at most this many
+ * kinds, then how many more parts ("..., and 31 more"), so a box over a big model doesn't fill the screen with names.
+ */
+export function listWords(labels: string[], most = Infinity) {
+  const c = counted(labels), shown = c.slice(0, most), rest = c.slice(most).reduce((t, [, n]) => t + n, 0);
+  return `${shown.map(([l, n]) => (n === 1 ? l : `${n} ${lower(pluralLabel(l, n))}`)).join(", ")}${rest ? `, and ${rest} more` : ""}`;
+}
+/** The most kinds of part a card names for a pick too big for one joint, and for the parts away from the joint. */
+const CARD_KINDS = 8, AWAY_KINDS = 3;
 /** Parts as the chip says them: "Top plate (W1), Top plate (W2) and a stud". */
 function chipList(labels: string[]) {
   return and(counted(labels).map(([l, n]) => (n > 1 ? `${n} ${lower(pluralLabel(l, n))}` : / \(/.test(l) ? l : `${/^[aeiou]/i.test(l) ? "an" : "a"} ${lower(l)}`)));
 }
-/** The parts of a pick that meet in its main place, and those that touch none of the others. */
+/**
+ * The parts of a pick in the joint (with a contact where they meet), those that touch others only away from it (a stud
+ * further along, parts in another place), and those that touch none of the others.
+ */
 function meeting(meet: Meet) {
-  const touched = new Set(meet.touches.flatMap((t) => [t.a, t.b]));
-  return { inJoint: meet.ids.filter((_, i) => touched.has(i)), loose: meet.loose.map((i) => meet.ids[i]) };
+  const touched = new Set(meet.touches.flatMap((t) => [t.a, t.b])), inJoint = new Set(meet.joint);
+  return { inJoint: meet.ids.filter((_, i) => inJoint.has(i)), away: meet.ids.filter((_, i) => touched.has(i) && !inJoint.has(i)), loose: meet.loose.map((i) => meet.ids[i]) };
 }
 
 /**
@@ -180,29 +191,36 @@ export function severalCard(payload: ModelPayload, picked: Picked, meet: Meet | 
   // all in one piece: it is said first ("Wall W2: 2 studs.")
   const pieces = [...new Set(picked.ids.map((id) => pieceOfPart(payload, id)?.piece.name))];
   const one = pieces.length === 1 && pieces[0] ? pieceByName(payload, pieces[0]) : null, inOne = one ? `${pieceWords(one)}: ` : "";
-  if (n > JOINT_MAX) return { title: `${n} parts`, line: `${inOne}${listWords(labels)}. Too many to work out one joint: box a smaller area.`, meets: false };
+  if (n > JOINT_MAX) return { title: `${n} parts`, line: `${inOne}${listWords(labels, CARD_KINDS)}. Too many to work out one joint: box a smaller area.`, meets: false };
   if (!meet?.touches.length) return { title: `These ${n} parts don't touch`, line: `${inOne}${listWords(labels)}.`, meets: false };
   if (picked.kind !== "joint") return { title: `${n} parts`, line: `${inOne}${listWords(labels)}.`, meets: true };
-  const { inJoint, loose } = meeting(meet), names = partLabels(payload, meet.ids);
-  const how = inJoint.length === 2 && meet.touches.length === 1 ? `${firstUp(touchWords(meet.touches[0], names))}. ` : "";
-  const where = meet.at ? `${meetWhere(payload, meet.ids, meet.at)}. ` : "";
-  const joints = [...new Set(meet.touches.map((t) => t.joint.words))];
+  const { inJoint, away, loose } = meeting(meet), names = partLabels(payload, meet.ids);
+  const here = meet.touches.filter((t) => t.here);
+  const how = inJoint.length === 2 && here.length === 1 ? `${firstUp(touchWords(here[0], names))}. ` : "";
+  const where = meet.at ? `${meetWhere(payload, inJoint, meet.at)}. ` : "";
+  const joints = [...new Set(here.map((t) => t.joint.words))];
   const kinds = joints.length > 2 ? `${joints.slice(0, 2).join("; ")}; and others` : joints.join("; ");
   const by = new Map(meet.ids.map((id, i) => [id, names[i]]));
-  const apart = loose.length ? ` ${and(loose.map((id) => by.get(id)!))} ${loose.length === 1 ? "touches" : "touch"} none of the others.` : "";
+  // (a stud further along that also ends on the plate, or parts meeting somewhere else in the box: named, not counted;
+  // many of them, or many touching nothing: how many)
+  const awayLabels = away.map((id) => by.get(id)!);
+  const beside = !away.length ? "" : counted(awayLabels).length > AWAY_KINDS ? ` ${away.length} other parts meet away from here.` : ` ${listWords(awayLabels)} ${away.length === 1 ? "meets" : "meet"} the others away from here.`;
+  const apart = !loose.length ? "" : loose.length > AWAY_KINDS ? ` ${loose.length} of them touch none of the others.` : ` ${and(loose.map((id) => by.get(id)!))} ${loose.length === 1 ? "touches" : "touch"} none of the others.`;
   const places = meet.places > 1 ? ` They meet in ${meet.places} places; this is the biggest.` : "";
-  return { title: `${inJoint.length} parts meet here`, line: `${inOne && !/^Wall /.test(where) ? inOne : ""}${listWords(inJoint.map((id) => by.get(id)!))}. ${how}${where}${kinds}.${apart}${places}`, meets: true };
+  return { title: `${inJoint.length} parts meet here`, line: `${inOne && !/^Wall /.test(where) ? inOne : ""}${listWords(inJoint.map((id) => by.get(id)!))}. ${how}${where}${kinds}.${beside}${apart}${places}`, meets: true };
 }
 
 /** The chip for parts picked together: "the joint where Top plate (W1), Top plate (W2) and a stud meet", or the parts. */
 function severalChip(payload: ModelPayload, picked: Picked, meet: Meet | null): string {
-  const pieces = [...new Set(picked.ids.map((id) => pieceOfPart(payload, id)?.piece.name))];
-  const inOne = pieces.length === 1 && pieces[0] ? ` in ${pieces[0]}` : "";
+  const piecesOf = (ids: string[]) => [...new Set(ids.map((id) => pieceOfPart(payload, id)?.piece.name))];
+  const oneOf = (ps: (string | undefined)[]) => (ps.length === 1 && ps[0] ? ` in ${ps[0]}` : "");
+  const pieces = piecesOf(picked.ids), inOne = oneOf(pieces);
   if (picked.kind === "joint" && meet?.touches.length) {
-    const { inJoint } = meeting(meet), labels = partLabels(payload, inJoint);
-    if (counted(labels).length <= CHIP_ITEMS) return `the joint where ${chipList(labels)} meet${inOne}`;
-    // (many parts: where it is first, so it still says something when the box cuts it short)
-    return meet.at ? `the joint ${placeChip(meetWhere(payload, meet.ids, meet.at))} (${inJoint.length} parts)` : `the joint where ${inJoint.length} parts meet${inOne}`;
+    // (the parts in the joint: a stud further along, or parts meeting somewhere else in the box, are not)
+    const { inJoint } = meeting(meet), labels = partLabels(payload, inJoint), inJ = oneOf(piecesOf(inJoint));
+    if (counted(labels).length <= CHIP_ITEMS) return `the joint where ${chipList(labels)} meet${inJ}`;
+    // (many parts: where it is first, then how many)
+    return meet.at ? `the joint ${placeChip(meetWhere(payload, inJoint, meet.at))} (${inJoint.length} parts)` : `the joint where ${inJoint.length} parts meet${inJ}`;
   }
   const labels = partLabels(payload, picked.ids), named = pieces.filter((x): x is string => !!x);
   return counted(labels).length <= CHIP_ITEMS ? `${chipList(labels)}${inOne}` : `${picked.ids.length} parts${named.length ? ` in ${and(named)}` : ""}`;

@@ -27,8 +27,9 @@ const STOPPED = "The CAD engine stopped while working out that model. It starts 
  *  finer than they need to be, and a dowel placed with its piece in an arrangement; 3: each part's box corner and what
  *  was made on it, for the shop drawings; 4: mitres, haunches, half-blind dovetails and panel grooves, a groove's
  *  tenon its width, and splines and mitre dowels turned in their own frames; 5: an arrangement worked out a piece at a
- *  time, its pieces measured against each other, and its views drawn with each piece where it stands). */
-const ENGINE_REV = "5";
+ *  time, its pieces measured against each other, and its views drawn with each piece where it stands; 6: a panel
+ *  groove stopped short of its mate's ends). */
+const ENGINE_REV = "6";
 const TIMEOUT_MS = 60_000;
 /** The longest any one job may take: a whole arrangement's STEP file or drawings (timeFor). */
 const MOST_MS = 10 * 60_000;

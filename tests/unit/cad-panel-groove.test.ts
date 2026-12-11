@@ -1,7 +1,8 @@
 // Panels in grooves through the CAD engine's real worker: a five-part door (two stiles, haunched rails, a 9 panel) and a
 // drawer's 6 ply bottom in grooves in its front, back and sides. Each panel is placed touching the frame's inside
 // edges, as it looks finished; each part round it gets a groove its whole length (as wide as the panel, 10 deep or half
-// the part when that is less), and the panel grows into them less a 1 clearance. Volumes worked out by hand to within
+// the part when that is less), and the panel grows into them less a 1 clearance; or, stopped, short of the part's end or
+// ends (a back that starts above the sides' foot). Volumes worked out by hand to within
 // 0.001 mm³, the panel's size in the cut list, the defaults, each mistake in a plain sentence, no clash, the STEP file
 // read back, and the shop drawings (the grooves noted, the panel's size, a balloon for every part in the pulled-apart
 // view) passing every drawing check. Made-up models.
@@ -70,6 +71,7 @@ function glbParts(glb: Uint8Array) {
   return out;
 }
 const texts = (set: DrawingSet) => set.sheets.flatMap((s) => s.prims.filter((p): p is Text => p.t === "text").map((p) => p.s));
+const said = (m: ModelPayload) => modelProblem(m) ?? "";
 
 // The door: stiles 50 x 22 x 700, a 70 top rail and a 90 bottom rail haunched into them, a 9 panel 300 x 540 between.
 // Each stile: a groove 9 x 10 its whole 700, then the two mortises (9 thick, the groove's width, 33 deep) less the 10 the
@@ -115,6 +117,73 @@ const texts = (set: DrawingSet) => set.sheets.flatMap((s) => s.prims.filter((p):
   allChecksPass(info, "given sizes");
 }
 
+// Stopped grooves (engine rev 6): two sides 18 x 300 x 800 standing 364 apart, a 6 back between them from 100 up, in
+// grooves stopped 100 short of the sides' bottom end, so none shows below the back or out of the sides' foot. Each
+// groove: 6 wide, 9 deep (half the side), 700 long; the back grows 8 into each: 380 wide.
+const SIDES: ModelPayload["parts"] = [
+  { id: "ls", name: "Side", material: "oak", stock: { type: "box", size: [18, 300, 800] } },
+  { id: "rs", name: "Side", material: "oak", stock: { type: "box", size: [18, 300, 800] }, at: [382, 0, 0] },
+];
+const backIn = (z0: number, z1: number, stopped: unknown, more: ModelPayload["parts"] = [], joints: Record<string, unknown>[] = []): ModelPayload => ({
+  parts: [
+    ...SIDES,
+    ...more,
+    { id: "back", name: "Back", material: "ply", stock: { type: "box", size: [364, 6, z1 - z0] }, at: [18, 284, z0], grain: "z", joints: [{ kind: "groove", mate: "ls", stopped }, { kind: "groove", mate: "rs", stopped }, ...joints] as never },
+  ],
+});
+{
+  const m = backIn(100, 800, [100, 0]);
+  const info = await build(m);
+  near(lost(part(info, "ls")), 6 * 9 * 700, "a side: the groove from 100 up");
+  near(lost(part(info, "rs")), 6 * 9 * 700, "the other side");
+  near(-lost(part(info, "back")), (380 - 364) * 700 * 6, "the back grows 8 into each");
+  assert.deepEqual(part(info, "back").size, [380, 6, 700]);
+  const g = info.joints.find((j) => j.kind === "groove")!;
+  assert.deepEqual(g.sizes, { width: 6, depth: 9, clearance: 1, into: 8, length: 700, stopped: [100, 0], low_end: "bottom", high_end: "top" });
+  assert.equal(jointLine(g), "groove, Back into Side: a groove 6 wide and 9 deep, 700 long, stopped 100 short of Side's bottom end; Back goes 8 into it, 1 clear");
+  assert.deepEqual(part(info, "ls").notes, ["groove 6 x 9, 700 long, stopped 100 short of its bottom end, for Back"]);
+  assert.ok(info.checks.some((c) => c.check === "the groove took out its length"));
+  allChecksPass(info, "stopped at the bottom");
+  // in the side's own frame, the stop at one end of its length and none at the other
+  const f = part(info, "ls").feats!.find((x) => x.k === "groove") as { stopped?: number[] };
+  assert.deepEqual([...f.stopped!].sort((a, b) => a - b), [0, 100]);
+  // the cut list and the drawings say so; every drawing check passes (A29: the stop's 100 on the side's sheet)
+  const cut = makeCutList(m, "Cupboard", undefined, info);
+  assert.ok(cut.rows.find((r) => r.name === "SIDE")!.note.includes("groove 6 x 9, 700 long, stopped 100 short of its bottom end, for Back"), JSON.stringify(cut.rows));
+  const checked = checkModel(m, undefined, cadChecked({ ok: true, info, arrays: [] } as never));
+  assert.deepEqual([checked.clashes, checked.errors], [[], []]);
+  const t = texts(await fullSet(m, "CUPBOARD"));
+  assert.ok(t.includes("GROOVE 6 WIDE, 9 DEEP, STOPPED 100 SHORT OF ONE END"), t.join(" | "));
+  assert.ok(!t.some((s) => s.includes("FULL LENGTH")), "no groove drawn its full length");
+}
+// stopped the same at both ends (one size), and differently at each
+{
+  const both = await build(backIn(100, 700, 100));
+  near(lost(part(both, "ls")), 6 * 9 * 600, "a side, stopped 100 short of each end");
+  const g = both.joints.find((j) => j.kind === "groove")!;
+  assert.deepEqual([g.sizes.length, g.sizes.stopped], [600, [100, 100]]);
+  assert.equal(jointLine(g), "groove, Back into Side: a groove 6 wide and 9 deep, 600 long, stopped 100 short of each end of Side; Back goes 8 into it, 1 clear");
+  assert.deepEqual(part(both, "ls").notes, ["groove 6 x 9, 600 long, stopped 100 short of each end, for Back"]);
+  const t = texts(await fullSet(backIn(100, 700, 100), "CUPBOARD"));
+  assert.ok(t.includes("GROOVE 6 WIDE, 9 DEEP, STOPPED 100 SHORT OF EACH END"), t.join(" | "));
+  const uneven = await build(backIn(100, 750, [100, 50]));
+  near(lost(part(uneven, "ls")), 6 * 9 * 650, "a side, stopped 100 and 50 short");
+  assert.equal(jointLine(uneven.joints.find((j) => j.kind === "groove")!), "groove, Back into Side: a groove 6 wide and 9 deep, 650 long, stopped 100 short of Side's bottom end and stopped 50 short of Side's top end; Back goes 8 into it, 1 clear");
+  // stopped 0: as before, its whole length
+  const none = await build(backIn(0, 800, 0));
+  assert.deepEqual([none.joints.find((j) => j.kind === "groove")!.sizes.stopped, part(none, "ls").notes], [undefined, ["groove 6 x 9 its whole length, for Back"]]);
+}
+// Stopped-groove mistakes, each one plain sentence: a stop past where the back starts, a back that would grow past the
+// stop into a groove in a bottom under it, and a stop that isn't a size or two.
+await refused(backIn(100, 800, [150, 0]), /^The groove in Side stopped 150 short of its bottom end would stop before Back does \(Back comes to 100 from that end\); stop it 100 short at most, or leave stopped out\.$/);
+await refused(backIn(100, 700, [100, 120]), /^The groove in Side stopped 120 short of its top end would stop before Back does \(Back comes to 100 from that end\); stop it 100 short at most, or leave stopped out\.$/);
+await refused(
+  backIn(100, 800, [100, 0], [{ id: "bottom", name: "Bottom", material: "oak", stock: { type: "box", size: [364, 300, 18] }, at: [18, 0, 82] }], [{ kind: "groove", mate: "bottom" }]),
+  /^The groove in Side stopped 100 short of its bottom end would stop before Back does once Back goes into its other grooves \(it comes to 92 from that end\); stop it 92 short at most, or leave stopped out\.$/,
+);
+assert.match(said(backIn(100, 800, -5)), /^Part 3 \(Back\), joint 1 \(stopped\): must be zero or more\.$/);
+assert.match(said(backIn(100, 800, [100, 0, 0])), /^Part 3 \(Back\), joint 1 \(stopped\): stopped must be how far short/);
+
 // The drawer: a 20 front and 12 sides, half-blind dovetailed; a 12 back, through dovetailed; a 6 ply bottom placed
 // 376 x 418 between them. Its grooves are 6 wide; 10 deep in the front, 6 (half) in the 12 sides and back; it goes 9
 // into the front and 5 into the rest: 386 x 432. Where a groove runs through a dovetail corner, it runs through a tail.
@@ -138,7 +207,6 @@ const texts = (set: DrawingSet) => set.sheets.flatMap((s) => s.prims.filter((p):
 }
 
 // Mistakes, each one plain sentence.
-const said = (m: ModelPayload) => modelProblem(m) ?? "";
 assert.match(said(panelJoints({ clearance: 10 })), /^Part 5 \(Panel\), joint 1 \(clearance\): a clearance of 10 leaves the panel nothing in a 10 deep groove; make it smaller \(1 is usual\)\.$/);
 assert.match(said(panelJoints({ depth: 5, clearance: 5 })), /^Part 5 \(Panel\), joint 1 \(clearance\): a clearance of 5 leaves the panel nothing in a 5 deep groove; make it smaller \(1 is usual\)\.$/);
 assert.match(said(panelJoints({ width: -2 })), /^Part 5 \(Panel\), joint 1 \(width\): must be above zero\.$/);

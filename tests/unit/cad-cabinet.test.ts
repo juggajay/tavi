@@ -14,7 +14,8 @@ import { newTurnCtx } from "../../src/brain/turn.js";
 import { buildModel } from "../../src/shared/model3d/build.js";
 import { modelFiles } from "../../src/shared/model3d/glb.js";
 import { checkModel } from "../../src/shared/model3d/check.js";
-import type { CadModelInfo, CadPartInfo } from "../../src/shared/model3d/cadWire.js";
+import type { CadFeat, CadModelInfo, CadPartInfo } from "../../src/shared/model3d/cadWire.js";
+import { jointLine } from "../../src/cad/facts.js";
 import { exactOutlines, shopSet } from "../../src/drawings/exact.js";
 import { makeRevision } from "../../src/drawings/shop.js";
 import type { SetInput } from "../../src/shared/drawing/sheets.js";
@@ -64,10 +65,25 @@ const TALL = payload({ kind: "tall", shelves: { fixed: 1 } });
 // ---- the base with two doors and a shelf: 600 x 870 x 560
 {
   const info = await build(BASE);
-  // a side: the toe notch, the back's groove 6 x 9 its whole 870, two rows of 18 pin holes, and dowel holes for the
+  // a side: the toe notch, the back's groove 6 x 9 stopped at the bottom's underside (870 less the 150 below it: 720,
+  // so none shows below the bottom or out of the side's foot), two rows of 18 pin holes, and dowel holes for the
   // bottom (5) and the two rails (2 each)
-  near(lost(part(info, "side-l")), NOTCH + 6 * 9 * 870 + 36 * PIN + 9 * DOWEL, "a side");
-  near(lost(part(info, "side-r")), NOTCH + 6 * 9 * 870 + 36 * PIN + 9 * DOWEL, "the other side");
+  near(lost(part(info, "side-l")), NOTCH + 6 * 9 * 720 + 36 * PIN + 9 * DOWEL, "a side");
+  near(lost(part(info, "side-r")), NOTCH + 6 * 9 * 720 + 36 * PIN + 9 * DOWEL, "the other side");
+  const groove = info.joints.find((j) => j.kind === "groove" && j.mate === "Side")!;
+  assert.deepEqual(groove.sizes, { width: 6, depth: 9, clearance: 1, into: 8, length: 720, stopped: [150, 0], low_end: "bottom", high_end: "top" });
+  assert.equal(jointLine(groove), "groove, Back into Side: a groove 6 wide and 9 deep, 720 long, stopped 150 short of Side's bottom end; Back goes 8 into it, 1 clear");
+  assert.deepEqual(part(info, "side-l").notes, ["36 holes 5 across, 10 deep, at 32 centres in the right face", "groove 6 x 9, 720 long, stopped 150 short of its bottom end, for Back"]);
+  // (the side's own frame: the groove's stops at its low and high end along its length, for its drawing)
+  const sideGroove = part(info, "side-l").feats!.find((f) => f.k === "groove") as Extract<CadFeat, { k: "groove" }>;
+  assert.deepEqual([sideGroove.width, sideGroove.depth, sideGroove.stopped], [6, 9, [150, 0]]);
+  // with a plinth the sides stand on it and the bottom is at their foot: the groove runs their whole length as before
+  {
+    const plinth = await build(payload({ kind: "base", toe: { style: "plinth" } }));
+    const g = plinth.joints.find((j) => j.kind === "groove")!;
+    assert.deepEqual([g.sizes.length, g.sizes.stopped], [720, undefined]);
+    assert.ok(part(plinth, "side-l").notes.includes("groove 6 x 9 its whole length, for Back"));
+  }
   // the bottom: 5 dowel holes in each end and 5 in its underside for the toe board
   near(lost(part(info, "bottom")), 15 * DOWEL, "the bottom");
   near(lost(part(info, "rail-f")), 4 * DOWEL, "a rail");
@@ -96,7 +112,7 @@ const TALL = payload({ kind: "tall", shelves: { fixed: 1 } });
   assert.deepEqual(
     cut.rows.map((x) => `${x.quantity} ${x.name} ${x.thickness} x ${x.width} x ${x.length} | ${x.note}`),
     [
-      "2 SIDE 18 x 560 x 870 | shaped, see the drawing; 36 holes 5 across, 10 deep, at 32 centres in the right face; groove 6 x 9 its whole length, for Back",
+      "2 SIDE 18 x 560 x 870 | shaped, see the drawing; 36 holes 5 across, 10 deep, at 32 centres in the right face; groove 6 x 9, 720 long, stopped 150 short of its bottom end, for Back",
       "1 BOTTOM 18 x 544 x 564 | ",
       "1 SHELF 18 x 542 x 562 | ",
       "2 DOOR 18 x 297 x 717 | 2 holes 35 across, 13 deep, at 517 centres in the back face",
@@ -114,7 +130,7 @@ const TALL = payload({ kind: "tall", shelves: { fixed: 1 } });
 // ---- the base with three drawers
 {
   const info = await build(DRAWERS);
-  near(lost(part(info, "side-l")), NOTCH + 6 * 9 * 870 + 9 * DOWEL, "a side: no pin holes with only drawers");
+  near(lost(part(info, "side-l")), NOTCH + 6 * 9 * 720 + 9 * DOWEL, "a side: no pin holes with only drawers (the groove stopped at the bottom)");
   // each box: its sides 500 long and its front and back 506 between them, 16 thick, grooved 6 x 8 for the bottom, with
   // 3 dowels 8 x 20 at each corner; the bottom grows 7 into each groove: 520 x 482 from 506 x 468
   for (const n of [1, 2, 3]) {
@@ -164,9 +180,10 @@ const TALL = payload({ kind: "tall", shelves: { fixed: 1 } });
 // ---- the tall cabinet: 600 x 2100 x 560, a fixed shelf housed in the middle, four on pins, four hinges a door
 {
   const info = await build(TALL);
-  // a side: the notch, the groove its whole 2100, two runs of 26 pin holes in two rows, 10 dowel holes (top and bottom),
-  // and the fixed shelf's housing, 18 wide and 6 deep, stopped 10 from the front of the 544 it runs
-  near(lost(part(info, "side-l")), NOTCH + 6 * 9 * 2100 + 104 * PIN + 10 * DOWEL + 18 * 6 * (544 - 10), "a side");
+  // a side: the notch, the groove from the bottom's underside to the top (2100 less the 150 below: 1950), two runs of
+  // 26 pin holes in two rows, 10 dowel holes (top and bottom), and the fixed shelf's housing, 18 wide and 6 deep,
+  // stopped 10 from the front of the 544 it runs
+  near(lost(part(info, "side-l")), NOTCH + 6 * 9 * 1950 + 104 * PIN + 10 * DOWEL + 18 * 6 * (544 - 10), "a side");
   // the fixed shelf goes 6 into each housing, short of the front by the 10 it stops
   near(-lost(part(info, "shelf-f1")), 2 * 6 * 534 * 18, "the fixed shelf");
   assert.deepEqual(part(info, "shelf-f1").size, [576, 544, 18]);
@@ -268,7 +285,9 @@ for (const [m, title, want] of [
 const input = (model: ModelPayload, title: string): SetInput => ({ model, title, number: "TST-CAB-001", revision: "A", status: "PRELIMINARY", revisions: [{ rev: "A", date: "10.12.26", text: "Preliminary issue", by: "–" }], project: "Made up job", client: "Made up client", drawn: "–", date: "10.12.26" });
 for (const [m, name, sheets] of [
   [BASE, "BASE CABINET, TWO DOORS", 5],
-  [DRAWERS, "BASE CABINET, THREE DRAWERS", 6],
+  // (the three-drawer base: 7 since its sides' grooves stop at the bottom, their note longer, so the side no longer
+  // goes beside the schedule)
+  [DRAWERS, "BASE CABINET, THREE DRAWERS", 7],
   [WALL, "WALL CABINET", 3],
   [TALL, "TALL CABINET", 6],
 ] as const) {

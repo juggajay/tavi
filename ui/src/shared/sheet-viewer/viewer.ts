@@ -5,6 +5,9 @@
 // The real sheet is pictures from the gateway: the whole page at once (1024 px, then 2048), and 768 px tiles for
 // whatever is in view once that isn't sharp enough (GET /api/sheets/:id/page.png, /tile/z/x/y.png). Page units are
 // W = 1680 wide (the mockup's sheet width, so its tuned constants carry over) and W / aspect tall.
+//
+// A plain picture (an image item: a photo, a screenshot of his PC; opts.picture) zooms the same way: just that one
+// picture, drawn whole, with no sharper copy, no tiles and no details to fetch.
 import "./viewer.css";
 import { Trail } from "../trail";
 import type { Box, Mark, ScreenPick, SheetPayload } from "../../../../src/shared/protocol";
@@ -70,7 +73,7 @@ export class SheetViewer {
   private pickTimer: ReturnType<typeof setTimeout> | undefined;
   private pickRing: SVGElement | undefined;
 
-  constructor(host: HTMLElement, sheet: SheetPayload, private opts: { onDelegate?: Delegate; onTap?: (p: { x: number; y: number }) => void; onPick?: (pick: Omit<ScreenPick, "item_id"> | null, release?: () => void) => void; onView?: (v: SheetViewer) => void; minSpan?: number; base?: string; missing?: string; bands?: boolean; onDraw?: import("../pad-sheet").SheetPadOpen } = {}) {
+  constructor(host: HTMLElement, sheet: SheetPayload, private opts: { onDelegate?: Delegate; onTap?: (p: { x: number; y: number }) => void; onPick?: (pick: Omit<ScreenPick, "item_id"> | null, release?: () => void) => void; onView?: (v: SheetViewer) => void; minSpan?: number; base?: string; missing?: string; bands?: boolean; onDraw?: import("../pad-sheet").SheetPadOpen; picture?: string } = {}) {
     this.host = host;
     this.sheet = sheet;
     this.H = W / (sheet.aspect || Math.SQRT2);
@@ -87,28 +90,34 @@ export class SheetViewer {
     if (opts.onDraw) void import("../pad-sheet").then(p => p.sheetButton(this, opts.onDraw!));
     // the small page first, then the sharper one once it's here
     const base = (this.base = opts.base ?? `/api/sheets/${encodeURIComponent(sheet.sheet_id)}`);
-    this.page.setAttribute("href", `${base}/page.png?w=1024`);
+    this.page.setAttribute("href", opts.picture ?? `${base}/page.png?w=1024`);
     // The drawing's file has gone (moved or deleted) and nothing was kept: say so instead of showing blank paper.
     this.page.addEventListener("error", () => {
       if (this.dead || host.querySelector(".sv-missing")) return;
       host.insertAdjacentHTML("beforeend", `<div class="sv-missing" role="status">${opts.missing ?? "I can't find that drawing file any more."}</div>`);
     });
-    // decoded off to the side first, so swapping it in never stalls a frame (e.g. mid-bloom)
-    const better = new Image();
-    better.src = `${base}/page.png?w=2048`;
-    better
-      .decode()
-      .then(() => !this.dead && this.page.setAttribute("href", better.src))
-      .catch(() => undefined);
-    fetch(base)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((info: { max_z?: number; words?: unknown[] } | null) => {
-        if (this.dead) return;
-        this.maxZ = info?.max_z ?? 0;
-        this.words = (info?.words ?? []).filter((w): w is [number, number, number, number, string] => Array.isArray(w) && w.length === 5 && w.slice(0, 4).every(n => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1) && w[2] >= w[0] && w[3] >= w[1] && typeof w[4] === "string").slice(0, 100000);
-        this.updateTiles();
-      })
-      .catch(() => undefined);
+    if (opts.picture) {
+      // its own shape even if the size it came with is a little out; no paper round it, and not dimmed in dark mode
+      host.classList.add("sv-picture");
+      this.page.setAttribute("preserveAspectRatio", "xMidYMid meet");
+    } else {
+      // decoded off to the side first, so swapping it in never stalls a frame (e.g. mid-bloom)
+      const better = new Image();
+      better.src = `${base}/page.png?w=2048`;
+      better
+        .decode()
+        .then(() => !this.dead && this.page.setAttribute("href", better.src))
+        .catch(() => undefined);
+      fetch(base)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((info: { max_z?: number; words?: unknown[] } | null) => {
+          if (this.dead) return;
+          this.maxZ = info?.max_z ?? 0;
+          this.words = (info?.words ?? []).filter((w): w is [number, number, number, number, string] => Array.isArray(w) && w.length === 5 && w.slice(0, 4).every(n => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1) && w[2] >= w[0] && w[3] >= w[1] && typeof w[4] === "string").slice(0, 100000);
+          this.updateTiles();
+        })
+        .catch(() => undefined);
+    }
 
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);

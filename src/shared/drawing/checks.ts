@@ -674,7 +674,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
 
   // A29 (step 6): drawn from a CAD engine's shapes, each part's joints, rebates and holes have their sizes on the sheet
   // its own views are on (a tenon's thickness, width and length, and its haunch's; a mortise's, haunch slot's, housing's,
-  // rebate's or groove's sizes and depth; a half-blind dovetail's tail length, socket depth and lap; a mitre's angle, its short point and
+  // rebate's or groove's sizes and depth, and where a stopped groove stops; a half-blind dovetail's tail length, socket depth and lap; a mitre's angle, its short point and
   // what crosses it; a panel's growth into its grooves; a hole's diameter and depth; a row's spacing; an arch's radius),
   // as dimensions or in its notes
   if (want("A29") && set.cad) {
@@ -697,7 +697,7 @@ export function checkSet(set: DrawingSet, files: { pdf?: Uint8Array; dxf?: DxfFi
             : f.k === "mortise" || f.k === "haunch"
               ? sizes(f.box).map((v): [string, number] => [`${f.k === "haunch" ? "haunch slot" : "mortise"} size`, v])
             : f.k === "groove"
-              ? [["groove width", f.width], ["groove depth", f.depth]]
+              ? [["groove width", f.width], ["groove depth", f.depth], ...(f.stopped ?? []).filter((v) => v > 0).map((v): [string, number] => ["where the groove stops", v])]
             : f.k === "dovetail" && f.lap
               ? f.role === "tails"
                 ? [["tail length", f.depth ?? NaN]]

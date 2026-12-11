@@ -54,7 +54,7 @@ export const GROUP_SUMMARY: Readonly<Record<string, string>> = Object.freeze({
   home: "home: the pantry, the grocery trolley, reviews and orders",
   connections: "the services he connected and their tools",
   body: "health and training: checks, food, weight, measurements, workouts, routines, the watch, scans, exports",
-  pc: "his PC, only while he has opened access: files, commands, his screen, mouse and keyboard",
+  pc: "his PC, only while he has opened access: files, commands, his screen, mouse and keyboard, sending him a screenshot",
 });
 
 let listing: "core" | "all" | null = null;

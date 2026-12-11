@@ -13,7 +13,7 @@ import { SketchView } from "../../shared/items/sketch";
 import { modelView, type ModelView } from "../../shared/items/model";
 import type { Viewer3D } from "../../shared/model3d-viewer/viewer";
 import { keep, keptFor, keptOf } from "../space/lineage";
-import { refViewer } from "../../shared/items/describe";
+import { pictureViewer, refViewer } from "../../shared/items/describe";
 import { fixtureMode, drawingUrl, fixtureItems } from "../dev/fixtures";
 import { set, sendSocket, reportError, useStore, openHealth } from "../store";
 import { oldRequest } from "../lib/api";
@@ -98,6 +98,12 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
       const mounted = new SheetViewer(el, payload, { minSpan: 900, ...(base ? { base, bands: item.kind === "reference" } : {}), ...(fixtureMode ? { base: `${drawingUrl}#` } : {}), onView,
         onPick: (pick, release) => picks.current?.choose(pick ? { ...pick, item_id: item.id } : null, undefined, release) });
       mounted.setMarks(payload.marks); mounted.show({ view: payload.view }, false); view = mounted;
+    }
+    // a picture (a photo, a screenshot of his PC): zooms and pans like a sheet, with nothing to pick on it
+    if (item.kind === "image" && safePicture(item.payload.src)) {
+      const { sheet: whole, picture } = pictureViewer(item);
+      const mounted = new SheetViewer(el, whole, { minSpan: 900, picture, onView, missing: "I can't open that picture right now." });
+      mounted.show({}, false); view = mounted;
     }
     if (item.kind === "sketch") view = new SketchView(el, item.payload, { onView });
     if (item.kind === "model") {
@@ -195,7 +201,7 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
     if (!pick) now.clear();
     else if (JSON.stringify(pick) !== JSON.stringify(now.value)) now.choose(pick);
   };
-  const zoomable = !!item && ["sheet", "reference", "shopdrawing", "sketch", "model"].includes(item.kind);
+  const zoomable = !!item && (["sheet", "reference", "shopdrawing", "sketch", "model"].includes(item.kind) || (item.kind === "image" && safePicture(item.payload.src)));
   const close = () => { set({ viewer: null }); document.dispatchEvent(new CustomEvent("lh-preview-closed")); };
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
@@ -217,9 +223,10 @@ function MountedElement({ element }: { element: HTMLElement }) {
   useEffect(() => { host.current?.appendChild(element); return () => element.remove(); }, [element]);
   return <div className="file-actions legacy-desktop" ref={host} />;
 }
+/** A picture from the PC itself (or a fixture's own), never one from elsewhere. */
+const safePicture = (src: string) => src.startsWith("/api/") || (fixtureMode && src.startsWith("data:image/"));
 function SafeImage({ src, alt }: { src: string; alt: string }) {
-  const allowed = src.startsWith("/api/") || (fixtureMode && src.startsWith("data:image/"));
-  return allowed ? <img className="item-image" src={src} alt={alt} /> : <p>{alt || "Picture unavailable"}</p>;
+  return safePicture(src) ? <img className="item-image" src={src} alt={alt} /> : <p>{alt || "Picture unavailable"}</p>;
 }
 function PageContent({ item }: { item: Extract<Item, { kind: "page" }> }) {
   const host = useRef<HTMLDivElement>(null);

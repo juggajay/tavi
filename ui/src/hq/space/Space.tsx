@@ -427,9 +427,10 @@ export function Space({ item, viewer, state, onPick }: Props) {
         return el;
       };
       // (where members end on each other is the joint; parts lying along each other through it are drawn only when
-      // that is all there is, two plates picked on their own)
-      const anyEnd = meet.touches.some(endsHere);
-      for (const t of meet.touches) {
+      // that is all there is, two plates picked on their own; a stud further along that also ends on the plate, or
+      // parts meeting somewhere else in the box, are not marked)
+      const here = meet.touches.filter(t => t.here), anyEnd = here.some(endsHere);
+      for (const t of here) {
         if (anyEnd && !endsHere(t)) continue;
         if (t.how === "into") {
           const r = t.shown ?? t.region;
@@ -594,17 +595,22 @@ export function Space({ item, viewer, state, onPick }: Props) {
   }
   /** Shift-click: the part under the pointer goes into the pick, or comes out of it. On nothing, the pick stays. */
   function shiftClick(x: number, y: number) {
-    const v = live.current.viewer, now = live.current.picked;
+    const v = live.current.viewer;
     if (!v || live.current.readonly) return;
     const hit = v.pickAt(x, y);
-    if (!hit) return;
+    if (hit) addOrTake(hit.id, hit.point as V3);
+  }
+  /** Shift-click, in the model or on the plan: this part goes into the pick, or comes out of it. */
+  function addOrTake(id: string, at: V3) {
+    const now = live.current.picked;
+    if (!live.current.viewer || live.current.readonly) return;
     selectStart.current = performance.now();
     const pl = live.current.payload;
     const had = !now ? [] : now.kind === "piece" ? (now.piece ? pl.arrangement?.pieces.find(p => p.name === now.piece)?.parts ?? [] : pl.parts.map(p => p.id)) : now.ids;
     const base = had.length < MOST_PARTS ? had : [];
-    const ids = base.includes(hit.id) ? base.filter(id => id !== hit.id) : [...base, hit.id];
+    const ids = base.includes(id) ? base.filter(x => x !== id) : [...base, id];
     if (!ids.length) return setPicked(null);
-    if (ids.length === 1) return setPicked({ kind: "part", ids, several: true, ...(ids[0] === hit.id ? { at: hit.point as V3 } : {}) });
+    if (ids.length === 1) return setPicked({ kind: "part", ids, several: true, ...(ids[0] === id ? { at } : {}) });
     setPicked(together2({ kind: "part", ids, several: true, ...(now?.focus ? { focus: now.focus } : {}) }));
   }
   function click(x: number, y: number) {
@@ -686,7 +692,7 @@ export function Space({ item, viewer, state, onPick }: Props) {
       <button className="space-pill space-planbtn" aria-pressed={plan.on} disabled={!viewer} onClick={togglePlan}><Icon name="plan" />Plan</button>
     </header>
     {planW > 0 && viewer && <Plan ref={planRef} viewer={viewer} payload={payload} title={item.title} lit={lit} hidden={hiddenAt} cut={clip} marks={marks} pickedPiece={picked?.kind === "piece" ? picked.piece ?? null : null} canPick={!readonly} theme={theme}
-      onPart={(n, at) => { selectStart.current = performance.now(); choosePick({ kind: "part", ids: [payload.parts[n].id], at }); }} onPiece={name => { selectStart.current = performance.now(); choosePick({ kind: "piece", ids: [], piece: name }); }} onNothing={() => choosePick(null)} onHover={n => { if (n !== hover.current) (hover.current = n), paint(); }} />}
+      onPart={(n, at) => { selectStart.current = performance.now(); choosePick({ kind: "part", ids: [payload.parts[n].id], at }); }} onPiece={name => { selectStart.current = performance.now(); choosePick({ kind: "piece", ids: [], piece: name }); }} onNothing={() => choosePick(null)} onAdd={(n, at) => addOrTake(payload.parts[n].id, at)} onHover={n => { if (n !== hover.current) (hover.current = n), paint(); }} />}
     {planW > 0 && <div className="space-split" role="separator" aria-orientation="vertical" aria-label="Plan width" aria-valuenow={Math.round(plan.w * 100)} aria-valuemin={20} aria-valuemax={70} tabIndex={0} onPointerDown={dragSplit} onKeyDown={nudgeSplit} />}
     <nav className="space-rail" aria-label="Tools">
       <button className="space-tool" aria-pressed={tool === "select"} disabled={!viewer} title="Click a part. Shift-drag a box round where parts meet; Shift-click adds a part or takes it out." onClick={() => choose("select")}><Icon name="select" size={19} />Select</button>

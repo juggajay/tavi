@@ -26,6 +26,7 @@ import { MODEL } from "./model.js";
 import { SHOPDRAWING } from "./shopdrawings.js";
 import { itemBot, makerForJob, rememberMaker } from "../hq/ownership.js";
 import { recordStep } from "./steps.js";
+import { PICTURE_SRC } from "../hq/pc/pictures.js";
 
 const KEEP = 500;
 
@@ -33,6 +34,8 @@ const box = z.tuple([z.number(), z.number(), z.number(), z.number()]).transform(
 const row = z.object({ label: z.string().max(200), value: z.string().max(2000) });
 // Pictures only from this gateway's own routes.
 const ownSrc = z.string().regex(/^\/api\/(drawings\/crop|browser\/shot|sheets|files)\/[\w./-]+$/);
+// A picture of his PC a bot sent him (src/hq/pc/pictures.ts): for an image item only, from that one route only.
+const imageSrc = z.union([ownSrc, z.string().regex(PICTURE_SRC)]);
 
 const answerLines = z.array(z.string().max(4000)).max(200).optional();
 export const ANSWER = z.object({
@@ -114,7 +117,7 @@ const PAYLOADS: Record<ItemKind, z.ZodType> = {
     outcome_message: z.string().optional(),
   }),
   note: z.object({ rows: z.array(row).max(60), text: z.string().max(4000).optional() }),
-  image: z.object({ src: ownSrc, w: z.number().positive(), h: z.number().positive(), alt: z.string().max(300) }),
+  image: z.object({ src: imageSrc, w: z.number().positive(), h: z.number().positive(), alt: z.string().max(300) }),
   legacy: z.object({ images: z.array(z.object({ src: z.string(), caption: z.string().optional(), source: z.string().optional() })), rows: z.array(row) }),
   doc: z.object({ file_id: z.string(), name: z.string(), part_label: z.string(), text: z.string().max(200_000), more: z.boolean() }),
   sketch: SKETCH,

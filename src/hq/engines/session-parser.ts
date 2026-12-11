@@ -3,7 +3,9 @@ import { SseDecoder } from "./sse.js";
 import { failure, stopped } from "./failures.js";
 import { unwrapUse } from "../toolbox/unwrap.js";
 
-export type Question = { id: string; command: string; description: string; pattern_key: string };
+/** seconds: how long the engine says it waits for this answer (its timeout_s, the approvals.timeout Tavi writes; Hermes
+ *  0.23.5 tools/approval_gateway_wait.py puts it on every question), when it gives a sensible one. */
+export type Question = { id: string; command: string; description: string; pattern_key: string; seconds?: number };
 type Part = Record<string, any>;
 type Out = EngineEvent | { type: "question"; question: Question };
 
@@ -64,8 +66,10 @@ export class SessionParser {
           if (!id) { this.note("a step ended that never started"); break; }
           out.push({ type: "tool", phase: "end", id, name: this.real.get(id) ?? name, ok: frame.event === "tool.completed" }); break;
         }
-        case "approval.request":
-          out.push({ type: "question", question: { id: words(p.request_id).slice(0, 256), command: words(p.command).slice(0, 30000), description: words(p.description).slice(0, 10000), pattern_key: words(p.pattern_key).slice(0, 200) } }); break;
+        case "approval.request": {
+          const seconds = typeof p.timeout_s === "number" && Number.isFinite(p.timeout_s) && p.timeout_s >= 1 && p.timeout_s <= 86400 ? Math.floor(p.timeout_s) : undefined;
+          out.push({ type: "question", question: { id: words(p.request_id).slice(0, 256), command: words(p.command).slice(0, 30000), description: words(p.description).slice(0, 10000), pattern_key: words(p.pattern_key).slice(0, 200), ...(seconds ? { seconds } : {}) } }); break;
+        }
         case "assistant.completed":
           if (typeof p.content === "string") this.reply = p.content;
           this.runtime(p.runtime); this.moved(p.session_id); break;

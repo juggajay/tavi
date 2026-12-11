@@ -411,6 +411,7 @@ The owner’s own Windows PC, only while he has opened access with his PIN for t
 | `pc_copy_to_tavi` | [src/hq/pc/files/tavi.ts](../src/hq/pc/files/tavi.ts) |
 | `pc_run` | [src/hq/pc/run/index.ts](../src/hq/pc/run/index.ts) |
 | `pc_look` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
+| `pc_send_screenshot` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
 | `pc_click` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
 | `pc_hover` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |
 | `pc_drag` | [src/hq/pc/hands/index.ts](../src/hq/pc/hands/index.ts) |

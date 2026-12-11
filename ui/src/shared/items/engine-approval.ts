@@ -4,21 +4,30 @@ import "./engine-approval.css";
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = "") => {
   const node = document.createElement(tag); node.textContent = text; return node;
 };
+// A job he asked for (start_work) offers a third answer: every command of that one job, until it ends (engines/approvals.ts).
+const JOB_CHOICES = [["Allow for this job", "job"], ["Just this once", "once"], ["No", "deny"]] as const;
+const TURN_CHOICES = [["Allow once", "once"], ["No", "deny"]] as const;
 export function engineApprovalView(host: HTMLElement, initial: EngineApproval, id: string) {
   const root = el("section"); root.className = "engine-permission"; host.append(root);
   const heading = el("h2", `${initial.botName} wants to run this on its own computer`);
+  const job = initial.job !== undefined ? el("p", `For the job “${initial.job}”`) : null;
+  if (job) job.className = "engine-permission-job";
   const label = el("p", "Command · quoted outside text"), command = el("blockquote"); command.append(el("pre", initial.command));
   const reasonLabel = el("p", "Engine's reason · quoted outside text"), reason = el("blockquote", initial.description);
   const message = el("p"), actions = el("div"); message.role = "status"; actions.className = "engine-permission-actions";
-  root.append(heading, label, command, reasonLabel, reason, message, actions);
+  const covers = el("p", `Covers every command in this one job, on ${initial.botName}'s own computer. Ends when the job ends.`);
+  covers.className = "engine-permission-note";
+  root.append(heading, ...(job ? [job] : []), label, command, reasonLabel, reason, message, actions);
   let state = initial, busy = false, closed = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let checking = false;
   const base = `/api/hq/engine-approvals/${encodeURIComponent(id)}`;
   const render = () => {
-    message.textContent = state.message; actions.replaceChildren();
+    message.textContent = state.message; actions.replaceChildren(); covers.remove();
     if (state.state !== "open") { clearInterval(timer); timer = undefined; return; }
-    for (const [text, choice] of [["Allow once", "once"], ["No", "deny"]] as const) {
+    const forJob = state.job !== undefined;
+    actions.classList.toggle("is-job", forJob);
+    for (const [text, choice] of forJob ? JOB_CHOICES : TURN_CHOICES) {
       const button = el("button", text); button.type = "button"; button.disabled = busy;
       button.onclick = async () => {
         if (busy) return; busy = true; render();
@@ -30,6 +39,7 @@ export function engineApprovalView(host: HTMLElement, initial: EngineApproval, i
       };
       actions.append(button);
     }
+    if (forJob) actions.after(covers);
   };
   const refresh = async () => {
     if (closed || busy || checking || document.hidden || state.state !== "open") return;

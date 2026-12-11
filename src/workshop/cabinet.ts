@@ -563,7 +563,10 @@ export function buildCabinet(resolved: CabinetResolved): CabinetMade {
     const back = s.back;
     if (back.style === "groove") {
       const y0 = D - back.inset - tb;
-      boxPart("back", "Back", [t, y0, zb], [W - t, y0 + tb, H], "z", { joints: sides.map((m) => ({ kind: "groove", mate: m.id, depth: back.depth })) });
+      // (where the sides run on below the bottom, past a notched toe kick, the grooves stop at the bottom's underside,
+      // so none shows below the bottom or out of the sides' ends)
+      const below = r1(zb - sideZ0);
+      boxPart("back", "Back", [t, y0, zb], [W - t, y0 + tb, H], "z", { joints: sides.map((m) => ({ kind: "groove", mate: m.id, depth: back.depth, ...(below > 0 ? { stopped: [below, 0] as [number, number] } : {}) })) });
     } else if (back.style === "rebate") boxPart("back", "Back", [t - back.depth, D - tb, zb], [W - t + back.depth, D, H], "z");
     else boxPart("back", "Back", [0, D - tb, zb], [W, D, H], "z");
   }
@@ -698,7 +701,7 @@ export function buildCabinet(resolved: CabinetResolved): CabinetMade {
     datum: `x 0 is the left side's outside face, y 0 the carcass's front edge (${!(nDoors || nDr) ? "no fronts" : overlay ? `the fronts stand in front of it, to y ${yFront}` : "the fronts stand in the opening, flush with it"}), z 0 the cabinet's underside${kind === "wall" ? "" : " (the floor)"}; heights are from z 0`,
     measured: "Sizes are finished boards: width across, then height (a front) or depth; a part's own joints and holes are in the cut list and on its drawing. Drawer box sizes are outside sizes; runner length is the box's depth.",
     construction: construction === "dowels" ? `dowelled: ${dowelD} x ${dowelL} dowels, 37 in from each edge of a joint (a quarter of a narrow one) and no more than ${DOWEL_APART} apart; fixed shelves housed ${Math.max(3, Math.round(t / 3))} deep, stopped ${STOP} short of the front` : `housed: top, bottom, rails and fixed shelves housed ${Math.max(3, Math.round(t / 3))} deep into the sides, stopped ${STOP} short of the front; the toe board and back rail housed through`,
-    back: s.back.style === "groove" ? `${tb} back in grooves ${tb} wide, ${s.back.depth} deep, ${s.back.inset} in from the back edge, in the sides; it runs from the bottom's underside to the top, and the bottom and top stop at its face` : s.back.style === "rebate" ? `${tb} back in a rebate ${tb} wide and ${s.back.depth} deep in each side; the top and bottom stop at its face` : `${tb} back planted on the back edges, the full width`,
+    back: s.back.style === "groove" ? `${tb} back in grooves ${tb} wide, ${s.back.depth} deep, ${s.back.inset} in from the back edge, in the sides; it runs from the bottom's underside to the top, and the bottom and top stop at its face${zb - sideZ0 > 0 ? `; the grooves stop at the bottom's underside, ${r1(zb - sideZ0)} up the sides, so none shows below it` : ""}` : s.back.style === "rebate" ? `${tb} back in a rebate ${tb} wide and ${s.back.depth} deep in each side; the top and bottom stop at its face` : `${tb} back planted on the back edges, the full width`,
     ...(toe ? { toe: toe.style === "notch" ? `notched sides, ${toe.height} high, ${toe.setback} back, a toe board across` : `a separate plinth ${toe.height} high, its front ${toe.setback} back, under the carcass` } : {}),
     top: s.top.style === "rails" ? `two rails ${s.top.rail} wide, front and back, for a benchtop` : "a full top",
     fronts: frontFacts,

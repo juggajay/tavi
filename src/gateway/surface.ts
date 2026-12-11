@@ -137,16 +137,19 @@ function describeParts(pick: ScreenPick, m: ModelPick, item: ModelItem, parts: s
   const head = ` Picked ${pick.kind} on this model, ${JSON.stringify(pick.text.slice(0, 300))}: `;
   if (pick.kind !== "joint") return `${head}${listed}.${fromWords}${recipe}`.replace(/\.$/, "") + tail;
   if (parts.length > JOINT_MAX) return `${head}${listed}; too many to work out one joint.${fromWords}`.replace(/\.$/, "") + tail;
-  const meet = meetOf(payload, parts);
+  // (worked out at the app's point when it is on their contact, so a stud further along is beside it, not in it)
+  const meet = meetOf(payload, parts, undefined, undefined, m.at);
   // (each part by its name and id here, so two top plates are told apart)
   const byId = new Map(payload.parts.map((p) => [p.id, p.name]));
   const labels = meet.ids.map((id) => `${byId.get(id)} (${id})`);
   if (!meet.touches.length) return `${head}${listed}. These parts don't touch each other (nothing within 1 mm), so there is no joint between them.${fromWords}${recipe}`.replace(/\.$/, "") + tail;
   const at = m.at && onMeet(meet, m.at) ? m.at : meet.at!;
-  const touches = meet.touches.slice(0, MAX_TOUCHES_SAID).map((t) => `${touchWords(t, labels)} (${t.how === "faces" ? `faces ${t.gap ? `${mm(t.gap)} mm apart` : "on each other"}` : "one runs into the other"}); the joint there now: ${jointSaid(t.joint)}`);
+  // (those at the point first; a touch away from it, such as a stud further along ending on the plate, is said so)
+  const ordered = [...meet.touches.filter((t) => t.here), ...meet.touches.filter((t) => !t.here)];
+  const touches = ordered.slice(0, MAX_TOUCHES_SAID).map((t) => `${touchWords(t, labels)} (${t.how === "faces" ? `faces ${t.gap ? `${mm(t.gap)} mm apart` : "on each other"}` : "one runs into the other"}${t.here ? "" : ", away from that point"}); the joint there now: ${jointSaid(t.joint)}`);
   const more = meet.touches.length > MAX_TOUCHES_SAID ? `; and ${meet.touches.length - MAX_TOUCHES_SAID} more places where they touch` : "";
   const loose = meet.loose.length ? ` ${meet.loose.map((i) => labels[i]).join(", ")} ${meet.loose.length === 1 ? "touches" : "touch"} none of the other picked parts.` : "";
-  const places = meet.places > 1 ? ` They meet in ${meet.places} separate places; the point is the biggest.` : "";
+  const places = meet.places > 1 ? ` They meet in ${meet.places} separate places; the point is where ${meet.joint.length} of them meet.` : "";
   return `${head}${listed}.${fromWords}${recipe} They meet at ${meetPoint(payload, meet, at)}. How they touch: ${touches.join("; ")}${more}.${loose}${places}`.replace(/\.$/, "") + tail;
 }
 /** The joint there now, for the bot: what it is, how it's held, and whose it is when the design records it. */
@@ -158,7 +161,8 @@ function jointSaid(j: Meet["touches"][number]["joint"]) {
 }
 /** Where they meet, in each piece's own terms and the model's own mm. */
 function meetPoint(payload: ModelItem["payload"], meet: Meet, at: Vec3) {
-  const places = placesOf(payload, meet.ids, at);
+  // (in the pieces of the parts in the joint: a part meeting the others elsewhere in another wall is not at that point)
+  const places = placesOf(payload, meet.joint.length ? meet.joint.map((i) => meet.ids[i]) : meet.ids, at);
   const own = `(in this model's own mm, ${xyz(at)})`;
   if (places.length) {
     const corner = places.length > 1 && places.every((p) => p.end) ? ` (the corner of ${places.map((p) => p.piece).join(" and ")})` : "";

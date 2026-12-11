@@ -51,6 +51,12 @@ export type FakeHermesOptions = FakeReply & {
   approval?: "wait" | "end";
   approvalStatus?: number;
   approvalEndMs?: number;
+  /** How many questions one run asks, one after another (each answered "once" asks the next). */
+  approvalCount?: number;
+  /** The engine's own wait, sent on each question as timeout_s (the engine's 0.23.5 field). */
+  approvalSeconds?: number;
+  /** The engine's answer to a note into a running turn (POST /v1/runs/{id}/steer); 200 when the run is live. */
+  steerStatus?: number;
   beforeApproval?: () => void;
   conflictOnce?: boolean;
   /** After a stop, the run's state says "running" this many more times before it says it has ended. */
@@ -65,7 +71,7 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
   const requests: { method: string; path: string; body: Record<string, unknown>; authorization: string | undefined }[] = [];
   const connections = new Set<ServerResponse>();
   const sessions = new Map<string, string>();
-  const runs = new Map<string, { res: ServerResponse; frame(event: string, data?: Record<string, unknown>): string; finish(choice?: string): void; asked?: boolean }>();
+  const runs = new Map<string, { res: ServerResponse; frame(event: string, data?: Record<string, unknown>): string; finish(choice?: string): void; asked?: boolean; prompt?: string; left?: number }>();
   let runCount = 0;
   let disconnected = 0;
   let replies = 0;
@@ -95,6 +101,8 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
     }
     if (route === "/v1/toolsets") { res.end(JSON.stringify({ tools: settings?.tools || [] })); return; }
     const sessionKey = (id: string) => `${profile?.[1] ?? "root"}:${id}`;
+    const question = (id: string) => ({ command: 'sweep-draft --folder "Bramble Basket"', description: "This removes the bot's draft files. https://outside.example.test", pattern_key: "draft", request_id: id, choices: ["once", "deny", "always"],
+      ...(options.approvalSeconds !== undefined ? { timeout_s: options.approvalSeconds } : {}) });
     if (route === "/api/sessions" && req.method === "POST") {
       const id = String(body.id);
       if (sessions.has(sessionKey(id))) { res.writeHead(409); res.end(JSON.stringify({ error: { message: "Session exists" } })); return; }
@@ -116,18 +124,27 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
         if (left > 0) winding.set(sessionKey(runState[1]), left - 1);
         res.end(JSON.stringify({ object: "hermes.run", run_id: runState[1], status: left > 0 ? "running" : "cancelled" })); return;
       }
-      res.end(JSON.stringify({ object: "hermes.run", run_id: runState[1], status: run.asked ? "waiting_for_approval" : "running", execution_generation: 3, pending_controls: run.asked ? [{ prompt_id: "ask-" + runState[1], kind: "approval" }] : [] })); return;
+      res.end(JSON.stringify({ object: "hermes.run", run_id: runState[1], status: run.asked ? "waiting_for_approval" : "running", execution_generation: 3, pending_controls: run.asked ? [{ prompt_id: run.prompt ?? "ask-" + runState[1], kind: "approval" }] : [] })); return;
     }
-    const runAction = /^\/v1\/runs\/([^/]+)\/(approval|stop)$/.exec(route || "");
+    const runAction = /^\/v1\/runs\/([^/]+)\/(approval|stop|steer)$/.exec(route || "");
     if (runAction) {
       const run = runs.get(sessionKey(runAction[1]));
       if (!run || run.res.writableEnded || run.res.destroyed) { res.writeHead(409); res.end(); return; }
+      if (runAction[2] === "steer") {
+        if (typeof body.text !== "string" || !body.text.trim()) { res.writeHead(400); res.end(); return; }
+        res.writeHead(options.steerStatus ?? 200); res.end(JSON.stringify({ object: "hermes.run.steer", run_id: runAction[1], accepted: true })); return;
+      }
       if (runAction[2] === "stop") { run.res.end(run.frame("run.cancelled") + run.frame("done")); runs.delete(sessionKey(runAction[1])); if (options.windDown) winding.set(sessionKey(runAction[1]), options.windDown); }
       else if (body.choice !== "once" && body.choice !== "deny") { res.writeHead(400); res.end(); return; }
       // an answer must name the question and the generation, and nothing else
       else if (Object.keys(body).sort().join() !== "choice,execution_generation,request_id" || body.execution_generation !== 3) { res.writeHead(400); res.end(JSON.stringify({ error: { code: "invalid_params" } })); return; }
-      else if (body.request_id !== "ask-" + runAction[1]) { res.writeHead(409); res.end(); return; }
+      else if (body.request_id !== (run.prompt ?? "ask-" + runAction[1])) { res.writeHead(409); res.end(); return; }
       else if (options.approvalStatus === 409) { run.finish(); res.writeHead(409); res.end(); return; }
+      else if (body.choice === "once" && (run.left ?? 0) > 0) {
+        // the next question of the same run, by its own name
+        run.left!--; run.prompt = `ask-${runAction[1]}-${(options.approvalCount ?? 1) - run.left!}`;
+        run.res.write(run.frame("approval.request", question(run.prompt)));
+      }
       else run.finish(String(body.choice));
       res.end("{}"); return;
     }
@@ -144,13 +161,13 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
         res.end(sf("assistant.delta", { delta: text }) + sf("assistant.completed", { content: text }) + sf("run.completed", { usage: { input_tokens: 8, output_tokens: 3 } }) + sf("done"));
         runs.delete(sessionKey(runId));
       };
-      runs.set(sessionKey(runId), { res, frame: sf, finish, asked: !!options.approval });
+      runs.set(sessionKey(runId), { res, frame: sf, finish, asked: !!options.approval, prompt: "ask-" + runId, left: Math.max(0, (options.approvalCount ?? 1) - 1) });
       // (hanging up on the reply does not end the run at once either: it winds down like a stopped one)
       res.once("close", () => { if (runs.delete(sessionKey(runId)) && options.windDown && !winding.has(sessionKey(runId))) winding.set(sessionKey(runId), options.windDown); });
       if (options.approval) {
         options.beforeApproval?.();
         res.writeHead(200, { "Content-Type": "text/event-stream" });
-        res.write(sf("run.started") + sf("message.started") + sf("approval.request", { command: 'sweep-draft --folder "Bramble Basket"', description: "This removes the bot's draft files. https://outside.example.test", pattern_key: "draft", request_id: "ask-" + runId, choices: ["once", "deny", "always"] }));
+        res.write(sf("run.started") + sf("message.started") + sf("approval.request", question("ask-" + runId)));
         // This fixture deliberately waits for a human tap. Keep its live SSE connection
         // active; separate held-stream cases test the adapter's frozen-stream deadline.
         const heartbeat = setInterval(() => res.write(": waiting for example choice\n\n"), 250);

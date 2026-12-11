@@ -10,6 +10,13 @@ from programs import read_apps
 
 ROOT = Path('/opt/lh/screen')
 EXTENSION_ID = 'edckcealbnlgipblljdilomlmgphefii'
+# What box/setup.sh installs for making files, said where the bot looks first (tavi-computer.txt).
+MAKING_FILES = (
+    'For making files, Python 3 has: PDFs with PyMuPDF (import fitz), pypdf and reportlab; Word files with python-docx (import docx); '
+    'Excel files with openpyxl; pictures with Pillow (import PIL). On the command line: qpdf, pdftotext and pdftoppm.\n'
+    'Put a longer script in a file in the folder you are working in and run the file, rather than a long python3 -c line.\n'
+    'For anything else, make your own venv in your home folder (python3 -m venv ~/venv) and pip install into it.\n'
+)
 
 
 def folder(path):
@@ -62,7 +69,7 @@ def main():
         write(home / '.config' / browser / 'NativeMessagingHosts/app.tavi.desk.json', host)
     write(home / 'chrome-profile/NativeMessagingHosts/app.tavi.desk.json', host)
     apps = read_apps()
-    write(home / '.local/share/tavi-computer.txt', "Your home folder is your own. Your files, downloads and browser sign-ins stay on this computer.\nPrograms on this computer: " + ', '.join(a['name'] for a in apps) + '.\nRead /opt/lh/screen/apps.json for their opening commands; if it is missing, use the browser and xterm.\n')
+    write(home / '.local/share/tavi-computer.txt', "Your home folder is your own. Your files, downloads and browser sign-ins stay on this computer.\nPrograms on this computer: " + ', '.join(a['name'] for a in apps) + '.\nRead /opt/lh/screen/apps.json for their opening commands; if it is missing, use the browser and xterm.\n' + MAKING_FILES)
     launchers = []
     for app in apps:
         path = home / '.local/share/tavi-launchers' / (app['id'] + '.desktop')

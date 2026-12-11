@@ -1,7 +1,7 @@
 // The skin spot diary on the PC: his spots, saving a photo session the phone measured (the mm worked out again here
 // from the pixels and the scale, the photo and thumbnail kept as files), its words, the Checks page's part, a spot's
 // own page, and what a bot may read: figures, dates and the fixed words, never a photo or an outline.
-import { pictureKind } from "../gateway/picture-kind.js";
+import { jpegSize } from "../gateway/picture-kind.js";
 import { newId } from "../store/db.js";
 import { getSetting, setSetting } from "../store/proactive.js";
 import { localDay, zone } from "../time.js";
@@ -24,20 +24,8 @@ export function lastScale(): Scale {
   return DEFAULT_SCALE;
 }
 
-/** A JPEG's width and height from its frame header; null when it is not a JPEG that says. */
-export function jpegSize(b: Buffer): { w: number; h: number } | null {
-  if (pictureKind(b.subarray(0, 16)) !== "jpg") return null;
-  let i = 2;
-  while (i + 9 < b.length) {
-    if (b[i] !== 0xff) return null;
-    const m = b[i + 1];
-    if (m === 0xff) { i++; continue; }
-    if (m === 0xd8 || m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
-    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { h: b.readUInt16BE(i + 5), w: b.readUInt16BE(i + 7) };
-    i += 2 + b.readUInt16BE(i + 2);
-  }
-  return null;
-}
+/** A JPEG's width and height (src/gateway/picture-kind.ts, shared with the pictures of his PC). */
+export { jpegSize };
 
 const last = (sessions: BodyCheck[]) => sessions[sessions.length - 1] ?? null;
 function summary(spot: Spot, today: string): SpotSummary {

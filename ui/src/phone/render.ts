@@ -4,7 +4,7 @@ import { SheetViewer, type Delegate, type Zoomable } from "../shared/sheet-viewe
 import { SketchView } from "../shared/items/sketch";
 import { modelView } from "../shared/items/model";
 import type { CamState } from "../shared/model3d-viewer/viewer";
-import { DRAFT_CHIP, ICONS, esc, iconFor, linkRow, refViewer, sendLabel } from "../shared/items/describe";
+import { DRAFT_CHIP, ICONS, esc, iconFor, linkRow, pictureViewer, refViewer, sendLabel } from "../shared/items/describe";
 import { NEWER_NEEDED } from "../shared/update";
 import { pickWords, type PickChange } from "./picks";
 import type { Approval, DraftPayload, Item, SheetPayload, ClientMessage } from "../../../src/shared/protocol";
@@ -59,13 +59,16 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
   page.dataset.item = item.id;
   const rec: PageRec = { item, page, viewer: null };
 
-  // A drawing sheet, or a reference book page (Stage 8.2): both zoom in the sheet viewer.
-  const viewerPage = (sheet: SheetPayload, base?: string) => {
+  // A drawing sheet, or a reference book page (Stage 8.2): both zoom in the sheet viewer. So does a picture (an image
+  // item), with nothing to pick on it or draw over.
+  const viewerPage = (sheet: SheetPayload, base?: string, picture?: string) => {
     const host = document.createElement("div");
     host.className = "sv-host";
     page.appendChild(host);
     const offline = ctx.missing?.();
-    const v = new SheetViewer(host, sheet, { onDelegate: ctx.delegate, onView: ctx.onViewerView, onPick: (pick, release) => ctx.onPick?.(pick ? { ...pick, item_id: item.id } : null, undefined, release), onDraw: base ? undefined : ctx.draw, ...(base ? { base, missing: "I can't open that page right now.", bands: true } : {}), ...(offline ? { missing: offline } : {}) });
+    const v = new SheetViewer(host, sheet, picture
+      ? { onDelegate: ctx.delegate, onView: ctx.onViewerView, picture, missing: offline ?? "I can't open that picture right now." }
+      : { onDelegate: ctx.delegate, onView: ctx.onViewerView, onPick: (pick, release) => ctx.onPick?.(pick ? { ...pick, item_id: item.id } : null, undefined, release), onDraw: base ? undefined : ctx.draw, ...(base ? { base, missing: "I can't open that page right now.", bands: true } : {}), ...(offline ? { missing: offline } : {}) });
     v.setMarks(sheet.marks);
     const whole: [number, number, number, number] = [0, 0, 1, 1];
     const close = sheet.view.some((x, i) => x !== whole[i]);
@@ -233,8 +236,10 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
       break;
     }
     case "image": {
-      const p = item.payload;
-      scrollPage(page, `<h2 class="ph">${esc(item.title)}</h2><img class="legacy-img" src="${esc(p.src)}" width="${p.w}" height="${p.h}" alt="${esc(p.alt)}">${item.source ? `<p class="src">${esc(item.source)}</p>` : ""}`, ctx);
+      // a picture zooms and pans like a sheet (pinch, double-tap, drag), so small writing on it can be read; its title
+      // and where it came from are in the caption above it
+      const { sheet, picture } = pictureViewer(item);
+      viewerPage(sheet, undefined, picture);
       break;
     }
     case "legacy": {

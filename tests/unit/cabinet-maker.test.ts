@@ -96,8 +96,10 @@ const place = (p: ModelPart) => ({ at: p.at, size: p.stock.type === "box" ? p.st
   assert.deepEqual(place(part(m, "back")), { at: [18, 544, 150], size: [564, 6, 720] });
   assert.deepEqual(place(part(m, "door-l")), { at: [1.5, -18, 151.5], size: [297, 18, 717] });
   assert.deepEqual(place(part(m, "door-r")), { at: [301.5, -18, 151.5], size: [297, 18, 717] });
-  // the back in a groove in each side, 9 deep (half the side)
-  assert.deepEqual(part(m, "back").joints, [{ kind: "groove", mate: "side-l", depth: 9 }, { kind: "groove", mate: "side-r", depth: 9 }]);
+  // the back in a groove in each side, 9 deep (half the side), stopped 150 short of the sides' foot: at the bottom's
+  // underside, so no groove shows below the bottom or out of the sides' ends
+  assert.deepEqual(part(m, "back").joints, [{ kind: "groove", mate: "side-l", depth: 9, stopped: [150, 0] }, { kind: "groove", mate: "side-r", depth: 9, stopped: [150, 0] }]);
+  assert.match(m.facts.back, /; the grooves stop at the bottom's underside, 150 up the sides, so none shows below it$/);
   // dowels: 8 x 24 (12 into each, 6 of the 18 left behind), 37 in from each edge and at most 150 apart. The bottom's 544:
   // 470 between the outer two, so 5 at 117.5, the outer two on the pin rows (37 and 507). A rail's 100: a quarter in, 25,
   // so 2 at 50. The toe board up into the bottom: 564 long, 490 between, 5 at 122.5.

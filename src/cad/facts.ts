@@ -27,7 +27,12 @@ export function jointLine(j: CadJointFacts): string {
     const extra = s.spline ? "; a loose spline " + s.spline + " across it" : s.count ? "; " + s.count + " dowel" + (s.count === 1 ? "" : "s") + " " + s.d + " x " + s.length + " across it, square to the mitre" : "";
     return head + what + ", " + j.part + " at " + angle(s.angle) + " and " + j.mate + " at " + angle(s.mate_angle) + ", the mitre " + s.mitre + " long; each listed at its long point" + extra;
   }
-  if (j.kind === "groove") return head + "a groove " + s.width + " wide and " + s.depth + " deep the whole " + s.length + " of " + j.mate + "; " + j.part + " goes " + s.into + " into it, " + s.clearance + " clear";
+  if (j.kind === "groove") {
+    // (stopped: how far short of the mate's low and high end, named by the sides they are at)
+    const st = Array.isArray(s.stopped) ? s.stopped : null;
+    const stops = st ? (st[0] === st[1] ? "stopped " + st[0] + " short of each end of " + j.mate : [0, 1].filter((e) => st[e] > 0).map((e) => "stopped " + st[e] + " short of " + j.mate + "'s " + (e ? s.high_end : s.low_end) + " end").join(" and ")) : "";
+    return head + "a groove " + s.width + " wide and " + s.depth + " deep" + (st ? ", " + s.length + " long, " + stops : " the whole " + s.length + " of " + j.mate) + "; " + j.part + " goes " + s.into + " into it, " + s.clearance + " clear";
+  }
   return head + (s.lap ? "half-blind, lap " + s.lap + ", " : "") + s.tails + " tails at " + s.slope + ", " + s.tail_wide + " wide at the end and " + s.tail_narrow + " at the base, pins " + s.pin_narrow + " at their narrow end, " + s.depth + " deep";
 }
 

@@ -1,15 +1,19 @@
 // Seeing his screen and using his mouse and keyboard (level 3, Full hands). Every tool asks the switch first, writes its
 // record line before acting and finishes it after (no pictures and no typed text kept, only its length), and stops at
 // once when access closes, the turn ends or he takes the mouse or keyboard. A picture goes back to the model as one image
-// part of the result (the toolbox passes up to four on; these give one).
+// part of the result (the toolbox passes up to four on; these give one). pc_send_screenshot is the one exception: its
+// picture goes to him, shown in the conversation, and never back to the model.
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { TurnCtx } from "../../../brain/turn.js";
+import { createItem, publishItem } from "../../../store/items.js";
+import { formatLocal } from "../../../time.js";
 import { pcAccess, type Grant, type Kind, type PcTools } from "../contract.js";
+import { keepPicture } from "../pictures.js";
 import type { Reply } from "./helper.js";
 import { keysWords, parseKeys } from "./keys.js";
 import { openTarget } from "./open.js";
-import { otherScreens, partLine, partOf, rectInPicture, screenLine, screenOfRect, toPicture, toReal, type Part, type Screen } from "./screens.js";
+import { fitPicture, otherScreens, partLine, partOf, rectInPicture, screenLine, screenOfRect, toPicture, toReal, type Part, type Rect, type Screen } from "./screens.js";
 import { handsFor, handsTiming, type HandsSession, type Stop } from "./session.js";
 import * as W from "./words.js";
 
@@ -43,6 +47,23 @@ function cleanWindows(raw: unknown): Win[] {
 }
 const windowOf = (r: Reply) => cleanWindows(r.window ? [r.window] : [])[0] ?? null;
 const screenOfWindow = (s: HandsSession, w: Win | null) => (w && w.width > 0 && w.height > 0 ? screenOfRect(s.screens, w)?.n ?? null : null);
+/** One open window by its id from pc_windows or words from its title; plain words when none or several match. */
+function pickWindow(list: Win[], asked: string): Win | string {
+  const want = asked.trim();
+  const found = /^\d+$/.test(want) ? list.filter((w) => String(w.id) === want) : list.filter((w) => w.title.toLowerCase().includes(want.toLowerCase()));
+  if (!found.length) return `No open window matches "${want.slice(0, 80)}". Use pc_windows to see them. Nothing was done.`;
+  if (found.length > 1) return `Several windows match "${want.slice(0, 80)}": ${found.slice(0, 8).map((w) => `${w.id} ${W.titleWords(w.title)}`).join("; ")}. Give the id from pc_windows. Nothing was done.`;
+  return found[0];
+}
+/** Where a window is, cut to the screen it is mostly on, with its picture size; null when too little of it is on one. */
+function windowArea(s: HandsSession, w: Win): { sc: Screen; area: Rect & { pw: number; ph: number } } | null {
+  const sc = w.width > 0 && w.height > 0 ? screenOfRect(s.screens, w) : null;
+  if (!sc) return null;
+  const left = Math.max(w.left, sc.left), top = Math.max(w.top, sc.top);
+  const width = Math.min(w.left + w.width, sc.left + sc.width) - left, height = Math.min(w.top + w.height, sc.top + sc.height) - top;
+  if (width < 8 || height < 8) return null;
+  return { sc, area: { left, top, width, height, ...fitPicture(width, height) } };
+}
 
 type Use = { g: Grant; s: HandsSession };
 /** The switch first, every time: its refusal goes back as it is. Then the helper for this access. */
@@ -177,6 +198,72 @@ export const pcHandsTools: PcTools = (ctx) => {
         }
         line.done(true, `Looked at ${a.box ? "part of " : ""}screen ${n}`);
         return { content: [{ type: "text", text: shot.text }, { type: "image", data: shot.jpeg, mimeType: "image/jpeg" }] };
+      })()),
+
+    // A picture for him: taken here by the screen helper (the bot gives only what to take and a caption, never a
+    // picture, a file or an address), kept in Tavi's data folder (pictures.ts) and shown to him as an image item on the
+    // app the turn came from, the way the show tools open theirs. The same checks as pc_look: the switch, his record
+    // before and after, Tavi's own windows covered in the picture and refused as a window to take, and nothing while he
+    // has the mouse.
+    tool("pc_send_screenshot",
+      "Send him a screenshot of his PC: takes a fresh picture of one window or one screen to show him in the conversation, " +
+        "on whichever app he is using (his phone too, and on a call). Use it when he asks to see his PC's screen, or what you did there. " +
+        "window: its id from pc_windows, or words from its title (one not in front shows whatever is over it). Otherwise screen " +
+        "(the one you last looked at, or the main screen, when left out), and box [x0,y0,x1,y1] in that screen's pc_look picture for one part, larger. " +
+        "caption: a few words he sees with it. The picture goes to him only, not back to you (pc_look is for seeing it yourself). " +
+        "One picture each call; don't send one at every step unless he asked for that.",
+      {
+        window: z.string().min(1).max(200).optional().describe("A window's id from pc_windows, or words from its title"),
+        screen: screenArg.optional(),
+        box: z.array(z.number().finite()).length(4).optional().describe("[x0, y0, x1, y1] in the screen's picture from pc_look: only that part"),
+        caption: z.string().trim().min(1).max(120).describe("A few words he sees with the picture"),
+      },
+      (a) => run("pc_send_screenshot", false, async (g, s) => {
+        if (a.window && (a.screen !== undefined || a.box)) return refuse("Give a window, or a screen (with a box for part of it), not both. Nothing was sent.");
+        const now = await s.request({ op: "screens" });
+        if (now.ok) s.layout(now);
+        let area: Rect & { pw: number; ph: number }, what: string, extra = "";
+        if (a.window) {
+          const listed = await s.request({ op: "windows" });
+          if (!listed.ok) return refused(ctx, g, "pc_send_screenshot", stopOf(ctx, s, listed, "The windows could not be listed just now. Try again."));
+          const w = pickWindow(cleanWindows(listed.windows), a.window);
+          if (typeof w === "string") return refuse(w);
+          if (w.tavi) return refused(ctx, g, "pc_send_screenshot", { code: "tavi", words: W.TAVI });
+          if (w.minimized) return refuse(`${W.titleWords(w.title)} is minimized, so there is nothing of it to see. Bring it forward with pc_focus first, or send a screen. Nothing was sent.`);
+          const place = windowArea(s, w);
+          if (!place) return refuse(`${W.titleWords(w.title)} is not on his screens. Send a screen instead. Nothing was sent.`);
+          area = place.area;
+          what = W.titleWords(w.title);
+          if (!w.front) extra = " It was not in front, so anything over it is in the picture too.";
+        } else {
+          const n = a.screen ?? s.lastLooked ?? s.lastScreen ?? 1;
+          const sc = s.screen(n);
+          if (typeof sc === "string") return refuse(sc);
+          const part = a.box ? partOf(sc, a.box) : null;
+          if (typeof part === "string") return refuse(part);
+          area = part ?? { left: sc.left, top: sc.top, width: sc.width, height: sc.height, pw: sc.pw, ph: sc.ph };
+          what = `${part ? "part of " : ""}screen ${n}`;
+        }
+        const line = pcAccess().note(g, ctx, "pc_send_screenshot", "look", `Taking a picture of ${what} to send him`);
+        const r = await s.request({ op: "look", left: area.left, top: area.top, width: area.width, height: area.height, pw: area.pw, ph: area.ph });
+        const fail = (stop: Stop) => { line.done(false, recordStop(stop)); return refuse(stop.words); };
+        if (!r.ok) {
+          const stop = stopOf(ctx, s, r, "The screen could not be seen just now. Nothing was sent. Try again.");
+          return fail(stop);
+        }
+        const jpeg = typeof r.jpeg === "string" && r.jpeg.length > 0 && r.jpeg.length < 16_000_000 && /^[A-Za-z0-9+/]+={0,2}$/.test(r.jpeg) ? r.jpeg : "";
+        const kept = jpeg ? keepPicture(Buffer.from(jpeg, "base64")) : "The screen could not be seen just now. Nothing was sent. Try again.";
+        if (typeof kept === "string") return fail({ code: "failed", words: kept });
+        const shown = `${what} on your PC`;
+        try {
+          const item = createItem(ctx.turn, { kind: "image", title: a.caption, source: `Your PC, ${formatLocal(new Date(), { hour: "numeric", minute: "2-digit" })}`,
+            payload: { src: kept.src, w: kept.w, h: kept.h, alt: `A picture of ${shown}`.slice(0, 300) } });
+          publishItem(item, ctx.turn);
+        } catch {
+          return fail({ code: "failed", words: "The picture was taken but could not be shown to him. Nothing was sent. Try again." });
+        }
+        line.done(true, `Sent him a picture of ${what}`);
+        return say(`Shown to him: "${a.caption}", a ${kept.w}×${kept.h} picture of ${what}.${extra} The picture went to him only; use pc_look to see the screen yourself.`);
       })()),
 
     tool("pc_click",
@@ -324,12 +411,8 @@ export const pcHandsTools: PcTools = (ctx) => {
       (a) => run("pc_focus", true, async (g, s) => {
         const listed = await s.request({ op: "windows" });
         if (!listed.ok) { const stop = stopOf(ctx, s, listed, "The windows could not be listed just now. Try again."); return refused(ctx, g, "pc_focus", stop); }
-        const list = cleanWindows(listed.windows);
-        const want = a.window.trim();
-        const found = /^\d+$/.test(want) ? list.filter((w) => String(w.id) === want) : list.filter((w) => w.title.toLowerCase().includes(want.toLowerCase()));
-        if (!found.length) return refuse(`No open window matches "${want.slice(0, 80)}". Use pc_windows to see them. Nothing was done.`);
-        if (found.length > 1) return refuse(`Several windows match "${want.slice(0, 80)}": ${found.slice(0, 8).map((w) => `${w.id} ${W.titleWords(w.title)}`).join("; ")}. Give the id from pc_windows. Nothing was done.`);
-        const w = found[0];
+        const w = pickWindow(cleanWindows(listed.windows), a.window);
+        if (typeof w === "string") return refuse(w);
         if (w.tavi) return refused(ctx, g, "pc_focus", { code: "tavi", words: W.TAVI });
         const title = W.titleWords(w.title);
         const n = screenOfWindow(s, w);

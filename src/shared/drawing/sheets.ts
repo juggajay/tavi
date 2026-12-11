@@ -2302,9 +2302,10 @@ export function makeSet(inp: SetInput): DrawingSet {
   ];
   // (1:100 only when nothing goes at 1:50: a deck, a long screen)
   const gaScales = [...SCALES, BIG_SCALE] as number[];
-  const search = (): Try | null => {
+  // (from: the first of the scales to try, by its place in the list; a later one draws it smaller)
+  const search = (from = 0): Try | null => {
     let best: Try | null = null;
-    for (const scale of gaScales) {
+    for (const scale of gaScales.slice(from)) {
       if (best && (scale === BIG_SCALE || gaScales.indexOf(scale) > best.rank + 1)) break;
       const isoScales = scale === BIG_SCALE ? gaScales : (SCALES as readonly number[]);
       for (const arr of arrangements) {
@@ -2417,6 +2418,11 @@ export function makeSet(inp: SetInput): DrawingSet {
     items.push({ variants: vs, cur: own, kind: "ga", order: items.length });
   }
   for (const v of partItems) items.push({ variants: v.blocks, cur: v.base, kind: "part", order: items.length, ...(v.name ? { name: v.name } : {}), ...(v.floor ? { floor: v.floor } : {}) });
+  // the joint schedule heads the first details sheet (below); with no details to head (only plain butt joints, listed
+  // there alone) and too small to fill 40% of a sheet of its own (A17), it goes with the parts, where there's room
+  const jsched = joints.types.length ? jointSchedule(ctx, areaW, inp.model.design ? { head: "JOINT BY", cells: new Map(joints.types.map((t) => [t.index, jointBy(t)])) } : undefined) : null;
+  const jschedWithParts = !!jsched && !ctx.jds.length && (blockW(jsched) * blockH(jsched)) / (areaW * areaH) < 0.4;
+  if (jsched && jschedWithParts) items.push({ variants: [jsched], cur: 0, kind: "schedule", order: items.length, name: "JOINT SCHEDULE" });
   const blk = (i: number) => items[i].variants[items[i].cur];
   const titledIn = (b: Block) => b.views.filter((v) => v.title).length;
   const titledOf = (pg: number[]) => pg.reduce((t, i) => t + titledIn(blk(i)), 0);
@@ -2433,8 +2439,9 @@ export function makeSet(inp: SetInput): DrawingSet {
   // the arrangement sheet takes views too, in its free space: up to five titled views on it, or eight when that makes
   // the whole set one sheet ("small pieces may put parts and details on one sheet")
   let onGA: number[] = [];
-  const gaBlocks = pages[0].blocks.map((bl) => moveBlock(bl.b, bl.x, bl.y));
-  const gaTitled = gaBlocks.reduce((t, b) => t + titledIn(b), 0);
+  // (let: a small piece's arrangement may yet be drawn a scale smaller, below)
+  let gaBlocks = pages[0].blocks.map((bl) => moveBlock(bl.b, bl.x, bl.y));
+  let gaTitled = gaBlocks.reduce((t, b) => t + titledIn(b), 0);
   const gaPlace = (extra: number[], cap: number): P2[] | null => {
     if (gaTitled + extra.reduce((t, i) => t + titledIn(blk(i)), 0) > cap) return null;
     const sp = new Space(AREA);
@@ -2582,6 +2589,42 @@ export function makeSet(inp: SetInput): DrawingSet {
   mergeSheets();
   enlarge();
   rebalance();
+  // a small piece that comes out as two sheets, one of them under 40% used (A17: a one-board piece's part view too big
+  // to share the arrangement's sheet at its scale, too small to fill one of its own): the arrangement a scale smaller,
+  // if that puts the whole set on the one sheet ("small pieces may put parts and details on one sheet"); the views at
+  // the scales they had, or each a step smaller, or down to their smallest, as the one-sheet try above
+  {
+    const gaFill = () => (pages[0].blocks.reduce((t, bl) => t + blockW(bl.b) * blockH(bl.b), 0) + onGA.reduce((t, i) => t + blockW(blk(i)) * blockH(blk(i)), 0)) / (areaW * areaH);
+    const chosen = best;
+    if (sheetsL.length === 1 && (fillOf(sheetsL[0]) < 0.4 || gaFill() < 0.4)) {
+      const keep = { first: ctx.gaFirst, items: items.length, cur: items.map((it) => it.cur), ga: gaBlocks, titled: gaTitled };
+      const alt = search(gaScales.indexOf(chosen.scale) + 1);
+      let took = false;
+      if (alt) {
+        // what goes with it: everything but the views the first arrangement pushed off its sheet; this one's instead
+        const off = new Set(chosen.extra);
+        for (const e of alt.extra) items.push({ variants: [e], cur: 0, kind: "ga", order: items.length });
+        const all = items.map((_, i) => i).filter((i) => !(items[i].kind === "ga" && items[i].variants.length === 1 && off.has(items[i].variants[0])));
+        gaBlocks = alt.page.blocks.map((bl) => moveBlock(bl.b, bl.x, bl.y));
+        gaTitled = gaBlocks.reduce((t, b) => t + titledIn(b), 0);
+        for (const cur of [keep.cur, keep.cur.map((c) => Math.max(0, c - 1)), items.map(() => 0)]) {
+          items.forEach((it, i) => (it.cur = cur[i] ?? 0));
+          if (gaPlace(all, 8)) {
+            pages[0] = alt.page;
+            onGA = all;
+            sheetsL = [];
+            took = true;
+            break;
+          }
+        }
+      }
+      if (!took) {
+        items.splice(keep.items);
+        items.forEach((it, i) => (it.cur = keep.cur[i]));
+        ((ctx.gaFirst = keep.first), (gaBlocks = keep.ga), (gaTitled = keep.titled));
+      }
+    }
+  }
   // laid out from the top left, then the whole group centred on the sheet
   const nameOf = (it: Item) => (it.name ? it.name : it.kind === "schedule" ? "PARTS SCHEDULE" : it.kind === "part" ? "PARTS" : it.kind === "detail" ? "DETAILS" : it.variants[0].views[0]?.kind === "iso" ? "EXPLODED VIEW" : (it.variants[0].views.map((v) => v.title).join(" AND ") || "ELEVATIONS"));
   const subtitleOf = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} AND ${names[names.length - 1]}` : names[0]);
@@ -2623,8 +2666,8 @@ export function makeSet(inp: SetInput): DrawingSet {
   }
 
   // --- the joint details on their own sheets, the joint schedule heading the first (19.2.5, 19.2.6) ---
-  const jsched = joints.types.length ? jointSchedule(ctx, areaW, inp.model.design ? { head: "JOINT BY", cells: new Map(joints.types.map((t) => [t.index, jointBy(t)])) } : undefined) : null;
-  if (ctx.jds.length || jsched) {
+  // (the schedule made above; gone with the parts when there are no details for it to head)
+  if (ctx.jds.length || (jsched && !jschedWithParts)) {
     const dItems = ctx.jds.map((jd) => {
       const v = jointVariants(ctx, jd, areaW, areaH - (jsched ? 0 : 0));
       return { blocks: v.blocks, cur: v.base, floor: v.floor };

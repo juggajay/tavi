@@ -83,8 +83,9 @@
 /* what is picked, in the message box */
 .composer.has-chip { flex-wrap: wrap; }
 .composer__chip { flex: 1 0 100%; display: flex; min-width: 0; padding: 8px 0 0 2px; }
-.composer__about { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 26px; padding: 0 3px 0 10px; border-radius: 999px; background: var(--space-pick-soft); color: var(--space-pick-ink); font-size: 12.5px; font-weight: 500; line-height: 16px; animation: rise 160ms var(--ease-out); }
-.composer__about > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* (the words wrap, up to three lines, rather than being cut short in the narrow strip: one line is still a pill) */
+.composer__about { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-height: 26px; padding: 5px 3px 5px 10px; border-radius: 13px; background: var(--space-pick-soft); color: var(--space-pick-ink); font-size: 12.5px; font-weight: 500; line-height: 16px; animation: rise 160ms var(--ease-out); }
+.composer__about > span { min-width: 0; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
 .composer__about > button { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex: none; border-radius: 50%; color: inherit; }
 .composer__about > button:hover { background: color-mix(in srgb, var(--space-pick-ink) 16%, transparent); }
 .composer__about > button:active { transform: scale(0.9); }

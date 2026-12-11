@@ -399,7 +399,23 @@ function wedge(n1: Vec3, w1: number, n2: Vec3, w2: number, centre: Vec3): Solid[
  *  outline under it (a wall or beam needed there, its outside line on that line), at that roof's plate height. */
 function plateStrips(r: Resolved): { a: P2; b: P2; z: number }[] {
   // (a stepped-out wall's side walls are under the slope, their tops raked to it: nothing sits on them)
-  const sk = r.skeleton!, strips = sk.edges.flatMap((edge, i) => (edge.kind === "eave" && !sk.sides?.includes(i) ? [{ a: sk.outline[i], b: sk.outline[(i + 1) % sk.outline.length], z: steppedPlate(r, i) ?? r.plates?.[i] ?? r.front.z }] : []));
+  const sk = r.skeleton!, n = sk.outline.length, w = r.front.w, winding = Math.sign(area(sk.outline));
+  const plateOf = (i: number) => (sk.edges[i].kind === "eave" && !sk.sides?.includes(i) ? steppedPlate(r, i) ?? r.plates?.[i] ?? r.front.z : undefined);
+  const strips = sk.edges.flatMap((_, i) => {
+    const z = plateOf(i), a = sk.outline[i], b = sk.outline[(i + 1) % n];
+    if (z === undefined) return [];
+    // At an inside corner the two walls' plates close the corner between their inside lines (one wall's plate runs on
+    // through it; here the one arriving at the corner): without it a valley with no eave stands on nothing but two
+    // lines. Carried on until its inside line meets the next wall's (the plate width at a right angle).
+    const j = (i + 1) % n, c = sk.outline[(j + 1) % n], zj = plateOf(j);
+    if (zj === undefined || Math.abs(zj - z) > E || outsideCorner(sk.outline, j)) return [{ a, b, z }];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]), lenNext = Math.hypot(c[0] - b[0], c[1] - b[1]);
+    const d1: P2 = [(b[0] - a[0]) / len, (b[1] - a[1]) / len], d2: P2 = [(c[0] - b[0]) / lenNext, (c[1] - b[1]) / lenNext];
+    const n1: P2 = [-winding * d1[1], winding * d1[0]], n2: P2 = [-winding * d2[1], winding * d2[0]], toward = dot2(n2, d1);
+    if (toward < E) return [{ a, b, z }];
+    const past = w * (1 - dot2(n1, n2)) / toward;
+    return [{ a, b: [b[0] + d1[0] * past, b[1] + d1[1] * past] as P2, z }];
+  });
   if (!r.plates) return strips;
   for (const line of bearingLines(r)) {
     // (carried on past an end that isn't at a corner of the outline, where a valley's foot is, far enough for its seat)

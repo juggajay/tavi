@@ -2,7 +2,8 @@
 // viewer's own built parts (plan-geometry.ts does the sums). Two canvases: the parts (drawn again only when the model, the
 // cut, what is hidden or the preview changes) and, over them, what is picked and what is under the pointer (drawn on
 // every pick and hover, a few parts at most). Each piece of an arrangement has its name as a real button. A click picks
-// what a click in the model picks, through the same hands: a piece first, then the part under the pointer.
+// what a click in the model picks, through the same hands: a piece first, then the part under the pointer. Shift-click
+// adds the part under the pointer to the pick or takes it out, as Shift-click in the model does.
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { ModelPayload, Vec3 } from "../../../../src/shared/protocol";
 import type { Viewer3D } from "../../shared/model3d-viewer/viewer";
@@ -15,12 +16,14 @@ type Props = {
   viewer: Viewer3D; payload: ModelPayload; title: string; lit: number[]; hidden: number[]; cut: PlanCut | null; marks: PlanMarks | null;
   pickedPiece: string | null; canPick: boolean; theme: number;
   onPart(n: number, at: Vec3): void; onPiece(name: string): void; onNothing(): void; onHover(n: number): void;
+  /** Shift-click: the part under the pointer goes into the pick or comes out of it, as Shift-click in the model. */
+  onAdd(n: number, at: Vec3): void;
 };
 const PAD = 52;
 
 const LEVEL_KEY = "tavi-space-plan-level", LEVEL = 1200;
 
-export const Plan = forwardRef<PlanHandle, Props>(function Plan({ viewer, payload, title, lit, hidden, cut: slice, marks, pickedPiece, canPick, theme, onPart, onPiece, onNothing, onHover }, ref) {
+export const Plan = forwardRef<PlanHandle, Props>(function Plan({ viewer, payload, title, lit, hidden, cut: slice, marks, pickedPiece, canPick, theme, onPart, onPiece, onNothing, onHover, onAdd }, ref) {
   const body = useRef<HTMLDivElement>(null), base = useRef<HTMLCanvasElement>(null), top = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   // the plan's own level: cut 1200 up, as a drawing's plan is, without cutting the model beside it (kept in this browser)
@@ -176,11 +179,14 @@ export const Plan = forwardRef<PlanHandle, Props>(function Plan({ viewer, payloa
     if (!now.canPick) return;
     const t0 = performance.now(), { n, at } = under(e);
     body.current!.dataset.pickStart = String(t0);
+    const spot: Vec3 = [Math.round(at[0] * 10) / 10, Math.round(at[1] * 10) / 10, n >= 0 ? now.feet.list[n]!.top : 0];
+    // Shift-click: the part under the pointer (not its wall) goes into the pick or out of it; on nothing, the pick stays
+    if (e.shiftKey) { if (n >= 0) onAdd(n, spot); return; }
     if (n < 0) return onNothing();
     const piece = now.pieceOf.get(n);
     // a piece first (from above a wall is one strip); a click on the piece already picked goes to the part under it
     if (piece && now.pickedPiece !== piece) onPiece(piece);
-    else onPart(n, [Math.round(at[0] * 10) / 10, Math.round(at[1] * 10) / 10, now.feet.list[n]!.top]);
+    else onPart(n, spot);
   };
 
   // for the checks: where a point of the model is on the plan (client px)

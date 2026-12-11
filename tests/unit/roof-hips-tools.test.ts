@@ -180,12 +180,16 @@ assert.equal(compoundChanged.error, undefined, compoundChanged.error);
 assert.equal((getItem(compoundChanged.item) as Extract<Item, { kind: "model" }>).payload.made_by!.params.compound_cap_extension_mm, 100);
 console.log("compound cap: explicit extension question, insufficient extension refusal, fitted end and saved rebuild passed");
 
-// Flush valley x<=4000,y<=6000 meets plates x>=4000 or y>=6000
-// only on lines: contact area=0, despite the former 90*sqrt(2)=127.279221 claim.
+// Flush valley x<=4000,y<=6000 meets the walls' plates x>=4000 or y>=6000 only on lines, but the walls close the
+// inside corner: the square between their inside lines is plate too, and the valley's centre line crosses it on its
+// diagonal, 90*sqrt(2)=127.279221 (it was refused while the plates stopped at the corner).
 const flushSpec = { ...roof, eave_overhang: 0 };
 const flushQuestion = await call("check_roof", flushSpec), flushMade = await call("make_roof_frame", flushSpec);
-assert.match(flushQuestion.refused, /valley-P3-P4.*low end.*no finite plate bearing/);
-assert.equal(flushMade.error, flushQuestion.refused);
+assert.equal(flushQuestion.refused, undefined, flushQuestion.refused);
+assert.equal(flushMade.error, undefined, flushMade.error);
+const flushValley = flushMade.cutting.find((q: { id: string }) => q.id === "valley-P3-P4");
+assert.ok(Math.abs(flushValley.birdsmouth.bearing_mm - 90 * Math.SQRT2) < 0.001, `flush valley bearing ${flushValley.birdsmouth.bearing_mm}`);
+assert.equal(flushValley.birdsmouth.bearing_faces_mm.length, 1);
 
 // Each 2000 step places half a 45-wide crown in a perpendicular plate.
 // At pitch 25, 22.5*integral[-450,0] clipped vertical overlap was

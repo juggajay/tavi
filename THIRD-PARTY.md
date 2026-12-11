@@ -82,6 +82,7 @@ The package lock files record the exact versions and licence labels. Packages ar
 | Hermes Agent, pinned by box/install-hermes.sh | Separate upstream program; retain its upstream licence and notices with its installation. It is not copied into this source release. |
 | yt-dlp, pinned by box/install-lookups.sh | The Unlicense. Fetched from its own release page at setup and checked against a fixed sum. It is not copied into this source release. |
 | Deno, pinned by box/install-lookups.sh | MIT. Fetched from its own release page at setup and checked against a fixed sum. It is not copied into this source release. |
+| Document tools on the bots' computers, installed by box/setup.sh: python3-pip, python3-venv, python3-fitz (PyMuPDF), python3-pypdf, python3-reportlab, python3-pil (Pillow), python3-docx, python3-openpyxl, qpdf and poppler-utils | Installed from Ubuntu's own package archive at setup; none is copied into this source release. python3-fitz (PyMuPDF) is AGPL-3.0: review its terms before distributing a copy that includes it. qpdf is Apache-2.0; poppler-utils is GPL-2.0-or-later; pypdf and reportlab are BSD; the rest are under the licences shipped with their Ubuntu packages. |
 | last30days research engine (mvanhorn/last30days-skill), one fixed commit, pinned by box/install-lookups.sh | MIT, Copyright (c) 2026 Matt Van Horn. Only its scripts folder is fetched at setup, with its LICENSE file kept beside it. It is not copied into this source release. It includes a vendored search client under MIT, Copyright (c) 2025 Peter Steinberger, which Tavi does not use. |
 | Claude Agent SDK | Provider terms; lock file says SEE LICENSE IN README.md. Not covered by the Tavi MIT licence. |
 | Playwright and its MCP server | Apache-2.0 |
@@ -97,6 +98,8 @@ The package lock files record the exact versions and licence labels. Packages ar
 | Geist and Geist Mono | SIL Open Font License 1.1; see ui/src/shared/fonts/LICENSES.md and retain the font packages’ licence files when bundling. |
 | Lucide React | ISC, with some Feather-derived icons under MIT, reproduced above. |
 | MediaPipe Tasks Vision (@mediapipe/tasks-vision 1.2.3) | Apache-2.0. Its WebAssembly is copied into the built phone app by the build, from the installed package. |
+| three-gpu-pathtracer 0.0.27 and three-mesh-bvh 0.9.18 | MIT, Copyright (c) 2021 and 2018 Garrett Johnson. Installed by npm at exact versions; the licence text is the LICENSE file installed with each. |
+| dxf-parser 1.1.2, with loglevel 1.9.2 installed with it | MIT, Copyright (c) 2015 GDS Storefront Estimating; loglevel MIT, Copyright (c) 2013 Tim Perry. Installed by npm at exact versions; the licence text is the file installed with each. |
 | Replicad 1.2.1 (the CAD engine's library) | MIT. It depends on opentype.js 2.0.0 (MIT), flatbush 4.9.0 (ISC) and @types/opentype.js 1.3.10 (MIT), installed with it. See The CAD engine below. |
 | replicad-opencascadejs 1.2.1 (Open CASCADE Technology built as WebAssembly) | LGPL-2.1-only, with the Open CASCADE exception. Installed by npm as a separate, unmodified library and loaded from its own files at run time, on the PC only. See The CAD engine below. |
 

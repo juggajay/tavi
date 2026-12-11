@@ -276,7 +276,8 @@ export type ModelPart = {
  * or what fits), set square to the mitre and stopped clear of its ends. groove (on the panel): the mate gets a groove
  * its whole length where the panel touches it, as wide as the panel is thick (width) and 10 deep, or half the mate
  * when that is less (depth); the panel is placed touching the frame's inside edges and grows into each groove less a
- * clearance of 1 (clearance).
+ * clearance of 1 (clearance). stopped: how far short of the mate's ends the groove stops, so it doesn't show there: one
+ * size for both ends, or [low end, high end] (the low end its left, front or bottom); the panel stays inside it.
  */
 export type CadFace = "left" | "right" | "front" | "back" | "bottom" | "top";
 export type CadJoint =
@@ -286,7 +287,7 @@ export type CadJoint =
   | { kind: "half_lap"; mate: string }
   | { kind: "dovetail"; mate: string; tails?: number; slope?: number; pin?: number; lap?: true | number }
   | { kind: "mitre"; mate: string; dowels?: number; d?: number; length?: number; spline?: true; thick?: number; depth?: number }
-  | { kind: "groove"; mate: string; width?: number; depth?: number; clearance?: number };
+  | { kind: "groove"; mate: string; width?: number; depth?: number; clearance?: number; stopped?: number | [number, number] };
 /** round and chamfer: edge names the edges by the sides they lie on: one side ("top": every edge of it), two that meet
  *  ("top front"), "vertical" (every edge running up and down) or "all" (the default); size 3 by default. rebate: a step
  *  width wide (in from the edge along) and depth deep (into the face), the part's whole length. */

@@ -29,7 +29,7 @@ const { db } = await import("../../src/store/db.js");
 const LEVEL: Record<string, Level> = {
   pc_find: 1, pc_list: 1, pc_read: 1, pc_view: 1, pc_copy_to_tavi: 1, pc_send_to_computer: 1,
   pc_write: 2, pc_make_folder: 2, pc_move: 2, pc_copy: 2, pc_delete: 2,
-  pc_run: 3, pc_look: 3, pc_click: 3, pc_hover: 3, pc_drag: 3, pc_scroll: 3, pc_type: 3, pc_keys: 3, pc_windows: 3, pc_focus: 3, pc_open: 3,
+  pc_run: 3, pc_look: 3, pc_send_screenshot: 3, pc_click: 3, pc_hover: 3, pc_drag: 3, pc_scroll: 3, pc_type: 3, pc_keys: 3, pc_windows: 3, pc_focus: 3, pc_open: 3,
 };
 const GATED = Object.keys(LEVEL);
 

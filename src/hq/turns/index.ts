@@ -213,6 +213,16 @@ export class TurnQueues extends EventEmitter<Events> {
     return { ...this.lane(bot).live, ...(current ? { reason: laneReason(current) } : {}) };
   }
   workState(bot: string, work: NonNullable<Live["work"]>) { this.update(bot, { work }); }
+  /**
+   * A piece of work's command question opened or closed (engines/approvals.ts). Work runs outside this queue, so the bot
+   * is marked here: Needs your OK on both apps while its card is open, as for a question in his own conversation.
+   */
+  engineWait(botId: string) {
+    const lane = this.lane(botId), waiting = this.waiting(botId), live = lane.live;
+    if (waiting) { this.update(botId, { state: "waiting_for_owner", doing: "Waiting for your OK", waitingSince: live.waitingSince ?? this.now().toISOString() }); return; }
+    if (live.state !== "waiting_for_owner") return;
+    this.update(botId, lane.active ? { state: "working", waitingSince: null } : { state: lane.queue.length ? "queued" : "idle", doing: null, waitingSince: null });
+  }
   liveAll(): Live[] { return [...this.lanes.keys()].map((id) => this.live(id)); }
   usage(bot: string) { return usageOf(bot, this.now()); }
   /**

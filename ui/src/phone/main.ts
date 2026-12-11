@@ -207,10 +207,11 @@ function updateCap() {
     const p = it.payload;
     capText.innerHTML = `<b>${esc(it.title)}</b><span class="m">${esc(p.number)} ${esc(p.rev)} · ${p.sheet ?? 1}/${p.sheets.length}</span>${p.status !== "PRELIMINARY" ? `<span class="need">${p.status === "FOR APPROVAL" ? "For approval" : "For construction"}</span>` : ""}`;
   } else if (it.kind === "sketch" || it.kind === "model") capText.innerHTML = `<b>${esc(it.title)}</b><span class="m">${it.kind === "model" ? "3D model" : "Sketch"}</span>`;
-  else if (it.kind === "reference") capText.innerHTML = `<b>${esc(it.title)}</b><span class="m">${esc(it.source)}</span>`;
+  else if (it.kind === "reference" || it.kind === "image") capText.innerHTML = `<b>${esc(it.title)}</b><span class="m">${esc(it.source)}</span>`;
   else capText.innerHTML = `<b>${esc(it.title)}</b>`;
-  capText.classList.toggle("two", it.kind === "reference"); // a reference page names its book, table and page underneath
-  cap.classList.toggle("bare", it.kind !== "sheet" && it.kind !== "reference" && it.kind !== "sketch" && it.kind !== "model" && it.kind !== "shopdrawing");
+  // a reference page names its book, table and page underneath; a picture where it came from ("Your PC, 8:10 am")
+  capText.classList.toggle("two", it.kind === "reference" || it.kind === "image");
+  cap.classList.toggle("bare", it.kind !== "sheet" && it.kind !== "reference" && it.kind !== "sketch" && it.kind !== "model" && it.kind !== "shopdrawing" && it.kind !== "image");
   shareBtn.hidden = fscShare.hidden = it.kind !== "shopdrawing"; // the caption's, and full screen's controls' (13.1)
   if (it.kind !== "shopdrawing") closeShare();
   cap.classList.toggle("pinned", it.pinned);

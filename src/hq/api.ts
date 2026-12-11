@@ -158,6 +158,16 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       };
       if (await (await import("../body/routes.js")).bodyRoute(route, method, url, (max) => body(req, max), (status, value) => send(res, status, value), photo, { stream: req, onPc: local, host: String(req.headers["x-forwarded-host"] ?? req.headers.host ?? "") })) return true;
     }
+    // A picture of his PC a bot sent him (pc_send_screenshot, pc/pictures.ts), by its unguessable name: only to a page
+    // of his own apps (the checks at the top: never a bot's own browser, never another site's page), on the PC or phone.
+    const pcPicture = /^\/screenshots\/(pcp_[a-f0-9]{32}\.(?:jpg|png))$/.exec(route);
+    if (pcPicture && (method === "GET" || method === "HEAD")) {
+      const picture = (await import("./pc/pictures.js")).readPicture(pcPicture[1]);
+      if (!picture) { send(res, 404, { error: "That picture of the PC is no longer kept." }); return true; }
+      res.writeHead(200, { "Content-Type": picture.type, "Content-Length": picture.bytes.length, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin", "Content-Security-Policy": "default-src 'none'" });
+      res.end(method === "HEAD" ? undefined : picture.bytes);
+      return true;
+    }
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
     // Access to his PC (pc/routes.ts): opened from either app with his PIN, which goes straight to the safety switch.
     if (route === "/pc-access" || route.startsWith("/pc-access/")) {

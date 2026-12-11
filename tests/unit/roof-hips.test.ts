@@ -70,8 +70,12 @@ function finitePlates(m: RoofMade) {
   const angle = Math.atan2(r.dir[1], r.dir[0]);
   return sk!.edges.flatMap((edge, i) => {
     if (edge.kind !== "eave") return [];
-    const a = points[i], b = points[(i + 1) % points.length], length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    const dx = (b[0] - a[0]) / length, dy = (b[1] - a[1]) / length, offset = winding < 0 ? r.front.w : 0;
+    const a = points[i], b = points[(i + 1) % points.length], c = points[(i + 2) % points.length], run = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    // At an inside corner between two eave walls (every one here square) the walls' plates close the corner: the one
+    // arriving runs on through it by the plate width, so the square inside both walls' lines is plate too.
+    const turn = ((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) * winding;
+    const length = run + (sk!.edges[(i + 1) % points.length].kind === "eave" && turn < -1e-6 ? r.front.w : 0);
+    const dx = (b[0] - a[0]) / run, dy = (b[1] - a[1]) / run, offset = winding < 0 ? r.front.w : 0;
     const x = a[0] + dy * offset, y = a[1] - dx * offset;
     return [buildPart({ id: `finite-plate-${i}`, name: "Sample plate", material: "pine", stock: { type: "box", size: [length, r.front.w, 45] }, at: [r.origin[0] + x * Math.cos(angle) - y * Math.sin(angle), r.origin[1] + x * Math.sin(angle) + y * Math.cos(angle), r.front.z - 45], rot: [0, 0, (angle + Math.atan2(dy, dx)) / rad] })];
   });
@@ -79,15 +83,23 @@ function finitePlates(m: RoofMade) {
 // These checks also run first against an unmodified source snapshot, collecting
 // all review regressions instead of hiding later failures behind the first one.
 const fourthReview: [string, () => void][] = [
-  ["finite bearing refuses a flush valley in every orientation", () => {
-    // Finished valley: x<=4000 and y<=6000. East plate x>=4000,
-    // north plate y>=6000: intersections are lines, so area=0 mm2.
-    // The former assumed strip was 90*sqrt(2)=127.279221 mm long.
-    near(90 * Math.SQRT2, 127.279221, "old assumed bearing", 0.000001);
+  ["a flush valley bears on the plates' inside corner in every orientation", () => {
+    // Finished valley: x<=4000 and y<=6000. The east plate (y 5910 to 6000) and the north plate (x 3910 to 4000)
+    // meet it only on lines, but the walls close the corner between their inside lines: the square x 3910 to 4000,
+    // y 5910 to 6000 is plate too (the arriving wall's runs on through it). The valley's centre line crosses that
+    // square on its diagonal: 90*sqrt(2)=127.279221 mm of bearing. (It was refused while the plates stopped at the
+    // corner: "no finite member contact at its low end and no finite plate bearing".)
+    near(90 * Math.SQRT2, 127.279221, "corner square's diagonal", 0.000001);
     for (const pitch of [5, 25, 45]) for (const [angle, mirror] of [[0, false], [0, true], [37, false], [37, true]] as const) {
-      const points = rigid(roofs.narrowL, angle, mirror);
-      const m = makeRoofFrame(input(points, { ...reviewSections, pitch, eave_overhang: 0 }));
-      assert.ok("error" in m && /valley-.*no finite member contact at its low end.*no finite plate bearing/.test(m.error), "error" in m ? m.error : "Unsupported flush valley was accepted");
+      const points = rigid(roofs.narrowL, angle, mirror), label = `${pitch}/${angle}/${mirror}`;
+      const m = make(input(points, { ...reviewSections, pitch, eave_overhang: 0 })), built = buildModel(m.payload), plates = finitePlates(m);
+      const valley = m.facts.cutting!.find(q => q.kind === "valley")!, solid = built.parts.find(q => q.id === valley.id)!;
+      near(valley.birdsmouth!.bearing_mm, 90 * Math.SQRT2, `${label}: flush valley's centre-line bearing`, 0.001);
+      assert.equal(valley.birdsmouth!.bearing_faces_mm!.length, 1, `${label}: one plate contact`);
+      assert.ok(plates.some(p => contactOf(solid.polys, p.polys)?.faces.some(f => f.n[2] < -0.999999 && f.area > 1)), `${label}: the valley's seat is on a plate`);
+      const checked = checkModel(m.payload);
+      assert.deepEqual(checked.errors, [], label); assert.deepEqual(checked.floating, [], label);
+      for (const part of built.parts) for (const plate of plates) assert.ok(volumeOf(intersect(part.polys, plate.polys)) < 0.1, `${label}: ${part.id} clear of ${plate.id}`);
     }
   }],
   ["crowns and ordinary rafters clear every finite plate", () => {
@@ -448,13 +460,41 @@ function assertRoofEnvelope(m: RoofMade, built: ReturnType<typeof buildModel>, l
     }
   }
 }
+/** The largest piece of a solid's underside lying on a plate's top, worked exactly: each downward face at the plate's
+ *  top height clipped to each upward face of the plate (convex), however small, as the maker's bearing faces are. (contactOf leaves out a contact under
+ *  0.5 mm²; the maker reports any positive seat area on a plate as bearing, as "ordinary corner seats" above shows, and a
+ *  creeper's tip cut by a valley can just reach over the plates' inside corner.) */
+function seatOnPlate(solid: { polys: { p: { n: V }; v: V[] }[] }, plate: { polys: { p: { n: V }; v: V[] }[] }) {
+  const shoelace = (q: Q[]) => q.reduce((s, a, i) => { const b = q[(i + 1) % q.length]; return s + a[0] * b[1] - a[1] * b[0]; }, 0) / 2;
+  let largest = 0;
+  for (const top of plate.polys.filter(p => p.p.n[2] > 0.999999)) {
+    const z = top.v[0][2], window = top.v.map((v): Q => [v[0], v[1]]), turn = Math.sign(shoelace(window));
+    for (const face of solid.polys) {
+      if (face.p.n[2] > -0.999999 || !face.v.every(v => Math.abs(v[2] - z) < 0.001)) continue;
+      let poly = face.v.map((v): Q => [v[0], v[1]]);
+      for (let i = 0; i < window.length && poly.length; i++) {
+        const a = window[i], b = window[(i + 1) % window.length], side = (q: Q) => turn * ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]));
+        const next: Q[] = [];
+        poly.forEach((p, j) => {
+          const q = poly[(j + 1) % poly.length], sp = side(p), sq = side(q);
+          if (sp >= 0) next.push(p);
+          if ((sp >= 0) !== (sq >= 0)) next.push([p[0] + (q[0] - p[0]) * sp / (sp - sq), p[1] + (q[1] - p[1]) * sp / (sp - sq)]);
+        });
+        poly = next;
+      }
+      if (poly.length > 2) largest = Math.max(largest, Math.abs(shoelace(poly)));
+    }
+  }
+  return largest;
+}
 function assertEndContacts(m: RoofMade, built: ReturnType<typeof buildModel>, label: string) {
   const plates = finitePlates(m);
   for (const cut of m.facts.cutting!.filter(c => c.kind !== "ridge")) {
     const solid = built.parts.find(p => p.id === cut.id)!, axis = [solid.frame.r[0], solid.frame.r[3], solid.frame.r[6]];
     const contacts = built.parts.filter(p => p !== solid).flatMap(p => contactOf(solid.polys, p.polys)?.faces ?? []);
+    // (a seat over a plate stands in for a low end butting a member only where contactOf sees it, 0.5 mm² or more)
     const plateContacts = plates.flatMap(p => contactOf(solid.polys, p.polys)?.faces.filter(f => f.n[2] < -0.999999) ?? []);
-    if (cut.birdsmouth) assert.equal(!!cut.birdsmouth.bearing_faces_mm?.length, plateContacts.length > 0, `${label} ${cut.id}: independently measured plate bearing`);
+    if (cut.birdsmouth) assert.equal(!!cut.birdsmouth.bearing_faces_mm?.length, plates.some(p => seatOnPlate(solid, p) > 1e-6), `${label} ${cut.id}: independently measured plate bearing`);
     for (const sign of [-1, 1]) {
       if (sign === -1 && plateContacts.length) continue;
       assert.ok(contacts.some(f => f.area > 1 && dot(axis, f.n) * sign > 1e-6), `${label} ${cut.id}: finite ${sign === 1 ? "high" : "low"} contact`);
@@ -720,13 +760,10 @@ for (const member of turned37.geom.members.filter(m => m.plane && m.cutting!.bir
 assert.ok(checkedHeels > 20);
 assert.deepEqual(checkModel(turned37.payload).errors, []);
 
-// A flush L has no finite valley bearing and must now refuse. Retain every
-// heel/corner geometry assertion on the supported L with its stated eaves.
-const flushL = makeRoofFrame(input(roofs.narrowL, { eave_overhang: 0 }));
-assert.ok("error" in flushL && /valley-P3-P4.*no finite plate bearing/.test(flushL.error));
-// Retained heels report the actual timber over their own plates.
+// A flush L is built: its valley's foot sits on the plates' inside corner (the fourth review's case above). Flush
+// hip and valley roofs: retained heels report the actual timber over their own plates.
 for (const [kind, points] of [["hip", roofs.rectangle], ["hip-and-valley", roofs.narrowL]] as const) {
-  const flush = kind === "hip" ? make(input(points, { kind, eave_overhang: 0 })) : made.narrowL;
+  const flush = make(input(points, { kind, eave_overhang: 0 }));
   const solids = buildModel(flush.payload);
   let checkedBirds = 0;
   for (const member of flush.geom.members) {
@@ -748,13 +785,16 @@ for (const [kind, points] of [["hip", roofs.rectangle], ["hip-and-valley", roofs
   assert.ok(checkedBirds > 20);
   assert.deepEqual(checkModel(flush.payload).errors, []);
   if (kind === "hip-and-valley") {
-    // (a rafter at the inside corner itself: set out from that corner, as the default set-out has none there)
-    const corner = make(fromCorner(input(points))).facts.cutting!.find(c => c.id === "P4-r0")!;
-    assert.equal(corner.kind, "valley_creeper");
-    assert.ok(corner.meets.includes("valley-P3-P4"), "the flush corner still butts the valley");
-    assert.equal(corner.birdsmouth!.heel_removed, true);
-    assert.equal(corner.birdsmouth!.height_above_plate_mm, undefined, "no height at a heel removed by the valley cut");
-    near(corner.birdsmouth!.remaining_seat_mm, seat - diagonalTh / Math.SQRT2, "flush corner remaining seat", 0.001);
+    // (a rafter at the inside corner itself: set out from that corner, as the default set-out has none there; with
+    // no eave and with the usual one)
+    for (const eave_overhang of [0, eave]) {
+      const corner = make(fromCorner(input(points, { eave_overhang }))).facts.cutting!.find(c => c.id === "P4-r0")!;
+      assert.equal(corner.kind, "valley_creeper");
+      assert.ok(corner.meets.includes("valley-P3-P4"), "the flush corner still butts the valley");
+      assert.equal(corner.birdsmouth!.heel_removed, true);
+      assert.equal(corner.birdsmouth!.height_above_plate_mm, undefined, "no height at a heel removed by the valley cut");
+      near(corner.birdsmouth!.remaining_seat_mm, seat - diagonalTh / Math.SQRT2, `flush corner remaining seat, eave ${eave_overhang}`, 0.001);
+    }
   }
 }
 const unsupportedStuds = makeRoofFrame(input(roofs.rectangle, { kind: "hip", gable_studs: { size: [90, 45], spacing: 600 } }));
@@ -1274,7 +1314,7 @@ assert.deepEqual(regressionFailures, []);
 // The fixtures explicitly choose 100 mm compound cap extensions; all original assertions remain.
 let auditSeed = 0x20261204;
 const random = () => ((auditSeed = Math.imul(auditSeed, 1664525) + 1013904223 >>> 0) / 2 ** 32);
-let auditedMembers = 0, auditRefused = 0;
+let auditedMembers = 0, auditFlush = 0;
 for (let i = 0; i < 300; i++) {
   const w = 3000 + Math.floor(random() * 5000), initialLength = w + 3000 + Math.floor(random() * 5000);
   const wing = i % 5 === 0 ? w : 1500 + Math.floor(random() * (w - 1500)), h = w + 4000 + Math.floor(random() * 3000);
@@ -1295,13 +1335,13 @@ for (let i = 0; i < 300; i++) {
     ...(i === 232 ? { overrides: [{ do: "move", member: "P3-r10000", by: -50 }] } : {}),
   };
   const result = makeRoofFrame(spec);
-  if (shape !== 0 && eave === 0) {
-    // Hand sum at each concave flush corner: both tail half-spaces keep the
-    // opposite sides to the finite plates, so the bearing area is zero.
-    assert.ok("error" in result && /valley-.*low end.*no finite plate bearing/.test(result.error), `audit ${i}: required flush valley refusal`);
-    auditRefused++; continue;
-  }
   assert.ok(!("error" in result), `audit ${i}: ${JSON.stringify(spec)} ${"error" in result ? result.error : ""}`);
+  if (shape !== 0 && eave === 0) {
+    // Each flush valley's foot sits on the plates' inside corner: its centre line crosses the 90 x 90 square there on
+    // its diagonal, 90*sqrt(2) (these were refused while the plates stopped at the corner).
+    for (const q of (result as RoofMade).facts.cutting!.filter(q => q.kind === "valley" && q.birdsmouth)) near(q.birdsmouth!.bearing_mm, 90 * Math.SQRT2, `audit ${i} ${q.id}: flush valley bearing`, 0.001);
+    auditFlush++;
+  }
   const m = result as RoofMade, built = buildModel(m.payload), cosine = Math.cos(pitch * rad), tangent = Math.tan(pitch * rad);
   assertRoofEnvelope(m, built, `audit ${i}`);
   assertEndContacts(m, built, `audit ${i}`);
@@ -1366,12 +1406,12 @@ for (let i = 0; i < 300; i++) {
   }
   if (i < 9 || i >= 291) assert.deepEqual(make(m.payload.made_by!.params).payload, m.payload, `audit ${i}: exact rebuild`);
 }
-console.log(`seeded roof audit: ${300 - auditRefused} accepted roofs, ${auditRefused} required flush valley refusals, ${auditedMembers} measured members; counts, hand lengths, section totals, rebuilds, all solid pairs and bearing plates passed`);
+console.log(`seeded roof audit: 300 accepted roofs (${auditFlush} with flush valleys on the plates' inside corners), ${auditedMembers} measured members; counts, hand lengths, section totals, rebuilds, all solid pairs and bearing plates passed`);
 
 // Continue the same seed with squares, reversed aspect ratios, thin ridges, wide
 // rafters, truncated gables, near compound nodes and multiple recesses. The 300
-// original inputs above retain every geometry check, with unsupported flush
-// valleys now required to refuse explicitly.
+// original inputs above retain every geometry check, their flush valleys
+// included (on the plates' inside corners).
 let extraAccepted = 0, extraRefused = 0, extraMembers = 0;
 for (let i = 0; i < 120; i++) {
   const shape = i % 8, reverse = Math.floor(i / 8) % 2 === 1, pitch = 5 + random() * 40;
@@ -1504,7 +1544,7 @@ console.log(`width and rotation seeded audit: 60 roofs and 60 rigid copies, ${wi
 // Continue the feature's seed across the fourth review's finite plate/crown
 // failures, half stations and exact coordinate limits. Refusals are checked
 // separately and never counted as passing solids.
-let finiteAccepted = 0, finiteRefused = 0, finiteMembers = 0, finitePlatePairs = 0;
+let finiteAccepted = 0, finiteFlush = 0, finiteMembers = 0, finitePlatePairs = 0;
 for (let i = 0; i < 100; i++) {
   const family = i % 5, angle = [7, 37, 73, 137][Math.floor(random() * 4)], mirror = random() < 0.5;
   const pitch = i % 11 === 0 ? 5 : i % 13 === 0 ? 45 : 5 + random() * 40;
@@ -1517,15 +1557,15 @@ for (let i = 0; i < 100; i++) {
   });
   const world = rigid(points, angle, mirror), turnedSpec = { ...spec, outline: { points: world, edges: world.map(() => "eave") } };
   const result = makeRoofFrame(turnedSpec);
-  if (family === 3) {
-    // Same zero-area hand sum as the flush valley regression, under a rigid
-    // transform: two plate intersections are lines and the others are distant.
-    assert.ok("error" in result && /valley-.*low end.*no finite plate bearing/.test(result.error), `finite audit ${i}: unsupported flush valley must refuse`);
-    finiteRefused++; continue;
-  }
   assert.ok(!("error" in result), `finite audit ${i}: ${"error" in result ? result.error : ""}`);
   const m = result as RoofMade, built = buildModel(m.payload), original = make(spec);
   finiteAccepted++; finiteMembers += built.parts.length;
+  if (family === 3) {
+    // The flush valley regression under a rigid transform: its foot on the plates' inside corner, 90*sqrt(2) on its
+    // centre line (these were refused while the plates stopped at the corner).
+    near(m.facts.cutting!.find(q => q.kind === "valley")!.birdsmouth!.bearing_mm, 90 * Math.SQRT2, `finite audit ${i}: flush valley bearing`, 0.001);
+    finiteFlush++;
+  }
   assertEndContacts(m, built, `finite audit ${i}`);
   assert.equal(m.facts.parts, original.facts.parts, `finite audit ${i}: rigid count`);
   assert.deepEqual(checkModel(m.payload).errors, [], `finite audit ${i}`);
@@ -1549,4 +1589,4 @@ for (let i = 0; i < 100; i++) {
   }
   assert.deepEqual(make(m.payload.made_by!.params).payload, m.payload, `finite audit ${i}: exact rebuild`);
 }
-console.log(`finite plate seeded audit: ${finiteAccepted} accepted rigid roofs, ${finiteRefused} required flush valley refusals, ${finiteMembers} members, ${finitePlatePairs} plate pairs; independent finite bearing, member ends, compound crowns, lengths, ids, solid pairs and rebuilds passed`);
+console.log(`finite plate seeded audit: ${finiteAccepted} accepted rigid roofs (${finiteFlush} with a flush valley on the plates' inside corner), ${finiteMembers} members, ${finitePlatePairs} plate pairs; independent finite bearing, member ends, compound crowns, lengths, ids, solid pairs and rebuilds passed`);

@@ -10,6 +10,8 @@
 .sv-dim{fill:#000;opacity:0;pointer-events:none}
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .sv-dim{opacity:.1}}
 :root[data-theme="dark"] .sv-dim{opacity:.1}
+/* A plain picture (a photo, a screenshot): no paper behind it and never dimmed, so its own colours and writing stay as sharp as they came. */
+.sv-picture .sheet-paper,.sv-picture .sv-dim{display:none}
 .sv-marks{pointer-events:none}
 .sv-ring{pointer-events:none}
 .sv-ring .r1{fill:none;stroke:var(--ring);stroke-width:3;vector-effect:non-scaling-stroke}

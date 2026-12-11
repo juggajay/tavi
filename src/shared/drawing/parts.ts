@@ -185,7 +185,14 @@ function noteOf(f: CadFeat, feats: CadFeat[], row: number): FeatureNote | undefi
     return f.role === "tails" ? { one: "DOVETAILS,", many: "DOVETAILS,", rest: `${f.tails} TAILS, SLOPE ${f.slope}` } : { one: "PINS", many: "PINS", rest: `FOR ${f.tails} DOVETAILS, SLOPE ${f.slope}` };
   }
   if (f.k === "mitre") return { one: "MITRE", many: "MITRES", rest: `${mitreAngle(f.angle)}, LONG POINT`, ...(f.how === "box" ? { edge: true } : {}) };
-  if (f.k === "groove") return { one: "GROOVE", many: "GROOVES", rest: `${mmN(f.width)} WIDE, ${mmN(f.depth)} DEEP, FULL LENGTH` };
+  if (f.k === "groove") {
+    // (a stopped one: how far short of the part's end or ends it stops, which the view shows; its length is in the cut
+    // list)
+    const st = f.stopped;
+    if (!st || (st[0] <= 0 && st[1] <= 0)) return { one: "GROOVE", many: "GROOVES", rest: `${mmN(f.width)} WIDE, ${mmN(f.depth)} DEEP, FULL LENGTH` };
+    const stops = Math.abs(st[0] - st[1]) < 1e-6 ? `STOPPED ${mmN(st[0])} SHORT OF EACH END` : st[0] > 0 && st[1] > 0 ? `STOPPED ${mmN(st[0])} AND ${mmN(st[1])} SHORT OF ITS ENDS` : `STOPPED ${mmN(Math.max(st[0], st[1]))} SHORT OF ONE END`;
+    return { one: "GROOVE", many: "GROOVES", rest: `${mmN(f.width)} WIDE, ${mmN(f.depth)} DEEP, ${stops}` };
+  }
   if (f.k === "haunch") {
     const deep = f.depth ?? sizesOf(f.box)[0];
     const across = besides(f.box, deep);

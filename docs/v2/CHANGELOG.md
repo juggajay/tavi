@@ -2,6 +2,11 @@
 
 These dates describe capabilities in the source. They are not a claim that every feature has been tried on every PC or phone. Installation and release review still matter.
 
+## 11 December 2026
+
+- Command permission for work you ask for. On the session route, a command the engine asks about during work you started yourself (`start_work` from your own words) now shows the Command permission card instead of being refused automatically, with an urgent notice to your phone and Needs you on the bot. A job's card offers Allow for this job (this command and the job's later ones, same bot, until the job ends or the safety switch leaves open), Just this once and No; a card in your own conversation keeps Allow once and No. The engine waits 600 seconds on the session route (`approvals.timeout`); a job's card stays as long as the engine waits, a conversation's card closes at 180 seconds and answers no, saying no answer came. Routines, quiet looks, other bots' and the system's turns, work they start and practice turns are still refused without a card. Every automatic answer records why, and the bot gets a short note into the run saying the refusal was automatic. Rules: `src/hq/engines/approvals.ts`.
+- Document tools on the bots' computers: `box/setup.sh` installs PyMuPDF, pypdf, reportlab, Pillow, python-docx, openpyxl, qpdf and poppler-utils from Ubuntu's archive, with pip and venv; each bot's computer note lists them. PyMuPDF is AGPL-3.0; see THIRD-PARTY.md.
+
 ## 4 December 2026
 
 - Shop drawings for scarf repairs. The stopped, tabled, halved and bladed scarves and the new tenoned end can now be issued as drawings. The joint detail gives each nib at its own end of the splice, a table's levels and where it sits along the splice, and the lap's depth; a bladed scarf also gets a section through a blade with its length and thickness. Each size is measured from the model, between the faces where the old and new pieces meet. Say, "Make the shop drawings for the Sample beam repair."

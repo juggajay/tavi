@@ -72,7 +72,7 @@ type Part = {
    *  depth; a tenon out of it keeps its shoulder clear of one. */
   grooves: Box[];
   /** A panel's growth into the grooves it sits in, made once they are all cut so its corners come out square. */
-  growth: { k: number; s: -1 | 1; mm: number; depth: number; clearance: number; by: string }[];
+  growth: { k: number; s: -1 | 1; mm: number; depth: number; clearance: number; by: string; stopped?: { w: number; G: Box; ends: [string, string]; stop: [number, number]; mate: Box } }[];
   grain: CadAxis;
   apart: V3;
   /** Own frame to model (with an arrangement's place). */
@@ -913,7 +913,9 @@ export function makeEngine(R: R) {
    * mate's inside edge, as it looks finished; the mate gets a groove its whole length where the panel touches it, as
    * wide as the panel is thick (width) and 10 deep or half the mate's thickness when that is less (depth); the panel
    * grows into it, less the clearance (1). The growth is made once all of a panel's grooves are cut (growPanels), as
-   * one rectangle, so its corners come out square in the corners of the grooves.
+   * one rectangle, so its corners come out square in the corners of the grooves. stopped: the groove stops that far
+   * short of the mate's ends (one size for both, or [low end, high end] along it: its left, front or bottom end first),
+   * so it doesn't show there (a cabinet side's groove for its back, below the bottom); the panel must stay inside it.
    */
   function panelGroove(a: Part, m: Part, j: Extract<CadJoint, { kind: "groove" }>, c: { k: number; s: -1 | 1; plane: number; t: number; w: number; depthB: number } & JointCtx): { facts: CadJointFacts; checks: CadCheck[] } {
     const A = a.box0,
@@ -931,8 +933,17 @@ export function makeEngine(R: R) {
     G.max[k] = s > 0 ? plane + depth : plane;
     G.min[t] = tc - width / 2;
     G.max[t] = tc + width / 2;
-    G.min[w] = B.min[w];
-    G.max[w] = B.max[w];
+    // (stopped short of the mate's ends along it: the ends by the sides they are at, the low one first)
+    const stop: [number, number] = j.stopped === undefined ? [0, 0] : typeof j.stopped === "number" ? [j.stopped, j.stopped] : [j.stopped[0], j.stopped[1]];
+    const ends: [string, string] = [(["left", "front", "bottom"] as const)[w], (["right", "back", "top"] as const)[w]];
+    const stopped = stop[0] > 0 || stop[1] > 0;
+    G.min[w] = B.min[w] + stop[0];
+    G.max[w] = B.max[w] - stop[1];
+    for (const e of [0, 1] as const) {
+      // the panel has to sit in the groove: it can't stop before the panel does
+      const reach = e === 0 ? A.min[w] - B.min[w] : B.max[w] - A.max[w];
+      if (stop[e] > reach + 1e-9) throw new CadError(`The groove in ${m.name} stopped ${mm(stop[e])} short of its ${ends[e]} end would stop before ${a.name} does (${a.name} comes to ${mm(Math.max(0, reach))} from that end); stop it ${mm(Math.max(0, reach))} short at most, or leave stopped out.`);
+    }
     if (G.min[t] < B.min[t] + 3 - 1e-9 || G.max[t] > B.max[t] - 3 + 1e-9) throw new CadError(`The groove would break out of ${m.name}'s face: ${a.name} sits within 3 mm of it; place ${a.name} further in (centred is usual), or use a narrower groove (width).`);
     const want = expectCut(m, [G]);
     const cutter = boxOf(G.min, G.max);
@@ -940,12 +951,19 @@ export function makeEngine(R: R) {
     cutter.delete();
     m.removed.push(G);
     m.grooves.push(G);
-    a.growth.push({ k, s, mm: depth - clear, depth, clearance: clear, by: m.name });
-    feat(m, ownBox(m, G), { k: "groove", by: a.name, depth: r3(depth), width: r3(width) });
-    m.notes.push(`groove ${mm(width)} x ${mm(depth)} its whole length, for ${a.name}`);
+    a.growth.push({ k, s, mm: depth - clear, depth, clearance: clear, by: m.name, ...(stopped ? { stopped: { w, G, ends, stop, mate: B } } : {}) });
+    const length = ext(G, w);
+    // (in the drawing, the stops by the mate's own axis that way: how far short of its low and high end there)
+    const own = ownBox(m, G),
+      ownB = ownBox(m, B);
+    const ownStops = own && ownB ? (() => { const x = ownAxisOf(m, w); return [r3(own.min[x] - ownB.min[x]), r3(ownB.max[x] - own.max[x])]; })() : undefined;
+    feat(m, own, { k: "groove", by: a.name, depth: r3(depth), width: r3(width), ...(stopped && ownStops ? { stopped: ownStops } : {}) });
+    const stopWords = stop[0] === stop[1] ? `stopped ${mm(stop[0])} short of each end` : [0, 1].filter((e) => stop[e] > 0).map((e) => `stopped ${mm(stop[e])} short of its ${ends[e]} end`).join(" and ");
+    m.notes.push(stopped ? `groove ${mm(width)} x ${mm(depth)}, ${mm(length)} long, ${stopWords}, for ${a.name}` : `groove ${mm(width)} x ${mm(depth)} its whole length, for ${a.name}`);
     const took = c.volB0 - vol(m.shape);
-    c.checks.push({ joint: c.label, check: Math.abs(want - boxVol(G)) > 1e-6 ? "the groove took out its whole length, less what was cut there before" : "the groove took out its whole length", got: r3(took), want: r3(want), ok: Math.abs(took - want) < 1 });
-    return { facts: c.facts({ width, depth, clearance: clear, into: r3(depth - clear), length: r3(ext(B, w)) }), checks: c.checks };
+    const whole = stopped ? "the groove took out its length" : "the groove took out its whole length";
+    c.checks.push({ joint: c.label, check: Math.abs(want - boxVol(G)) > 1e-6 ? `${whole}, less what was cut there before` : whole, got: r3(took), want: r3(want), ok: Math.abs(took - want) < 1 });
+    return { facts: c.facts({ width, depth, clearance: clear, into: r3(depth - clear), length: r3(length), ...(stopped ? { stopped: [r3(stop[0]), r3(stop[1])], low_end: ends[0], high_end: ends[1] } : {}) }), checks: c.checks };
   }
 
   /** Each panel grown into its grooves (less the clearance) as one rectangle: its placed box grown on each grooved side. */
@@ -955,6 +973,15 @@ export function makeEngine(R: R) {
       const g: Box = { min: [...p.box0.min] as V3, max: [...p.box0.max] as V3 };
       for (const x of p.growth) if (x.s > 0) g.max[x.k] += x.mm;
       else g.min[x.k] -= x.mm;
+      // a stopped groove has to take the panel as it grows into its other grooves too (along that groove)
+      for (const x of p.growth) {
+        if (!x.stopped) continue;
+        const { w, G, ends, stop, mate } = x.stopped;
+        for (const e of [0, 1] as const) {
+          const reach = e === 0 ? g.min[w] - mate.min[w] : mate.max[w] - g.max[w];
+          if (e === 0 ? g.min[w] < G.min[w] - 1e-9 : g.max[w] > G.max[w] + 1e-9) throw new CadError(`The groove in ${x.by} stopped ${mm(stop[e])} short of its ${ends[e]} end would stop before ${p.name} does once ${p.name} goes into its other grooves (it comes to ${mm(Math.max(0, reach))} from that end); stop it ${mm(Math.max(0, reach))} short at most, or leave stopped out.`);
+        }
+      }
       const outer = boxOf(g.min, g.max),
         inner = boxOf(p.box0.min, p.box0.max);
       const ring = outer.cut(inner);

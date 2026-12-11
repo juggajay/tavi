@@ -153,7 +153,7 @@ try {
   assert.deepEqual(names, ["pc_access", "pc_ask_for_access"]);
   const { listedTools } = await import("../../src/hq/toolbox/tools.js");
   const all = listedTools("pc").map((t) => t.name);
-  assert.equal(all.length, 24, "the switch's two, then the file, command and hands tools");
+  assert.equal(all.length, 25, "the switch's two, then the file, command and hands tools");
   const team = await fetch(`${toolbox}/mcp/pebble/team`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${toolboxToken("pebble")}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
   const finder = (await team.json()).result.tools.find((t: { name: string }) => t.name === "find_tools");
   for (const name of all.slice(2)) assert.ok(new RegExp(`\\b${name}\\b`).test(finder.description), name);

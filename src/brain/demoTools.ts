@@ -181,6 +181,7 @@ export const TOOL_LABELS: Record<string, string> = {
   pc_delete: "Moving it to the Recycle Bin",
   pc_run: "Running a command on your PC",
   pc_look: "Looking at your screen",
+  pc_send_screenshot: "Sending you a picture of your PC",
   pc_click: "Clicking on your PC",
   pc_hover: "Pointing on your PC",
   pc_drag: "Dragging on your PC",

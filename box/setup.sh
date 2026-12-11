@@ -8,8 +8,12 @@ cd "$(dirname "$0")"
 export DEBIAN_FRONTEND=noninteractive
 
 apt-get update -q
+# The second line is for making and reading documents on the bots' computers: PDFs (PyMuPDF, pypdf, reportlab, qpdf,
+# poppler-utils), Word and Excel files, and pictures; pip and venv let a bot add anything else in its own home.
+# All are Ubuntu's own packages (public/THIRD-PARTY.md, Components installed separately).
 apt-get install -y -q --no-install-recommends \
-  iptables iproute2 procps curl ca-certificates git python3 xz-utils tar psmisc
+  iptables iproute2 procps curl ca-certificates git python3 xz-utils tar psmisc \
+  python3-pip python3-venv python3-fitz python3-pypdf python3-reportlab python3-pil python3-docx python3-openpyxl qpdf poppler-utils
 
 getent group lhbots >/dev/null || groupadd --system lhbots
 
