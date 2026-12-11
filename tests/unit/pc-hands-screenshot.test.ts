@@ -74,7 +74,16 @@ try {
   // too many tools to rank it).
   for (const words of ["screenshot", "send him a screenshot", "show him my screen", "show him a screenshot on his phone", "send a picture of my screen to my phone", "a screenshot of what you did"]) {
     const found = JSON.parse(((await runFinder("pebble", "chat", "all", FIND_TOOLS, { words }, () => "open")) as { content: { text: string }[] }).content[0].text).found;
-    assert.equal(found[0]?.tool, "pc.pc_send_screenshot", words);
+    // (Since 11 December a bot can also send a screenshot of its own computer: show.send_screenshot. The two are the
+    // first two found for these words, in either order.)
+    assert.deepEqual(found.slice(0, 2).map((f: { tool: string }) => f.tool).sort(), ["pc.pc_send_screenshot", "show.send_screenshot"], words);
+  }
+  // Words that name his PC still find both first; words that name the bot own computer put that one first (its
+  // description points to the PC one).
+  for (const [words, first] of [["a screenshot of his PC", ""], ["send him a screenshot of his Windows PC", "pc.pc_send_screenshot"], ["a screenshot of my own computer", "show.send_screenshot"]] as const) {
+    const found = JSON.parse(((await runFinder("pebble", "chat", "all", FIND_TOOLS, { words }, () => "open")) as { content: { text: string }[] }).content[0].text).found;
+    if (first) assert.equal(found[0]?.tool, first, words);
+    else assert.deepEqual(found.slice(0, 2).map((f: { tool: string }) => f.tool).sort(), ["pc.pc_send_screenshot", "show.send_screenshot"], words);
   }
   assert.ok(GROUP_SUMMARY.pc.endsWith("sending him a screenshot"), "and the pc group's one line says so");
 

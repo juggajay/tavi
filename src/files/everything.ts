@@ -110,7 +110,8 @@ function sizeOf(file: string) {
 const iso = (ms: number | null | undefined, fallback: string | null | undefined) => (ms ? new Date(ms).toISOString() : (fallback ?? nowIso()));
 
 const DOC_KIND: Record<string, string> = { docx: "Word", xlsx: "Excel", eml: "Email", old: "Old format" };
-const MADE_KIND: Record<string, string> = { xlsx: "Excel workbook", docx: "Word file", glb: "3D file (GLB)", stl: "3D file (STL)", usdz: "3D file (USDZ)", blend: "Blender file", mp4: "Video", pdf: "PDF" };
+const MADE_KIND: Record<string, string> = { xlsx: "Excel workbook", docx: "Word file", glb: "3D file (GLB)", stl: "3D file (STL)", usdz: "3D file (USDZ)", blend: "Blender file", mp4: "Video", pdf: "PDF",
+  png: "Picture (PNG)", jpg: "Picture (JPG)", csv: "Spreadsheet (CSV)", txt: "Text", zip: "ZIP file" };
 const TEXT_KIND: Record<string, string> = { ".csv": "Spreadsheet (CSV)", ".md": "Text", ".txt": "Text", ".json": "Text", ".log": "Text" };
 
 type DocRow = { id: string; folder_id: string | null; project: string | null; path: string; name: string; type: string; mtime: number | null; size: number | null; parts: number; meta_json: string | null; skipped_reason: string | null; indexed_at: string; fkind: string | null };

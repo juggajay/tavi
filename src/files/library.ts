@@ -191,7 +191,8 @@ async function walk(root: string, out: Found[] = [], dir = root): Promise<Found[
     const st = await lstat(p).catch(() => null);
     if (!st || st.isSymbolicLink()) continue; // links and junctions could lead out of the folder
     if (st.isDirectory()) await walk(root, out, p);
-    else if (st.isFile() && st.size <= MAX_BYTES && kindOf(n)) out.push({ path: p, size: st.size, mtime: Math.round(st.mtimeMs) });
+    // (a ZIP is kept only as something a bot sent him from its computer, in Tavi's own made-things folder: send_file_to_owner)
+    else if (st.isFile() && st.size <= MAX_BYTES && (kindOf(n) || (/\.zip$/i.test(n) && insideModels(p)))) out.push({ path: p, size: st.size, mtime: Math.round(st.mtimeMs) });
   }
   return out;
 }
@@ -238,7 +239,7 @@ async function scanOnce(id: string) {
     const seen = new Set<string>();
     let queued = 0;
     for (const file of files) {
-      const kind = kindOf(file.path)!;
+      const kind = kindOf(file.path) ?? "made"; // (only a ZIP in the made-things folder has no kind of its own: walk)
       // a page the assistant made from a model (Stage 9.6b) is its own file, not a drawing
       if (kind === "made" && f.kind !== "managed") continue; // only the ones it made itself, in its own folder
       if (kind === "made" || (f.kind === "managed" && insideModels(file.path) && (kind === "pdf" || getDoc(docId(file.path))?.type === "made"))) {

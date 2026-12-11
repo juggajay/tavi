@@ -1703,7 +1703,14 @@ server.listen(PORT, HOST, () => {
     if (push) await pushToAll(notice.title, notice.spoken, { urgent: notice.priority === "urgent", tag: notice.id });
     // A piece of work is done (Stage 21.3): on a call, said out loud when he isn't mid-sentence (the brain's words, once).
     const work = /^task:(.+)$/.exec(notice.source ?? "")?.[1];
-    if (call.live && !table.on && (work || process.env.LH_V3 === "1")) {
+    // A command permission card is waiting (hq/engines/approvals.ts): said on the call as soon as he isn't mid-sentence,
+    // even while the bot's turn waits on it (announce would wait for that turn to finish, and it can't until he answers).
+    // Said once, here only: the voice's own filler for that turn is spent by it.
+    if (call.live && !table.on && notice.source?.startsWith("command:")) {
+      appVoice.workDone(); // (a hands-free call's quiet clock starts again)
+      void call.alert(notice.spoken, notice.source).then((said) => said && markSeen([notice.id]));
+    }
+    else if (call.live && !table.on && (work || process.env.LH_V3 === "1")) {
       appVoice.workDone(); // (a hands-free call's quiet clock starts again)
       void call.announce(notice.spoken, work ?? notice.source ?? notice.id).then((said) => said && markSeen([notice.id]));
     }

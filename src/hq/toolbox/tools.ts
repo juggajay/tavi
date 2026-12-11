@@ -28,6 +28,8 @@ import { loginTools } from "./logins.js";
 import { travelTools } from "../../brain/travelTools.js";
 import { xTools } from "./x.js";
 import { bringInTools } from "./bringIn.js";
+import { sendDrawingTools } from "./sendDrawing.js";
+import { ownComputerTools } from "./ownComputer.js";
 import { bodyTools } from "./body.js";
 import { trainingTools } from "./training.js";
 import { progressTools } from "./progress.js";
@@ -41,9 +43,9 @@ const factories = {
   site: siteTools,
   mail: mailTools,
   memory: memoryTools,
-  drawings: (ctx: TurnCtx) => [...drawingTools(ctx), ...bringInTools(ctx)],
+  drawings: (ctx: TurnCtx) => [...drawingTools(ctx), ...bringInTools(ctx), ...sendDrawingTools(ctx)],
   actions: actionTools,
-  show: showTools,
+  show: (ctx: TurnCtx) => [...showTools(ctx), ...ownComputerTools(ctx)],
   files: fileTools,
   reference: referenceTools,
   calc: calcTools,

@@ -573,11 +573,12 @@ export class VoiceCall {
   }
 
   /** Send something for the voice to say, for a hand-over (and record it). */
-  private say(turn: Turn, content: string, kind: "answer" | "fast" | "sorry" | "filler", piece = 1, last = true) {
+  private say(turn: Turn, content: string, kind: "answer" | "fast" | "sorry" | "filler" | "alert", piece = 1, last = true) {
     if (!this.currentCall(turn) || turn.abort.signal.aborted) return;
     // What the voice said before this is a finished line; what it says from here is the answer (or the filler).
     this.flushLine();
-    if (kind !== "filler") { turn.answered = true; this.answers++; }
+    // (a filler, or a card waiting on his phone, is said while the answer is still coming: it is not the answer)
+    if (kind !== "filler" && kind !== "alert") { turn.answered = true; this.answers++; }
     if (kind === "answer") this.asked = /\?["')\]]*\s*$/.test(content.trim());
     turn.sent.push(content);
     // (a turn the gateway started itself has no hand-over to answer: it goes to the session as a whole)
@@ -913,6 +914,49 @@ export class VoiceCall {
           if (id) this.receipts.set(id, { turn: null, piece: 1 });
           this.deps.remember?.(`Assistant: ${text}`);
           audit("voice", "commentary", ref, { kind: "result", piece: 1, text, chars: text.length, at_ms: this.atMs() });
+          return resolve(true);
+        }
+        if (Date.now() > until) {
+          audit("voice", "result_not_said", ref, { why: "no quiet moment", at_ms: this.atMs() });
+          return resolve(false);
+        }
+        setTimeout(tick, pollMs).unref?.();
+      };
+      tick();
+    });
+  }
+
+  /**
+   * Something that needs him now, said even while a bot is working on what he asked (a command permission card is waiting
+   * on his phone, 11 December 2026). announce() waits for nothing to be in hand, and the turn holding the card is in hand
+   * until he answers it, so a card in his own conversation was never said. This waits only until he is not mid-sentence
+   * and the voice is not mid-line (up to waitMs), then says it once: as that hand-over's one line while it waits (its
+   * filler is spent, so nothing else is said for the wait), or for the call as a whole when nothing is in hand. Resolves
+   * true when it was sent; false on a resting call, at a round table, when the call ended or no moment came (the notice
+   * and the card are on his screen either way). waitMs and pollMs are for the tests.
+   */
+  alert(text: string, ref: string | null = null, waitMs = 60_000, pollMs = 200): Promise<boolean> {
+    const until = Date.now() + waitMs;
+    const session = this.sb;
+    // the hand-over in hand now: its one filler is this, not "Still on it." on top
+    const held = this.turn && !this.turn.done && this.currentCall(this.turn) ? this.turn : null;
+    if (held) { held.fillerSent = true; clearTimeout(held.fillerTimer); }
+    return new Promise((resolve) => {
+      const tick = () => {
+        if (!this.sb || this.sb !== session) return resolve(false);
+        if (this.resting || this.deps.table?.()) {
+          audit("voice", "result_not_said", ref, { why: this.resting ? "resting" : "round table", at_ms: this.atMs() });
+          return resolve(false);
+        }
+        if (!this.line && !this.capturing && !this.gathering && Date.now() - this.lastHeardAt > QUIET_MS) {
+          const turn = held && !held.done && !held.superseded && !held.abort.signal.aborted && this.currentCall(held) ? held : null;
+          if (turn) this.say(turn, text, "alert");
+          else {
+            const id = this.sb.send({ type: "session.commentary.append", delegation_id: null, content: text });
+            if (id) this.receipts.set(id, { turn: null, piece: 1 });
+            audit("voice", "commentary", ref, { kind: "alert", piece: 1, text, chars: text.length, at_ms: this.atMs() });
+          }
+          this.deps.remember?.(`Assistant: ${text}`);
           return resolve(true);
         }
         if (Date.now() > until) {

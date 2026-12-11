@@ -16,6 +16,9 @@ MAKING_FILES = (
     'Excel files with openpyxl; pictures with Pillow (import PIL). On the command line: qpdf, pdftotext and pdftoppm.\n'
     'Put a longer script in a file in the folder you are working in and run the file, rather than a long python3 -c line.\n'
     'For anything else, make your own venv in your home folder (python3 -m venv ~/venv) and pip install into it.\n'
+    'When you add links between pages of a PDF, point each link at the whole target page (a /Fit destination), not at a point: '
+    'drawing sheets often have a page box that does not start at 0,0, so a point lands off the page. '
+    'Before handing a PDF over, open it again and check that every link lands inside its target page.\n'
 )
 
 

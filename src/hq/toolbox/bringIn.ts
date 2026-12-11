@@ -7,8 +7,12 @@
 //
 // The same tool takes the newest PDF that one of the bot's own finished website jobs downloaded (browser_task, Tavi's
 // own browser on this PC), from that job's own folder only, with the same checks and the same approval.
+//
+// send_file_to_owner (ownComputer.ts, 11 December 2026) takes a file the bot made on its own computer the same way: the
+// same addresses, key, lifetime and line, through offerBringIn, with its own checks of what arrives (a Taker).
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createReadStream, lstatSync, readdirSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { tool } from "@anthropic-ai/claude-agent-sdk";
@@ -31,7 +35,11 @@ export const SLOT_LIFETIME = 10 * 60_000;
 export const bringInClock = { now: () => Date.now() };
 
 type Plan = { name: string; set: SetChoice; source: Source };
-type Slot = { hash: Buffer; bot: string; ctx: TurnCtx; jobId: string | null; expires: number; timer: NodeJS.Timeout; plan: Plan; ref: string };
+/** What another tool does with a file that arrives: its own checks and where it goes, or Refused. The held part is
+ *  removed afterwards whatever happens. */
+export type Taker = { limit: number; tooBig: string; take(got: Received, still: () => boolean): Promise<string> };
+type Slot = { hash: Buffer; bot: string; ctx: TurnCtx; jobId: string | null; expires: number; timer: NodeJS.Timeout; plan: Plan | Taker; ref: string };
+const isTaker = (plan: Plan | Taker): plan is Taker => "take" in plan;
 const slots: Slot[] = [];
 let address: string | null = null;
 
@@ -123,6 +131,21 @@ const SHAPE = {
   browser_job: z.string().max(40).optional().describe("Only for a PDF that one of your finished website jobs (browser_task) downloaded: that job's id. Nothing needs sending then."),
 };
 
+/**
+ * One address for this bot and this request that takes one file for another tool (send_file_to_owner), on the same
+ * terms as bring_in_drawing's: the caller has checked the request. Returns the address to send it to.
+ */
+export function offerBringIn(bot: string, ctx: TurnCtx, taker: Taker, ref: string): string {
+  if (!address) throw new Refused(503, "The bots' toolbox is not ready, so nothing can be sent just now.");
+  if (waitingFor(bot) >= PER_BOT) throw new Refused(429, `You already have ${PER_BOT} files waiting to be sent or approved. Send those first, or wait for the owner to answer.`);
+  const key = randomBytes(32).toString("base64url");
+  const slot: Slot = { hash: hashOf(key), bot, ctx, jobId: ctx.turn.job_id, expires: bringInClock.now() + SLOT_LIFETIME, plan: taker, ref,
+    timer: setTimeout(() => forget(slot), SLOT_LIFETIME) };
+  slot.timer.unref();
+  slots.push(slot);
+  return `${address}/bring-in/${bot}/${key}`;
+}
+
 export function bringInTools(ctx: TurnCtx) {
   return testSafe(ctx, [tool(
     "bring_in_drawing",
@@ -183,7 +206,7 @@ export async function receiveBringIn(req: IncomingMessage, res: ServerResponse, 
     res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", Connection: "close" });
     res.end(words + "\n");
   };
-  const closed = "That address is not open. Ask for a new one with bring_in_drawing.";
+  const closed = "That address is not open. Ask for a new one with the tool that gave it.";
   if (req.method !== "POST") { res.setHeader("Allow", "POST"); return say(405, "Send the file with POST."); }
   const m = PATH.exec(pathname);
   // A key is spent the moment it is shown, whatever happens next.
@@ -192,18 +215,35 @@ export async function receiveBringIn(req: IncomingMessage, res: ServerResponse, 
   const target = o.resolveAddress ? o.resolveAddress(m[1]) : { bot: m[1], lane: "chat" as const };
   if (!target || target.bot !== slot.bot || target.lane !== "chat") return say(404, closed);
   if (o.level() !== "open") return say(503, "The safety switch is on, so nothing was taken.");
-  const still = () => o.level() === "open" && botTurn(slot.bot, "chat") === slot.ctx && !!getBot(slot.bot)?.computer;
+  const plan = slot.plan;
+  const still = () => o.level() === "open" && botTurn(slot.bot, "chat") === slot.ctx && !!getBot(slot.bot)?.computer && (!isTaker(plan) || ownersOwnRequest(slot.ctx));
   if (!still()) return say(409, "The request that asked for this address has ended, so nothing was taken. Ask again in a new request.");
   const length = req.headers["content-length"];
-  if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > BRING_IN_LIMIT)) return say(413, TOO_BIG);
+  const limit = isTaker(plan) ? plan.limit : BRING_IN_LIMIT, tooBig = isTaker(plan) ? plan.tooBig : TOO_BIG;
+  if (length !== undefined && (!/^\d+$/.test(length) || Number(length) > limit)) return say(413, tooBig);
+  if (isTaker(plan)) {
+    try {
+      await whileArriving(slot.bot, async () => {
+        let got: Received | undefined;
+        try {
+          got = await receive(req, limit).catch((err) => { throw err instanceof Refused && err.status === 413 ? new Refused(413, tooBig) : err; });
+          say(200, await plan.take(got, still));
+        } finally { if (got) await rm(got.part, { force: true }).catch(() => undefined); }
+      });
+    } catch (err) {
+      if (err instanceof Refused) return say(err.status, err.message);
+      return say(500, "Something went wrong taking it, so nothing was kept. Ask for a new address and try once more.");
+    }
+    return;
+  }
   try {
     await whileArriving(slot.bot, async () => {
       const got: Received = await receive(req);
       const { pages } = await checkHeld(got, still);
       const bot = getBot(slot.bot)!;
-      const approval = askOwner({ ...got, pages }, { ...slot.plan, bot: { id: bot.id, name: bot.name }, jobId: slot.jobId });
+      const approval = askOwner({ ...got, pages }, { ...plan, bot: { id: bot.id, name: bot.name }, jobId: slot.jobId });
       audit("system", "drawings.bring_in_received", slot.ref, { approval: approval.id, size: got.size, pages });
-      say(200, `Received "${slot.plan.name}" (${sizeWords(got.size)}, ${pageWords(pages)}). It is on the owner's screen for his OK; nothing is added until he approves. Tell him it is there, then wait: you will be told the result.`);
+      say(200, `Received "${plan.name}" (${sizeWords(got.size)}, ${pageWords(pages)}). It is on the owner's screen for his OK; nothing is added until he approves. Tell him it is there, then wait: you will be told the result.`);
     });
   } catch (err) {
     if (err instanceof Refused) return say(err.status, err.message);

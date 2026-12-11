@@ -4,9 +4,14 @@
 // of access, and only on that listener. When the file is fetched, everything is checked again (access, the request, the
 // safety switch, the path, the protected places, and that it is still the same file) before a byte is sent. The key is
 // never written anywhere.
+//
+// send_drawing_to_computer (toolbox/sendDrawing.ts) hands a drawing he loaded in Tavi to the bot's computer the same way:
+// the same addresses, limits, lifetime, names and fetch line, through offerTakeOut. Its own checks run again when the
+// file is fetched (offer.open), in place of the PC's.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import type { Readable } from "node:stream";
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { TurnCtx } from "../../../brain/turn.js";
@@ -26,7 +31,15 @@ const PER_BOT = 5;
 /** Tests move this clock; nothing else does. */
 export const takeOutClock = { now: () => Date.now() };
 
-type Slot = { hash: Buffer; bot: string; ctx: TurnCtx; grantId: string; asked: string; real: string; id: string; name: string; expires: number; timer: NodeJS.Timeout };
+type Base = { hash: Buffer; bot: string; ctx: TurnCtx; name: string; expires: number; timer: NodeJS.Timeout };
+type PcSlot = Base & { kind: "pc"; grantId: string; asked: string; real: string; id: string };
+type OfferSlot = Base & { kind: "offer"; offer: Offer };
+type Slot = PcSlot | OfferSlot;
+/**
+ * A file another tool offers the bot's computer. open runs when the bot fetches it, after the address, the safety switch
+ * and the request are checked here: the file to send, or plain words saying why not. sent says how it went.
+ */
+export type Offer = { name: string; open(): Promise<{ stream: Readable; size: number } | string>; sent(ok: boolean, why?: string): void };
 const slots: Slot[] = [];
 let address: string | null = null;
 
@@ -57,6 +70,29 @@ function take(key: string): Slot | undefined {
   return found;
 }
 
+/** The line part that fetches one file into ~/work, by its cleaned name. */
+const fetchPart = (name: string, bot: string, key: string) => `curl --fail-with-body --silent --show-error --max-time 600 -o "$HOME/work/${name}" "${address}/take-out/${bot}/${key}"`;
+/** Addresses this bot may still be given now (there are at most five waiting at once). */
+export function freeTakeOuts(bot: string) { expire(); return PER_BOT - slots.filter((s) => s.bot === bot).length; }
+export const takeOutReady = () => address !== null;
+/**
+ * One address per offer, for this bot and this request, with the line that fetches them all into ~/work. The caller has
+ * checked the request and made each name with shellName; it counts the free addresses first (freeTakeOuts).
+ */
+export function offerTakeOut(bot: string, ctx: TurnCtx, offers: Offer[]): string {
+  if (!address) throw new Error("The bots' toolbox is not ready.");
+  if (offers.length > freeTakeOuts(bot)) throw new Error("Too many addresses waiting.");
+  const parts = offers.map((offer) => {
+    const key = randomBytes(32).toString("base64url");
+    const slot: OfferSlot = { kind: "offer", hash: hashOf(key), bot, ctx, name: offer.name, offer, expires: takeOutClock.now() + TAKE_OUT_LIFETIME,
+      timer: setTimeout(() => forget(slot), TAKE_OUT_LIFETIME) };
+    slot.timer.unref();
+    slots.push(slot);
+    return fetchPart(offer.name, bot, key);
+  });
+  return [`mkdir -p "$HOME/work"`, ...parts].join(" && ");
+}
+
 /** A name that is safe inside the shell line: letters, numbers and a few plain marks. */
 export const shellName = (name: string) => name.replace(/[^\p{L}\p{N} ._()+,&@#=~[\]-]/gu, " ").replace(/\s+/g, " ").replace(/^[ .-]+|[ .]+$/g, "").slice(0, 120) || "file";
 
@@ -81,7 +117,7 @@ export function takeOutTools(ctx: TurnCtx) {
         a.note("look", `Gave ${bot.name} a one-time address for ${f.record}`).done(true);
         const key = randomBytes(32).toString("base64url");
         const name = shellName(f.name);
-        const slot: Slot = { hash: hashOf(key), bot: bot.id, ctx, grantId: a.grant.id, asked: f.asked, real: f.real, id: f.stat.id, name: f.name, expires: takeOutClock.now() + TAKE_OUT_LIFETIME,
+        const slot: PcSlot = { kind: "pc", hash: hashOf(key), bot: bot.id, ctx, grantId: a.grant.id, asked: f.asked, real: f.real, id: f.stat.id, name: f.name, expires: takeOutClock.now() + TAKE_OUT_LIFETIME,
           timer: setTimeout(() => forget(slot), TAKE_OUT_LIFETIME) };
         slot.timer.unref();
         slots.push(slot);
@@ -89,7 +125,7 @@ export function takeOutTools(ctx: TurnCtx) {
           status: "ready_to_fetch",
           file: f.shown,
           size: sizeWords(f.stat.size),
-          run_once: `mkdir -p "$HOME/work" && curl --fail-with-body --silent --show-error --max-time 600 -o "$HOME/work/${name}" "${address}/take-out/${bot.id}/${key}"`,
+          run_once: `mkdir -p "$HOME/work" && ${fetchPart(name, bot.id, key)}`,
           how: `Run it once in your own terminal, in this request. It works once, for 10 minutes. The file lands in ~/work/${name}.`,
         });
       }),
@@ -107,7 +143,7 @@ export async function serveTakeOut(req: IncomingMessage, res: ServerResponse, pa
     res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", Connection: "close" });
     res.end(words + "\n");
   };
-  const closed = "That address is not open. Ask for a new one with pc_send_to_computer.";
+  const closed = "That address is not open. Ask for a new one with the tool that gave it.";
   if (req.method !== "GET") { res.setHeader("Allow", "GET"); return say(405, "Fetch the file with GET."); }
   const m = PATH.exec(pathname);
   // A key is spent the moment it is shown, whatever happens next.
@@ -116,7 +152,11 @@ export async function serveTakeOut(req: IncomingMessage, res: ServerResponse, pa
   const target = o.resolveAddress ? o.resolveAddress(m[1]) : { bot: m[1], lane: "chat" as const };
   if (!target || target.bot !== slot.bot || target.lane !== "chat") return say(404, closed);
   if (o.level() !== "open") return say(503, "The safety switch is on, so nothing was sent.");
-  if (botTurn(slot.bot, "chat") !== slot.ctx) return say(409, "The request that asked for this address has ended, so nothing was sent. Ask again in a new request.");
+  if (botTurn(slot.bot, "chat") !== slot.ctx) {
+    if (slot.kind === "offer") slot.offer.sent(false, "the request had ended");
+    return say(409, "The request that asked for this address has ended, so nothing was sent. Ask again in a new request.");
+  }
+  if (slot.kind === "offer") return serveOffer(res, slot.offer, o, say);
   const gate = pcAccess().gate(slot.ctx, 1);
   if (!gate.ok || gate.grant.id !== slot.grantId) return say(403, "Access to his PC has closed since this address was given, so nothing was sent.");
   const { fs, home } = pcDrivers();
@@ -153,5 +193,31 @@ export async function serveTakeOut(req: IncomingMessage, res: ServerResponse, pa
     say(500, `${w.why() ?? "Something went wrong sending it."} Ask for a new address and try once more.`);
   } finally {
     w.end();
+  }
+}
+
+/** Another tool's file: its own checks again (open), then the bytes, the way a PC file goes. */
+async function serveOffer(res: ServerResponse, offer: Offer, o: RouteOptions, say: (status: number, words: string) => void) {
+  let opened: Awaited<ReturnType<Offer["open"]>>;
+  try { opened = await offer.open(); } catch { opened = "Something went wrong reading it, so nothing was sent. Ask again and try once more."; }
+  if (typeof opened === "string") { offer.sent(false, opened); return say(409, opened); }
+  const { stream, size } = opened;
+  if (size > TAKE_OUT_LIMIT || o.level() !== "open") {
+    stream.destroy(); offer.sent(false, "it could not be sent");
+    return say(o.level() !== "open" ? 503 : 409, o.level() !== "open" ? "The safety switch is on, so nothing was sent." : "The file is over 200 MB now, so nothing was sent.");
+  }
+  try {
+    res.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": String(size), "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", Connection: "close" });
+    await new Promise<void>((resolve, reject) => {
+      stream.on("error", reject);
+      res.on("error", reject);
+      res.on("finish", resolve);
+      stream.pipe(res);
+    });
+    offer.sent(true);
+  } catch {
+    stream.destroy();
+    offer.sent(false, "it could not be sent");
+    say(500, "Something went wrong sending it. Ask again and try once more.");
   }
 }

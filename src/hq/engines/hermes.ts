@@ -71,8 +71,8 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
   const q = (text: string) => JSON.stringify(text);
   // OpenAI models as his plan offers them now (src/guest/openaiModels.ts): a name it no longer offers is never written.
   const primary = openaiChoice(bot.primary), fallbacks = bot.fallbacks.map((c) => openaiChoice(c));
-  // The session route gives the owner time to read the question and answer: ten minutes, so a job's card can wait for him
-  // (engines/approvals.ts ENGINE_WAIT_SECONDS; a card in his conversation still closes at three and answers for him).
+  // The session route gives the owner time to read the question and answer: ten minutes, and every card waits that long
+  // for him, a job's and his conversation's (engines/approvals.ts ENGINE_WAIT_SECONDS).
   const lines = ["model:", `  default: ${q(primary.model)}`, `  provider: ${q(primary.provider)}`,
     // One turn does a longer job now (no [MORE] rounds, 11 December 2026), so the engine's own cap on tool steps in a
     // turn is said, not left to its version's default (the live 0.23.5: 500; 1.0: none): the same 3,000 as

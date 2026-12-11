@@ -21,7 +21,7 @@ import { screenItem } from "../ownership.js";
 import { describeScreen } from "../../gateway/surface.js";
 import { laneReason } from "../toolbox/lanes.js";
 import { noteRequester, forgetRequester } from "./requester.js";
-import { waitingForEngine } from "../engines/approvals.js";
+import { endJobAllow, ownerMovedOn, waitingForEngine } from "../engines/approvals.js";
 
 export type TurnDeps = {
   engineFor(bot: Bot): Engine;
@@ -307,6 +307,10 @@ export class TurnQueues extends EventEmitter<Events> {
     if (question >= 0) lane.queue.splice(question, 0, job);
     else lane.queue.push(job);
     this.update(botId, lane.active ? {} : { state: "queued" });
+    // His own new words while this bot's turn waits on a command card of his conversation: the card closes as "You moved
+    // on" (engines/approvals.ts), so his message is not held behind it for the engine's ten minutes. (On a call, words
+    // said while the bot works stop that turn and start one with all his words: the card has closed with it already.)
+    if (lane.active && owner && !ask.test && !ask.background && !ask.byApp && ask.question === undefined && ["typed", "voice", "siri"].includes(ask.via)) ownerMovedOn(botId);
     this.startDrain(botId);
     return { job_id: id, position };
   }
@@ -519,6 +523,8 @@ export class TurnQueues extends EventEmitter<Events> {
       terminal = { type: "failed", reason: active.abort.signal.aborted ? "stopped" : "error", message: e instanceof Error ? e.message : String(e) };
     } finally {
       forgetRequester(job.id);
+      // Allow for this request ends with the turn it was given in: never his next message.
+      endJobAllow(job.id);
       if (began) {
         try { this.deps.endBotTurn(bot.id); }
         catch { terminal = { type: "failed", reason: "error", message: "I couldn't finish closing that request" }; }

@@ -66,6 +66,7 @@ User-supplied document sets, page reading, showing a selected area, and bringing
 | `schedule_rows` | [src/brain/drawingTools.ts](../src/brain/drawingTools.ts) |
 | `show_drawing` | [src/brain/drawingTools.ts](../src/brain/drawingTools.ts) |
 | `bring_in_drawing` | [src/hq/toolbox/bringIn.ts](../src/hq/toolbox/bringIn.ts) |
+| `send_drawing_to_computer` | [src/hq/toolbox/sendDrawing.ts](../src/hq/toolbox/sendDrawing.ts) |
 
 ## actions
 
@@ -107,6 +108,8 @@ Results on screen, searchable pages, saved pages, newsletters, pins and setup gu
 | `show_page` | [src/brain/pageTools.ts](../src/brain/pageTools.ts) |
 | `save_page` | [src/brain/pageTools.ts](../src/brain/pageTools.ts) |
 | `make_newsletter` | [src/brain/newsletterTools.ts](../src/brain/newsletterTools.ts) |
+| `send_file_to_owner` | [src/hq/toolbox/ownComputer.ts](../src/hq/toolbox/ownComputer.ts) |
+| `send_screenshot` | [src/hq/toolbox/ownComputer.ts](../src/hq/toolbox/ownComputer.ts) |
 
 ## files
 

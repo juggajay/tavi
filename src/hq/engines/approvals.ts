@@ -10,9 +10,11 @@ import { db } from "../../store/db.js";
 import { deliverDue, queueNotification } from "../../proactive/notify.js";
 
 type Answer = "once" | "deny";
-/** What his tap can say. "job" is Allow for this job: "once" to the engine now, and to later questions of the same job. */
-type Choice = Answer | "job";
-type Pending = { bot: string; close(message: string): void; answer(choice: Choice): Promise<void>; safety(): Promise<void> };
+/** What his tap can say. "job" is Allow for this job and "request" Allow for this request: "once" to the engine now, and
+ *  to later questions of the same job, or of the same conversation turn. */
+type Choice = Answer | "job" | "request";
+type Scope = "job" | "request";
+type Pending = { bot: string; forJob: boolean; close(message: string): void; answer(choice: Choice): Promise<void>; safety(): Promise<void>; movedOn(): Promise<void> };
 type QuestionHandle = Pick<Pending, "close" | "safety">;
 const pending = new Map<string, Pending>();
 export const waitingForEngine = (bot: string) => [...pending.values()].some(q => q.bot === bot);
@@ -21,26 +23,36 @@ export const waitingForEngine = (bot: string) => [...pending.values()].some(q =>
  * How long the engine waits for an answer: the approvals.timeout Tavi writes on the session route (hermes.ts configYaml).
  * The engine itself allows far longer (its own default is 300 seconds, clamped only at about a year: Hermes 0.23.5
  * tools/approval_context.py), but it is one setting for the whole bot, and a job runs on the same engine profile as his
- * conversation. Ten minutes, for a job's card: he may be on site with his hands full.
+ * conversation. Ten minutes: he may be on site with his hands full. Every card, a job's and his conversation's, stays
+ * open as long as the engine waits (11 December 2026, second change: his conversation's card used to close at three
+ * minutes, and closed unseen while he was still on a call).
  */
 export const ENGINE_WAIT_SECONDS = 600;
-/** A card in his own conversation closes sooner, as it always has: Tavi then answers for him, saying no answer came. */
-export const CHAT_CARD_SECONDS = 180;
 const NO_ANSWER = "No answer came in time, so the command did not run.";
+const MOVED_ON = "You moved on, so the command did not run.";
 
 /**
- * Allow for this job (11 December 2026). His one tap on a job's card answers its later questions too: same job, same bot,
- * same lane, only while every check below still holds at each question, and gone when the job ends or the safety switch
- * leaves open. Only the owner HTTP handler below can make one.
+ * Allow for this job, and Allow for this request (11 December 2026). His one tap on a card answers later questions too:
+ * same bot, same lane, and the same job (start_work) or the same conversation turn (its own turn id, so never his next
+ * message), only while every check below still holds at each question. A job's ends when the job ends; a request's when
+ * that turn ends (turns/index.ts run); both when the safety switch leaves open. Only the owner HTTP handler below can make
+ * one.
  */
-type Grant = { bot: string; lane: "chat" | "work"; job: string; card: string; count: number };
+type Grant = { bot: string; lane: "chat" | "work"; job: string; scope: Scope; card: string; count: number };
 const grants = new Map<string, Grant>();
 const grantKey = (bot: string, job: string) => `${bot}\n${job}`;
-/** The job ended (hq.ts work): nothing it was allowed carries on. */
+/** The job, or his conversation turn, ended (hq.ts work, turns/index.ts run): nothing it was allowed carries on. */
 export function endJobAllow(job: string) { for (const [key, grant] of grants) if (grant.job === job) grants.delete(key); }
-/** The safety switch left open: every job's allowance ends. */
+/** The safety switch left open: every allowance ends. */
 export function dropJobAllows() { grants.clear(); }
 export const allowedForJob = (bot: string, job: string) => grants.has(grantKey(bot, job));
+
+/**
+ * He sent this bot a new message of his own while a card in his conversation was waiting (turns/index.ts enqueue): the
+ * new message would otherwise wait behind the card for up to ten minutes. The card closes, the command does not run, and
+ * the bot is told he moved on and did not say no. A job's card is left as it is: it is not in the way of his message.
+ */
+export function ownerMovedOn(bot: string) { for (const q of [...pending.values()]) if (q.bot === bot && !q.forJob) void q.movedOn().catch(() => undefined); }
 
 /** The title of a running job of his, for the card and the notice. */
 const jobTitle = (job: string) => (db.prepare("SELECT source FROM jobs WHERE id = ?").get(job) as { source: string } | undefined)?.source.trim().slice(0, 120) || "this job";
@@ -81,8 +93,9 @@ async function refuse(run: string, detail: Record<string, unknown>, why: string,
   } finally { audit("system", "engine.answer", run, { ...detail, choice: "deny", who: "automatic", why, status, ...(told !== undefined ? { told } : {}) }); }
 }
 
-/** Only this module's owner HTTP handler can take the allow branch. A later question in the same job is allowed only
- *  on the strength of the allowance that handler made (Allow for this job), and only while every check still holds. */
+/** Only this module's owner HTTP handler can take the allow branch. A later question in the same job, or the same
+ *  conversation turn, is allowed only on the strength of the allowance that handler made (Allow for this job, Allow for
+ *  this request), and only while every check still holds. */
 export async function engineQuestion(bot: Bot, lane: "chat" | "work", run: string, question: Question,
   open: () => boolean, send: (choice: Answer) => Promise<number>, on: (event: EngineEvent) => void,
   tell?: (text: string) => Promise<number>): Promise<QuestionHandle> {
@@ -97,18 +110,19 @@ export async function engineQuestion(bot: Bot, lane: "chat" | "work", run: strin
     return none;
   }
   const job = ctx.turn.job_id!;
-  // Passed the checks above in the background: a job he started himself.
+  // Passed the checks above in the background: a job he started himself. Otherwise his own conversation turn.
   const forJob = ctx.background || ctx.turn.background;
-  const grant = forJob ? grants.get(grantKey(bot.id, job)) : undefined;
-  if (grant && grant.lane === lane && question.id) {
-    // His Allow for this job: the engine hears "once" for this exact question, by its own name.
+  const scope: Scope = forJob ? "job" : "request";
+  const grant = grants.get(grantKey(bot.id, job));
+  if (grant && grant.scope === scope && grant.lane === lane && question.id) {
+    // His Allow for this job (or request): the engine hears "once" for this exact question, by its own name.
     let status = 0;
     try { status = await send("once"); }
     finally {
       grant.count++;
-      audit("system", "engine.answer", run, { ...detail, choice: "once", who: "automatic", why: "allowed for this job", card: grant.card, status });
+      audit("system", "engine.answer", run, { ...detail, choice: "once", who: "automatic", why: `allowed for this ${scope}`, card: grant.card, status });
     }
-    try { updateItem(grant.card, { payload: { message: `Allowed for this job. ${grant.count} more ${grant.count === 1 ? "command" : "commands"} allowed since.` } }); } catch { /* the card may have gone */ }
+    try { updateItem(grant.card, { payload: { message: `Allowed for this ${scope}. ${grant.count} more ${grant.count === 1 ? "command" : "commands"} allowed since.` } }); } catch { /* the card may have gone */ }
     return none;
   }
   if (waitingForEngine(bot.id)) {
@@ -120,12 +134,11 @@ export async function engineQuestion(bot: Bot, lane: "chat" | "work", run: strin
   }
   const title = forJob ? jobTitle(job) : undefined;
   const item = createItem(ctx.turn, { kind: "engine_approval", title: "Command permission", source: "Quoted words from the engine",
-    payload: { bot: bot.id, botName: bot.name, command: question.command, description: question.description, state: "open", message: "Waiting for your OK", ...(title ? { job: title } : {}) } });
+    payload: { bot: bot.id, botName: bot.name, command: question.command, description: question.description, state: "open", message: "Waiting for your OK", ...(title ? { job: title } : { request: true as const }) } });
   let closed = false;
-  // The engine says how long it waits (else the setting Tavi wrote). A job's card stays that long; his conversation's
-  // closes at three minutes, and then the engine is answered for him (no, because no answer came) so it does not wait on.
-  const engineWaits = question.seconds ?? ENGINE_WAIT_SECONDS;
-  const seconds = forJob ? engineWaits : Math.min(CHAT_CARD_SECONDS, engineWaits);
+  // The engine says how long it waits (else the setting Tavi wrote): every card stays that long. At the end the engine's
+  // own wait has ended too, and it tells the bot itself ("timed out without user response"), so Tavi sends nothing.
+  const seconds = question.seconds ?? ENGINE_WAIT_SECONDS;
   const expires = Date.now() + seconds * 1000;
   const timer = setTimeout(() => expire(), seconds * 1000); timer.unref();
   const close = (message: string) => {
@@ -138,23 +151,20 @@ export async function engineQuestion(bot: Bot, lane: "chat" | "work", run: strin
   const expire = () => {
     if (closed) return;
     close(NO_ANSWER);
-    // When the engine waits longer than the card, it is told now; otherwise its own wait has ended and it says so itself
-    // ("timed out without user response").
-    if (seconds < engineWaits && open()) void refuse(run, detail, "no answer in time", send, tell,
-      "(Tavi) No answer came in time on the permission card, so the command did not run. The owner did not say no: tell him no answer came, and that he can ask again.").catch(() => undefined);
-    else audit("system", "engine.answer", run, { ...detail, choice: null, who: "nobody", why: "no answer in time", status: null });
+    audit("system", "engine.answer", run, { ...detail, choice: null, who: "nobody", why: "no answer in time", status: null });
   };
   const answer = async (choice: Choice, who: "owner" | "automatic") => {
     if (closed) return;
-    if (choice === "job" && !forJob) return;
+    if ((choice === "job" && !forJob) || (choice === "request" && forJob)) return;
     if (Date.now() >= expires) { expire(); return; }
     if (botTurn(bot.id, lane) !== ctx || refusal(ctx, () => true)) { close("The turn has ended."); return; }
     const allowed = open();
     const actual: Answer = allowed && choice !== "deny" ? "once" : "deny";
     if (!allowed) dropJobAllows();
     const byOwner = who === "owner" && allowed;
-    close(actual === "once" ? choice === "job" ? "Allowed for this job." : "Allowed once." : byOwner ? "You said no." : "Refused by the safety switch.");
-    if (byOwner && choice === "job") grants.set(grantKey(bot.id, job), { bot: bot.id, lane, job, card: item.id, count: 0 });
+    const wide = choice === "job" || choice === "request";
+    close(actual === "once" ? wide ? `Allowed for this ${scope}.` : "Allowed once." : byOwner ? "You said no." : "Refused by the safety switch.");
+    if (byOwner && wide) grants.set(grantKey(bot.id, job), { bot: bot.id, lane, job, scope, card: item.id, count: 0 });
     let status = 0;
     try {
       status = await send(actual);
@@ -163,22 +173,32 @@ export async function engineQuestion(bot: Bot, lane: "chat" | "work", run: strin
     } catch { updateItem(item.id, { payload: { message: "The reply did not arrive. Check the turn before trying again." } }); }
     finally {
       audit(byOwner ? "user" : "system", "engine.answer", run, { ...detail, choice: actual, who: byOwner ? "owner" : "automatic", status,
-        ...(byOwner && choice === "job" ? { scope: "this job", job } : {}), ...(byOwner ? {} : { why: who === "automatic" ? "the safety switch closed" : "the safety switch is not open" }) });
+        ...(byOwner && wide ? { scope: `this ${scope}`, job } : {}), ...(byOwner ? {} : { why: who === "automatic" ? "the safety switch closed" : "the safety switch is not open" }) });
     }
   };
-  const value: Pending = { bot: bot.id, close, answer: choice => answer(choice, "owner"), safety: () => answer("deny", "automatic") };
+  // His new message to this bot while the card waits (ownerMovedOn): closed as moved on, the engine told no, the bot told
+  // he did not say no and that his new message comes next.
+  const movedOn = async () => {
+    if (closed) return;
+    close(MOVED_ON);
+    await refuse(run, detail, "he sent a new message", send, tell, open()
+      ? "(Tavi) The owner sent a new message while the permission card was waiting, so the card closed and the command did not run. He did not say no. Finish this request without that command and say in a sentence what you did not run; his new message comes next, and he can ask for it again."
+      : undefined);
+  };
+  const value: Pending = { bot: bot.id, forJob, close, answer: choice => answer(choice, "owner"), safety: () => answer("deny", "automatic"), movedOn };
   pending.set(item.id, value);
   publishItem(item, ctx.turn, true, false);
   on({ type: "tool", phase: "start", id: item.id, name: "engine_approval" });
   on({ type: "status", text: "Waiting for your OK" });
-  if (forJob) {
-    // Work goes on while he is elsewhere: the card reaches his phone as a notice (a push, and said aloud on a call), the
-    // way anything urgent that needs him does. The card itself is in the bot's conversation and on his screen.
-    try {
-      queueNotification({ title: `${bot.name} needs your OK`, spoken: `${bot.name} wants to run a command on its own computer for "${title}". Open the permission card to answer.`, priority: "urgent", source: `command:${item.id}` });
-      void deliverDue(new Date()).catch(() => undefined);
-    } catch { /* the card still shows on both screens */ }
-  }
+  // Work goes on while he is elsewhere, and in his own conversation he may be on a call or have looked away: the card
+  // reaches his phone as a notice (a push, and said aloud on a call at once, even while the turn waits: gateway/server.ts),
+  // the way anything urgent that needs him does. The card itself is in the bot's conversation and on his screen.
+  try {
+    queueNotification({ title: `${bot.name} needs your OK`, priority: "urgent", source: `command:${item.id}`,
+      spoken: title ? `${bot.name} wants to run a command on its own computer for "${title}". Open the permission card to answer.`
+        : `${bot.name} wants to run a command on its own computer. The permission card is waiting on your phone: tap your answer there.` });
+    void deliverDue(new Date()).catch(() => undefined);
+  } catch { /* the card still shows on both screens */ }
   return { close, safety: value.safety };
 }
 
@@ -194,9 +214,11 @@ export async function engineApprovalRoute(req: IncomingMessage, res: ServerRespo
       let text = "";
       for await (const chunk of req) { text += chunk; if (Buffer.byteLength(text) > 256) throw new Error(); }
       const data = JSON.parse(text);
-      // Exactly one field, one of the card's own answers. "job" only on a job's card.
+      // Exactly one field, one of the card's own answers. "job" only on a job's card, "request" only on a card in his
+      // own conversation.
       if (!data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length !== 1
-        || (data.choice !== "once" && data.choice !== "deny" && data.choice !== "job") || (data.choice === "job" && item.payload.job === undefined)) throw new Error();
+        || (data.choice !== "once" && data.choice !== "deny" && data.choice !== "job" && data.choice !== "request")
+        || (data.choice === "job" && item.payload.job === undefined) || (data.choice === "request" && item.payload.request !== true)) throw new Error();
       await pending.get(item.id)?.answer(data.choice);
     } else if (req.method !== "GET") { send(405, { error: "Read the card or answer it." }); return true; }
     const latest = getItem(item.id);

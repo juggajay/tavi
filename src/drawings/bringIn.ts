@@ -226,6 +226,8 @@ function clearHeld() {
 
 export type BringInHost = { post(bot: string, text: string): void; level(): string };
 let host: BringInHost | undefined;
+/** A short line for him in the bot's conversation (what was copied where): send_drawing_to_computer, send_file_to_owner. */
+export function noteForOwner(bot: string, text: string) { try { host?.post(bot, text); } catch { /* the record is in the log too */ } }
 
 /** Server start: clear what was held before, and remove a held file when the owner says no or does not answer. */
 export function installBringIn(next: BringInHost): () => void {
