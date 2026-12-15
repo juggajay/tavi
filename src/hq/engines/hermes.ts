@@ -42,23 +42,33 @@ const label = (choice: EngineChoice) => choice.provider === "anthropic" ? "Claud
 type Ready = Awaited<ReturnType<Engine["ready"]>>;
 
 /**
- * Lines every settings file the app writes for the engine carries (the team's root, each bot, each work twin).
- * plugins.disabled: the plugin the engine's next version installs into every home by itself on first start and on
- * each new profile (hermes-mobile-app-connector: 16 phone tools and hooks on every turn, fetched from the internet).
- * The installer leaves a home alone when this list names it; 0.23.5 reads the same list (hermes_cli/plugins_discovery.py)
- * and has no such plugin, so there it changes nothing.
+ * Lines every settings file the app writes for the engine carries (the team's root, each bot, each work twin), so the
+ * engine (Hermes 1.0.3) never installs, updates or fetches anything from its makers by itself. Every key is in 0.23.5 too.
+ * plugins.disabled: the four plugins 1.0.3 installs into every home by itself at each start (plugin-catalog `default:`;
+ *   hermes-mobile-app-connector alone is 16 phone tools and hooks on every turn); the installer leaves a home alone when
+ *   this list names it (left_core_migration/homes.py). auto_update_check_hours 0: no gateway check for plugin updates
+ *   (plugins_cadence.py; 24 otherwise); auto_apply false is the default, said.
+ * security.allow_lazy_installs false: no library fetched for a missing feature, no default plugins, no live plugin list
+ *   (pm/install.py lazy_installs_allowed, default_plugins.py fetch_policy). The gateway has HERMES_DISABLE_LAZY_INSTALLS
+ *   too (box/run-gateway.sh); this covers the engine's own commands run without it. `hermes pm install` still works.
+ * telemetry.shared_metrics.enabled false: no usage figures (the default, said).
+ * model_catalog.enabled false: no fetch of the makers' model lists every 20 minutes; they feed only the OpenRouter and Nous
+ *   pickers. Sign-ins, model names, effort and context sizes don't read it (hermes_cli/model_catalog.py, model_switch.py).
  */
-const PLUGINS_OFF = ["plugins:", '  disabled: ["hermes-mobile-app-connector"]'];
-/** compression.threshold_tokens, only when engine.summarise_at_tokens is set: the engine summarises a long conversation
- *  at the lower of its own share of the model's window and this. Unset, nothing is written and the files are as before. */
-function summariseLines(): string[] {
+const PLUGINS_OFF = ["plugins:", '  disabled: ["hermes-mobile-app-connector", "google", "qqbot", "weixin"]', "  auto_update_check_hours: 0", "  auto_apply: false"];
+const FETCH_OFF = ["security:", "  allow_lazy_installs: false", "telemetry:", "  shared_metrics:", "    enabled: false", "model_catalog:", "  enabled: false"];
+/** One compression block. prepare_ahead and codex_responses_native false, as in 0.23.5 (1.0.3: true and "auto": a summary
+ *  written ahead in the background, and OpenAI's own shortening on the ChatGPT route instead of the engine's summary).
+ *  threshold_tokens only when engine.summarise_at_tokens is set: the engine summarises a long conversation at the lower of
+ *  its own share of the model's window and this. */
+function compressionLines(): string[] {
   const at = getSettings()["engine.summarise_at_tokens"];
-  return at === null ? [] : ["compression:", `  threshold_tokens: ${at}`];
+  return ["compression:", "  prepare_ahead: false", "  codex_responses_native: false", ...(at === null ? [] : [`  threshold_tokens: ${at}`])];
 }
 /** The team root's settings: no tools of its own (each bot is a profile under it), no outside logins, no update checks. */
 export function teamConfigYaml(): string {
   return ["platform_toolsets:", "  api_server: []", "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "curator:", "  enabled: false",
-    ...PLUGINS_OFF, ...summariseLines()].join("\n") + "\n";
+    ...PLUGINS_OFF, ...FETCH_OFF, ...compressionLines()].join("\n") + "\n";
 }
 
 /** JSON strings are also safe quoted words in YAML. No caller's text becomes a setting name. */
@@ -90,14 +100,14 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
     // and asks the toolbox for its tools afresh (it keeps a server's list from when it connected).
     ...(toolsListing() === "all" ? ["# Tavi's toolbox lists every tool up front (tools.listing: all)"] : []),
     "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "approvals:", "  mode: manual", `  timeout: ${getSettings()["engine.route"] === "sessions" ? ENGINE_WAIT_SECONDS : 20}`,
-    "memory:", "  memory_enabled: false", "  user_profile_enabled: false", "curator:", "  enabled: false", ...PLUGINS_OFF,
+    "memory:", "  memory_enabled: false", "  user_profile_enabled: false", "curator:", "  enabled: false", ...PLUGINS_OFF, ...FETCH_OFF,
     ...(Object.keys(servers).length ? ["mcp_servers:"] : ["mcp_servers: {}"]),
   ];
   for (const [name, server] of Object.entries(servers).sort(([a], [b]) => a.localeCompare(b))) {
     lines.push(`  ${q(name)}:`, `    url: ${q(server.url)}`, "    headers:", `      Authorization: ${q(server.headers.Authorization)}`,
       `    timeout: ${server.timeout}`, `    connect_timeout: ${server.connect_timeout}`);
   }
-  lines.push(...summariseLines());
+  lines.push(...compressionLines());
   return lines.join("\n") + "\n";
 }
 
@@ -433,7 +443,7 @@ export class HermesEngine implements Engine {
     return answer.status;
   }
   /**
-   * A short note from the app into a running turn (the engine's POST /v1/runs/{id}/steer, Hermes 0.23.5
+   * A short note from the app into a running turn (the engine's POST /v1/runs/{id}/steer, Hermes 0.23.5 and 1.0.3
    * gateway/platforms/api_server_runs.py: it reaches the model after the step it is on). Used only to say that a command
    * was refused automatically, or that no answer came: the engine's own words for any "no" are "denied by user", and
    * the owner must never be said to have declined what he never saw. An answer cannot carry words of its own (the engine

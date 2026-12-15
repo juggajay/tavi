@@ -3,14 +3,17 @@
 // on a call lead with this; the command and the engine's own reason sit behind Details.
 //
 // Built here in code from the engine's flagged reason, never from the command's own words or the model's: the reason is
-// one of the engine's fixed descriptions (Hermes tools/approval.py, DANGEROUS_PATTERNS, e.g. "recursive delete",
-// "script execution via -e/-c flag"; a security scan's finding starts "Security scan"). Each kind is matched loosely, so a
-// small change of wording in a later engine still finds it; anything not matched gets the plain fallback. Kept free of
-// imports, so both apps could show the same words.
+// one of the engine's fixed descriptions (Hermes DANGEROUS_PATTERNS: 0.23.5 tools/approval.py, 1.0
+// approval/detection/patterns.py; e.g. "recursive delete", "script execution via -e/-c flag"; a security scan's finding
+// starts "Security scan"). Each kind is matched loosely, so a small change of wording in a later engine still finds it;
+// anything not matched gets the plain fallback. Kept free of imports, so both apps could show the same words.
 
 type Kind = { test: RegExp; says: string };
 /** First match wins: the more particular kinds come before the general ones. */
 const KINDS: Kind[] = [
+  // First, whatever else the engine found in the same command: that its check could not read it to the end is why the
+  // card comes (the engine joins every finding into one reason with "; ", approval/gate.py _command_findings).
+  { test: /too complex to scan|scan fully/, says: "run a command on its own computer that its safety check couldn't read all the way through" },
   { test: /fork bomb/, says: "run something that could overload its own computer" },
   { test: /format filesystem|mkfs|block device|disk copy|\bdd\b/, says: "wipe or copy a whole disk on its own computer" },
   { test: /delete in root|root path/, says: "delete files from the main folders of its own computer" },
@@ -29,14 +32,16 @@ const KINDS: Kind[] = [
   { test: /security scan|tirith|homograph|unicode|hidden/, says: "run a command its safety check flagged on its own computer" },
 ];
 /**
- * The two kinds that keep their card even on his own request (added in review, 11 December 2026). Both are rare, and
- * neither is the everyday noise he asked to be rid of (deletes of working files, short scripts):
+ * The three kinds that keep their card even on his own request (the first two added in review, 11 December 2026). All are
+ * rare, and none is the everyday noise he asked to be rid of (deletes of working files, short scripts):
  * the engine's security scan found something made to deceive (a look-alike address, hidden characters), which is what
- * words planted on a page look like; and a forced push, which overwrites history on an outside site, not on the bot's
- * own computer.
+ * words planted on a page look like; a forced push, which overwrites history on an outside site, not on the bot's own
+ * computer; and a command the engine's check could not read to the end ("command too complex to scan fully; review
+ * before running", Hermes approval/detection/patterns.py), which can hide anything. The engine lets only a person answer
+ * that one, once each time (approval/gate.py one_shot), and 1.0 brings it for more commands (15 December 2026).
  */
 export function alwaysAsks(reason: string, pattern = ""): boolean {
-  return /security scan|tirith|homograph|hidden char|force push|push.*--force|rewrites remote/.test(`${reason} ${pattern}`.toLowerCase());
+  return /security scan|tirith|homograph|hidden char|force push|push.*--force|rewrites remote|too complex to scan|scan fully/.test(`${reason} ${pattern}`.toLowerCase());
 }
 
 const FALLBACK = "run a command on its own computer that needs your OK";

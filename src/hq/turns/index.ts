@@ -39,6 +39,9 @@ export type TurnDeps = {
   picturesGiven?(conversation: string, ids: string[]): void;
   now?: () => Date;
   stopWork?(bot: string): void;
+  /** Plain words when no start can be asked for this bot just now (hq.ts notStartable), said in place of "I've asked it
+   *  to start"; null when one can. */
+  notStartable?(bot: Bot): string | null;
 };
 /** quiet: talking fast, the bot had nothing to add to what the call's voice already answered (Ask.voiceSaid). */
 export type TurnResult = { ok: boolean; text: string; spoken: string; failed?: FailReason; quiet?: boolean };
@@ -595,11 +598,15 @@ export class TurnQueues extends EventEmitter<Events> {
         break;
       }
       case "stopped": message = active.safety ? "Stopped by the safety switch." : "Stopped."; break;
-      case "engine_down":
+      case "engine_down": {
+        // (it said a start had been asked for even when none could be: for three days after a Windows restart)
+        const held = this.deps.notStartable?.(bot);
+        if (held) { message = held; break; }
         message = `${bot.name}'s engine isn't running. I've asked it to start; try again in a minute.`;
         // Starting is a best effort. The caller can retry without waiting for a slow start here.
         try { void this.deps.engineFor(bot).ready(bot).catch(() => undefined); } catch {}
         break;
+      }
       default: message = `Something went wrong on my side: ${failure.message.replace(/[\r\n]+/g, " ").trim().slice(0, 160).replace(/[.!]+$/, "") || "I couldn't finish that request"}.`;
     }
     this.add(job, { kind: "notice", tone: failure.reason === "stopped" ? "info" : "warn", text: message, ...(failure.reason === "not_signed_in" ? { action: "sign_in" as const } : {}) });

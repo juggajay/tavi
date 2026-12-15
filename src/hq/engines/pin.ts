@@ -1,7 +1,7 @@
 // The engine version this app is set up and checked against. It is written in one place, the two pin lines of
 // box/install-hermes.sh (which installs exactly that commit), and read from there by the app (the version shown with
 // each bot) and by setup (scripts/setup/box.mjs, its check after installing). Changing the version is changing those two
-// lines; see the notes' section on moving to Hermes 1.0 for everything else that goes with it.
+// lines; see the notes' section on the move to Hermes 1.0.3 (15 December 2026) for everything else that goes with it.
 import { readFileSync } from "node:fs";
 
 export type HermesPin = { tag: string; commit: string; version: string };

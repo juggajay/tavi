@@ -10,8 +10,8 @@
 # not change it; each bot keeps its own settings, sign-ins and memory in its own home.
 set -euo pipefail
 
-PIN_TAG="v0.23.5"
-PIN_COMMIT="a428f5344f777ccafe389c79d5b09384abef1437"
+PIN_TAG="v1.0.3"
+PIN_COMMIT="0d1146454c1f98757ec420f14ab480c29dc8367e"
 INSTALLER="${1:?path to Hermes install.sh}"
 export DEBIAN_FRONTEND=noninteractive
 
@@ -20,7 +20,10 @@ apt-get install -y -q --no-install-recommends libatomic1 ripgrep ffmpeg >/dev/nu
 getent passwd hermes >/dev/null || useradd --system --create-home --home-dir /opt/hermes --shell /bin/bash hermes
 install -m 755 -o hermes -g hermes "$INSTALLER" /opt/hermes/install.sh
 
-run() { runuser -u hermes -- env HOME=/opt/hermes HERMES_HOME=/opt/hermes bash /opt/hermes/install.sh "$@"; }
+# HERMES_DISABLE_LAZY_INSTALLS: the engine fetches nothing it was not told to by name (no default plugins, no live
+# plugin list, no library for a missing feature). The installer's own dependency step and `pm install` below are by
+# name, so they still run (pm/install.py: explicit installs pass).
+run() { runuser -u hermes -- env HOME=/opt/hermes HERMES_HOME=/opt/hermes HERMES_DISABLE_LAZY_INSTALLS=1 bash /opt/hermes/install.sh "$@"; }
 COMMON=(--hermes-home /opt/hermes --non-interactive --skip-browser --skip-computer-use --verbose)
 
 if ! run --commit "$PIN_COMMIT" "${COMMON[@]}"; then
@@ -35,7 +38,7 @@ if [ "$HEAD_NOW" != "$PIN_COMMIT" ]; then
 fi
 
 # The browser and the screen-control driver, into the shared store.
-runuser -u hermes -- env HOME=/opt/hermes HERMES_HOME=/opt/hermes /opt/hermes/.local/bin/hermes pm install chromium cua-driver
+runuser -u hermes -- env HOME=/opt/hermes HERMES_HOME=/opt/hermes HERMES_DISABLE_LAZY_INSTALLS=1 /opt/hermes/.local/bin/hermes pm install chromium cua-driver
 
 # Bots can read and run it, never change it. Hermes resets /opt/hermes to owner-only each time its
 # owner runs it, so this must come last (boot.sh repeats the top-level chmod on every start).

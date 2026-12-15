@@ -21,7 +21,8 @@ import { setTaskSwitch } from "../broker/broker.js";
 import { ownersOwnRequest } from "./toolbox/turns.js";
 import type { TurnCtx } from "../brain/turn.js";
 import { getSettings } from "../store/settings.js";
-import { logConversation } from "../store/log.js";
+import { audit, logConversation } from "../store/log.js";
+import { uptime } from "node:os";
 import { toolboxAccess } from "./toolbox/access.js";
 import { startToolbox, wslHostAddress, hermesMcpServers, ALL_SERVERS, beginBotTurn, endBotTurn, botTurn, noteBuiltinTool } from "./toolbox/index.js";
 import { createTurns, type Ask, type TurnResult } from "./turns/index.js";
@@ -69,6 +70,18 @@ import { CLOSED_WORDS } from "./pc/words.js";
 
 /** How long the clean-up of trial copies leaves one alone after its removal left the safety switch looking shut. */
 const TRIAL_REST_MS = 60_000;
+/** The address the bots' space reaches the PC by, when it is missing at the start (lookForLink): how often it is looked
+ *  for again (cheap: the PC's own list of addresses), the gaps before the safety switch is asked to start the space
+ *  (the address may come only once the space runs; each ask can run the switch's start checks, so they spread out),
+ *  and how long before he is told that restarting Tavi should fix it. */
+const LINK_LOOK_MS = 5_000, LINK_ASK_GAPS = [60_000, 5 * 60_000, 15 * 60_000], LINK_LONG_MS = 10 * 60_000;
+
+/** What he is told while a bot can't start because that address is still being looked for: plain and true, with no
+ *  machinery. pcRestarted: the PC itself had only just started when it was missed. */
+export function notReadyWords(name: string, o: { waitedMs: number; pcRestarted: boolean }): string {
+  if (o.waitedMs < LINK_LONG_MS) return `${name} isn't ready yet. ${o.pcRestarted ? "The PC restarted, and I'm" : "I'm"} still starting the bots. Try again in a minute.`;
+  return `${name} still isn't ready. ${o.pcRestarted ? "The PC restarted, and I haven't been able to start the bots since." : "I haven't been able to start the bots."} Restarting Tavi should fix it.`;
+}
 
 export const publicBot = ({ box: _box, ...bot }: Bot) => bot;
 export type HqCall = { type: "hq_call"; bot: string };
@@ -78,7 +91,10 @@ export function safetyOf(state?: GuardState): HqSafety {
 }
 export type HqOptions = {
   guard?: GuardClient;
+  /** undefined: looked up (linkLookup), and looked for again while missing; null: off on purpose, never looked for. */
   toolboxHost?: string | null;
+  /** Tests' own look-up (toolbox/config.ts wslHostAddress otherwise) and gaps, in ms: between looks, between asks. */
+  linkLookup?: { address?: () => string | null; everyMs?: number; askEveryMs?: number };
   toolboxPort?: number;
   hermes?: Omit<HermesOptions, "guard">;
   engine?: Engine;
@@ -313,6 +329,7 @@ export class Hq extends EventEmitter {
       },
       endBotTurn: (id) => { this.pendingTurns.delete(id); },
       noteBuiltinTool: (id, name) => noteBuiltinTool(id, name, this.chatLanes.get(id) ?? "chat"),
+      notStartable: (bot) => this.notStartable(bot),
       sentPictures, picturesGiven,
       stopWork: (id) => { this.quietTurns.stop(id); for (const run of this.workRuns.values()) if (run.bot === id) run.controller.abort(); },
     });
@@ -421,25 +438,13 @@ export class Hq extends EventEmitter {
     });
     this.installPc();
     await this.guard.state().then((s) => { this.state = s; }).catch(() => undefined);
-    const host = this.options.toolboxHost === undefined ? wslHostAddress() : this.options.toolboxHost;
-    if (host) {
-      try {
-        this.toolbox = await startToolbox({ host, port: this.options.toolboxPort ?? 3090,
-          // (a work twin keeps its key while its bot is on the team, so the right key for a twin not in use is told
-          // apart from a wrong one: toolbox/access.ts)
-          tokenFor: (id) => toolboxAccess(id).token,
-          resolveAddress: (id) => { const target = this.toolboxTarget(id); return target ? { bot: target.bot.id, lane: target.lane } : null; },
-          serversFor: (id) => {
-            const target = this.toolboxTarget(id);
-            if (!target) return [];
-            const groups = botGroups(target.bot);
-            return target.lane === "work" ? (groups === "all" ? [...ALL_SERVERS] : groups).filter((s) => s !== "computers") : groups;
-          }, level: () => this.stopped ? "killed" : this.guard.level(), listing: toolsListing() });
-        // The address is chosen only after the listener has opened, including a random port in tests.
-        this.hermesAddress = this.toolbox.baseUrl;
-        this.hermesSetup.toolboxBaseUrl = this.toolbox.baseUrl;
-      } catch { console.warn("The bots' toolbox could not open. The team cannot use tools yet."); }
-    } else console.warn("The Linux space is off, so the bots' toolbox is off.");
+    const lookedUp = this.options.toolboxHost === undefined;
+    const host = lookedUp ? this.linkAddress() : this.options.toolboxHost;
+    const opened = !!host && await this.openToolbox(host);
+    // A looked-up address missing (straight after a Windows restart), or one the toolbox could not open on yet, is
+    // looked for again for as long as Tavi runs (lookForLink). null is off on purpose: never looked for.
+    if (!opened && lookedUp) this.lookForLink(host ? "could_not_open" : "missing");
+    else if (!opened) console.warn(host ? "The bots' toolbox could not open. The team cannot use tools yet." : "The Linux space is off, so the bots' toolbox is off.");
     this.offTeam = installTeam({
       isActive,
       makeBot: async ({ trialOnly: _trial, card, ...input }) => {
@@ -521,6 +526,85 @@ export class Hq extends EventEmitter {
     });
   }
   private hermesAddress?: string;
+  /** The bots' toolbox on the address their space reaches the PC by, and everything a start sets from it. False when it
+   *  could not open, or Tavi stopped meanwhile (then it is closed again). */
+  private async openToolbox(host: string): Promise<boolean> {
+    let toolbox: Awaited<ReturnType<typeof startToolbox>>;
+    try {
+      toolbox = await startToolbox({ host, port: this.options.toolboxPort ?? 3090,
+        // (a work twin keeps its key while its bot is on the team, so the right key for a twin not in use is told
+        // apart from a wrong one: toolbox/access.ts)
+        tokenFor: (id) => toolboxAccess(id).token,
+        resolveAddress: (id) => { const target = this.toolboxTarget(id); return target ? { bot: target.bot.id, lane: target.lane } : null; },
+        serversFor: (id) => {
+          const target = this.toolboxTarget(id);
+          if (!target) return [];
+          const groups = botGroups(target.bot);
+          return target.lane === "work" ? (groups === "all" ? [...ALL_SERVERS] : groups).filter((s) => s !== "computers") : groups;
+        }, level: () => this.stopped ? "killed" : this.guard.level(), listing: toolsListing() });
+    } catch { return false; }
+    if (this.closed || this.stopped) { toolbox.server.closeAllConnections(); await toolbox.close().catch(() => undefined); return false; }
+    this.toolbox = toolbox;
+    // The address is chosen only after the listener has opened, including a random port in tests.
+    this.hermesAddress = toolbox.baseUrl;
+    this.hermesSetup.toolboxBaseUrl = toolbox.baseUrl;
+    return true;
+  }
+  private linkAddress() { return (this.options.linkLookup?.address ?? wslHostAddress)(); }
+  /** Looking for that address after a start that found none (lookForLink). */
+  private linkWait?: { since: number; pcRestarted: boolean; timer?: ReturnType<typeof setTimeout>; lastAsk: number; asks: number; firstAsk: number | null };
+  /**
+   * Found 15 December 2026: Windows restarted itself for an update, and Tavi started two minutes later, before the
+   * address of the bots' space was there (toolbox/config.ts wslHostAddress); it said so once and never looked again. For
+   * three days nothing could start a bot, and every request was told a start had been asked for. Now the address is
+   * looked for every few seconds for as long as Tavi runs. The space may give the PC that address only once it runs, and
+   * the only start of the space was the bots' own set-up (ensure, which needs the address), so while it is missing and
+   * the switch is open the switch is asked to start the space as any start asks (waitForSpace): after a minute (it may
+   * come by itself, and a PC that has just started gets time to settle before the start checks), then after 5 and every
+   * 15 minutes. When it comes, the toolbox opens and every bot starts as at a start, with no restart.
+   */
+  private lookForLink(why: "missing" | "could_not_open") {
+    const now = Date.now();
+    this.linkWait = { since: now, pcRestarted: uptime() < 30 * 60, lastAsk: now, asks: 0, firstAsk: null };
+    audit("system", "team.link_missing", null, { why, pc_up_s: Math.round(uptime()) });
+    console.warn(why === "missing" ? "The Linux space's address is not there yet. Tavi keeps looking and starts the bots when it comes."
+      : "The bots' toolbox could not open yet. Tavi keeps trying and starts the bots when it opens.");
+    this.nextLook();
+  }
+  private nextLook() {
+    const wait = this.linkWait;
+    if (!wait || this.closed || this.stopped) return;
+    wait.timer = setTimeout(() => void this.lookAgain(wait), this.options.linkLookup?.everyMs ?? LINK_LOOK_MS);
+    wait.timer.unref();
+  }
+  private async lookAgain(wait: NonNullable<Hq["linkWait"]>) {
+    if (this.linkWait !== wait || this.closed || this.stopped) return;
+    // (start() sets the bots going straight after it looked first, so the first look after that waits for it)
+    const host = this.booted ? this.linkAddress() : null;
+    if (host && await this.openToolbox(host)) {
+      this.linkWait = undefined;
+      const s = (at: number) => Math.round((at - wait.since) / 1000);
+      audit("system", "team.late_start", null, { waited_s: s(Date.now()), space_asked_after_s: wait.firstAsk === null ? null : s(wait.firstAsk), asks: wait.asks });
+      console.info("The Linux space's address has come. The bots' toolbox is open and the bots are starting.");
+      for (const bot of this.members()) void this.ensure(bot);
+      return;
+    }
+    if (this.linkWait !== wait) return;
+    const now = Date.now(), gap = this.options.linkLookup?.askEveryMs ?? LINK_ASK_GAPS[Math.min(wait.asks, LINK_ASK_GAPS.length - 1)];
+    if (this.booted && now - wait.lastAsk >= gap && this.guard.level() === "open") {
+      wait.lastAsk = now; wait.asks++; wait.firstAsk ??= now;
+      void this.waitForSpace().catch(() => undefined);
+    }
+    this.nextLook();
+  }
+  /** Plain words for a bot that can't be started now, as no start can be asked for (the toolbox is not open), said in
+   *  place of the turn's "I've asked it to start"; null when a start can be asked for. */
+  private notStartable(bot: Bot): string | null {
+    if (bot.engine !== "hermes" || this.hermesAddress || this.closed || this.stopped) return null;
+    const wait = this.linkWait;
+    return wait ? notReadyWords(bot.name, { waitedMs: Date.now() - wait.since, pcRestarted: wait.pcRestarted })
+      : `${bot.name} isn't running, and I can't start it until Tavi is restarted.`;
+  }
   private toolboxTarget(address: string): { bot: Bot; lane: TurnLane } | null {
     return toolboxAccess(address).target;
   }
@@ -557,7 +641,10 @@ export class Hq extends EventEmitter {
       return Promise.resolve();
     }
     if (bot.engine !== "hermes" || this.closed || this.stopped || !this.hermesAddress) {
-      if (bot.computer && !this.closed) this.computers.error(bot, "Its computer needs Hermes and the bots' toolbox to be available.");
+      // (while the space's address is still looked for, its computer is still starting, as at any start: not an error
+      // that sets re-checks going for a screen that cannot start yet, and that the late start would find still there)
+      const awaited = bot.engine === "hermes" && !this.stopped && !!this.linkWait;
+      if (bot.computer && !this.closed && !awaited) this.computers.error(bot, "Its computer needs Hermes and the bots' toolbox to be available.");
       return Promise.resolve();
     }
     this.pendingBots.set(bot.id, bot);
@@ -899,11 +986,13 @@ export class Hq extends EventEmitter {
     let signedIn: Record<string, boolean> = {};
     if (bot.engine === "hermes" && this.guard.level() === "open") signedIn = await this.hermes.signedIn().catch(() => ({}));
     const ready = await (this.options.engine ?? (bot.engine === "hermes" ? this.hermes : new BuiltinEngine({ guard: this.guard }))).ready(bot);
-    const starting = bot.engine === "hermes" && this.guard.level() === "open" && this.starting.has(bot.id) && !ready.ok && ready.reason === "engine_down";
+    // (the space's address still being looked for: starting, in the words a request is answered with)
+    const waiting = this.linkWait && !ready.ok && this.guard.level() === "open" ? this.notStartable(bot) : null;
+    const starting = !!waiting || bot.engine === "hermes" && this.guard.level() === "open" && this.starting.has(bot.id) && !ready.ok && ready.reason === "engine_down";
     const computer = this.computers.get(bot);
     if (bot.computer && computer.state === "error") return { status: "error", why: computer.why, version: HERMES_VERSION, primary: bot.primary, fallbacks: bot.fallbacks, signedIn, limits: [], usage: this.turns.usage(bot.id) };
     return { status: starting ? "starting" : ready.ok ? "ready" : ready.reason === "not_signed_in" ? "not_signed_in" : ready.reason === "stopped" ? "stopped" : "error",
-      why: starting ? "The team is starting. Wait a moment." : ready.why ?? "", version: bot.engine === "hermes" ? HERMES_VERSION : "built-in", primary: bot.primary, fallbacks: bot.fallbacks,
+      why: waiting ?? (starting ? "The team is starting. Wait a moment." : ready.why ?? ""), version: bot.engine === "hermes" ? HERMES_VERSION : "built-in", primary: bot.primary, fallbacks: bot.fallbacks,
       signedIn, limits: limits().filter((l) => l.bot === bot.id), usage: this.turns.usage(bot.id) };
   }
   async subscriptions() {
@@ -1097,7 +1186,8 @@ export class Hq extends EventEmitter {
           if (e.type === "done") { text = e.text.replace(/\s*\[MORE\]\s*$/, ""); choice = e.engine; ended = true; }
           if (e.type === "failed" && hurried && !run.controller.signal.aborted) ended = true; // stopped for "now": the next turn answers
           else if (e.type === "failed") {
-            failure = e.reason === "limit" ? limitSentence({ resets: e.resetsAt ?? null }).replace("Claude plan", `${current.primary.provider === "anthropic" ? "Claude" : "OpenAI"} plan`) : e.reason === "not_signed_in" ? "Sign in to this bot's subscription on the PC before asking it to work." : e.message || "The work could not finish.";
+            failure = e.reason === "limit" ? limitSentence({ resets: e.resetsAt ?? null }).replace("Claude plan", `${current.primary.provider === "anthropic" ? "Claude" : "OpenAI"} plan`) : e.reason === "not_signed_in" ? "Sign in to this bot's subscription on the PC before asking it to work."
+              : e.reason === "engine_down" && this.notStartable(current) || e.message || "The work could not finish.";
             ended = true;
           }
         }, stopTurn.signal); }, { job_id: spec.id, origin: spec.open ? spec.origin : null, test: run.test, background: true, given_items: from?.given_items, note: progress }, lane);
@@ -1155,6 +1245,7 @@ export class Hq extends EventEmitter {
   }
   async emergencyStop() {
     this.stopped = true;
+    clearTimeout(this.linkWait?.timer); this.linkWait = undefined;
     this.pc?.switch.close("safety");
     this.computers.close();
     await this.offFinds?.();

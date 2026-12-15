@@ -118,13 +118,21 @@ try {
     const before = cards.length; await ask(""); assert.equal(cards.length, before + 1, "a question with no name gets a card");
     const card = cards.at(-1)! as Extract<Item, { kind: "engine_approval" }>;
     await r.request(`/engine-approvals/${card.id}`, "POST", { choice: "deny" }, false, { origin: r.base });
-    // the two kinds that always ask, even on his own request: a security scan's finding, and a forced push
-    for (const [id, reason] of [["q-scan", "Security scan: look-alike address"], ["q-push", "git force push (rewrites remote history)"]] as const) {
-      const had = cards.length, sentBefore = sentHere.length; await ask(id, reason, reason);
+    // the kinds that always ask, even on his own request: a security scan's finding, a forced push, and a command the
+    // engine's check could not read to the end (alone, or joined to another finding with "; " as the engine sends it)
+    const long = "command too complex to scan fully; review before running";
+    for (const [id, reason, pattern] of [["q-scan", "Security scan: look-alike address", "Security scan: look-alike address"],
+      ["q-push", "git force push (rewrites remote history)", "git force push (rewrites remote history)"],
+      ["q-long", long, long], ["q-long-too", `recursive delete; ${long}`, "recursive delete"]] as const) {
+      const had = cards.length, sentBefore = sentHere.length; await ask(id, reason, pattern);
       assert.equal(cards.length, had + 1, `${reason}: a card`); assert.equal(sentHere.length, sentBefore, "nothing answered for him");
-      await r.request(`/engine-approvals/${cards.at(-1)!.id}`, "POST", { choice: "deny" }, false, { origin: r.base });
+      const card = cards.at(-1)! as Extract<Item, { kind: "engine_approval" }>;
+      if (id.startsWith("q-long")) assert.equal(card.payload.plain, `${bot.name} wants to run a command on its own computer that its safety check couldn't read all the way through.`);
+      await r.request(`/engine-approvals/${card.id}`, "POST", { choice: "deny" }, false, { origin: r.base });
     }
     assert.equal(alwaysAsks("recursive delete", "recursive delete"), false); assert.equal(alwaysAsks("script execution via -e/-c flag"), false);
+    assert.equal(alwaysAsks(long), true); assert.equal(alwaysAsks(`recursive delete; ${long}`, "recursive delete"), true);
+    assert.equal(alwaysAsks("Command too complex to scan fully"), true, "matched loosely");
     forgetRequester(turnId); await ask("q-3"); assert.equal(sentHere.at(-1), "deny");
     assert.equal(answers().at(-1)!.why, "not his own request (another bot, the system or a routine)");
     endBotTurn(bot.id, "chat");
@@ -139,6 +147,8 @@ try {
     ["world/other-writable permissions", "change who can open some files on its own computer"], ["overwrite system config", "change a system setting on its own computer"],
     ["delete in root path", "delete files from the main folders of its own computer"], ["format filesystem", "wipe or copy a whole disk on its own computer"],
     ["Security scan: hidden characters", "run a command its safety check flagged on its own computer"], ["something new", "run a command on its own computer that needs your OK"],
+    ["command too complex to scan fully; review before running", "run a command on its own computer that its safety check couldn't read all the way through"],
+    ["recursive delete; command too complex to scan fully; review before running", "run a command on its own computer that its safety check couldn't read all the way through"],
   ] as const) assert.equal(plainCommand("Pebble", reason), `Pebble wants to ${says}.`, reason);
   assert.equal(plainCommand("", "recursive delete"), "The bot wants to delete some of its own working files.");
 

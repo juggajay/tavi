@@ -126,8 +126,9 @@ export async function engineQuestion(bot: Bot, lane: "chat" | "work", run: strin
   // (ownersOwnRequest: never words the app wrote for him, a routine, a quiet look, another bot or the system). The engine
   // hears "once" for this exact question, by its own name; no card, no notice, nothing said on a call. The trade-off he
   // accepted: a bot that read something bad on a page could run a bad command on its own computer unseen; that computer
-  // is where it stops. With "ask me each time" on, a question with no name, or one of the two kinds that always ask
-  // (the engine's security scan found something made to deceive; a forced push to an outside site), a card as before.
+  // is where it stops. With "ask me each time" on, a question with no name, or one of the three kinds that always ask
+  // (the engine's security scan found something made to deceive; a forced push to an outside site; a command too complex
+  // for the engine's check to read to the end), a card as before.
   if (question.id && !askEachTime() && !alwaysAsks(question.description, question.pattern_key) && ownersOwnRequest(ctx)) {
     let status = 0;
     try { status = await send("once"); }
