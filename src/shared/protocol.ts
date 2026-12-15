@@ -171,7 +171,17 @@ export type SheetPayload = {
   aspect: number; // page width / height
   marks: Mark[];
   view: Box; // where to open; [0,0,1,1] is the whole page
+  /** A plan to tap through (show_tap_plan, 16 December 2026): the things on it that open a card of their own. */
+  taps?: Tap[];
+  /** Its PDF and web page, once made (save_tap_plan, or the PC's Save to send). */
+  files?: { pdf?: TapFile; page?: TapFile };
 };
+/**
+ * One tappable thing on a sheet (a door, a window, a fitting): every place its tag sits (boxes, page fractions) and what
+ * its card says. picture: part of another sheet (a schedule row, a detail), with src a crop kept when it was shown.
+ */
+export type Tap = { id: string; tag: string; boxes: Box[]; title: string; rows: Row[]; note?: string; picture?: { sheet_id: string; box: Box; src?: string; caption?: string } };
+export type TapFile = { file_id: string; name: string; href: string; bytes: number };
 /** A row with a url is a web result (a place, business or page): tapping it opens the link in the browser. */
 export type ListPayload = { heading: string; sub?: string; columns?: string[]; rows: { id: string; cells: string[]; target?: ListTarget; url?: string }[] };
 export type TablePayload = { columns: string[]; rows: string[][]; highlight?: { row: number; col: number }[]; note?: string };

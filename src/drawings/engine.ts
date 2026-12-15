@@ -126,7 +126,9 @@ function ask<T = RenderResult>(req: Record<string, unknown>, timeoutMs = TIMEOUT
       w.proc.kill(); // a hung worker is replaced on the next request
     }, timeoutMs);
     w.waiting.set(id, { resolve: resolve as (r: Record<string, unknown>) => void, reject, timer });
-    w.proc.stdin.write(JSON.stringify({ ...req, id }) + "\n");
+    // ASCII only: the worker reads its input in Windows' own code page, so anything past ASCII (an em dash in a card's
+    // words, a name in a folder) goes as a JSON escape and arrives as it was.
+    w.proc.stdin.write(JSON.stringify({ ...req, id }).replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`) + "\n");
   });
 }
 
@@ -169,6 +171,18 @@ export const imageCrop = (src: string, out: string, box: number[]) => ask<{ w: n
 
 /** A page's size in points as displayed (rotation applied). page counts from 0. */
 export const pageSize = (pdf: string, page: number) => ask<{ w: number; h: number }>({ op: "size", pdf, page });
+
+/** A region of a page as JPEG, `width` pixels wide (a plan to tap through, saved as one web page). */
+export const renderJpeg = (pdf: string, page: number, box: number[], out: string, width: number, quality = 82) =>
+  ask<{ w: number; h: number }>({ op: "jpeg", pdf, page, box, out, width, quality }, 60_000);
+
+export type TapPdfSpec = {
+  out: string; title: string; source: string; tap_w: number; tap_shape: number;
+  plan: { pdf: string; page: number };
+  taps: { tag: string; title: string; rows: { label: string; value: string }[]; note?: string; boxes: number[][]; picture?: { pdf: string; page: number; box: number[]; caption?: string } }[];
+};
+/** A plan to tap through as one PDF (drawings/engine.py tap_pdf): the plan with a link on each tag, then its items' pages. */
+export const tapPdf = (spec: TapPdfSpec) => ask<{ pages: number; plan: [number, number]; item: [number, number]; bytes: number }>({ op: "tap_pdf", spec }, 120_000);
 
 /** Stop the workers (tests; the process exiting stops them too). */
 export function stopRenderWorkers() {

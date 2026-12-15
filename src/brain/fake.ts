@@ -14,6 +14,7 @@ import { findBook } from "../reference/library.js";
 import { newTurn, newTurnCtx, type TurnInfo } from "./turn.js";
 import { fileTools, showFiles } from "./fileTools.js";
 import { findSheet, listSheets, locate, scheduleRows } from "../drawings/library.js";
+import { saveTapPlan, showTapPlan } from "../drawings/tapPlan.js";
 import { getSitdown, JUST_OFFERED_MARK, moveSitdown, OFFER_LINE, OFFER_MARK } from "../memory/sitdown.js";
 import { editUser, readUser } from "../profile/profile.js";
 import { jointModel, modelTools, showModel } from "./modelTools.js";
@@ -28,6 +29,8 @@ if (FAKE && !DEV) throw new Error("LH_FAKE_BRAIN=1 only works in dev mode (LH_DE
 const DELAY = Number(process.env.LH_FAKE_DELAY_MS ?? 400);
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const PROJECT = "Sample House";
+/** The plan to tap through shown last, for "save that plan". */
+let lastTapPlan: string | null = null;
 
 export type FakeStep = { utterance: string; request: string; match: RegExpMatchArray; turn: TurnInfo; progress: (label: string) => void; wait: (ms: number) => Promise<void> };
 export type FakeRow = { match: RegExp; run: (s: FakeStep) => Promise<Omit<BrainResult, "ms">> | Omit<BrainResult, "ms"> };
@@ -541,6 +544,30 @@ export const SCRIPT: FakeRow[] = [
     run: ({ turn }) => {
       listShown(turn);
       return { spoken: "Here's what I've shown you today." };
+    },
+  },
+  {
+    // ...and saved to send (before the row below, which "tap plan" would match too): the PDF and web page on screen
+    match: /\bsave (?:that|the|this) (?:tap )?plan\b/i,
+    run: async ({ turn }) => {
+      const r = lastTapPlan ? await saveTapPlan(turn, lastTapPlan, {}, true) : { error: "No plan yet." };
+      return { spoken: "error" in r ? "Show me the plan first." : "Here's the plan as a PDF, and as a web page." };
+    },
+  },
+  {
+    // a plan to tap through (16 December 2026): the ground floor's doors, each with its schedule row and made-up hardware
+    match: /\btap plan\b|\bdoor hardware\b/i,
+    run: async ({ turn, progress }) => {
+      progress("Reading the door schedule");
+      const tags = Array.from({ length: 8 }, (_, i) => `D${String(i + 1).padStart(2, "0")}`);
+      const found = await scheduleRows(PROJECT, { numbers: tags });
+      const items = found.found.map((f) => {
+        const [tag, type, width, height, leaf, , ...hardware] = f.rows[0].row.split(" ");
+        return { tag, title: `Door ${tag}`, rows: [{ label: "Size", value: `${width} × ${height}` }, { label: "Type", value: `${type}, ${leaf.toLowerCase()} leaf` }, { label: "Hardware", value: hardware.join(" ") }, { label: "Lever", value: "Model QX-12, satin" }], ...(tag === "D06" ? { note: "Fire door: keep the closer." } : {}), picture: { sheet: "A-501", project: PROJECT, around: tag, caption: "Door schedule" } };
+      });
+      const r = await showTapPlan(turn, { sheet: "A-101", project: PROJECT, title: "Ground floor doors", items });
+      if ("item" in r) lastTapPlan = r.item.id;
+      return { spoken: "Here's the ground floor. Tap a door to see its hardware." };
     },
   },
   {

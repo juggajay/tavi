@@ -98,6 +98,8 @@ export const TOOL_LABELS: Record<string, string> = {
   find_on_sheet: "Finding it on the sheet",
   schedule_rows: "Checking the schedule",
   show_drawing: "Putting it on your screen",
+  show_tap_plan: "Putting the plan on your screen",
+  save_tap_plan: "Saving the plan as a PDF",
   bring_in_drawing: "Bringing a drawing in",
   send_drawing_to_computer: "Copying a drawing to its own computer",
   send_file_to_owner: "Sending you a file from its computer",

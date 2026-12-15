@@ -98,6 +98,9 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
       const mounted = new SheetViewer(el, payload, { minSpan: 900, ...(base ? { base, bands: item.kind === "reference" } : {}), ...(fixtureMode ? { base: `${drawingUrl}#` } : {}), onView,
         onPick: (pick, release) => picks.current?.choose(pick ? { ...pick, item_id: item.id } : null, undefined, release) });
       mounted.setMarks(payload.marks); mounted.show({ view: payload.view }, false); view = mounted;
+      // a plan to tap through (show_tap_plan; loaded then): a tapped tag's card over the plan, beside the canvas so the
+      // plan never moves for it; it goes with the viewer
+      if (item.kind === "sheet" && payload.taps?.length) void import("../../shared/sheet-viewer/taps").then((m) => dead || m.tapThrough(mounted));
     }
     // a picture (a photo, a screenshot of his PC): zooms and pans like a sheet, with nothing to pick on it
     if (item.kind === "image" && safePicture(item.payload.src)) {
@@ -212,11 +215,30 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
   }, []);
   return <aside ref={pane} className="item-viewer" aria-label={inSpace ? `Project space: ${item?.title}` : "Item viewer"} aria-busy={inSpace && !model3d && !modelError ? true : undefined}><header><span><b title={item?.title ?? preview?.entry.name}>{item?.title ?? preview?.entry.name ?? "File"}</b><small title={item?.source ?? preview?.entry.kind}>{item?.source ?? preview?.entry.kind}</small></span><div className="button-row">{zoomable && <><button className="icon-btn" aria-label="Zoom out" onClick={() => viewer.current?.zoomBy(1 / 1.6)}><Icon name="zoom_out" /></button><button className="link-btn" aria-label="Whole sheet" onClick={() => viewer.current?.zoomOut()}>{zoom}%</button><button className="icon-btn" aria-label="Zoom in" onClick={() => viewer.current?.zoomBy(1.6)}><Icon name="zoom_in" /></button></>}<button className="icon-btn" aria-label="Full screen" onClick={() => void pane.current?.requestFullscreen().catch(() => reportError(new Error("Full screen isn't available here.")))}><Icon name="full" /></button><button className="icon-btn" aria-label="Close viewer" onClick={close}><Icon name="close" /></button></div></header>
     {zoomable ? <div ref={host} className="item-viewer-host sv-host" /> : <div className="item-content">{item ? <ItemContent item={item} onPick={picks.current.choose} /> : preview?.plain && <><h2>{preview.plain.badge}</h2><p>{preview.plain.what}</p><ul>{preview.plain.lines.map(line => <li key={line}>{line}</li>)}</ul></>}</div>}
+    {item?.kind === "sheet" && !!item.payload.taps?.length && <TapPlanFiles item={item} />}
     {item?.kind === "shopdrawing" && <footer className="button-row"><button className="btn btn--secondary btn--sm" disabled={sheet <= 1} aria-label="Previous sheet" onClick={() => changeSheet(sheet - 1)}>Previous</button><span>Sheet {sheet} of {item.payload.sheets.length}</span><button className="btn btn--secondary btn--sm" disabled={sheet >= item.payload.sheets.length} aria-label="Next sheet" onClick={() => changeSheet(sheet + 1)}>Next</button>{[ [item.payload.pdf, "PDF"], [item.payload.dxf, "DXF"] ].map(([href, label]) => <a key={label} href={safeLink(href)} download>{label}</a>)}</footer>}
     {preview?.pages && preview.turn && <footer className="button-row"><button className="btn btn--secondary btn--sm" disabled={preview.pages.n <= 1} onClick={() => preview.turn?.({ n: preview.pages!.n - 2 })}>Previous {preview.pages.unit}</button><span>{preview.pages.n} of {preview.pages.total}</span><button className="btn btn--secondary btn--sm" disabled={preview.pages.n >= preview.pages.total} onClick={() => preview.turn?.({ n: preview.pages!.n })}>Next {preview.pages.unit}</button></footer>}
     {preview?.actions && <MountedElement element={preview.actions} />}
     {inSpace && item?.kind === "model" && (modelError ? <div className="space-veil is-error" role="alert"><span>{modelError}</span><button className="space-btn" onClick={() => set({ space: false, spaceChip: null })}>Back to Tavi</button></div> : <Suspense fallback={<div className="space-veil" role="status"><span>Loading the model</span></div>}><Space item={item} viewer={model3d} state={modelState} onPick={pickModel} /></Suspense>)}
   </aside>;
+}
+/** A plan to tap through, saved to send (its PDF, and the same as one web page): made the first time either is asked for. */
+function TapPlanFiles({ item }: { item: Extract<Item, { kind: "sheet" }> }) {
+  const [busy, setBusy] = useState(false);
+  const save = async (which: "pdf" | "page") => {
+    if (busy || fixtureMode) return;
+    setBusy(true);
+    try {
+      let files = item.payload.files;
+      if (!files?.pdf || !files.page) files = (await oldRequest<{ files?: typeof files }>(`/api/items/${encodeURIComponent(item.id)}/tap-plan-files`, { method: "POST" })).files;
+      const file = files?.[which];
+      if (!file) throw new Error("The plan's files couldn't be made just now.");
+      const a = document.createElement("a");
+      a.href = file.href; a.download = file.name; document.body.append(a); a.click(); a.remove();
+    } catch (e) { reportError(e instanceof Error ? e : new Error(String(e))); }
+    finally { setBusy(false); }
+  };
+  return <footer className="button-row"><span>{busy ? "Getting the files ready…" : "Save to send"}</span><button className="btn btn--secondary btn--sm" disabled={busy} aria-label="Save the PDF" onClick={() => void save("pdf")}>PDF</button><button className="btn btn--secondary btn--sm" disabled={busy} aria-label="Save the web page" onClick={() => void save("page")}>Web page</button></footer>;
 }
 function MountedElement({ element }: { element: HTMLElement }) {
   const host = useRef<HTMLDivElement>(null);

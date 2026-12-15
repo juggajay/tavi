@@ -39,7 +39,7 @@ export const GROUP_SUMMARY: Readonly<Record<string, string>> = Object.freeze({
   site: "drafting an email for him to send",
   mail: "his email accounts: list, search, read",
   memory: "your notebook: remembering, his profile, commitments, routines, notification rules, history",
-  drawings: "drawing sets he has loaded: sheets, search, read, view, schedules, bringing a drawing in, copying a drawing's original to your computer",
+  drawings: "drawing sets he has loaded: sheets, search, read, view, schedules, a plan he taps through for each item's details (saved as a PDF), bringing a drawing in, copying a drawing's original to your computer",
   actions: "doing things: actions needing his tap, website jobs in the browser, longer work and its progress",
   show: "showing things on his screen: answers, lists, tables, notes, pages, newsletters, the sketch pad, pins; a file you made on your computer, a screenshot of your computer",
   files: "his files: list, search, read, view; Word files, spreadsheets, typing up recordings",

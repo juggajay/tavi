@@ -11,6 +11,9 @@ export async function drawSheet(sheet: string, box: Box, open: SheetPadOpen) {
 
 export function sheetButton(v: SheetViewer, open: SheetPadOpen) {
   if (!v.host.isConnected) return;
+  // a plan to tap through (show_tap_plan): its marks and cards come with this, the sheet's own extras, so the phone's
+  // first load stays as it was
+  if (v.sheet.taps?.length) void import("./sheet-viewer/taps").then((m) => m.tapThrough(v));
   const b = document.createElement("button"); b.type = "button"; b.className = "sv-draw"; b.textContent = "Draw on this";
   b.onpointerdown = e => e.stopPropagation(); b.onpointerup = e => e.stopPropagation();
   b.onclick = async e => {

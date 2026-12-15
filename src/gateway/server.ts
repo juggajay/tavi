@@ -45,6 +45,7 @@ import { bookPage, refInfo, refPageImage, refTile, warmRef } from "../reference/
 import { fileImage } from "../brain/fileTools.js";
 import { ownerPageTurn, savePage } from "../brain/pageTools.js";
 import { newsletterFile } from "../newsletter/route.js";
+import { tapPlanRoute } from "../drawings/tapPlan.js";
 import { fileMeta, itemBot } from "../hq/ownership.js";
 import { docPart } from "../files/library.js";
 import { handleModelPicture, handleModelUpload, handlePadPicture, handlePadShown, handlePictureUpload, handleV2, recentPadWords } from "./api-v2.js";
@@ -1039,6 +1040,7 @@ const server = createServer(async (req, res) => {
     }
     /* ---------- items (v2): what the assistant has shown; only ever things it already put on screen ---------- */
     if (await newsletterFile(req, res, url)) return; // a newsletter's PDF and web page, by its card (src/newsletter/route.ts)
+    if (await tapPlanRoute(req, res, url, sameOrigin)) return; // a plan to tap through: its PDF and web page (src/drawings/tapPlan.ts)
     const pageSavePath = /^\/api\/items\/(itm_[\w]{1,40})\/page-file$/.exec(url.pathname);
     if (pageSavePath && req.method === "GET") {
       const file = getDoc(url.searchParams.get("file") ?? "");

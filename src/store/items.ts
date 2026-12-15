@@ -37,6 +37,19 @@ const ownSrc = z.string().regex(/^\/api\/(drawings\/crop|browser\/shot|sheets|fi
 // A picture of his PC a bot sent him (src/hq/pc/pictures.ts): for an image item only, from that one route only.
 const imageSrc = z.union([ownSrc, z.string().regex(PICTURE_SRC)]);
 
+// A plan to tap through (show_tap_plan): what each tag on it opens, and its two files once made.
+export const MAX_TAPS = 300;
+const TAP = z.object({
+  id: z.string().regex(/^t\d{1,4}$/),
+  tag: z.string().min(1).max(40),
+  boxes: z.array(box).min(1).max(12),
+  title: z.string().max(200),
+  rows: z.array(row).max(40),
+  note: z.string().max(2000).optional(),
+  picture: z.object({ sheet_id: z.string().max(64), box, src: z.string().regex(/^\/api\/drawings\/crop\/crop_[a-f0-9]{16}\.png$/).optional(), caption: z.string().max(200).optional() }).optional(),
+});
+const tapFile = z.object({ file_id: z.string().regex(/^doc_[a-f0-9]{16}$/), name: z.string().max(200), href: z.string().regex(/^\/api\/items\/itm_\w{1,40}\/tap-plan-file\?file=doc_[a-f0-9]{16}$/), bytes: z.number().int().nonnegative() }).strict();
+
 const answerLines = z.array(z.string().max(4000)).max(200).optional();
 export const ANSWER = z.object({
   value: z.string().min(1).max(60),
@@ -74,6 +87,8 @@ const PAYLOADS: Record<ItemKind, z.ZodType> = {
     aspect: z.number().positive(),
     marks: z.array(z.object({ box, label: z.string().max(80).optional() })).max(12),
     view: box,
+    taps: z.array(TAP).max(MAX_TAPS).optional(),
+    files: z.object({ pdf: tapFile.optional(), page: tapFile.optional() }).strict().optional(),
   }),
   list: z.object({
     heading: z.string().max(200),

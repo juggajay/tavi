@@ -508,7 +508,8 @@ export class SheetViewer {
     else if (g.mode === "pinch") this.settle();
     this.g = null;
   }
-  private pickAt(p: { x: number; y: number }) {
+  /** A single tap's pick, once no second tap follows (a plan to tap through, taps.ts, opens a tag's card here instead). */
+  pickAt(p: { x: number; y: number }) {
     const { w, h } = this.dims();
     const x = (this.cx + (p.x - w / 2) / this.s) / W, y = (this.cy + (p.y - h / 2) / this.s) / this.H;
     if (x < 0 || x > 1 || y < 0 || y > 1) { this.pickRing?.remove(); this.opts.onPick?.(null); return; }

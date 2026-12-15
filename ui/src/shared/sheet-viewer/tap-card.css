@@ -1,0 +1,49 @@
+/* The card a tapped tag opens (tap-card.ts). On a phone it comes up from the bottom over the dimmed plan, about one
+   screen tall at most, clear of the home bar and the notch; where there's room (the desktop's viewer) it sits at the
+   side and the plan stays in sight. Colours are the apps' own tokens. */
+/* The marks on the plan (taps.ts): a light accent mark on each tag, the open one a little stronger; the sheet stays readable. */
+.sv-taps{pointer-events:none}
+.sv-tap{fill:var(--accent);fill-opacity:.1;stroke:var(--accent);stroke-opacity:.7;stroke-width:1.25;vector-effect:non-scaling-stroke;outline:none}
+.sv-tap.on{fill-opacity:.26;stroke-opacity:1;stroke-width:2}
+.sv-tap:focus-visible{stroke:var(--ring);stroke-opacity:1;stroke-width:3}
+.tap-layer{position:absolute;inset:0;z-index:30;container-type:size;font-family:var(--f-ui,system-ui,sans-serif)}
+.tap-layer[hidden]{display:none}
+.tap-scrim{position:absolute;inset:0;background:var(--scrim,#14121880);opacity:0;transition:opacity .26s var(--ease-out,ease-out)}
+.tap-layer.on .tap-scrim{opacity:1}
+.tap-card{position:absolute;left:0;right:0;bottom:0;display:flex;flex-direction:column;max-height:calc(100% - var(--sat,env(safe-area-inset-top,0px)) - 20px);min-height:min(46%,360px);padding:0 var(--sar,env(safe-area-inset-right,0px)) var(--sab,env(safe-area-inset-bottom,0px)) var(--sal,env(safe-area-inset-left,0px));background:var(--raised,#fffaf4);color:var(--ink,#27252b);border-radius:20px 20px 0 0;box-shadow:0 -10px 34px -14px var(--shadow,#14121840);transform:translateY(105%);transition:transform .32s var(--ease-out,ease-out);outline:none;box-sizing:border-box}
+.tap-layer.on .tap-card{transform:none}
+.tap-head{position:relative;flex:none;padding:24px 64px 14px 20px;touch-action:none;cursor:grab}
+.tap-grab{position:absolute;top:8px;left:calc(50% - 19px);width:38px;height:5px;border-radius:3px;background:var(--line,#c9bbb0)}
+.tap-name{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.tap-tag{padding:5px 9px;border-radius:8px;background:var(--accent-soft,#f2d8c7);color:var(--accent-ink,#a63b10);font:600 14px/1.1 var(--f-ui,system-ui,sans-serif);letter-spacing:.02em}
+.tap-title{margin:0;font:600 21px/1.25 var(--f-ui,system-ui,sans-serif);color:var(--ink,#27252b);overflow-wrap:anywhere}
+.tap-x{position:absolute;top:16px;right:10px;width:44px;height:44px;display:grid;place-items:center;padding:0;border:0;border-radius:22px;background:transparent;color:var(--ink-2,#514c49);cursor:pointer}
+.tap-x svg{width:20px;height:20px}
+.tap-body{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:0 20px 18px}
+.tap-rows{display:grid;grid-template-columns:minmax(80px,max-content) 1fr;margin:0;border-bottom:1px solid var(--line,#c9bbb0)}
+.tap-rows > div{display:contents}
+.tap-rows dt,.tap-rows dd{margin:0;padding:11px 0;border-top:1px solid var(--line,#c9bbb0)}
+.tap-rows dt{padding-right:14px;color:var(--ink-3,#62564f);font:500 14px/1.35 var(--f-ui,system-ui,sans-serif)}
+.tap-rows dd{color:var(--ink,#27252b);font:400 16px/1.35 var(--f-ui,system-ui,sans-serif);overflow-wrap:anywhere}
+.tap-note{margin:16px 0 0;padding:2px 0 2px 12px;border-left:3px solid var(--accent,#b74717);color:var(--ink-2,#514c49);font:400 15px/1.45 var(--f-ui,system-ui,sans-serif);white-space:pre-line}
+.tap-pic{margin:18px 0 0}
+.tap-pic figcaption{margin-bottom:6px;color:var(--ink-3,#62564f);font:500 13px/1.3 var(--f-ui,system-ui,sans-serif)}
+.tap-pic img{display:block;width:100%;height:auto;border:1px solid var(--line,#c9bbb0);border-radius:10px;background:#fff}
+.tap-none{margin:4px 0 0;color:var(--ink-3,#62564f);font:400 15px/1.4 var(--f-ui,system-ui,sans-serif)}
+.tap-foot{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:2px 8px;border-top:1px solid var(--line,#c9bbb0)}
+.tap-foot[hidden]{display:none}
+.tap-foot button{min-width:72px;min-height:44px;padding:0 12px;border:0;border-radius:12px;background:none;color:var(--accent-ink,#a63b10);font:600 15px var(--f-ui,system-ui,sans-serif);cursor:pointer}
+.tap-foot button:disabled{visibility:hidden}
+.tap-of{color:var(--ink-3,#62564f);font:500 13px var(--f-ui,system-ui,sans-serif)}
+.tap-card :focus-visible{outline:2px solid var(--ring,#a63b10);outline-offset:2px}
+/* a mouse's hover only: on a phone a tapped button would stay lit */
+@media (hover:hover){.tap-x:hover,.tap-foot button:hover{background:var(--hover,#e4d8cc)}}
+.tap-x:active,.tap-foot button:active{background:var(--hover,#e4d8cc)}
+@media (prefers-reduced-motion:reduce){.tap-card,.tap-scrim{transition:none}}
+/* room beside the plan (a desktop window): a panel at the side, the plan lightly dimmed */
+@container (min-width:720px){
+  .tap-card{left:auto;top:12px;right:12px;bottom:12px;width:380px;max-height:none;min-height:0;padding:0;border-radius:16px;box-shadow:0 10px 40px -12px var(--shadow,#14121840);transform:translateX(calc(100% + 24px))}
+  .tap-layer.on .tap-scrim{opacity:.45}
+  .tap-head{cursor:default;padding-top:16px}
+  .tap-grab{display:none}
+}

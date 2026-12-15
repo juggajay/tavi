@@ -5,6 +5,7 @@ import { createSdkMcpServer, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { cropSheet, describeSheet, findSheet, listProjects, listSheets, locate, regionFor, scheduleRows, search, type Sheet } from "../drawings/library.js";
 import { showSheet } from "./showTools.js";
+import { saveTapPlan, showTapPlan } from "../drawings/tapPlan.js";
 import { testSafe, type TurnCtx } from "./turn.js";
 
 const READ = { annotations: { readOnlyHint: true } };
@@ -157,6 +158,48 @@ export const drawingTools = (ctx: TurnCtx) =>
         return json({ showing: `${p.sheet_no ?? "sheet"} Rev ${p.revision ?? "?"}`, rings: r.marks, note: r.marks || !around ? undefined : "That text wasn't found on the sheet, so nothing is ringed." });
       },
     ),
-  ], ["list_drawing_sets", "list_sheets", "search_drawings", "read_sheet", "view_drawing", "find_on_sheet", "schedule_rows", "show_drawing"]);
+    tool(
+      "show_tap_plan",
+      "Put a plan on the owner's screen that he can tap through: each item's tag on the sheet gets a light mark, and tapping " +
+        "it brings up that item's details as one screen (closing it leaves the plan where it was). Use it when he wants to tap " +
+        "things on a plan and see their details: door hardware by door, which window is this, the finish or fitting at each " +
+        "tag. Get each item's rows word for word from schedule_rows (or read_sheet), never from memory. Each tag is found by its " +
+        "exact text, whole words, everywhere it is printed on the sheet; give box for one that isn't text. picture: part of " +
+        "another sheet shown on the card, e.g. the schedule's row (sheet + around: the text on that row) or a detail (sheet + " +
+        "box). The answer lists tags not found: check how they are written with find_on_sheet and call again with the fixes. " +
+        "For people without Tavi, save_tap_plan makes it a PDF and a web page.",
+      {
+        sheet: where.sheet,
+        project: where.project,
+        title: z.string().describe("One short line, e.g. 'Ground floor doors and their hardware'"),
+        items: z.array(z.object({
+          tag: z.string().min(1).max(40).describe("Exactly as printed on the plan, e.g. 'D01'"),
+          title: z.string().max(200).describe("e.g. 'Store room door'"),
+          rows: z.array(z.object({ label: z.string().max(200), value: z.string().max(2000) })).max(40).optional().describe("The details, label and value, e.g. {label: 'Lock', value: 'Passage set'}"),
+          note: z.string().max(2000).optional(),
+          box: where.box.describe("Only when the tag isn't text on the sheet: where it is, [x0, y0, x1, y1] page fractions"),
+          picture: z.object({ sheet: where.sheet, project: where.project, around: z.string().optional().describe("Text on that sheet; its line is shown (a schedule's row)"), box: where.box, caption: z.string().max(200).optional() }).optional(),
+        })).min(1).max(300),
+      },
+      async ({ sheet, project, title, items }) => {
+        const r = await showTapPlan(ctx.test ? { ...ctx.turn, persist: false } : ctx.turn, { sheet, project, title, items });
+        if ("error" in r) return json(r);
+        const { item, ...rest } = r;
+        const p = item.payload as { sheet_no: string | null; revision: string | null };
+        return json({
+          showing: `${p.sheet_no ?? "sheet"} Rev ${p.revision ?? "?"}`, item_id: item.id, ...rest,
+          ...(rest.not_found ? { fix: "These tags weren't found on the sheet as whole words. Look them up with find_on_sheet (a tag may be written differently, or not be text), then call show_tap_plan again with the corrected tags or a box for each." } : {}),
+        });
+      },
+    ),
+    tool(
+      "save_tap_plan",
+      "Save a plan shown with show_tap_plan as two files for people without Tavi: a PDF (the plan with a link on each tag, and a " +
+        "small phone-sized page for each item with a 'Back to plan' link) and one web page file that works the same in a " +
+        "browser. Both come up on his screen to open or save (on the phone that's how he sends them on); the PDF is the one to send.",
+      { item_id: z.string() },
+      async ({ item_id }) => json(await saveTapPlan(ctx.test ? { ...ctx.turn, persist: false } : ctx.turn, item_id, {}, true)),
+    ),
+  ], ["list_drawing_sets", "list_sheets", "search_drawings", "read_sheet", "view_drawing", "find_on_sheet", "schedule_rows", "show_drawing", "show_tap_plan", "save_tap_plan"]);
 
 export const makeDrawingServer = (ctx: TurnCtx) => createSdkMcpServer({ name: "drawings", version: "0.1.0", alwaysLoad: true, tools: drawingTools(ctx) });

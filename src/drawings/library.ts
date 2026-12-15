@@ -425,7 +425,7 @@ export function findSheet(ref: string, project?: string): Sheet | undefined {
   return rows.sort((a, b) => rank(a) - rank(b))[0];
 }
 
-type Word = [number, number, number, number, string];
+export type Word = [number, number, number, number, string];
 async function words(s: Sheet): Promise<Word[]> {
   try {
     return JSON.parse(await readFile(path.join(s.data_dir, `p${s.page}.words.json`), "utf8")) as Word[];
@@ -433,6 +433,8 @@ async function words(s: Sheet): Promise<Word[]> {
     return [];
   }
 }
+/** A sheet's words as page fractions of the page as shown, in reading order (a plan to tap through finds its tags in them). */
+export const sheetWords = words;
 
 /** A sheet's text as rows: words at the same height on the page, left to right (a schedule row is one line). */
 function rowsOf(ws: Word[]) {

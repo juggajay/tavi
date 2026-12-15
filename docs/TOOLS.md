@@ -65,6 +65,8 @@ User-supplied document sets, page reading, showing a selected area, and bringing
 | `find_on_sheet` | [src/brain/drawingTools.ts](../src/brain/drawingTools.ts) |
 | `schedule_rows` | [src/brain/drawingTools.ts](../src/brain/drawingTools.ts) |
 | `show_drawing` | [src/brain/drawingTools.ts](../src/brain/drawingTools.ts) |
+| `show_tap_plan` | [src/brain/drawingTools.ts](../src/brain/drawingTools.ts) |
+| `save_tap_plan` | [src/brain/drawingTools.ts](../src/brain/drawingTools.ts) |
 | `bring_in_drawing` | [src/hq/toolbox/bringIn.ts](../src/hq/toolbox/bringIn.ts) |
 | `send_drawing_to_computer` | [src/hq/toolbox/sendDrawing.ts](../src/hq/toolbox/sendDrawing.ts) |
 

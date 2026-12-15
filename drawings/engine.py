@@ -431,6 +431,308 @@ def render_region(doc, page_no, box, out_png, width):
     return {"w": pm.width, "h": pm.height, "dpi": round(zoom * 72)}
 
 
+def render_jpeg(doc, page_no, box, out, width, quality=82):
+    """As render_region, saved as JPEG (a plan to tap through, saved as one web page: its pictures are inside it)."""
+    page = doc[page_no]
+    r = page.rect
+    x0, y0, x1, y1 = [min(1.0, max(0.0, float(v))) for v in box]
+    clip = pymupdf.Rect(r.x0 + x0 * r.width, r.y0 + y0 * r.height, r.x0 + x1 * r.width, r.y0 + y1 * r.height)
+    if clip.width <= 0 or clip.height <= 0:
+        raise ValueError("empty box")
+    zoom = min(float(width) / clip.width, MAX_ZOOM)
+    pm = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip, alpha=False)
+    pm.save(out, output="jpeg", jpg_quality=int(quality))
+    return {"w": pm.width, "h": pm.height}
+
+
+# ---------------- a plan to tap through (show_tap_plan, 16 December 2026): its PDF ----------------
+# Page 1 is the plan at its own size, drawn from the original as vectors, with a link over every tag. Then an index and
+# one small page per item: tap_w of the plan's width (1/8) and tap_shape times as tall as wide (a phone's shape), so at
+# the zoom he reads the plan at, an item's page fills the phone's screen. Every link is an XYZ destination with no zoom
+# (null, which the PDF spec says keeps the zoom the viewer has): into an item at its top left; back to the plan with
+# the item's tag in the middle of an item-page-sized view. Text is real text in Helvetica (embedded by PyMuPDF).
+TAP_ACCENT, TAP_INK, TAP_INK2, TAP_INK3 = (0.718, 0.278, 0.09), (0.153, 0.145, 0.169), (0.318, 0.298, 0.286), (0.384, 0.337, 0.31)
+TAP_LINE, TAP_SOFT = (0.788, 0.733, 0.69), (0.949, 0.847, 0.78)
+
+
+def _tap_source(cache, pdf, page_no):
+    """A source page ready for show_pdf_page: opened afresh (never a render worker's copy, whose pages must keep their
+    rotation), its rotation and shape as displayed noted, then the rotation set to 0 so show_pdf_page turns it itself
+    (it ignores a source page's own rotation). The copy is only read: it is never saved."""
+    if pdf not in cache:
+        cache[pdf] = (pymupdf.open(pdf), {})
+    doc, pages = cache[pdf]
+    if page_no not in pages:
+        page = doc[page_no]
+        pages[page_no] = (page.rotation, pymupdf.Rect(page.rect), page.derotation_matrix)
+        page.set_rotation(0)
+    return doc, pages[page_no]
+
+
+def _tap_show(target, rect, cache, pdf, page_no, box=None):
+    """Draw a source page, or the box of it (page fractions as displayed), into rect as vectors."""
+    doc, (rot, shown, derot) = _tap_source(cache, pdf, page_no)
+    clip = None
+    if box:
+        clip = pymupdf.Rect(shown.x0 + box[0] * shown.width, shown.y0 + box[1] * shown.height, shown.x0 + box[2] * shown.width, shown.y0 + box[3] * shown.height) * derot
+    target.show_pdf_page(rect, doc, page_no, rotate=-rot, clip=clip)
+
+
+def _tap_link(page, rect, dest):
+    """A link over rect going to dest (a PDF destination array). The new link's object is the last in the page's
+    /Annots (PyMuPDF's own link list for a page is read once when the page is loaded)."""
+    page.insert_link({"kind": pymupdf.LINK_GOTO, "from": rect, "page": 0, "to": pymupdf.Point(0, 0), "zoom": 0})
+    doc = page.parent
+    kind, val = doc.xref_get_key(page.xref, "Annots")
+    if kind == "xref":
+        val = doc.xref_object(int(val.split()[0]), compressed=True)
+    xref = int(re.findall(r"(\d+) 0 R", val)[-1])
+    doc.xref_set_key(xref, "Dest", "null")
+    doc.xref_set_key(xref, "A", f"<</S/GoTo/D{dest}>>")
+
+
+def _tap_goto(page, rect, target, left, top):
+    """A link to target (a page) whose destination is XYZ left top null: no zoom, so the viewer keeps its own."""
+    _tap_link(page, rect, f"[{target.xref} 0 R/XYZ {left:.2f} {top:.2f} null]")
+
+
+def _tap_fit(page, rect, target):
+    """A link to the whole of target (the index's way back to the whole plan)."""
+    _tap_link(page, rect, f"[{target.xref} 0 R/Fit]")
+
+
+def _wrap(font, text, size, width):
+    """Lines of text that fit width (a word longer than a line is broken where it has to be)."""
+    out = []
+    for para in str(text).replace("\r", "").split("\n"):
+        line = ""
+        for word in para.split(" "):
+            while font.text_length(word, size) > width:  # a long code with no spaces
+                cut = len(word)
+                while cut > 1 and font.text_length(word[:cut], size) > width:
+                    cut -= 1
+                if line:
+                    out.append(line)
+                    line = ""
+                out.append(word[:cut])
+                word = word[cut:]
+            test = f"{line} {word}" if line else word
+            if line and font.text_length(test, size) > width:
+                out.append(line)
+                line = word
+            else:
+                line = test
+        out.append(line)
+    return out
+
+
+class _TapPages:
+    """Small pages one after another: words and pictures go down the page, and onto a fresh page of the same size when
+    it is full. Pages are kept by number: a page object goes stale as soon as the next page is added (PyMuPDF), so only
+    the newest page is ever drawn on here, and links between pages are put in once they all exist."""
+
+    def __init__(self, doc, w, h, fonts, back, foot=None):
+        self.doc, self.w, self.h, self.u = doc, w, h, w / 390
+        self.regular, self.bold = fonts
+        self.back, self.foot = back, foot  # the way-back button's words; the words at each page's foot
+        self.page, self.y, self.pages, self.backs = None, 0, [], {}
+
+    def new(self, heading=None):
+        u = self.u
+        self.page = self.doc.new_page(width=self.w, height=self.h)
+        self.pages.append(self.page.number)
+        # the way back, top left: a quiet outlined button (its link goes in once every page exists)
+        size = 15 * u
+        r = pymupdf.Rect(20 * u, 16 * u, 20 * u + self.bold.text_length(self.back, size) + 30 * u, 56 * u)
+        self.page.draw_rect(r, color=TAP_ACCENT, width=1.2 * u, radius=0.5)
+        self.put(r.x0 + 15 * u, r.y0 + 25.5 * u, self.back, size, bold=True, color=TAP_ACCENT)
+        self.backs[self.page.number] = r + (-6 * u, -6 * u, 6 * u, 6 * u)
+        if self.foot:
+            self.put((self.w - self.regular.text_length(self.foot, 12 * u)) / 2, self.h - 14 * u, self.foot, 12 * u, color=TAP_INK3)
+        self.y = r.y1 + 22 * u
+        if heading:
+            self.text(heading, 15, bold=True, color=TAP_INK3)
+            self.y += 6 * u
+        return self.page
+
+    @property
+    def left(self):
+        return 20 * self.u
+
+    @property
+    def width(self):
+        return self.w - 40 * self.u
+
+    def room(self, need, heading=None):
+        if self.y + need > self.h - 34 * self.u:
+            self.new(heading)
+
+    def put(self, x, y, s, size, bold=False, color=TAP_INK):
+        tw = pymupdf.TextWriter(self.page.rect)
+        tw.append(pymupdf.Point(x, y), s, font=self.bold if bold else self.regular, fontsize=size)
+        tw.write_text(self.page, color=color)
+
+    def rule(self, y, color=TAP_LINE, x0=None, x1=None, width=0.8):
+        self.page.draw_line(pymupdf.Point(self.left if x0 is None else x0, y), pymupdf.Point(self.left + self.width if x1 is None else x1, y), color=color, width=width * self.u)
+
+    def text(self, s, size, bold=False, color=TAP_INK, x=None, width=None, lead=1.3, heading=None, bar=False):
+        size *= self.u
+        x = self.left if x is None else x
+        for line in _wrap(self.bold if bold else self.regular, s, size, self.width if width is None else width):
+            self.room(size * lead, heading)
+            if bar:  # a note's accent line down its left, a piece beside each line
+                self.page.draw_line(pymupdf.Point(self.left + 2 * self.u, self.y), pymupdf.Point(self.left + 2 * self.u, self.y + size * lead), color=TAP_ACCENT, width=2.5 * self.u)
+            self.y += size * lead
+            self.put(x, self.y - size * (lead - 1) / 2 - size * 0.22, line, size, bold, color)
+
+
+def tap_pdf(spec):
+    """spec: {out, plan: {pdf, page}, title, source, taps: [{tag, title, rows, note, boxes, picture: {pdf, page, box,
+    caption}}], tap_w, tap_shape}. Writes spec["out"]; returns its page count, sizes and bytes."""
+    cache = {}
+    out = pymupdf.open()
+    try:
+        _, (_, shown, _) = _tap_source(cache, spec["plan"]["pdf"], int(spec["plan"]["page"]))
+        pw, ph = shown.width, shown.height
+        plan = out.new_page(width=pw, height=ph)
+        _tap_show(plan, plan.rect, cache, spec["plan"]["pdf"], int(spec["plan"]["page"]))
+        # the cues, light, on every tagged place (as the viewer's): drawn now, while the plan is the newest page
+        taps = spec["taps"]
+        spots = [[pymupdf.Rect(b[0] * pw, b[1] * ph, b[2] * pw, b[3] * ph) for b in t["boxes"]] for t in taps]
+        cues = []
+        for places in spots:
+            cues.append([])
+            for r in places:
+                pad = max(r.height * 0.3, pw * 0.0005)
+                cue = r + (-pad, -pad, pad, pad)
+                cues[-1].append(cue)
+                plan.draw_rect(cue, color=TAP_ACCENT, fill=TAP_ACCENT, width=pw * 0.0004, fill_opacity=0.12, stroke_opacity=0.85, radius=0.3)
+        iw = pw * float(spec.get("tap_w", 0.125))
+        ih = iw * float(spec.get("tap_shape", 2.0))
+        u = iw / 390
+        fonts = (pymupdf.Font("helv"), pymupdf.Font("hebo"))
+
+        # the index: every item, a row each, over as many small pages as it takes
+        per = max(1, int((ih - 190 * u) // (52 * u)))
+        index = _TapPages(out, iw, ih, fonts, "‹  Whole plan")
+        rows_at = []
+        for n in range(0, len(taps), per):
+            index.new()
+            index.text(spec.get("title") or "All items", 22, bold=True, lead=1.22)
+            index.y += 2 * u
+            index.text(f"{len(taps)} {'item' if len(taps) == 1 else 'items'} · tap one", 13, color=TAP_INK3)
+            index.y += 10 * u
+            for t in taps[n:n + per]:
+                r = pymupdf.Rect(index.left, index.y, index.left + index.width, index.y + 52 * u)
+                index.rule(r.y0)
+                tag = str(t["tag"])
+                index.put(r.x0, r.y0 + 32 * u, tag, 16 * u, bold=True, color=TAP_ACCENT)
+                tx = r.x0 + max(70 * u, fonts[1].text_length(tag, 16 * u) + 14 * u)
+                title, room = str(t.get("title") or ""), r.x1 - tx - 22 * u
+                while title and fonts[0].text_length(title, 15 * u) > room:
+                    title = title[:-2].rstrip() + "…"
+                index.put(tx, r.y0 + 32 * u, title, 15 * u)
+                index.put(r.x1 - 10 * u, r.y0 + 32 * u, "›", 18 * u, color=TAP_INK3)
+                rows_at.append((index.page.number, r))
+                index.y = r.y1
+            index.rule(index.y)
+
+        # one page (or more) per item, laid out like the card on the phone
+        items = []
+        for i, t in enumerate(taps):
+            tag = str(t["tag"])
+            pages = _TapPages(out, iw, ih, fonts, "‹  Back to plan", f"{tag} · {i + 1} of {len(taps)}")
+            more = f"{tag}, continued"
+            pages.new()
+            # the tag in a soft chip, then the title
+            size = 15 * u
+            chip = pymupdf.Rect(pages.left, pages.y, pages.left + fonts[1].text_length(tag, size) + 20 * u, pages.y + 28 * u)
+            pages.page.draw_rect(chip, color=None, fill=TAP_SOFT, radius=0.4)
+            pages.put(chip.x0 + 10 * u, chip.y0 + 19.5 * u, tag, size, bold=True, color=TAP_ACCENT)
+            pages.y = chip.y1 + 6 * u
+            if t.get("title"):
+                pages.text(t["title"], 23, bold=True, lead=1.22, heading=more)
+            pages.y += 12 * u
+            rows = t.get("rows") or []
+            if rows:
+                lab_w = min(max(fonts[0].text_length(str(r["label"]), 14 * u) for r in rows) + 14 * u, pages.width * 0.42)
+                for r in rows:
+                    labels = _wrap(fonts[0], r["label"], 14 * u, lab_w - 14 * u)
+                    values = _wrap(fonts[0], r["value"], 16 * u, pages.width - lab_w)
+                    pages.room(32 * u, more)
+                    pages.rule(pages.y)
+                    pages.y += 8 * u
+                    for k in range(max(len(labels), len(values))):
+                        pages.room(21 * u, more)
+                        pages.y += 21 * u
+                        if k < len(labels):
+                            pages.put(pages.left, pages.y - 5 * u, labels[k], 14 * u, color=TAP_INK3)
+                        if k < len(values):
+                            pages.put(pages.left + lab_w, pages.y - 5 * u, values[k], 16 * u)
+                    pages.y += 9 * u
+                pages.rule(pages.y)
+            if t.get("note"):
+                pages.y += 14 * u
+                pages.text(t["note"], 15, color=TAP_INK2, x=pages.left + 14 * u, width=pages.width - 14 * u, heading=more, bar=True)
+            pic = t.get("picture")
+            if pic:
+                b = pic["box"]
+                _, (_, pshown, _) = _tap_source(cache, pic["pdf"], int(pic["page"]))
+                bw, bh = (b[2] - b[0]) * pshown.width, (b[3] - b[1]) * pshown.height
+                if bw > 0 and bh > 0:
+                    pages.y += 18 * u
+                    tall = min(pages.width * bh / bw, ih - 190 * u)
+                    wide = tall * bw / bh
+                    pages.room(tall + 26 * u, more)
+                    if pic.get("caption"):
+                        pages.text(pic["caption"], 12, color=TAP_INK3)
+                        pages.y += 4 * u
+                    r = pymupdf.Rect(pages.left, pages.y, pages.left + wide, pages.y + tall)
+                    _tap_show(pages.page, r, cache, pic["pdf"], int(pic["page"]), b)
+                    pages.page.draw_rect(r, color=TAP_LINE, width=0.8 * u)
+                    pages.y = r.y1
+            items.append(pages)
+
+        # the links, now every page exists. On the plan: each place to its item's first page. A place smaller than a
+        # finger (44 phone points at the zoom he reads at, when a phone's width is tap_w of the plan) is given that much
+        # room, unless that would reach another tag's place.
+        plan = out[0]
+        least = 44 * u
+        every = [c for group in cues for c in group]
+        for i, group in enumerate(cues):
+            for cue in group:
+                gx, gy = max(0.0, (least - cue.width) / 2), max(0.0, (least - cue.height) / 2)
+                hit = cue + (-gx, -gy, gx, gy)
+                if any(o is not cue and hit.intersects(o) for o in every):
+                    hit = cue
+                _tap_goto(plan, hit, out[items[i].pages[0]], 0, ih)
+        # each item's way back: the plan with an item page's worth round its (first) tag, the zoom left as it is
+        for i, pages in enumerate(items):
+            c = (spots[i][0].tl + spots[i][0].br) / 2
+            left = min(max(0.0, c.x - iw / 2), max(0.0, pw - iw))
+            top = min(max(0.0, c.y - ih / 2), max(0.0, ph - ih))
+            for n in pages.pages:
+                _tap_goto(out[n], pages.backs[n], plan, left, ph - top)
+        for k, (n, r) in enumerate(rows_at):
+            _tap_goto(out[n], r, out[items[k].pages[0]], 0, ih)
+        for n in index.pages:
+            _tap_fit(out[n], index.backs[n], plan)
+        firsts = [pages.pages[0] for pages in items]
+        out.set_metadata({"title": str(spec.get("title") or "Plan"), "subject": str(spec.get("source") or ""), "creator": "Tavi"})
+        toc = [[1, "Plan", 1]] + ([[1, "All items", 2]] if index.pages else []) + [[1, f"{t['tag']}  {t.get('title') or ''}".strip(), firsts[i] + 1] for i, t in enumerate(taps)]
+        out.set_toc(toc)
+        try:
+            out.subset_fonts()
+        except Exception:  # noqa: BLE001 - whole fonts are only bigger, never wrong
+            pass
+        out.save(spec["out"], garbage=3, deflate=True)
+        return {"pages": out.page_count, "plan": [round(pw, 2), round(ph, 2)], "item": [round(iw, 2), round(ih, 2)], "bytes": os.path.getsize(spec["out"])}
+    finally:
+        out.close()
+        for doc, _ in cache.values():
+            doc.close()
+
+
 
 # ---------------- any-file reading (Word, Excel, text, photos, saved emails) ----------------
 # Only ever reads. Nothing in a file is run: no macros (openpyxl never runs them), no links followed, no scripts.
@@ -698,6 +1000,11 @@ def serve():
             elif req.get("op") == "size":
                 r = open_doc(req["pdf"])[int(req["page"])].rect
                 reply = {"id": rid, "ok": True, "w": r.width, "h": r.height}
+            elif req.get("op") == "jpeg":
+                out = render_jpeg(open_doc(req["pdf"]), int(req["page"]), req["box"], req["out"], req["width"], req.get("quality", 82))
+                reply = {"id": rid, "ok": True, **out}
+            elif req.get("op") == "tap_pdf":
+                reply = {"id": rid, "ok": True, **tap_pdf(req["spec"])}
             elif req.get("op") == "ping":
                 reply = {"id": rid, "ok": True}
             else:
