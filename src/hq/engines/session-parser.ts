@@ -32,6 +32,10 @@ export class SessionParser {
   terminal = false;
   /** The engine put these words in a queue behind a turn that had not finished: no answer will come on this reply. */
   queued = false;
+  /** The engine refused the turn unrun: an earlier turn in this session was lost when the engine stopped mid-turn, and
+   *  the session takes nothing more until a person discards that one in Hermes' own app (0.23.5 and 1.0.3: an "error"
+   *  frame with message unknown_execution, gateway/platforms/api_server.py 3135-3139 at 1.0.3). */
+  lost = false;
   odd: string[] = [];
   constructor(session: string, choice: EngineChoice, private now: number) { this.session = session; this.choice = choice; }
   private note(what: string) { if (this.odd.length < 20 && !this.odd.includes(what)) this.odd.push(what.slice(0, 80)); }
@@ -85,7 +89,9 @@ export class SessionParser {
           this.moved(p.session_id);
           this.ending = [failure(words(p.message) || words(p.error?.message) || words(p.error), undefined, this.now)]; break;
         case "run.cancelled": case "run.interrupted": this.ending = [stopped()]; break;
-        case "error": this.ending ??= [failure(words(p.message), undefined, this.now)]; break;
+        case "error":
+          if (!this.ending && words(p.message) === "unknown_execution") this.lost = true;
+          this.ending ??= [failure(words(p.message), undefined, this.now)]; break;
         case "done":
           for (const [step, open] of this.calls) for (const id of open) out.push({ type: "tool", phase: "end", id, name: this.real.get(id) ?? step, ok: !!this.ending?.some(e => e.type === "done") });
           this.calls.clear();

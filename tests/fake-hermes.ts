@@ -59,6 +59,10 @@ export type FakeHermesOptions = FakeReply & {
   steerStatus?: number;
   beforeApproval?: () => void;
   conflictOnce?: boolean;
+  /** Sessions (by id) holding a turn the engine lost when it stopped mid-turn: Hermes 0.23.5 and 1.0.3 fence it
+   *  "unknown" at the next start. A turn sent to one is answered as 1.0.3 does, refused unrun at once, and stays queued
+   *  behind the lost one until its run is stopped (`queuedRuns`). */
+  lostTurns?: Set<string>;
   /** After a stop, the run's state says "running" this many more times before it says it has ended. */
   windDown?: number;
   sessionScript?: (frame: (event: string, data?: Record<string, unknown>) => string) => string;
@@ -72,6 +76,8 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
   const connections = new Set<ServerResponse>();
   const sessions = new Map<string, string>();
   const runs = new Map<string, { res: ServerResponse; frame(event: string, data?: Record<string, unknown>): string; finish(choice?: string): void; asked?: boolean; prompt?: string; left?: number }>();
+  /** Turns the engine took and holds queued behind a lost one, by run: "cancelled" once stopped. */
+  const queuedRuns = new Map<string, { session: string; status: "queued" | "cancelled" }>();
   let runCount = 0;
   let disconnected = 0;
   let replies = 0;
@@ -115,6 +121,14 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
     if (session?.[2] && !(typeof body.input === "string" || (Array.isArray(body.input) && body.input.every((part: any) => part && ["text", "input_text", "image_url", "input_image"].includes(part.type))))) {
       res.writeHead(400); res.end(JSON.stringify({ error: { message: "Unsupported content part type None. Only text and image_url/input_image parts are supported." } })); return;
     }
+    // 1.0.3 for a turn held behind a lost one: its stop cancels it, never to run, and its state then says so
+    // (gateway/platforms/api_server_authority_runs.py 139-149 stop_run, 67-98 run_projection)
+    const held = /^\/v1\/runs\/([^/]+)(\/stop)?$/.exec(route || ""), queuedRun = held && queuedRuns.get(sessionKey(held[1]));
+    if (held && queuedRun && req.method === (held[2] ? "POST" : "GET")) {
+      if (held[2]) queuedRun.status = "cancelled";
+      res.end(JSON.stringify({ ...(held[2] ? {} : { object: "hermes.run" }), pending_controls: [], run_id: held[1], status: queuedRun.status,
+        session_id: queuedRun.session, admission_id: `admission-${held[1]}`, execution_generation: null, output: "", usage: {} })); return;
+    }
     const runState = /^\/v1\/runs\/([^/]+)$/.exec(route || "");
     if (runState && req.method === "GET") {
       const run = runs.get(sessionKey(runState[1]));
@@ -150,6 +164,18 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
     }
     if (route !== "/v1/responses" && !session?.[2]) { res.writeHead(404); res.end(); return; }
     if (session && options.conflictOnce) { options.conflictOnce = false; res.writeHead(409); res.end("session conflict"); return; }
+    if (session?.[2] && options.lostTurns?.has(session[1])) {
+      // 1.0.3 exactly: the stream opens and the turn is admitted, queued; the drain will not start anything behind the lost
+      // turn and hands this one's waiter the refusal, which the stream sends as its error (gateway/platforms/api_server.py
+      // 3100-3145, session_api_turn.py 404-434, session_authority.py 733-748 and 1469-1477). Stamps as _SessionEventQueue's.
+      const runId = `run-${++runCount}`; let seq = 0;
+      const exact = (event: string, data: Record<string, unknown>) => `event: ${event}\ndata: ${JSON.stringify({ ...data, session_id: session[1], run_id: runId, seq: ++seq, ts: 1797033600 + seq })}\n\n`;
+      queuedRuns.set(sessionKey(runId), { session: session[1], status: "queued" });
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.end(exact("run.started", { user_message: { role: "user", content: body.input }, runtime: {} }) + exact("message.started", { message: { id: `msg-${runId}`, role: "assistant" } })
+        + exact("error", { message: "unknown_execution" }) + exact("done", {}));
+      return;
+    }
     const reply = { ...options, ...options.reply?.(body, replies++) };
     let script = reply.script ?? scripts.plain;
     if (session) {
@@ -199,7 +225,7 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("The test engine could not open its local port.");
   return {
-    url: `http://127.0.0.1:${address.port}`, port: address.port, requests, options, sessions,
+    url: `http://127.0.0.1:${address.port}`, port: address.port, requests, options, sessions, queuedRuns,
     get disconnected() { return disconnected; },
     async close() { for (const res of connections) res.destroy(); server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); },
   };

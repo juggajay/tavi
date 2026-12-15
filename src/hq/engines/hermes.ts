@@ -497,54 +497,76 @@ export class HermesEngine implements Engine {
       // one fresh session, carrying the recent words over, and the turn once more (below). Another model or other tools
       // need no request: current() already gives none for those.
       record ??= await create();
-      let response: Response | undefined;
-      for (let attempt = 0, tries = 1; attempt < 2; attempt++) {
-        response = await call(`/api/sessions/${encodeURIComponent(record.session)}/chat/stream`, "POST", {
-          model: input.choice.model, provider: input.choice.provider, model_options: { reasoning_effort: input.choice.effort || "medium" },
-          input: input.images?.length ? [{ type: "input_text", text: input.text }, ...input.images.map((image_url) => ({ type: "input_image", image_url }))] : input.text,
-          instructions: standingFor(bot, true) + "\n\n" + turnLines(bot) + input.instructions + sessions.carry(record),
-        }, true);
-        if (response.ok) break;
-        const message = await response.text();
-        // the engine is finishing other work: the same turn again, shortly, a few times
-        if (drainingAnswer(response.status, message) && tries < DRAIN_TRIES) {
-          tries++;
-          if (!await this.drainWait(response, controller.signal) || signal.aborted || !this.allowed()) return stopped();
-          attempt--; continue;
+      // A turn goes to a fresh session once at most, for any reason here: it never goes round again.
+      let moved = false;
+      turn: while (true) {
+        let response: Response | undefined;
+        for (let attempt = 0, tries = 1; attempt < 2; attempt++) {
+          response = await call(`/api/sessions/${encodeURIComponent(record.session)}/chat/stream`, "POST", {
+            model: input.choice.model, provider: input.choice.provider, model_options: { reasoning_effort: input.choice.effort || "medium" },
+            input: input.images?.length ? [{ type: "input_text", text: input.text }, ...input.images.map((image_url) => ({ type: "input_image", image_url }))] : input.text,
+            instructions: standingFor(bot, true) + "\n\n" + turnLines(bot) + input.instructions + sessions.carry(record),
+          }, true);
+          if (response.ok) break;
+          const message = await response.text();
+          // the engine is finishing other work: the same turn again, shortly, a few times
+          if (drainingAnswer(response.status, message) && tries < DRAIN_TRIES) {
+            tries++;
+            if (!await this.drainWait(response, controller.signal) || signal.aborted || !this.allowed()) return stopped();
+            attempt--; continue;
+          }
+          if (!moved && (response.status === 404 || response.status === 409)) { moved = true; record = await create(); continue; }
+          if (response.status >= 500) return engineDown();
+          const retry = response.headers.get("Retry-After");
+          const hint = retry && /^\d+$/.test(retry) ? ` Retry in ${retry} seconds.` : retry && Number.isFinite(Date.parse(retry)) ? ` resets at ${new Date(retry).toISOString()}` : "";
+          return failure(message + hint, response.status, this.clock());
         }
-        if (attempt === 0 && (response.status === 404 || response.status === 409)) { record = await create(); continue; }
-        if (response.status >= 500) return engineDown();
-        const retry = response.headers.get("Retry-After");
-        const hint = retry && /^\d+$/.test(retry) ? ` Retry in ${retry} seconds.` : retry && Number.isFinite(Date.parse(retry)) ? ` resets at ${new Date(retry).toISOString()}` : "";
-        return failure(message + hint, response.status, this.clock());
-      }
-      if (!response?.ok || !response.body) return engineDown();
-      record.carried = 1; sessions.save(record);
-      reader = response.body.getReader();
-      const parser = new SessionParser(record.session, input.choice, this.clock());
-      while (true) {
-        const { value, done } = await reader.read();
-        // (the engine put the words in a queue behind a turn still winding down: it is not down, and saying so helps nobody)
-        if (done) return parser.queued ? { type: "failed" as const, reason: "error" as const, message: "The bot was still finishing its last turn. Say that again in a moment" } : engineDown();
-        if (value.byteLength) timer.activity();
-        let events: ReturnType<SessionParser["push"]>;
-        try { events = parser.push(value); }
-        finally { run = parser.run; }
-        if (signal.aborted || !this.allowed()) {
-          if (!this.allowed()) { await question?.safety(); for (const event of events) if (event.type === "question") await receiveQuestion(event.question); }
-          stop(); return stopped();
-        }
-        for (const event of events) {
-          if (signal.aborted || !this.allowed()) { if (!this.allowed() && event.type === "question") await receiveQuestion(event.question); stop(); return stopped(); }
-          if (event.type === "question") {
-            question = await receiveQuestion(event.question);
-          } else if (event.type === "failed") return event;
-          else on(event);
-        }
-        if (parser.terminal) {
-          if (parser.session !== record.session) { record.session = parser.session; sessions.save(record); }
-          if (parser.odd.length) audit("system", "engine.unexpected", run ?? null, { bot: bot.id, seen: parser.odd });
-          return;
+        if (!response?.ok || !response.body) return engineDown();
+        record.carried = 1; sessions.save(record);
+        reader = response.body.getReader();
+        const parser = new SessionParser(record.session, input.choice, this.clock());
+        // (anything passed on or asked: a refusal after it is this turn's own, and the turn is never sent again)
+        let shown = false;
+        while (true) {
+          const { value, done } = await reader.read();
+          // (the engine put the words in a queue behind a turn still winding down: it is not down, and saying so helps nobody)
+          if (done) return parser.queued ? { type: "failed" as const, reason: "error" as const, message: "The bot was still finishing its last turn. Say that again in a moment" } : engineDown();
+          if (value.byteLength) timer.activity();
+          let events: ReturnType<SessionParser["push"]>;
+          try { events = parser.push(value); }
+          finally { run = parser.run; }
+          if (signal.aborted || !this.allowed()) {
+            if (!this.allowed()) { await question?.safety(); for (const event of events) if (event.type === "question") await receiveQuestion(event.question); }
+            stop(); return stopped();
+          }
+          for (const event of events) {
+            if (signal.aborted || !this.allowed()) { if (!this.allowed() && event.type === "question") await receiveQuestion(event.question); stop(); return stopped(); }
+            if (event.type === "question") {
+              shown = true; question = await receiveQuestion(event.question);
+            } else if (event.type === "failed") {
+              if (!parser.lost || shown || moved) return event;
+              // A turn lost when the engine stopped mid-turn (the safety switch, the PC restarting) is fenced at the
+              // engine's next start, and from then on every turn sent to that session is refused unrun, at once, until a
+              // person discards the lost one in Hermes' own app: never here. So the conversation moves to a fresh session
+              // with the recent words carried over, as for a session the engine no longer has; the lost turn was
+              // reported when it ended (turns/index.ts). The engine keeps this refused turn queued behind the lost one
+              // and would run it if that were ever discarded, after it had been answered here: its own stop cancels a
+              // queued turn (1.0.3 api_server_authority_runs.py 139-149). Best effort; the result is in the record.
+              moved = true;
+              const from = record.session, refused = run;
+              await reader.cancel().catch(() => {}); reader = undefined; run = undefined;
+              const cancelled = refused ? await call(`/v1/runs/${encodeURIComponent(refused)}/stop`, "POST").then(async (r) => { await r.body?.cancel(); return r.status; }, () => 0) : null;
+              if (signal.aborted || !this.allowed()) return stopped();
+              record = await create();
+              audit("system", "engine.lost_turn", refused ?? null, { bot: bot.id, lane: work ? "work" : "chat", from, to: record.session, cancelled });
+              continue turn;
+            } else { shown = true; on(event); }
+          }
+          if (parser.terminal) {
+            if (parser.session !== record.session) { record.session = parser.session; sessions.save(record); }
+            if (parser.odd.length) audit("system", "engine.unexpected", run ?? null, { bot: bot.id, seen: parser.odd });
+            return;
+          }
         }
       }
     } catch (error) {
