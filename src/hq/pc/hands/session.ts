@@ -3,6 +3,7 @@
 // and when it last heard the heartbeat that proves his own input is being watched. It tells the rest of Tavi on
 // pcEvents "hands", and gives control back on pcEvents "hand-back" (his tap on Hand back, or his next own message).
 import type { TurnCtx } from "../../../brain/turn.js";
+import { colours } from "../../../shared/faces/shapes.js";
 import { getBot } from "../../bots.js";
 import { botTurn } from "../../toolbox/turns.js";
 import type { TurnLane } from "../../toolbox/lanes.js";
@@ -23,8 +24,24 @@ export const handsTiming = {
   requestMs: 20_000,
   /** How often the sign's minutes are brought up to date. */
   signMs: 30_000,
+  /** After an input action, how long the glow round the screen keeps pulsing before it settles. */
+  actingMs: 3_000,
 };
 export const MAX_STARTS = 3;
+
+/** The glow's colour when the bot's colour is not one Tavi knows: the old frame's orange. */
+export const GLOW_ORANGE = "#f28c28";
+/**
+ * The glow round the screen takes the bot's own colour, as "#rrggbb": halfway between the two shades of its look's colour
+ * (shared/faces/shapes.ts), which reads on a dark screen and a light one alike (orange comes out at the old frame's
+ * orange, near enough). A colour it does not know keeps the old orange.
+ */
+export function glowColour(name: unknown): string {
+  if (typeof name !== "string" || !Object.hasOwn(colours, name)) return GLOW_ORANGE;
+  const [base, tint] = colours[name as keyof typeof colours];
+  const half = (i: number) => Math.round((parseInt(base.slice(i, i + 2), 16) + parseInt(tint.slice(i, i + 2), 16)) / 2).toString(16).padStart(2, "0");
+  return `#${half(1)}${half(3)}${half(5)}`;
+}
 
 /** How Tavi's own windows are known: its desktop program, or a browser showing a page called Tavi. */
 export const TAVI_WINDOWS = {
@@ -62,10 +79,31 @@ export class HandsSession {
   private offClose: () => void = () => {};
   private signTimer?: ReturnType<typeof setInterval>;
   private published = "";
+  /** An input action ended less than handsTiming.actingMs ago, and the one timer that ends that. */
+  private recent = false;
+  private quiet?: ReturnType<typeof setTimeout>;
 
   constructor(readonly grant: Grant) { this.bot = grant.bot; }
 
   get ownerHasControl() { return this.takenSeq > this.handedSeq; }
+
+  /** The bot is acting: an input action is under way or ended moments ago (a look is not one), and he has not taken
+   *  over. The glow round the screen pulses gently while it is. */
+  get acting() { return !this.stopped && !this.ownerHasControl && (this.driving || this.recent); }
+
+  /** Starts or ends the moments after an action; when they end, the sign is brought up to date so the pulse stops. */
+  private settle(recent: boolean) {
+    if (this.quiet) { clearTimeout(this.quiet); this.quiet = undefined; }
+    this.recent = recent && !this.stopped;
+    if (!this.recent) return;
+    this.quiet = setTimeout(() => {
+      this.quiet = undefined;
+      const was = this.acting;
+      this.recent = false;
+      if (this.acting !== was) this.sign();
+    }, handsTiming.actingMs);
+    this.quiet.unref?.();
+  }
 
   /** One action at a time: a second waits for the first to finish. */
   exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -98,7 +136,7 @@ export class HandsSession {
     if (seq <= this.takenSeq) return;
     const had = this.ownerHasControl;
     this.takenSeq = seq;
-    if (this.ownerHasControl !== had) { this.publish(); this.sign(); }
+    if (this.ownerHasControl !== had) { this.settle(false); this.publish(); this.sign(); }
   }
 
   /**
@@ -111,6 +149,7 @@ export class HandsSession {
     if (seq > this.takenSeq) { this.took(seq); return; }
     if (this.ownerHasControl || this.handingBack > 0) return;
     this.handedSeq = Math.min(this.handedSeq, seq - 1);
+    this.settle(false);
     this.publish();
     this.sign();
   }
@@ -129,9 +168,18 @@ export class HandsSession {
   }
 
   setLocked(locked: boolean) { if (this.locked !== locked) { this.locked = locked; this.publish(); } }
+  /** An input action starts (true) or ends (false), on a screen when it is known. The sign is brought up to date when the
+   *  screen it is on changes, or when the bot starts or stops acting. */
   setDriving(driving: boolean, screen?: number) {
-    if (screen !== undefined && screen !== this.lastScreen) { this.lastScreen = screen; this.sign(); }
-    if (this.driving !== driving) { this.driving = driving; this.publish(); }
+    const was = this.acting;
+    const moved = screen !== undefined && screen !== this.lastScreen;
+    if (moved) this.lastScreen = screen;
+    if (this.driving !== driving) {
+      this.driving = driving;
+      this.settle(!driving && !this.ownerHasControl);
+      this.publish();
+    }
+    if (moved || this.acting !== was) this.sign();
   }
 
   /** The helper's screens and their mark. A changed layout forgets which screens the bot has looked at. */
@@ -194,15 +242,17 @@ export class HandsSession {
     pcEvents.emit("hands", state);
   }
 
-  /** The sign on his screen: on the screen last driven (or the main one), with a frame round it once the bot has used it. */
+  /** The sign on his screen: on the screen last driven (or the main one), with a glow in the bot's colour round it once
+   *  the bot has used it, pulsing while the bot is acting. */
   sign() {
     if (this.stopped || !this.client) return;
     const s = this.screens.find((x) => x.n === (this.lastScreen ?? 1)) ?? this.screens[0];
     if (!s) return;
-    let name = this.bot;
-    try { name = getBot(this.bot)?.name ?? this.bot; } catch { /* the name is only for the sign */ }
+    let name = this.bot, colour = GLOW_ORANGE;
+    try { const bot = getBot(this.bot); name = bot?.name ?? this.bot; colour = glowColour(bot?.look?.colour); } catch { /* the name and colour are only for the sign */ }
     const rect = { left: s.left, top: s.top, width: s.width, height: s.height, dpi: s.dpi };
-    void this.request({ op: "sign", text: W.signWords(name, this.grant.until, handsTiming.now(), this.ownerHasControl), at: rect, frame: this.lastScreen ? rect : null });
+    void this.request({ op: "sign", text: W.signWords(name, this.grant.until, handsTiming.now(), this.ownerHasControl), at: rect, frame: this.lastScreen ? rect : null,
+      colour, acting: this.acting });
   }
 
   // ---------------- starting and stopping ----------------
@@ -243,6 +293,7 @@ export class HandsSession {
   private end() {
     this.offClose();
     if (this.signTimer) clearInterval(this.signTimer);
+    this.settle(false);
     if (sessions.get(this.grant.id) === this) sessions.delete(this.grant.id);
     this.driving = false;
     this.publish();

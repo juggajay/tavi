@@ -43,6 +43,10 @@ namespace TaviHands
     [StructLayout(LayoutKind.Explicit)] public struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
     [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public INPUTUNION u; }
     [StructLayout(LayoutKind.Sequential)] public struct MSLLHOOKSTRUCT { public POINT pt; public uint mouseData; public uint flags; public uint time; public IntPtr dwExtraInfo; }
+    [StructLayout(LayoutKind.Sequential)] public struct SIZE { public int cx; public int cy; }
+    [StructLayout(LayoutKind.Sequential)] public struct BLENDFUNCTION { public byte BlendOp; public byte BlendFlags; public byte SourceConstantAlpha; public byte AlphaFormat; }
+    [StructLayout(LayoutKind.Sequential)]
+    public struct BITMAPINFOHEADER { public int biSize; public int biWidth; public int biHeight; public short biPlanes; public short biBitCount; public int biCompression; public int biSizeImage; public int biXPelsPerMeter; public int biYPelsPerMeter; public int biClrUsed; public int biClrImportant; }
 
     public static class Native
     {
@@ -91,6 +95,17 @@ namespace TaviHands
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
         [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+        [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
+        // The glow round the screen: each strip's own see-through pixels, its brightness while it pulses, the pill kept in front.
+        [DllImport("user32.dll")] public static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT dst, ref SIZE size, IntPtr hdcSrc, ref POINT src, uint key, ref BLENDFUNCTION blend, uint flags);
+        [DllImport("user32.dll", EntryPoint = "UpdateLayeredWindow")] public static extern bool UpdateLayeredAlpha(IntPtr hwnd, IntPtr hdcDst, IntPtr dst, IntPtr size, IntPtr hdcSrc, IntPtr src, uint key, ref BLENDFUNCTION blend, uint flags);
+        [DllImport("user32.dll")] public static extern bool SystemParametersInfoW(uint action, uint param, out bool value, uint ini);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+        [DllImport("user32.dll")] public static extern int SetWindowLongW(IntPtr hwnd, int index, int value);
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+        [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr hdc);
+        [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER info, uint usage, out IntPtr bits, IntPtr section, uint offset);
     }
 
     /** One monitor in real pixels. */
@@ -107,13 +122,176 @@ namespace TaviHands
         }
     }
 
+    /** One strip of the glow: where it sits in the frame, and its pixels (premultiplied 32-bit ARGB, top row first). */
+    public class GlowStrip
+    {
+        public int Left; public int Top; public int Width; public int Height; public int[] Pixels;
+        public GlowStrip(int left, int top, int width, int height) { Left = left; Top = top; Width = width; Height = height; Pixels = new int[width * height]; }
+    }
+
+    /**
+     * The glow round the screen being driven, worked out from plain numbers only (the self-test and the preview script
+     * run it too; nothing here shows anything): the bot's colour, strongest at the very edge and fading to nothing about
+     * 40 px in, more on a screen with higher scaling. Four strips that never overlap: the top and bottom run the full
+     * width and the sides fit between them. Every pixel's strength comes from its distance to the nearest edge, so where
+     * strips meet there is no seam, no gap and no doubled corner.
+     */
+    public static class Glow
+    {
+        /** The colour when none is given, or one that is not exactly "#rrggbb": the frame's old orange. */
+        public const int ORANGE = 0xF28C28;
+        /** Its strength at the very edge, of 255. */
+        public const int PEAK = 210;
+        /** How far in it fades to nothing, in pixels at 100% scaling. */
+        public const int DEPTH = 40;
+        /** The pulse: one slow breath every 2.4 seconds, about 15 steps a second, between 55% and all of it. */
+        public const int PERIOD_MS = 2400, TICK_MS = 66;
+        public const double LOW = 0.55;
+
+        /** "#rrggbb" exactly (either case), else the old orange. */
+        public static int Colour(string text)
+        {
+            if (text == null || text.Length != 7 || text[0] != '#') return ORANGE;
+            int value = 0;
+            for (int i = 1; i < 7; i++)
+            {
+                char c = text[i];
+                int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+                if (digit < 0) return ORANGE;
+                value = value * 16 + digit;
+            }
+            return value;
+        }
+
+        /** How far in the glow fades to nothing on a frame this size: scaled with the screen, at most a fifth of its shorter side. */
+        public static int Reach(int width, int height, int dpi)
+        {
+            int reach = (int)Math.Round(DEPTH * Math.Max(1.0, dpi / 96.0));
+            return Math.Max(1, Math.Min(reach, Math.Min(width, height) / 5));
+        }
+
+        /** How deep each strip is: a little more than the reach, so the rounded inner corners fit inside the strips too. */
+        public static int Depth(int width, int height, int dpi)
+        {
+            return (int)Math.Ceiling(Reach(width, height, dpi) * CORNER) + 1;
+        }
+
+        /** 2^(1/4): on a corner's diagonal the distance From() gives is the nearer edge's divided by this. */
+        public const double CORNER = 1.189207115002721;
+
+        /**
+         * A pixel's distance from the edge, from its distances to the nearest side (dx) and to the nearest top or bottom
+         * (dy): the nearer of the two along the edges, blended near a corner (1 / (1/dx^4 + 1/dy^4)^(1/4)) so the glow's
+         * inner corner is gently rounded. The plain nearer of the two leaves a visible crease along each corner's diagonal.
+         * It is never further than the nearer of the two, and never nearer than 84% of it.
+         */
+        public static double From(int dx, int dy)
+        {
+            if (dx <= 0 || dy <= 0) return 0;
+            double x = dx, y = dy;
+            return x * y / Math.Sqrt(Math.Sqrt(x * x * x * x + y * y * y * y));
+        }
+
+        /** Its strength at a distance from the edge, of 255: PEAK at the edge, easing out to nothing at the reach. */
+        public static int Strength(double from, int reach)
+        {
+            if (from <= 0) return PEAK;
+            if (from >= reach) return 0;
+            double left = 1 - from / reach;
+            return (int)Math.Round(PEAK * left * left);
+        }
+
+        /** The four strips (top, bottom, left, right) for a frame of this size, placed from the frame's top left. */
+        public static GlowStrip[] Paint(int colour, int width, int height, int dpi)
+        {
+            if (width < 8 || height < 8) throw new ArgumentException("frame");
+            int reach = Reach(width, height, dpi), d = Depth(width, height, dpi);
+            int r = (colour >> 16) & 255, g = (colour >> 8) & 255, b = colour & 255;
+            var strips = new GlowStrip[] { new GlowStrip(0, 0, width, d), new GlowStrip(0, height - d, width, d), new GlowStrip(0, d, d, height - 2 * d), new GlowStrip(width - d, d, d, height - 2 * d) };
+            foreach (GlowStrip s in strips)
+                for (int y = 0; y < s.Height; y++)
+                {
+                    int fy = s.Top + y, dy = Math.Min(fy, height - 1 - fy);
+                    for (int x = 0; x < s.Width; x++)
+                    {
+                        int fx = s.Left + x, dx = Math.Min(fx, width - 1 - fx);
+                        // Far enough from both a side and the top or bottom: nothing (no need to work it out).
+                        int a = Math.Min(dx, dy) >= reach * CORNER ? 0 : Strength(From(dx, dy), reach);
+                        s.Pixels[y * s.Width + x] = (a << 24) | (((r * a + 127) / 255) << 16) | (((g * a + 127) / 255) << 8) | ((b * a + 127) / 255);
+                    }
+                }
+            return strips;
+        }
+
+        /** The pulse's strength at a moment of its breath, of 255: all of it at the start and the end, LOW halfway. */
+        public static byte Level(int ms)
+        {
+            double phase = (double)(((ms % PERIOD_MS) + PERIOD_MS) % PERIOD_MS) / PERIOD_MS;
+            return (byte)Math.Round(255 * (LOW + (1 - LOW) * (0.5 + 0.5 * Math.Cos(2 * Math.PI * phase))));
+        }
+
+        /** What is wrong with the glow for a frame, in a few words, or "" when nothing is. The self-test and the preview use it. */
+        public static string Problem(int colour, int width, int height, int dpi)
+        {
+            GlowStrip[] s = Paint(colour, width, height, dpi);
+            int d = Depth(width, height, dpi);
+            if (s.Length != 4) return "not four strips";
+            int[][] sizes = { new int[] { 0, 0, width, d }, new int[] { 0, height - d, width, d }, new int[] { 0, d, d, height - 2 * d }, new int[] { width - d, d, d, height - 2 * d } };
+            long area = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                if (s[i].Left != sizes[i][0] || s[i].Top != sizes[i][1] || s[i].Width != sizes[i][2] || s[i].Height != sizes[i][3]) return "strip " + i + " in the wrong place";
+                if (s[i].Pixels.Length != s[i].Width * s[i].Height) return "strip " + i + " has the wrong number of pixels";
+                area += (long)s[i].Width * s[i].Height;
+            }
+            if (area != (long)width * height - (long)(width - 2 * d) * (height - 2 * d)) return "the strips overlap or leave a gap";
+            int r = (colour >> 16) & 255, g = (colour >> 8) & 255, b = colour & 255, top = 0;
+            foreach (GlowStrip strip in s)
+                foreach (int p in strip.Pixels)
+                {
+                    int a = (p >> 24) & 255;
+                    if (((p >> 16) & 255) != (r * a + 127) / 255 || ((p >> 8) & 255) != (g * a + 127) / 255 || (p & 255) != (b * a + 127) / 255) return "a pixel is not premultiplied";
+                    top = Math.Max(top, a);
+                }
+            Func<int, int, int, int> alpha = delegate(int i, int x, int y) { return (s[i].Pixels[y * s[i].Width + x] >> 24) & 255; };
+            int mid = width / 2;
+            // Nowhere, corners included, is stronger than the middle of an edge.
+            if (alpha(0, mid, 0) != top || top < 200 || top > 220) return "not strongest at the very edge";
+            for (int y = 1; y < d; y++) if (alpha(0, mid, y) > alpha(0, mid, y - 1)) return "stronger further in";
+            // Nothing at all where the strips meet the middle of the screen (no line where the glow stops).
+            for (int x = d - 1; x <= width - d; x++) if (alpha(0, x, d - 1) != 0 || alpha(1, x, 0) != 0) return "not nothing where the glow meets the middle";
+            for (int y = 0; y < height - 2 * d; y++) if (alpha(2, d - 1, y) != 0 || alpha(3, 0, y) != 0) return "not nothing where the glow meets the middle";
+            for (int k = 0; k < d; k++)
+            {
+                // The very corner is as strong as the edge, no more and no less: no doubled square and no gap.
+                if (alpha(0, k, 0) != top || alpha(0, 0, k) != top || alpha(1, k, d - 1) != top || alpha(3, d - 1, k) != top) return "a corner not as strong as the edge";
+                // Inside, it is gently rounded, never doubled: on the diagonal at most a tenth of the edge's strength more
+                // than the straight edge at the same depth.
+                if (alpha(0, k, k) > alpha(0, mid, k) + PEAK / 10) return "a corner much stronger than the edge (" + alpha(0, k, k) + " to " + alpha(0, mid, k) + " at " + k + ")";
+            }
+            // Where a side strip meets the top or bottom one, the change from one pixel to the next is no bigger than just
+            // before it: no step, no gap.
+            Func<int, int, int> step = delegate(int one, int next) { return Math.Abs(one - next); };
+            for (int x = 0; x < d; x++)
+                if (step(alpha(0, x, d - 1), alpha(2, x, 0)) > step(alpha(0, x, d - 2), alpha(0, x, d - 1)) + 1
+                    || step(alpha(1, x, 0), alpha(2, x, height - 2 * d - 1)) > step(alpha(1, x, 1), alpha(1, x, 0)) + 1
+                    || step(alpha(0, width - 1 - x, d - 1), alpha(3, d - 1 - x, 0)) > step(alpha(0, width - 1 - x, d - 2), alpha(0, width - 1 - x, d - 1)) + 1)
+                    return "a step where strips meet";
+            return "";
+        }
+    }
+
     /** A window of the sign: click-through, never focused, on top, and kept out of screenshots. */
     public class SignForm : Form
     {
         public bool Excluded;
-        public SignForm()
+        public SignForm() : this(0.92) { }
+        /** At 1 the window's see-through comes from its own pixels instead (the glow's strips), and Opacity is never set:
+         *  Windows does not take both kinds on one window. */
+        protected SignForm(double opacity)
         {
-            FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual; Opacity = 0.92;
+            FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
+            if (opacity < 1) Opacity = opacity;
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams
@@ -129,12 +307,104 @@ namespace TaviHands
         }
     }
 
-    /** The sign: a pill while full hands is open, and a frame round the screen being driven. */
+    /**
+     * One strip of the glow: a sign window shown with its own see-through pixels (UpdateLayeredWindow), so it never sets
+     * Opacity. If Windows will not take its pixels, it becomes the old thin solid strip instead, in the same colour.
+     */
+    public class GlowForm : SignForm
+    {
+        const uint ULW_ALPHA = 2;
+        public bool Solid;
+        public GlowForm() : base(1.0) { }
+
+        static BLENDFUNCTION Blend(byte level)
+        {
+            // AC_SRC_OVER, with the pixels' own alpha (AC_SRC_ALPHA), all of them at the pulse's strength
+            var b = new BLENDFUNCTION(); b.BlendOp = 0; b.BlendFlags = 0; b.SourceConstantAlpha = level; b.AlphaFormat = 1;
+            return b;
+        }
+
+        /** Its pixels, put at (left, top) on the desktop at this strength of the pulse. False when Windows would not take them. */
+        public bool Put(GlowStrip s, int left, int top, byte level)
+        {
+            if (Solid) return false;
+            var to = new POINT(); to.X = left + s.Left; to.Y = top + s.Top;
+            IntPtr dc = Native.CreateCompatibleDC(IntPtr.Zero), bitmap = IntPtr.Zero, old = IntPtr.Zero;
+            bool done = false;
+            try
+            {
+                if (dc == IntPtr.Zero) return false;
+                var info = new BITMAPINFOHEADER();
+                info.biSize = Marshal.SizeOf(typeof(BITMAPINFOHEADER)); info.biWidth = s.Width; info.biHeight = -s.Height; info.biPlanes = 1; info.biBitCount = 32;
+                IntPtr bits;
+                bitmap = Native.CreateDIBSection(dc, ref info, 0, out bits, IntPtr.Zero, 0);
+                if (bitmap == IntPtr.Zero || bits == IntPtr.Zero) return false;
+                Marshal.Copy(s.Pixels, 0, bits, s.Pixels.Length);
+                old = Native.SelectObject(dc, bitmap);
+                var size = new SIZE(); size.cx = s.Width; size.cy = s.Height;
+                var from = new POINT();
+                var blend = Blend(level);
+                done = Native.UpdateLayeredWindow(Handle, IntPtr.Zero, ref to, ref size, dc, ref from, 0, ref blend, ULW_ALPHA);
+            }
+            finally
+            {
+                // Windows keeps its own copy of the pixels: these go at once.
+                if (old != IntPtr.Zero) Native.SelectObject(dc, old);
+                if (bitmap != IntPtr.Zero) Native.DeleteObject(bitmap);
+                if (dc != IntPtr.Zero) Native.DeleteDC(dc);
+            }
+            if (!done) return false;
+            // UpdateLayeredWindow moved and sized the window without WinForms knowing (and setting Bounds now would ask
+            // Windows for no change, which it ignores): WinForms reads where the window really is.
+            UpdateBounds();
+            // It was kept out of screenshots when it was made. If painting it this way undid that, the sign is hidden for
+            // each picture instead.
+            uint affinity;
+            if (!Native.GetWindowDisplayAffinity(Handle, out affinity) || affinity != 0x11) Excluded = false;
+            return true;
+        }
+
+        /** The pulse: the same pixels, all a little fainter or stronger. */
+        public void Fade(byte level)
+        {
+            if (Solid) return;
+            var blend = Blend(level);
+            Native.UpdateLayeredAlpha(Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, ref blend, ULW_ALPHA);
+        }
+
+        /** The old thin solid strip, in the bot's colour: when the glow could not be painted. */
+        public void MakeSolid(Color colour, Rectangle bounds)
+        {
+            if (!Solid)
+            {
+                Solid = true;
+                if (Visible) Hide();
+                // Out of layered painting and back in: only then does Windows let Opacity (SetLayeredWindowAttributes) show it.
+                int ex = Native.GetWindowLongW(Handle, -20);
+                Native.SetWindowLongW(Handle, -20, ex & ~0x80000);
+                Native.SetWindowLongW(Handle, -20, ex | 0x80000);
+                Opacity = 0.92;
+                Excluded = Native.SetWindowDisplayAffinity(Handle, 0x11);
+            }
+            BackColor = colour;
+            Bounds = bounds;
+        }
+    }
+
+    /** The sign: a pill while full hands is open, and a glow in the bot's colour round the screen being driven. */
     public class Sign
     {
-        SignForm pill; Label label; SignForm[] edges; Thread thread;
+        SignForm pill; Label label; GlowForm[] edges; Thread thread;
         readonly ManualResetEvent ready = new ManualResetEvent(false);
         List<Form> hiddenForCapture = new List<Form>();
+        // The glow as last painted (painted again only when the screen, its scaling or the colour changes), whether it
+        // had to fall back to the old solid strips, and its pulse: where it is in its breath and its strength now.
+        Rectangle painted = Rectangle.Empty;
+        int paintedDpi, paintedColour = -1;
+        bool solid, pulsing;
+        System.Windows.Forms.Timer pulse;
+        int phase, lastTick;
+        byte level = 255;
 
         public bool Excluded
         {
@@ -173,8 +443,11 @@ namespace TaviHands
             label.AutoSize = false; label.Dock = DockStyle.Fill; label.TextAlign = ContentAlignment.MiddleCenter;
             label.ForeColor = Color.White; label.BackColor = pill.BackColor;
             pill.Controls.Add(label);
-            edges = new SignForm[4];
-            for (int i = 0; i < 4; i++) { edges[i] = new SignForm(); edges[i].BackColor = Color.FromArgb(242, 140, 40); }
+            edges = new GlowForm[4];
+            for (int i = 0; i < 4; i++) edges[i] = new GlowForm();
+            pulse = new System.Windows.Forms.Timer();
+            pulse.Interval = Glow.TICK_MS;
+            pulse.Tick += delegate { Breathe(); };
             // Create every window now, so each is kept out of screenshots before it is ever shown.
             IntPtr made = pill.Handle;
             foreach (SignForm e in edges) made = e.Handle;
@@ -182,12 +455,14 @@ namespace TaviHands
             Application.Run();
         }
 
-        public void Show(string text, Rectangle at, int dpi, Rectangle frame)
+        /** The pill's words where "at" says; the glow round "frame" (none when it is empty) in the bot's colour, pulsing
+         *  gently while the bot is acting and still otherwise. */
+        public void Show(string text, Rectangle at, int dpi, Rectangle frame, int frameDpi, int colour, bool acting)
         {
             if (pill == null) return;
             pill.Invoke((MethodInvoker)delegate
             {
-                if (string.IsNullOrEmpty(text)) { pill.Hide(); foreach (SignForm e in edges) e.Hide(); return; }
+                if (string.IsNullOrEmpty(text)) { pill.Hide(); HideGlow(); return; }
                 float scale = Math.Max(1f, dpi / 96f);
                 label.Font = new Font("Segoe UI", 13f * scale, GraphicsUnit.Pixel);
                 label.Text = text;
@@ -201,14 +476,104 @@ namespace TaviHands
                     pill.Region = new Region(path);
                 }
                 if (!pill.Visible) pill.Show();
-                if (frame.Width <= 0 || frame.Height <= 0) { foreach (SignForm e in edges) e.Hide(); return; }
-                int t = Math.Max(3, (int)(4 * scale));
-                edges[0].Bounds = new Rectangle(frame.Left, frame.Top, frame.Width, t);
-                edges[1].Bounds = new Rectangle(frame.Left, frame.Bottom - t, frame.Width, t);
-                edges[2].Bounds = new Rectangle(frame.Left, frame.Top, t, frame.Height);
-                edges[3].Bounds = new Rectangle(frame.Right - t, frame.Top, t, frame.Height);
-                foreach (SignForm e in edges) if (!e.Visible) e.Show();
+                if (frame.Width <= 0 || frame.Height <= 0) { HideGlow(); return; }
+                ShowGlow(frame, frameDpi, colour, acting);
             });
+        }
+
+        void ShowGlow(Rectangle frame, int dpi, int colour, bool acting)
+        {
+            if (!solid && (frame != painted || dpi != paintedDpi || colour != paintedColour))
+            {
+                painted = Rectangle.Empty;
+                bool ok;
+                try
+                {
+                    GlowStrip[] strips = Glow.Paint(colour, frame.Width, frame.Height, dpi);
+                    ok = true;
+                    for (int i = 0; i < 4 && ok; i++) ok = edges[i].Put(strips[i], frame.Left, frame.Top, level);
+                }
+                catch (Exception) { ok = false; }
+                if (ok) { painted = frame; paintedDpi = dpi; paintedColour = colour; }
+                else solid = true;
+            }
+            if (solid)
+            {
+                // The glow could not be painted: the old thin strips, in the bot's colour, rather than nothing.
+                StopPulse();
+                int t = Math.Max(3, (int)(4 * Math.Max(1f, dpi / 96f)));
+                Color c = Color.FromArgb((colour >> 16) & 255, (colour >> 8) & 255, colour & 255);
+                edges[0].MakeSolid(c, new Rectangle(frame.Left, frame.Top, frame.Width, t));
+                edges[1].MakeSolid(c, new Rectangle(frame.Left, frame.Bottom - t, frame.Width, t));
+                edges[2].MakeSolid(c, new Rectangle(frame.Left, frame.Top, t, frame.Height));
+                edges[3].MakeSolid(c, new Rectangle(frame.Right - t, frame.Top, t, frame.Height));
+            }
+            bool shown = false;
+            foreach (GlowForm e in edges) if (!e.Visible) { e.Show(); shown = true; }
+            if (shown) PillInFront();
+            if (!solid) Pulse(acting && AnimationsOn());
+        }
+
+        void HideGlow()
+        {
+            foreach (GlowForm e in edges) e.Hide();
+            StopPulse();
+        }
+
+        /** The glow's top strip reaches under the pill: the pill stays in front of it. */
+        void PillInFront()
+        {
+            // HWND_TOPMOST; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER: only its place in the pile changes
+            if (pill.Visible) Native.SetWindowPos(pill.Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200);
+        }
+
+        /** Windows' own setting for animations (Settings, Accessibility, Visual effects): off, or unknown, and it stays still. */
+        static bool AnimationsOn()
+        {
+            bool on;
+            try { return Native.SystemParametersInfoW(0x1042, 0, out on, 0) && on; } catch (Exception) { return false; }
+        }
+
+        /** Start the pulse, or let it finish: it rises back to full strength along its own curve, never with a jump. */
+        void Pulse(bool on)
+        {
+            if (on)
+            {
+                pulsing = true;
+                if (!pulse.Enabled) { phase = 0; lastTick = Environment.TickCount; pulse.Start(); }
+                return;
+            }
+            if (!pulsing) return;
+            pulsing = false;
+            // On its way down: turn round here, at the same strength, and rise from it.
+            int p = phase % Glow.PERIOD_MS;
+            phase = p < Glow.PERIOD_MS / 2 ? Glow.PERIOD_MS - p : p;
+        }
+
+        void Breathe()
+        {
+            int now = Environment.TickCount, step = unchecked(now - lastTick);
+            lastTick = now;
+            // A late tick moves it on by two at most: slower for a moment, never a jump.
+            phase += Math.Max(0, Math.Min(step, 2 * Glow.TICK_MS));
+            if (!pulsing && phase >= Glow.PERIOD_MS) { pulse.Stop(); phase = 0; SetLevel(255); return; }
+            if (pulsing) phase %= Glow.PERIOD_MS;
+            SetLevel(Glow.Level(phase));
+        }
+
+        void StopPulse()
+        {
+            pulsing = false;
+            if (pulse != null) pulse.Stop();
+            phase = 0;
+            SetLevel(255);
+        }
+
+        void SetLevel(byte value)
+        {
+            if (value == level) return;
+            level = value;
+            foreach (GlowForm e in edges) e.Fade(value);
         }
 
         /** Only when Windows could not keep the sign out of screenshots: hide it while one is taken. */
@@ -228,13 +593,18 @@ namespace TaviHands
         public void ShowAfterCapture()
         {
             if (pill == null) return;
-            pill.Invoke((MethodInvoker)delegate { foreach (Form f in hiddenForCapture) f.Show(); hiddenForCapture.Clear(); });
+            pill.Invoke((MethodInvoker)delegate
+            {
+                foreach (Form f in hiddenForCapture) f.Show();
+                if (hiddenForCapture.Count > 0) PillInFront();
+                hiddenForCapture.Clear();
+            });
         }
 
         public void Close()
         {
             if (pill == null) return;
-            try { pill.Invoke((MethodInvoker)delegate { Application.ExitThread(); }); } catch (Exception) { }
+            try { pill.Invoke((MethodInvoker)delegate { if (pulse != null) pulse.Stop(); Application.ExitThread(); }); } catch (Exception) { }
         }
     }
 
@@ -1262,11 +1632,16 @@ namespace TaviHands
         static Dictionary<string, object> SignOp(Dictionary<string, object> req)
         {
             if (sign == null) { sign = new Sign(); sign.Start(); }
-            object at, frame;
+            object at, frame, acting;
             req.TryGetValue("at", out at);
             req.TryGetValue("frame", out frame);
+            req.TryGetValue("acting", out acting);
             var a = at as Dictionary<string, object>;
-            sign.Show(Str(req, "text"), RectOf(a), a == null ? 96 : Num(a, "dpi"), RectOf(frame as Dictionary<string, object>));
+            var f = frame as Dictionary<string, object>;
+            int dpi = a == null ? 96 : Num(a, "dpi");
+            // The bot's colour only as "#rrggbb", else the old orange; "acting" only as true.
+            sign.Show(Str(req, "text"), RectOf(a), dpi, RectOf(f), f != null && f.ContainsKey("dpi") ? Num(f, "dpi") : dpi,
+                Glow.Colour(Str(req, "colour")), acting is bool && (bool)acting);
             var r = Ok(); r["excluded"] = sign.Excluded;
             return r;
         }
@@ -1419,6 +1794,30 @@ namespace TaviHands
             check("Tavi's window across the picture's edge is cut to it", parts.Count == 2 && parts[1] == new Rectangle(0, 700, 150, 100));
             List<Rectangle> left = CoverRects(new List<Rectangle> { new Rectangle(-1800, -200, 400, 300) }, -1920, -300, 1920, 1080);
             check("Tavi's window on a screen left of and above the main one", left.Count == 1 && left[0] == new Rectangle(120, 100, 400, 300));
+
+            // The glow round the screen being driven, painted for made-up screens (painted only: nothing is shown).
+            check("glow colour: exactly #rrggbb, in either case", Glow.Colour("#2876c8") == 0x2876C8 && Glow.Colour("#E96324") == 0xE96324 && Glow.Colour("#000000") == 0 && Glow.Colour("#FfFfFf") == 0xFFFFFF);
+            bool refused = true;
+            foreach (string bad in new string[] { null, "", "#", "2876c8", "#2876c", "#2876c80", " #2876c8", "#2876c8 ", "#gg76c8", "#2876c٨", "#+12345", "#-12345", "red", "rgb(1,2,3)", "##2876c" })
+                if (Glow.Colour(bad) != Glow.ORANGE) refused = false;
+            check("glow colour: anything else is the old orange", refused && Glow.ORANGE == 0xF28C28);
+            check("glow fades over 40 pixels at 100% and 80 at 200%", Glow.Reach(1920, 1080, 96) == 40 && Glow.Reach(3840, 2160, 192) == 80 && Glow.Reach(1920, 1080, 72) == 40 && Glow.Reach(100, 60, 192) == 12);
+            check("glow strongest at the edge, nothing at its reach", Glow.Strength(0, 40) == Glow.PEAK && Glow.Strength(39.5, 40) == 0 && Glow.Strength(40, 40) == 0 && Glow.Strength(20, 40) < Glow.PEAK / 3 && Glow.PEAK >= 200 && Glow.PEAK <= 220);
+            int[][] frames = { new int[] { 1920, 1080, 96 }, new int[] { 3840, 2160, 192 }, new int[] { 1440, 2560, 120 }, new int[] { 1366, 768, 144 } };
+            foreach (int[] f in frames)
+            {
+                string problem = Glow.Problem(0x526D88, f[0], f[1], f[2]);
+                check("glow on a " + f[0] + "x" + f[1] + " screen at " + (f[2] * 100 / 96) + "%" + (problem.Length > 0 ? ": " + problem : ""), problem.Length == 0);
+            }
+            check("glow in the old orange too", Glow.Problem(Glow.ORANGE, 1920, 1080, 96).Length == 0);
+            int lowest = 255, steepest = 0;
+            for (int ms = 0; ms <= 2 * Glow.PERIOD_MS; ms++)
+            {
+                lowest = Math.Min(lowest, Glow.Level(ms));
+                steepest = Math.Max(steepest, Math.Abs(Glow.Level(ms + Glow.TICK_MS) - Glow.Level(ms)));
+            }
+            check("pulse: from all of it down to 55% and back every 2.4 seconds", Glow.Level(0) == 255 && Glow.Level(Glow.PERIOD_MS) == 255 && Glow.Level(Glow.PERIOD_MS / 2) == 140 && lowest == 140 && Glow.Level(-Glow.PERIOD_MS / 2) == 140);
+            check("pulse: never more than a small step at a time (no flashing)", steepest <= 11 && Glow.TICK_MS >= 60 && Glow.TICK_MS <= 70 && Glow.PERIOD_MS == 2400);
 
             var report = new Dictionary<string, object>();
             report["selftest"] = all ? "ok" : "failed";

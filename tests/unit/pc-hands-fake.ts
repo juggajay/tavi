@@ -1,7 +1,7 @@
 // A made-up screen helper for the hands' tests: it answers the JSON lines the real one would, from scripted made-up
 // screens, windows and a made-up picture. It never captures, moves, presses or lists anything real. It also checks what
 // Tavi sends it: only plain ASCII lines, only points on a monitor, typing in pieces of at most 20 characters, picture
-// sizes within the limits.
+// sizes within the limits, and a sign with its glow's colour as "#rrggbb" and whether the bot is acting.
 import assert from "node:assert/strict";
 import { z } from "zod";
 import type { TurnCtx } from "../../src/brain/turn.js";
@@ -33,9 +33,9 @@ type Reply = Record<string, unknown>;
 export const CLOSED_WORDS = "Access to his PC is closed. If he asked for something there, call pc_ask_for_access with the level and why. Nothing was done.";
 export type RecordLine = { tool: string; kind: Kind; words: string; done?: { ok: boolean; words?: string } };
 
-/** A small stand-in for the switch (track A's): one grant for "pebble", a record kept in memory, and close causes. */
-export function fakeAccess(log: string[] = []) {
-  let grant: Grant | null = { id: "grant-1", bot: "pebble", level: 3, openedAt: Date.now(), until: Date.now() + 42 * 60_000, from: "pc" };
+/** A small stand-in for the switch (track A's): one grant for "pebble" (or the bot given), a record kept in memory, and close causes. */
+export function fakeAccess(log: string[] = [], bot = "pebble") {
+  let grant: Grant | null = { id: "grant-1", bot, level: 3, openedAt: Date.now(), until: Date.now() + 42 * 60_000, from: "pc" };
   const lines: RecordLine[] = [];
   const closers = new Set<(g: Grant, why: Closed) => void>();
   const access: PcAccess = {
@@ -59,7 +59,7 @@ export function fakeAccess(log: string[] = []) {
     access, lines, closers,
     get grant() { return grant; },
     close(why: Closed = "owner") { const g = grant; grant = null; if (g) for (const fn of [...closers]) fn(g, why); },
-    open(level: Level = 3, id = `grant-${Math.random().toString(36).slice(2, 8)}`) { grant = { id, bot: "pebble", level, openedAt: Date.now(), until: Date.now() + 15 * 60_000, from: "pc" }; },
+    open(level: Level = 3, id = `grant-${Math.random().toString(36).slice(2, 8)}`) { grant = { id, bot, level, openedAt: Date.now(), until: Date.now() + 15 * 60_000, from: "pc" }; },
   };
 }
 
@@ -95,7 +95,7 @@ export class FakeHelper {
   typed = "";
   pressed: string[][] = [];
   opened: string[] = [];
-  signs: { text: unknown; frame: unknown }[] = [];
+  signs: { text: unknown; frame: unknown; colour: unknown; acting: unknown }[] = [];
   /** A test's own answer for a request, or nothing for the usual one. */
   onRequest?: (req: Req) => Reply | null | undefined;
   /** Hold answers to these operations until release() is called. */
@@ -226,7 +226,10 @@ export class FakeHelper {
         this.opened.push(req.target as string);
         return { ok: true };
       }
-      case "sign": this.signs.push({ text: req.text, frame: req.frame }); return { ok: true, excluded: true };
+      case "sign":
+        assert.match(String(req.colour), /^#[0-9a-f]{6}$/, "the glow's colour is always #rrggbb");
+        assert.equal(typeof req.acting, "boolean", "and whether the bot is acting is always said");
+        this.signs.push({ text: req.text, frame: req.frame, colour: req.colour, acting: req.acting }); return { ok: true, excluded: true };
       case "hand-back": this.ownerControl = false; return { ok: true, seq: this.seq };
     }
     return { ok: false, why: "unknown" };
