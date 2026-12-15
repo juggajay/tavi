@@ -45,6 +45,9 @@ const DEFS = {
   "travel.provider": { schema: z.enum(["none", "open", "routes", "traffic"]), def: "none", raw: true },
   "recordings.program": { schema: z.string().max(500), def: "", raw: true },
   "recordings.model": { schema: z.string().max(500), def: "", raw: true },
+  /** The folder of the streaming speech model that shows a spoken message's words as he speaks (hq/dictation-live.ts);
+   *  written by scripts/get-live-dictation.mjs. Empty: no live words, and speaking a message works as before. PC only. */
+  "dictation.live_model": { schema: z.string().max(500), def: "", raw: true },
   /** The most posts X search may read in one local day (src/x/service.ts): X charges for each post read. */
   "x.daily_posts": { schema: z.number().int().min(50).max(2000), def: 300, raw: false },
   "home.shop": { schema: z.string().max(300).refine(s => { if (!s) return true; try { const u = new URL(s); return u.protocol === "https:" && u.origin === s && !u.username && !u.password && !u.port; } catch { return false; } }, "Use one secure shop site address with no path."), def: "", raw: true },
@@ -225,7 +228,7 @@ export function updateSettings(patch: Record<string, unknown>, by: By, homeAppro
     if (k === "engine.summarise_at_tokens" && by !== "local" && by !== "desktop") throw new SettingsError("When the engine summarises a long conversation can only be changed on the PC.");
     if (k === "tools.listing" && by !== "local" && by !== "desktop") throw new SettingsError("Which tools the bots are shown up front can only be changed on the PC.");
     if (!(k in DEFS)) throw new SettingsError(`Unknown setting: ${k}`);
-    if ((k.startsWith("travel.") || k.startsWith("recordings.") || k.startsWith("x.")) && by !== "local" && by !== "desktop") throw new SettingsError("Change file and travel settings yourself on the PC.");
+    if ((k.startsWith("travel.") || k.startsWith("recordings.") || k.startsWith("dictation.") || k.startsWith("x.")) && by !== "local" && by !== "desktop") throw new SettingsError("Change file and travel settings yourself on the PC.");
     if (k.startsWith("updates.") && by !== "local" && by !== "desktop") throw new SettingsError("Looking for a newer version can only be changed on the PC.");
     if (by === "remote" && !isUiKey(k)) throw new SettingsError(`${k} can only be changed on the PC.`);
     const r = DEFS[k as SettingKey].schema.safeParse(v);

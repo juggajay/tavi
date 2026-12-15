@@ -12,9 +12,9 @@ import { drafts } from "../lib/drafts";
 /** chip: what is picked in the project space, shown in the box with a way to let it go (it goes with the next message). */
 export function Composer({ bot, running, chip }: { bot: TeamBot; running: boolean; chip?: { text: string; clear: () => void } | null }) {
   const [text, edit] = useState(drafts.get(bot.id) ?? ""), [sending, busy] = useState(false);
-  const [dictationReady, readyDictation] = useState(false), [dictationState, dictationStateSet] = useState("idle"), [dictationPlaceholder, placeholderSet] = useState<string>();
-  const dictation = useRef<ReturnType<typeof import("../../shared/dictate").dictate>>(), dictationAbort = useRef<AbortController>(), focusWords = useRef(false);
-  useEffect(() => { let active = true; void fetch("/api/hq/dictation").then(r => r.ok ? r.json() : null).then(value => { if (active) readyDictation(value?.ready === true); }).catch(() => {}); return () => { active = false; }; }, []);
+  const [dictationReady, readyDictation] = useState(false), [dictationLive, liveDictation] = useState(false), [dictationState, dictationStateSet] = useState("idle"), [dictationPlaceholder, placeholderSet] = useState<string>();
+  const dictation = useRef<ReturnType<typeof import("../../shared/dictate").dictate>>(), dictationAbort = useRef<AbortController>(), focusWords = useRef(false), caretAt = useRef<number | null>(null);
+  useEffect(() => { let active = true; void fetch("/api/hq/dictation").then(r => r.ok ? r.json() : null).then(value => { if (active) { readyDictation(value?.ready === true); liveDictation(value?.live === true); } }).catch(() => {}); return () => { active = false; }; }, []);
   useEffect(() => { dictationStateSet("idle"); placeholderSet(undefined); return () => { dictationAbort.current?.abort(); }; }, [bot.id]);
   const draft = useStore(s => s.composeDraft);
   useEffect(() => { if (draft?.bot === bot.id) { edit(draft.text); set({ composeDraft: null }); input.current?.focus(); } }, [draft, bot.id]);
@@ -28,7 +28,12 @@ export function Composer({ bot, running, chip }: { bot: TeamBot; running: boolea
   useEffect(() => { if (!chatBusy) voice.current?.brainDone(); }, [chatBusy]);
   useEffect(() => { drafts.set(bot.id, text); }, [bot.id, text]);
   useLayoutEffect(() => { if (input.current) { input.current.style.height = "0px"; input.current.style.height = `${Math.min(200, input.current.scrollHeight)}px`; } }, [text]);
-  useLayoutEffect(() => { if (focusWords.current && input.current) { focusWords.current = false; input.current.focus(); input.current.setSelectionRange(text.length, text.length); } }, [text]);
+  useLayoutEffect(() => {
+    const at = caretAt.current ?? text.length; caretAt.current = null;
+    if (focusWords.current && input.current) { focusWords.current = false; input.current.focus(); input.current.setSelectionRange(at, at); }
+    // (a live draft moves his caret only while he is in the box, and never brings the keyboard up)
+    else if (at !== text.length && input.current && document.activeElement === input.current) input.current.setSelectionRange(at, at);
+  }, [text]);
   const speak = () => {
     if (call || !dictationReady) return;
     if (dictationState === "recording") { dictation.current?.stop(); return; }
@@ -40,9 +45,22 @@ export function Composer({ bot, running, chip }: { bot: TeamBot; running: boolea
     void stream.then(value => { acquired = value; if (controller.signal.aborted) value.getTracks().forEach(track => track.stop()); }, () => {});
     void Promise.all([import("../../shared/dictate"), stream]).then(([module, value]) => {
       if (controller.signal.aborted) { value.getTracks().forEach(track => track.stop()); return; }
+      // Live words go in as he speaks (words-box.ts says where); the written-up words then take their place. The box
+      // is read from the page, which always shows the latest words by the time a draft or the written-up words arrive.
+      const box = module.wordsBox(), now = () => input.current?.value ?? text;
+      const put = (next: { value: string; caret: number | null }, focus: boolean) => {
+        // (the same words again would not draw the box again, so the caret is placed here)
+        if (next.value === now()) { if (focus) input.current?.focus(); if (next.caret !== null && document.activeElement === input.current) input.current?.setSelectionRange(next.caret, next.caret); return; }
+        focusWords.current = focus; caretAt.current = next.caret; edit(next.value);
+      };
       dictation.current = module.dictate(value, {
         state: (state, placeholder) => { if (!controller.signal.aborted) { dictationStateSet(state); placeholderSet(placeholder); } },
-        words: words => { focusWords.current = true; edit(current => [current.trimEnd(), words].filter(Boolean).join(" ")); },
+        ...(dictationLive ? { draft: (words: string) => {
+          const focused = !!input.current && document.activeElement === input.current;
+          const next = box.draft(now(), words, focused ? input.current!.selectionEnd : null);
+          if (next) put(next, false);
+        } } : {}),
+        words: words => put(box.final(now(), words), true),
         error: words => reportError(new Error(words)),
       }, controller.signal);
     }).catch(() => {

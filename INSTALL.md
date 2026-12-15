@@ -248,3 +248,15 @@ It reads FSANZ's two download pages, downloads three workbooks (about 5 MB) into
 To have pictures made for recipes and other generic things, install the Codex program on this PC and sign in yourself. Keep it on the command path, or set `TAVI_CODEX_BIN` to its program file. Everything else works without it. The installer reports this as advice, never a failed check.
 
 The settings are `pages.pictures` (`on` or `off`, on by default), `pages.pictures_per_day` (40 by default), and `pages.picture_model` (empty uses the program's own choice). Picture descriptions pass the same privacy check as web searches. Do not include private details. No sign-in file is opened by Tavi.
+
+## Optional live words while you speak a message
+
+Speaking a message (the microphone beside the message box) writes your words down on the PC once the speech program is set up in File and travel settings. As an extra, your words can also show in the box while you speak, from a small streaming speech model that runs on the PC. Fetch it once after setup:
+
+```
+node scripts/get-live-dictation.mjs
+```
+
+It downloads the model archive (about 310 MB) from the sherpa-onnx releases on GitHub, checks it against a pinned SHA-256, keeps only the five files it needs (about 71 MB) in the data folder's `live-words` folder, and points Tavi at them (the `dictation.live_model` setting). `--from <file>` uses an archive you downloaded yourself; `--data <folder>` chooses the data folder. The engine is the optional package `sherpa-onnx-node` (about 24 MB on Windows), which setup installs with the others; the command says so if it is missing. Open the page again afterwards. The model is English only and Apache-2.0 licensed.
+
+The words shown while you speak are a first draft: when you stop, the speech program's words replace them. Nothing leaves the PC, and neither the sound nor the words are kept. Without the model, or if anything about it fails, speaking a message works exactly as before.

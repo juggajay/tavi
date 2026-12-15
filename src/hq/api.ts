@@ -28,6 +28,18 @@ export function handleScreenUpgrade(req: IncomingMessage, socket: Duplex, head: 
   } catch { return refuse(); }
   return true;
 }
+/** Live words while he speaks a message (dictation-live.ts): the screen socket's own checks above (a page of his own
+ *  apps at an address this gateway is served at, never a bot's browser). Like the clip's route it needs no open safety
+ *  switch: it sends nothing and starts no bot work. A live part that is not ready closes the socket itself. */
+export function handleLiveUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, helpers: Helpers): boolean {
+  if (new URL(req.url ?? "/", "http://local").pathname !== "/api/hq/dictation/live") return false;
+  socket.on("error", () => socket.destroy());
+  if (req.method !== "GET" || !req.headers.origin || !helpers.sameOrigin(req) || screenshot.isAgentRequest(req.headers)) {
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); return true;
+  }
+  void import("./dictation-live.js").then(m => m.liveDictation.upgrade(req, socket, head), () => socket.destroy());
+  return true;
+}
 
 type Helpers = { isLocal(req: IncomingMessage): boolean; sameOrigin(req: IncomingMessage): boolean };
 export type RelayOptions = { baseUrl?: string; secretPath?: string; timeoutMs?: number };

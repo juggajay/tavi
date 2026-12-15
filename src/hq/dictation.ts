@@ -5,26 +5,29 @@ import { DATA_DIR } from "../store/db.js";
 import { audit } from "../store/log.js";
 import { configuredEngine } from "../recordings/service.js";
 import type { SpeechEngine } from "../recordings/engine.js";
+import { liveDictation } from "./dictation-live.js";
 
 const missing = "Speaking a message needs the speech program, which is not set up on this PC.";
 const types: Record<string, string> = { "audio/mp4": "m4a", "audio/webm": "webm", "audio/ogg": "ogg", "audio/wav": "wav", "audio/mpeg": "mp3" };
 type Detail = { seconds: number; characters: number; elapsed: number; cut: boolean; failed: boolean; step: string };
 type Deps = { engine?: () => SpeechEngine | undefined; work?: string; log?: (detail: Detail) => void; now?: () => number;
-  timer?: (fn: () => void, ms: number) => () => void };
+  timer?: (fn: () => void, ms: number) => () => void; live?: { ready(): boolean; close(): Promise<void> } };
 
 export class Dictation {
   private active?: { stop: AbortController; done: Promise<void> };
   private closed = false;
   constructor(private deps: Deps = {}) {}
   private engine() { return (this.deps.engine ?? configuredEngine)(); }
-  async close() { this.closed = true; this.active?.stop.abort(); await this.active?.done; }
+  private live() { return this.deps.live ?? liveDictation; }
+  async close() { this.closed = true; this.active?.stop.abort(); await Promise.all([this.active?.done, this.live().close()]); }
   async handle(req: IncomingMessage, res: ServerResponse) {
     const reply = (status: number, value: unknown) => {
       if (res.destroyed) return;
       res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", "Connection": "close" });
       res.end(JSON.stringify(value));
     };
-    if (req.method === "GET") { reply(200, { ready: !this.closed && !!this.engine() }); return; }
+    // live: his words can also show while he speaks (dictation-live.ts); the clip is still written up as before.
+    if (req.method === "GET") { const ready = !this.closed && !!this.engine(); reply(200, { ready, live: ready && this.live().ready() }); return; }
     if (req.method !== "POST") { reply(405, { error: "Send a sound clip to write it down." }); return; }
     let answer: { status: number; value: unknown } | undefined;
     const send = (status: number, value: unknown) => { answer = { status, value }; };

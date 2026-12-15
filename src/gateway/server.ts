@@ -1544,8 +1544,9 @@ server.on("upgrade", (req, socket, head) => {
   void servedAt(req, servedPort()).then((ok) => (ok ? upgrade(req, socket, head) : socket.destroy()), () => socket.destroy());
 });
 function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
-  if (process.env.LH_V3 === "1" && new URL(req.url ?? "/", "http://local").pathname.startsWith("/api/hq/bots/")) {
-    void import("../hq/api.js").then(m => { if (!m.handleScreenUpgrade(req, socket, head, hq, { isLocal, sameOrigin })) socket.destroy(); }).catch(() => socket.destroy());
+  // a bot's screen, and the live words while he speaks a message: each with the checks in hq/api.ts
+  if (process.env.LH_V3 === "1" && new URL(req.url ?? "/", "http://local").pathname.startsWith("/api/hq/")) {
+    void import("../hq/api.js").then(m => { if (!m.handleScreenUpgrade(req, socket, head, hq, { isLocal, sameOrigin }) && !m.handleLiveUpgrade(req, socket, head, { isLocal, sameOrigin })) socket.destroy(); }).catch(() => socket.destroy());
     return;
   }
   if (helperUpgrade(req, socket, head)) return; // another computer's helper (Stage 11): remote/hub.ts

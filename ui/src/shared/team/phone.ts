@@ -116,7 +116,7 @@ export function createTeamPhone(h: Hooks) {
     if (!response.ok) throw Object.assign(new Error(value.error || value.warning || "That didn't go through. Please try again."), { status: response.status, guard: value.guard });
     return value;
   }
-  let dictationReady = false, dictateAbort: AbortController | undefined, dictateRun: ReturnType<typeof import("../dictate").dictate> | undefined;
+  let dictationReady = false, dictationLive = false, dictateAbort: AbortController | undefined, dictateRun: ReturnType<typeof import("../dictate").dictate> | undefined;
   function endDictation() {
     dictateAbort?.abort(); dictateAbort = undefined; dictateRun = undefined;
     const button = panel.querySelector<HTMLButtonElement>(".team-dictate");
@@ -128,7 +128,7 @@ export function createTeamPhone(h: Hooks) {
     homeMic.hidden = !available; root.classList.toggle("team-has-dictation", available);
     const button = panel.querySelector<HTMLButtonElement>(".team-dictate"); if (button) button.hidden = !available;
   }
-  void fetch("/api/hq/dictation").then(r => r.ok ? r.json() : null).then(value => { dictationReady = value?.ready === true; paintDictation(); }).catch(() => {});
+  void fetch("/api/hq/dictation").then(r => r.ok ? r.json() : null).then(value => { dictationReady = value?.ready === true; dictationLive = value?.live === true; paintDictation(); }).catch(() => {});
   function cleanup() { endDictation(); screenClose?.(); screenClose = undefined; clearInterval(pictureTimer); pictureTimer = undefined; }
   function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-figures")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); pebble3d.sync(); }
   function show(title: string, nextMode: string) {
@@ -500,9 +500,17 @@ export function createTeamPhone(h: Hooks) {
       void stream.then(value => { acquired = value; if (controller.signal.aborted) value.getTracks().forEach(track => track.stop()); }, () => {});
       void Promise.all([import("../dictate"), stream]).then(([module, value]) => {
         if (controller.signal.aborted) { value.getTracks().forEach(track => track.stop()); return; }
+        // Live words go in as he speaks (words-box.ts says where); the written-up words then take their place.
+        const box = module.wordsBox();
         dictateRun = module.dictate(value, {
           state: (state, words) => { if (controller.signal.aborted) return; microphone.dataset.state = state; microphone.disabled = state === "working"; microphone.innerHTML = state === "recording" ? stopIcon : micIcon; microphone.setAttribute("aria-label", state === "recording" ? "Stop recording" : "Speak a message"); input.placeholder = words ?? placeholder; },
-          words: text => { input.value = [input.value.trimEnd(), text].filter(Boolean).join(" "); grow(); input.focus(); input.setSelectionRange(input.value.length, input.value.length); },
+          ...(dictationLive ? { draft: (text: string) => {
+            const focused = document.activeElement === input, next = box.draft(input.value, text, focused ? input.selectionEnd : null);
+            if (!next) return;
+            input.value = next.value; grow();
+            if (focused && next.caret !== null) input.setSelectionRange(next.caret, next.caret);
+          } } : {}),
+          words: text => { const next = box.final(input.value, text); input.value = next.value; grow(); input.focus(); input.setSelectionRange(next.caret, next.caret); },
           error,
         }, controller.signal);
       }).catch(() => {
