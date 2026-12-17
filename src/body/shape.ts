@@ -2,11 +2,12 @@ import { z } from "zod";
 
 // Body checks: a reading taken on the phone, of some kind, all on the same table, routes, tool group and page.
 // eyes: the eye check (blinks and the whites from the front camera, src/body/eyes.ts); sight: the vision test
-// (src/body/sight.ts); skin: the skin spot photo diary (its shapes in skin-shape.ts).
-export const KINDS = ["pulse", "alert", "eyes", "sight", "skin"] as const;
+// (src/body/sight.ts); skin: the skin spot photo diary (its shapes in skin-shape.ts); face: the face check (resting
+// expression, left-right differences, colour and a pulse from a still selfie clip, src/body/face.ts and face-shape.ts).
+export const KINDS = ["pulse", "alert", "eyes", "sight", "skin", "face"] as const;
 export const KIND = z.enum(KINDS);
 export type Kind = z.infer<typeof KIND>;
-export const NAMES: Record<Kind, string> = { pulse: "Morning check", alert: "Alertness test", eyes: "Eye check", sight: "Vision test", skin: "Skin spot photos" };
+export const NAMES: Record<Kind, string> = { pulse: "Morning check", alert: "Alertness test", eyes: "Eye check", sight: "Vision test", skin: "Skin spot photos", face: "Face check" };
 export type Quality = "good" | "pulse_only" | "poor";
 
 const level = z.number().finite().min(0).max(255);
@@ -113,7 +114,7 @@ export type SightValues = {
   right?: SightEye; left?: SightEye; smallest?: number; distance_checked?: boolean; distance_mm?: number;
   grid_right?: "yes" | "no"; grid_left?: "yes" | "no"; why?: string;
 };
-export type CheckValues = PulseValues | AlertValues | EyesValues | SightValues | import("./skin-shape.js").SkinValues;
+export type CheckValues = PulseValues | AlertValues | EyesValues | SightValues | import("./skin-shape.js").SkinValues | import("./face-shape.js").FaceValues;
 
 /** One kept check as the apps and the bots see it: never the raw recording or where it is kept. */
 export type BodyCheck = { id: string; kind: Kind; taken_at: string; local_day: string; quality: Quality; values: CheckValues; words: string };
@@ -151,4 +152,5 @@ export type ChecksScreen = {
   eyes: { last: BodyCheck | null; history: BodyCheck[]; normal: EyesNormal; normal_words: string };
   sight: { last: BodyCheck | null; history: BodyCheck[]; usual: SightUsual; usual_words: string };
   skin: import("./skin-shape.js").SkinScreen;
+  face: import("./face-shape.js").FaceScreen;
 };

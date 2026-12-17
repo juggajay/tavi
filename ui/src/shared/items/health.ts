@@ -74,7 +74,7 @@ export function healthView(host: HTMLElement, payload: BodyPayload, created?: st
         return box;
       } },
       { order: 30, node: () => {
-        const b = button("", "health-row"); b.append(el("b", "Checks"), el("small", "Morning check, alertness test, eye check, vision test and skin spot photos."));
+        const b = button("", "health-row"); b.append(el("b", "Checks"), el("small", "Morning check, alertness test, eye check, face check, vision test and skin spot photos."));
         b.onclick = () => void checks();
         rowStatus(b, today.due?.length ? "due" : null);
         return b;

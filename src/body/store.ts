@@ -46,13 +46,13 @@ export function readRaw(id: string): unknown {
   const at = file(row?.raw ?? null);
   return at && existsSync(at) ? JSON.parse(gunzipSync(readFileSync(at)).toString("utf8")) : null;
 }
-/** Gone for good: the row, its recording, and a skin session's photo and thumbnail. */
+/** Gone for good: the row, its recording, a skin session's photo and thumbnail, and a face check's diary photo. */
 export function deleteCheck(id: string): boolean {
   const row = db.prepare("SELECT raw FROM body_checks WHERE id = ?").get(id) as { raw: string | null } | undefined;
   if (!row) return false;
   db.prepare("DELETE FROM body_checks WHERE id = ?").run(id);
   const at = file(row.raw);
   if (at) rmSync(at, { force: true });
-  if (/^body_[a-f0-9]{16}$/.test(id)) for (const end of [".jpg", ".thumb.jpg"]) rmSync(path.join(BODY_DIR, id + end), { force: true });
+  if (/^body_[a-f0-9]{16}$/.test(id)) for (const end of [".jpg", ".thumb.jpg", ".face.jpg"]) rmSync(path.join(BODY_DIR, id + end), { force: true });
   return true;
 }

@@ -1,0 +1,39 @@
+/* The face check and its diary: the same dark, calm screen as the other checks (checks.css). */
+.check-face { justify-content:flex-start; }
+.check-face .check-steps { font-size:18px; max-width:32ch; }
+/* Once recorded, only the result: no camera box, bar or steps above it. */
+.check-face[data-phase="sending"] :is(.face-stage, .face-bar, .check-steps), .check-face[data-phase="done"] :is(.face-stage, .face-bar, .check-steps) { display:none; }
+.check-face[data-phase="done"] .check-result { margin-top:24px; }
+.face-stage { position:relative; width:min(68vw,280px); aspect-ratio:3/4; flex:none; border-radius:28px; overflow:hidden; background:#1c1d23; }
+.face-preview { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); background:#1c1d23; }
+.check-face[data-phase="loading"] .face-preview, .check-face[data-phase="idle"] .face-preview, .check-face[data-phase="done"] .face-preview, .check-face[data-phase="sending"] .face-preview { visibility:hidden; }
+.face-outline { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.face-outline ellipse { fill:none; stroke:rgba(244,231,217,.8); stroke-width:2.5; stroke-dasharray:7 7; transition:stroke .2s; }
+.face-outline line { stroke:rgba(244,231,217,.4); stroke-width:1.5; stroke-dasharray:3 6; }
+.check-face[data-ok="yes"] .face-outline ellipse, .check-face[data-phase="record"] .face-outline ellipse { stroke:#83d3a2; stroke-dasharray:none; }
+.check-face[data-phase="done"] .face-outline, .check-face[data-phase="sending"] .face-outline { visibility:hidden; }
+.face-count { position:absolute; right:12px; top:10px; font:650 22px/1 var(--f-ui,system-ui),sans-serif; font-variant-numeric:tabular-nums; color:#f4e7d9; text-shadow:0 1px 3px rgba(0,0,0,.6); }
+.face-count:empty { display:none; }
+.face-bar { width:min(68vw,280px); height:4px; border-radius:2px; background:#2c2b32; overflow:hidden; flex:none; }
+.face-bar i { display:block; height:100%; background:#f78a4f; transform-origin:left; transform:scaleX(0); transition:transform .25s linear; }
+.face-light { margin:0; max-width:34ch; text-align:center; font-size:15px; line-height:1.4; color:#17181d; background:#f0ce7d; border-radius:12px; padding:8px 14px; }
+.face-light:empty { display:none; }
+.face-limits { margin:10px 0 0; font-size:13px; color:#b6aba2; }
+
+/* The diary: two dates side by side, or one at a time to flip between. */
+.face-diary { justify-content:flex-start; z-index:72; }
+.face-diary .check-top { max-width:560px; }
+.face-diary-body { width:100%; max-width:560px; display:flex; flex-direction:column; align-items:center; gap:14px; }
+.face-pick { width:100%; display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.face-pick:empty { display:none; }
+.face-pick-field { display:flex; flex-direction:column; gap:4px; font-size:13px; color:#b6aba2; }
+.face-pick-field select { font:15px var(--f-ui,system-ui),sans-serif; min-height:44px; border-radius:12px; padding:8px 10px; border:1px solid #5d5a60; background:#1c1d23; color:#f4e7d9; width:100%; }
+.face-pair { width:100%; display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.face-pair[data-mode="flip"] { grid-template-columns:1fr; max-width:360px; }
+.face-figure { margin:0; display:flex; flex-direction:column; gap:6px; }
+.face-figure img { display:block; width:100%; height:auto; aspect-ratio:360/450; object-fit:cover; border-radius:14px; background:#1c1d23; }
+.face-pair[data-mode="flip"] .face-figure { cursor:pointer; }
+.face-figure figcaption { font-size:13px; text-align:center; color:#b6aba2; font-variant-numeric:tabular-nums; }
+.face-empty { margin:24px 0; text-align:center; color:#b6aba2; }
+.face-diary .check-actions { margin-top:0; }
+@media (prefers-reduced-motion:reduce) { .face-bar i, .face-outline ellipse { transition:none; } }

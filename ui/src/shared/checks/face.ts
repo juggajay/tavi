@@ -1,4 +1,4 @@
-// The face tracker for the eye check and the vision test: Google's MediaPipe Face Landmarker (the
+// The face tracker for the eye check, the face check and the vision test: Google's MediaPipe Face Landmarker (the
 // @mediapipe/tasks-vision package, Apache-2.0) run in the phone's browser. Its code, its WebAssembly and the model file
 // (face_landmarker.task, beside this file) are the app's own files, hashed under /app/assets/ by the build and fetched
 // only when a check that needs them opens; nothing comes from anywhere else, and no picture leaves the phone.
@@ -13,8 +13,9 @@ import binary from "@mediapipe/tasks-vision/vision_wasm_internal.wasm?url";
 import model from "./face_landmarker.task?url";
 
 export type FacePoint = { x: number; y: number; z: number };
-/** One frame: the 478 face points (0 to 1 across the picture) and each eye's blink score, right eye first; null: no face. */
-export type FaceLook = { points: FacePoint[]; blink: [number, number] } | null;
+/** One frame: the 478 face points (0 to 1 across the picture), each eye's blink score, right eye first, and every
+ * expression score by its MediaPipe name (the face check reads a few); null: no face. */
+export type FaceLook = { points: FacePoint[]; blink: [number, number]; scores?: Record<string, number> } | null;
 export type FaceTracker = { look(source: TexImageSource, at: number): FaceLook; close(): void; delegate: "GPU" | "CPU" };
 
 let open = 0, own: typeof fetch | null = null;
@@ -90,7 +91,7 @@ export async function loadFace(progress?: FaceProgress): Promise<FaceTracker> {
       const scores = found.faceBlendshapes[0]?.categories ?? [];
       const score = (name: string) => scores.find(c => c.categoryName === name)?.score ?? NaN;
       // The blink shapes are named for his own face: eyeBlinkRight is his right eye.
-      return { points: points.map(p => ({ x: p.x, y: p.y, z: p.z })), blink: [score("eyeBlinkRight"), score("eyeBlinkLeft")] };
+      return { points: points.map(p => ({ x: p.x, y: p.y, z: p.z })), blink: [score("eyeBlinkRight"), score("eyeBlinkLeft")], scores: Object.fromEntries(scores.map(c => [c.categoryName, c.score])) };
     },
     close() {
       if (closed) return;

@@ -10,6 +10,7 @@ import { healthExport, keepHealthFile } from "./export.js";
 import { morningSetting, setMorning } from "./morning.js";
 import { TRAINING_ROUTES } from "../training/routes.js";
 import { SKIN_ROUTES } from "./skin-routes.js";
+import { FACE_ROUTES } from "./face-routes.js";
 import { WATCH_ROUTES } from "./watch-routes.js";
 import { EATING_ROUTES } from "../eating/routes.js";
 import { MEASURE_ROUTES } from "./measure-routes.js";
@@ -69,11 +70,11 @@ const routes: BodyRoutes = [
   }],
 ];
 /** True when the route was one of these (answered, or refused for its method). The other Health domains' tables (the
- * gym's, the skin spot diary's, the Watch's, the food log's) are listed here, one each. */
+ * gym's, the skin spot diary's, the face check's, the Watch's, the food log's) are listed here, one each. */
 export async function bodyRoute(route: string, method: string, url: URL, read: Read, send: Reply, photo: Photo, more: More = {}): Promise<boolean> {
   if (!route.startsWith("/body/")) return false;
   const tail = route.slice(5);
-  for (const [pattern, methods, run] of [...routes, ...TRAINING_ROUTES, ...SKIN_ROUTES, ...WATCH_ROUTES, ...EATING_ROUTES, ...MEASURE_ROUTES, ...SCAN_ROUTES]) {
+  for (const [pattern, methods, run] of [...routes, ...TRAINING_ROUTES, ...SKIN_ROUTES, ...FACE_ROUTES, ...WATCH_ROUTES, ...EATING_ROUTES, ...MEASURE_ROUTES, ...SCAN_ROUTES]) {
     const match = pattern.exec(tail);
     if (!match) continue;
     if (!methods.includes(method)) { send(405, { error: "That can't be done here." }); return true; }

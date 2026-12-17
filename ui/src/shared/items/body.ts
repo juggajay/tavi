@@ -3,6 +3,8 @@
 // checks use the phone's camera and screen. The words come from the server, worked out there in code.
 import type { BodyCheck, BodyPayload, ChecksScreen, Kind, PulseValues, AlertValues, EyesValues, SightValues } from "../../../../src/body/shape";
 import { EYES_NOTHING_KEPT, NOT_MEDICAL, ON_THE_PHONE, SAME_TIME, SIGHT_LIMITS } from "../../../../src/body/words";
+import { FACE_KEPT, FACE_LIMITS, FACE_WHAT } from "../../../../src/body/face-words";
+import type { FaceValues } from "../../../../src/body/face-shape";
 import "./body.css";
 import { skinRow } from "../checks/skin-history";
 
@@ -19,14 +21,16 @@ const CHECKS: { kind: Exclude<Kind, "skin">; name: string; what: string }[] = [
   { kind: "pulse", name: "Morning check", what: "Pulse and recovery measure from a fingertip over the back camera. About a minute." },
   { kind: "alert", name: "Alertness test", what: "Tap the moment a counter starts. 3 minutes." },
   { kind: "eyes", name: "Eye check", what: "Blinks and the whites of your eyes, from the front camera. 25 seconds." },
+  { kind: "face", name: "Face check", what: FACE_WHAT },
   { kind: "sight", name: "Vision test", what: "A turning E, one eye at a time, at 40 cm. Once a month is plenty." },
 ];
 /** Under each check's name, where it has one: a fixed line about it. */
-const UNDER: Partial<Record<Kind, string>> = { pulse: SAME_TIME, eyes: EYES_NOTHING_KEPT, sight: SIGHT_LIMITS };
+const UNDER: Partial<Record<Kind, string>> = { pulse: SAME_TIME, eyes: EYES_NOTHING_KEPT, sight: SIGHT_LIMITS, face: `${FACE_KEPT} ${FACE_LIMITS}` };
 const two = (n: number) => n.toFixed(2);
 /** A row's short figure: never a number from a reading that could not be read. */
 function short(c: BodyCheck) {
-  if (c.quality === "poor") return c.kind === "pulse" || c.kind === "eyes" ? "Couldn't read" : c.kind === "sight" ? "Didn't finish" : "Didn't count";
+  if (c.quality === "poor") return c.kind === "pulse" || c.kind === "eyes" || c.kind === "face" ? "Couldn't read" : c.kind === "sight" ? "Didn't finish" : "Didn't count";
+  if (c.kind === "face") { const v = c.values as FaceValues; return v.pulse === undefined ? "Taken" : `Face pulse ${v.pulse}`; }
   if (c.kind === "pulse") { const v = c.values as PulseValues; return v.rmssd === undefined ? `Pulse ${v.pulse}` : `Pulse ${v.pulse} · Recovery ${Math.round(v.rmssd)}`; }
   if (c.kind === "eyes") { const v = c.values as EyesValues; return `${Math.round(v.blinks_per_min!)} a minute${v.median_ms === undefined ? "" : ` · ${v.median_ms} ms`}`; }
   if (c.kind === "sight") { const v = c.values as SightValues; return `Right ${two(v.right!.score)} · Left ${two(v.left!.score)}`; }
@@ -61,6 +65,7 @@ const OPEN: Record<Kind, (done: (shown?: string) => void, spot?: string) => Prom
   alert: done => import("../checks/alert").then(m => m.openAlertTest(done)),
   eyes: done => import("../checks/eyes").then(m => m.openEyeCheck(done)),
   sight: done => import("../checks/sight").then(m => m.openVisionTest(done)),
+  face: done => import("../checks/face-check").then(m => m.openFaceCheck(done)),
   skin: (done, spot) => import("../checks/skin").then(m => m.openSkinDiary(done, { spot })),
 };
 
@@ -98,6 +103,13 @@ export function checksView(host: HTMLElement, payload: BodyPayload, o: ChecksOpt
       card.append(top);
       const under = UNDER[check.kind];
       if (under) card.append(el("p", under, "body-small"));
+      // The face diary: two dates side by side or flipped between, once a check has kept a photo.
+      if (check.kind === "face" && part.history.some(c => c.quality === "good" && (c.values as FaceValues).still)) {
+        const diary = el("button", "Face diary", "body-diary"); diary.type = "button";
+        diary.setAttribute("aria-label", "Open the face diary to compare two dates");
+        diary.onclick = () => void import("../checks/face-diary").then(m => m.openFaceDiary({ phone: o.phone })).catch(() => { error.textContent = "The face diary could not open. Connect and try again."; });
+        card.append(diary);
+      }
       const last = el("div", "", "body-last");
       if (part.last) last.append(el("p", part.last.words, "body-words"), el("p", when(part.last, screen.zone), "body-when"));
       else last.append(el("p", "Not taken yet.", "body-words"));

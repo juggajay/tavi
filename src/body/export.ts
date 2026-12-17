@@ -1,7 +1,8 @@
 // "Export my Health data": one zip made on this PC, in open formats, with a short README inside saying what each file
 // is. The daily record (CSV: the Watch's figures, the training and food days, weighings), the body checks (CSV; the skin
-// spot photos as JPEG files with a small index), the gym (OpenWeight JSON for workouts and routines, and one row per set),
-// the food log and his own foods and targets (CSV), and body weight (CSV). Never a key, a sign-in or a setting: only
+// spot photos as JPEG files with a small index; the face check's figures, never its diary photos), the gym (OpenWeight
+// JSON for workouts and routines, and one row per set), the food log and his own foods and targets (CSV), and body
+// weight (CSV). Never a key, a sign-in or a setting: only
 // what he logged and what the app worked out from it. from and to: days written 2026-12-07 (everything when left out).
 import { db } from "../store/db.js";
 import { isoLocal, exportFile, type Span } from "../training/transfer.js";
@@ -50,9 +51,9 @@ daily-record.csv     Everything as facts against your day (${counts.facts} rows)
                      recovery measure, steps, workouts and more; source "watch"), each finished workout's totals
                      (source "training"), each day's food totals (source "food") and your weighings (source "weight").
                      detail holds the rest of a fact as JSON.
-checks.csv           Your body checks (${counts.checks}): the morning check, alertness test, eye check, vision test and
-                     skin spot photos, each with its figures (JSON) and the words the app said at the time. A reading that
-                     could not be read has no figures.
+checks.csv           Your body checks (${counts.checks}): the morning check, alertness test, eye check, face check, vision
+                     test and skin spot photos, each with its figures (JSON) and the words the app said at the time. A
+                     reading that could not be read has no figures. The face diary's photos stay on the PC: not in here.
 skin/index.csv       Each skin spot photo (${counts.photos}): the spot, where it is, the day and its widths in mm, and the
 skin/*.jpg           photo itself (as taken, and its close-up).
 training/workouts-openweight.json   Your finished workouts in the OpenWeight format (openweight.dev), which other

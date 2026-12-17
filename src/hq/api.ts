@@ -151,7 +151,7 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       if (method === "POST") { send(res, 200, checks.takeCheck(await body(req))); return true; }
       const kind = url.searchParams.get("kind"), limit = url.searchParams.get("limit");
       const { KINDS } = await import("../body/shape.js");
-      if (kind !== null && !(KINDS as readonly string[]).includes(kind)) throw new Error("Choose the morning check, the alertness test, the eye check, the vision test or the skin spot photos.");
+      if (kind !== null && !(KINDS as readonly string[]).includes(kind)) throw new Error("Choose the morning check, the alertness test, the eye check, the face check, the vision test or the skin spot photos.");
       if (limit !== null && !/^\d{1,3}$/.test(limit)) throw new Error("Choose how many checks to list, up to 200.");
       send(res, 200, { checks: checks.listFor((kind ?? undefined) as (typeof KINDS)[number] | undefined, limit === null ? undefined : Number(limit)) }); return true;
     }
@@ -160,9 +160,9 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       const checks = await import("../body/service.js");
       send(res, 200, method === "GET" ? checks.oneCheck(bodyCheck[1]) : checks.removeCheck(bodyCheck[1])); return true;
     }
-    // The rest of Health (the day, weight, the vision test's phone set-up, the gym, the skin spot diary): the same, in
-    // body/routes.ts. A skin spot session's photo and thumbnail go out only from there, as a picture only his own apps
-    // may show.
+    // The rest of Health (the day, weight, the vision test's phone set-up, the gym, the skin spot diary, the face check):
+    // the same, in body/routes.ts. A skin spot session's photo and thumbnail, and a face check's diary photo, go out only
+    // from there, as a picture only his own apps may show.
     if (route.startsWith("/body/")) {
       const photo = (bytes: Buffer) => {
         res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": bytes.length, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin", "Content-Security-Policy": "default-src 'none'" });

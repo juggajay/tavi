@@ -59,7 +59,7 @@ export function scanPage(root: HTMLElement, back: () => void) {
 }
 
 // After Measurements (22), before Checks (30).
-addHealthRow({ key: "scan", order: 23, draw: (host, ctx) => {
+addHealthRow({ key: "body-scan", order: 23, draw: (host, ctx) => {
   const b = el("button", "", "health-row"); b.type = "button";
   const sub = el("small", "Turn on the spot in front of your phone; Tavi measures it.");
   b.append(el("b", "Body scan"), sub);

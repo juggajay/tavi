@@ -1,7 +1,8 @@
 // The body checks' part of the day summary: the day's last morning check, alertness test, eye check and vision test,
 // and the skin spots photographed that day, read from their own table (body_checks is their record; they are not
 // copied into the facts). A reading that could not be read shows no number. A skin spot shows its width only, never a
-// photo; the eye check its blinks, never the whites' indexes (comparisons with his own earlier checks only).
+// photo; the eye check its blinks, never the whites' indexes (comparisons with his own earlier checks only); the face
+// check only that it was taken and its words (its figures are comparisons with his own earlier checks), never its photo.
 import { registerDayPart, type DayFigure } from "./day.js";
 import { listChecks } from "./store.js";
 import { getSpot } from "./skin-store.js";
@@ -13,7 +14,7 @@ registerDayPart("checks", day => {
   if (!that.length) return null;
   const figures: DayFigure[] = [], words: string[] = [];
   const pulse = that.find(c => c.kind === "pulse"), alert = that.find(c => c.kind === "alert");
-  const eyes = that.find(c => c.kind === "eyes"), sight = that.find(c => c.kind === "sight");
+  const eyes = that.find(c => c.kind === "eyes"), sight = that.find(c => c.kind === "sight"), face = that.find(c => c.kind === "face");
   if (pulse) {
     const v = pulse.values as PulseValues;
     if (pulse.quality === "poor") words.push("Morning check: couldn't be read.");
@@ -40,6 +41,7 @@ registerDayPart("checks", day => {
       words.push(`Eye check: ${Math.round(v.blinks_per_min!)} blinks a minute.`);
     }
   }
+  if (face) words.push(face.quality === "poor" ? "Face check: couldn't be read." : "Face check: taken.");
   if (sight) {
     const v = sight.values as SightValues;
     if (sight.quality === "poor") words.push("Vision test: didn't finish.");

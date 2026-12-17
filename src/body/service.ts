@@ -10,6 +10,10 @@ import { SIGHT, sightFigures, sightUsual, sightWords, workOutSight } from "./sig
 import { CHECK_INPUT, NAMES, type AlertValues, type BodyCheck, type CheckInput, type CheckValues, type ChecksScreen, type EyesValues, type Kind, type PulseValues, type Quality, type SightValues } from "./shape.js";
 import { deleteCheck, getCheck, listChecks, readRaw, rewriteCheck, saveCheck } from "./store.js";
 import { removeSkinSession, reworkSkin, skinFigures, skinScreen, skinSpotsForBot } from "./skin-service.js";
+import { faceScreen, reworkFace } from "./face-service.js";
+import { faceFigures, faceNormalForBot, faceWords } from "./face.js";
+import { poorFace } from "./face-words.js";
+import type { FaceValues } from "./face-shape.js";
 import * as say from "./words.js";
 
 const HISTORY = 14;
@@ -18,6 +22,7 @@ const HISTORY = 14;
 export function wordsFor(kind: Kind, quality: Quality, values: CheckValues, at: Date, earlier: readonly BodyCheck[]): string {
   if (kind === "eyes") return quality === "poor" ? say.poorEyes((values as EyesValues).why) : eyesWords(values as EyesValues, localDay(at), at.toISOString(), earlier);
   if (kind === "sight") return sightWords(quality, values as SightValues, at.toISOString(), earlier);
+  if (kind === "face") return quality === "poor" ? poorFace((values as FaceValues).why) : faceWords(values as FaceValues, localDay(at), at.toISOString(), earlier);
   if (kind === "pulse") {
     const v = values as PulseValues;
     if (quality === "poor") return say.poorPulse(v.why);
@@ -61,6 +66,7 @@ export function takeCheck(input: unknown, now = new Date()): BodyCheck {
 export function reworkCheck(id: string): BodyCheck {
   const old = getCheck(id), raw = readRaw(id);
   if (old?.kind === "skin") return reworkSkin(id);
+  if (old?.kind === "face") return reworkFace(id);
   if (!old || !raw) throw new Error("That check or its recording is no longer here.");
   const worked = workOut(raw as CheckInput), at = new Date(old.taken_at);
   const check: BodyCheck = { ...old, quality: worked.quality, values: worked.values, words: wordsFor(old.kind, worked.quality, worked.values, at, earlierThan(old.kind, at, id)) };
@@ -85,6 +91,7 @@ export function checksScreen(now = new Date()): ChecksScreen {
     eyes: { last: eyes[0] ?? null, history: eyes, normal: eyesUsual, normal_words: eyesNormalForBot(eyesUsual).words },
     sight: { last: sight[0] ?? null, history: sight, usual: { ...sightUsualNow, ...(next ? { next } : {}) }, usual_words: say.sightUsualLine({ ...sightUsualNow, next }) },
     skin: skinScreen(now),
+    face: faceScreen(now),
   };
 }
 
@@ -101,6 +108,7 @@ function figures(c: BodyCheck) {
   if (c.kind === "skin") return skinFigures(c);
   if (c.quality === "poor") return {};
   if (c.kind === "eyes") return eyesFigures(c.values as EyesValues);
+  if (c.kind === "face") return faceFigures(c.values as FaceValues);
   if (c.kind === "sight") return sightFigures(c.values as SightValues);
   if (c.kind === "pulse") {
     const v = c.values as PulseValues;
@@ -130,6 +138,7 @@ export function readForBot(kind: Kind | undefined, days = 14, now = new Date()) 
       ...(wants("alert") ? { alertness_test: { words: screen.alert.usual_words, ready: u.ready, good_tests: u.tests, tests_needed: u.needed,
         ...(u.ready ? { usual_median_ms: Math.round(u.median_ms!), usual_lapses: u.lapses } : {}) } } : {}),
       ...(wants("eyes") ? { eye_check: eyesNormalForBot(screen.eyes.normal) } : {}),
+      ...(wants("face") ? { face_check: faceNormalForBot(screen.face.normal) } : {}),
       ...(wants("sight") ? { vision_test: { words: screen.sight.usual_words, tests: s.tests,
         ...(s.tests ? { usual_right_logmar: s.right, usual_left_logmar: s.left, next_about: s.next } : {}) } } : {}),
     },

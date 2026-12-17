@@ -195,7 +195,7 @@ SOFTWARE.
 
 ## MediaPipe Face Landmarker model
 
-The eye check and the vision test run Google's MediaPipe Face Landmarker in the phone's browser. Its model file, ui/src/shared/checks/face_landmarker.task (float16, version 1: a face detector, the face mesh with irises and the blendshapes model; 3,758,596 bytes, sha256 64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff), is copied unchanged into this source release. Google publishes it under the Apache License 2.0 (on the model's card; the file itself carries no licence words). A copy of that licence is kept beside it in ui/src/shared/checks/face_landmarker.LICENSE.txt. Copyright Google LLC and the MediaPipe Authors. The app serves the model and the package's WebAssembly from its own files; the package's own usage counts are refused inside the page and never sent.
+The eye check, the face check and the vision test run Google's MediaPipe Face Landmarker in the phone's browser. Its model file, ui/src/shared/checks/face_landmarker.task (float16, version 1: a face detector, the face mesh with irises and the blendshapes model; 3,758,596 bytes, sha256 64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff), is copied unchanged into this source release. Google publishes it under the Apache License 2.0 (on the model's card; the file itself carries no licence words). A copy of that licence is kept beside it in ui/src/shared/checks/face_landmarker.LICENSE.txt. Copyright Google LLC and the MediaPipe Authors. The app serves the model and the package's WebAssembly from its own files; the package's own usage counts are refused inside the page and never sent.
 
 ## Roof straight skeleton
 
