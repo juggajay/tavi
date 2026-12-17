@@ -3,7 +3,8 @@
 // face-shape.ts): the head's pose, a few landmark distances in the face's own frame, a few of the tracker's expression
 // scores, the skin patches' mean colour, the light check's readings and, once, the aligned diary photo (kept on the PC
 // by face-service.ts, never read here). Everything below is worked out here, in code, and the same numbers always give
-// the same answer. Each figure is compared only with his own earlier checks.
+// the same answer. Each measured figure is compared only with his own earlier checks; what Claude sees in the photo
+// (face-look.ts) is graded on a fixed scale and said first (faceResult).
 //
 // 1. A frame is used when a face was found and the head was turned and tilted no more than 15 degrees and rolled no
 //    more than 12. The check does not count when the camera ran under 10 frames a second, when one frame gap in four
@@ -47,6 +48,7 @@ import { butterBandpass, detrend, filtfilt, median, powerSpectrum, resample } fr
 import { NEEDED_DAYS, NORMAL_DAYS } from "./baseline.js";
 import { spreadsFrom } from "./eyes.js";
 import { FACE_LIGHT, faceNormalLine, faceSentence, type Compare } from "./face-words.js";
+import { alsoLine, lookForBot, lookSentence, RANK, type FaceLook } from "./face-look-words.js";
 import { FACE_FIGURES, type ColourWhy, type FaceFigure, type FaceInput, type FaceNormal, type FacePulseWhy, type FaceValues } from "./face-shape.js";
 import type { BodyCheck, FigureNormal, Quality } from "./shape.js";
 
@@ -282,8 +284,47 @@ export function compare(value: number | undefined, n: FigureNormal, key: FaceFig
   return "usual";
 }
 
-/** What the app says about a good face check taken on `day`, against his normal as it stood before it (as eyes.ts). */
-export function faceWords(v: FaceValues, day: string, at: string, earlier: readonly BodyCheck[]): string {
+/** How far a left-right difference (a percentage of the eye distance) must move from the middle of his earlier level
+ * checks to count as one side suddenly changing: twice the least change ever called higher or lower. */
+export const SUDDEN = { eye_diff: 3, brow_diff: 4, mouth_diff: 4 } as const;
+/**
+ * One side of the face newly changed, so the check says CALL_000: Claude saw the sides clearly uneven (moderate or
+ * strong, and not "not sure") AND the measured left-right differences moved against his own earlier checks. The
+ * measured part only exists when the head was within 8 degrees of level for 3 seconds (step 4 above), so a turned
+ * or tilted head, which can make one side look different in a photo, can never set it off; and it needs two earlier
+ * checks with level frames to compare with.
+ */
+export function suddenSide(v: FaceValues, before: readonly BodyCheck[]): boolean {
+  const u = v.look?.signs.uneven;
+  if (!u || u.grade === null || RANK[u.grade] < 2 || u.sure === "not_sure") return false;
+  if (v.symmetry_why || v.eye_diff === undefined || v.brow_diff === undefined || v.mouth_diff === undefined) return false;
+  const level = before.filter(c => c.kind === "face" && c.quality === "good" && (c.values as FaceValues).eye_diff !== undefined).map(c => c.values as FaceValues);
+  if (level.length < 2) return false;
+  return (["eye_diff", "brow_diff", "mouth_diff"] as const).some(k => Math.abs(v[k]! - median(level.map(e => e[k]!))) >= SUDDEN[k]);
+}
+
+/**
+ * What the app says about a good face check taken on `day`: first what the photo shows (graded on a fixed scale, so
+ * from the very first check; with what changed since the last check's reading), then, smaller, the measured part
+ * against his normal as it stood before it (as eyes.ts). words: the lead (the measured part alone for a check from
+ * before photo reading, which has neither a look nor a reason); measured: the smaller part below it.
+ */
+export function faceResult(v: FaceValues, day: string, at: string, earlier: readonly BodyCheck[]): { words: string; measured?: string } {
+  const before = earlier.filter(c => c.kind === "face" && c.taken_at < at);
+  const measured = [faceMeasured(v, day, at, before), v.look ? alsoLine(v.look) : null].filter(Boolean).join(" ");
+  if (!v.look && !v.look_why) return { words: measured };
+  const looked = before.filter(c => c.quality === "good" && (c.values as FaceValues).look).sort((a, b) => b.taken_at.localeCompare(a.taken_at));
+  const words = lookSentence({
+    look: v.look ?? null, why: v.look_why, previous: (looked[0]?.values as FaceValues | undefined)?.look ?? null,
+    firstChecks: new Set(looked.map(c => c.local_day)).size < NEEDED_DAYS, call000: suddenSide(v, before),
+  });
+  return { words, measured };
+}
+/** The lead words alone (service.ts's wordsFor). */
+export const faceWords = (v: FaceValues, day: string, at: string, earlier: readonly BodyCheck[]) => faceResult(v, day, at, earlier).words;
+
+/** The measured part: the resting expression, left-right differences, colour and the face pulse against his normal. */
+export function faceMeasured(v: FaceValues, day: string, at: string, earlier: readonly BodyCheck[]): string {
   const before = earlier.filter(c => c.kind === "face" && c.taken_at < at);
   const n = faceNormal(faceDays(before), day);
   const counted = faceNormal(faceDays([...before, { id: "", kind: "face", taken_at: at, local_day: day, quality: "good", values: v, words: "" }]), day);
@@ -307,9 +348,12 @@ export function faceFigures(v: FaceValues) {
     face_pulse_experimental: v.pulse, face_pulse_not_read: v.pulse === undefined ? true : undefined,
     fingertip_pulse: v.finger_pulse, fingertip_minutes_apart: v.finger_minutes, face_minus_fingertip: v.pulse_diff,
     still_relaxed_seconds: v.rest_seconds, frames_a_second: v.fps,
+    photo_reading: v.look_why === "waiting" ? "being read now" : v.look_why === "later" || v.look_why === "limit" ? "to be read later" : v.look_why === "off" ? "photo reading off" : v.look_why === "no_photo" ? "no photo taken" : undefined,
+    measured_words: v.measured_words,
   };
-  return Object.fromEntries(Object.entries(pick).filter(([, x]) => x !== undefined));
+  return { ...Object.fromEntries(Object.entries(pick).filter(([, x]) => x !== undefined)), ...(v.look ? lookForBot(v.look) : {}) };
 }
+export type { FaceLook };
 const BOT_NAMES: Record<FaceFigure, string> = {
   brow: "brow_tension", mouth: "jaw_and_mouth_tension", eyes_open: "eye_openness_at_rest_percent", eye_diff: "eye_opening_left_minus_right_percent",
   brow_diff: "brow_height_left_minus_right_percent", mouth_diff: "mouth_corner_left_minus_right_percent", redness: "redness_index_low_confidence",

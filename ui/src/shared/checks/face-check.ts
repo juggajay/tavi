@@ -6,12 +6,15 @@
 // (face-frame.ts): the head's pose, a few distances in the face's own frame, a few of the tracker's expression scores
 // and the skin patches' mean colour. Once, part way through, one frame is turned and scaled onto the diary template and
 // sent as a JPEG for his face diary on the PC; the frames themselves are dropped as they are read. The PC works it all
-// out in code (src/body/face.ts).
+// out in code (src/body/face.ts), saves it, then has Claude look at the photo when he has said OK to that (asked once,
+// on Start, while the setting is "ask"); the page waits for that reading and shows it first, the measured part smaller
+// below. When Claude can't be reached, the check is saved and "Look at it now" asks again.
 import "./checks.css";
 import "./face.css";
-import { COLOUR_SKIPPED, FACE_GUIDE, FACE_KEPT, FACE_LIGHT_WORDS, FACE_LIMITS, FACE_SECONDS, FACE_STEPS, FACE_STILL } from "../../../../src/body/face-words";
+import { COLOUR_SKIPPED, FACE_GUIDE, FACE_LIGHT_WORDS, FACE_SECONDS, FACE_STEPS, FACE_STILL, faceKept, faceLimits } from "../../../../src/body/face-words";
+import { LOOK_CHANGE, LOOK_NO, LOOK_NOW, LOOK_ON_CHECKS, LOOK_QUESTION, LOOK_SETTINGS, LOOK_YES, LOOKING, splitLead, type LookSetting } from "../../../../src/body/face-look-words";
 import type { BodyCheck } from "../../../../src/body/shape";
-import type { FaceInput } from "../../../../src/body/face-shape";
+import type { FaceInput, FaceValues } from "../../../../src/body/face-shape";
 import { el, faceTracker, keepAwake, megabytes, notFetched, platform, testSettings } from "./common";
 import type { FaceLook, FaceTracker } from "./face";
 import { faceBox, lab, medianLab, type Pixels } from "./eye-frame";
@@ -68,10 +71,19 @@ export function openFaceCheck(onClose: () => void) {
     <p class="face-light" aria-live="polite"></p>
     <div class="check-result" hidden></div>
     <div class="check-actions"></div>
-    <p class="check-small"></p>`;
+    <p class="check-small"></p>
+    <button type="button" class="face-change" hidden></button>`;
   document.body.append(root);
   const $ = <T extends Element>(q: string) => root.querySelector<T>(q)!;
-  $("p.check-steps").textContent = FACE_STEPS; $("p.check-small").textContent = FACE_KEPT;
+  // Photo reading: "ask" until he answers the one question (asked on Start), then "on" or "off".
+  let setting: LookSetting = "ask";
+  const keptLine = $<HTMLElement>("p.check-small"), change = $<HTMLButtonElement>(".face-change");
+  change.textContent = LOOK_CHANGE; change.setAttribute("aria-label", "Change whether the photo is sent to Claude");
+  const showSetting = () => {
+    keptLine.textContent = faceKept(setting); change.hidden = setting === "ask" || phase !== "idle";
+    if (phase === "idle" && !asking) say(faceLimits(setting));
+  };
+  $("p.check-steps").textContent = FACE_STEPS;
   const video = $<VideoWithFrames>("video"), status = $<HTMLElement>(".check-status"), hint = $<HTMLElement>(".check-hint"), light = $<HTMLElement>(".face-light");
   const bar = $<HTMLElement>(".face-bar i"), count = $<HTMLElement>(".face-count"), actions = $<HTMLElement>(".check-actions"), result = $<HTMLElement>(".check-result");
   const small = document.createElement("canvas"), smallPen = small.getContext("2d", { willReadFrequently: true })!;
@@ -81,12 +93,12 @@ export function openFaceCheck(onClose: () => void) {
   const RECORD = testSettings().recordMs ?? FACE_SECONDS * 1000;
 
   let tracker: FaceTracker | null = null, stream: MediaStream | null = null, awake: (() => void) | null = null;
-  let phase: "loading" | "idle" | "guide" | "record" | "paused" | "sending" | "done" | "stopped" | "failed" = "loading";
+  let phase: "loading" | "idle" | "guide" | "record" | "paused" | "sending" | "done" | "stopped" | "failed" = "loading", asking = false;
   let live = false, closed = false, t0 = 0, lastT = -Infinity, prevT = 0, recorded = 0, goodSince = 0, adviseSince = 0, lostSince = 0, pauses = 0;
   let cols = blank(), last: { x: number; y: number } | null = null, jaw: { t: number; v: number }[] = [];
   let lights: { luma: number[]; uneven: number[]; backlight: number[]; grey: Rgb; n: number } = { luma: [], uneven: [], backlight: [], grey: [0, 0, 0], n: 0 };
   let colour = { forehead: [] as Rgb[], cheek_r: [] as Rgb[], cheek_l: [] as Rgb[], frames: 0 }, stillTaken = false;
-  const go = (next: typeof phase) => { phase = next; root.dataset.phase = next; };
+  const go = (next: typeof phase) => { phase = next; root.dataset.phase = next; change.hidden = setting === "ask" || next !== "idle"; };
   /** Changed only when the words change, so a screen reader isn't told the same line every frame. */
   const put = (node: HTMLElement, words: string) => { if (node.textContent !== words) node.textContent = words; };
   const say = (words: string) => put(status, words);
@@ -117,6 +129,27 @@ export function openFaceCheck(onClose: () => void) {
   function hidden(e: Event) { if (live && (e.type === "pagehide" || document.visibilityState === "hidden")) stopped("The check stopped when the app was put away. Start again when you're ready."); }
   addEventListener("visibilitychange", hidden); addEventListener("pagehide", hidden);
   $<HTMLButtonElement>(".check-cancel").onclick = close;
+  showSetting();
+  void fetch("/api/hq/body/face/look", { cache: "no-store", redirect: "error" }).then(r => r.ok ? r.json() : null).then((v: { look?: string } | null) => {
+    if (!closed && v && (LOOK_SETTINGS as readonly unknown[]).includes(v.look)) { setting = v.look as LookSetting; showSetting(); }
+  }).catch(() => undefined);
+  /** The one question: send this photo to Claude each time, or keep it on the PC. Saved on the PC; then `then`. */
+  function ask(then: () => void) {
+    asking = true; actions.replaceChildren(); change.hidden = true; say(LOOK_QUESTION);
+    const answer = (look: LookSetting) => async () => {
+      actions.querySelectorAll("button").forEach(b => { b.disabled = true; });
+      try {
+        const response = await fetch("/api/hq/body/face/look", { method: "PUT", cache: "no-store", redirect: "error", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ look }) });
+        if (response.ok) setting = look;
+      } catch { /* Not saved: this check stays on the PC, and the question comes again next time. */ }
+      if (closed) return;
+      asking = false; showSetting(); then();
+    };
+    button(LOOK_YES, answer("on"), true); button(LOOK_NO, answer("off"));
+  }
+  const idle = () => { actions.replaceChildren(); go("idle"); showSetting(); button("Start", start, true); };
+  const start = () => { if (setting === "ask") ask(() => void begin()); else void begin(); };
+  change.onclick = () => ask(idle);
 
   const load = () => {
     actions.replaceChildren();
@@ -124,7 +157,7 @@ export function openFaceCheck(onClose: () => void) {
     faceTracker((done, total) => { if (!closed && phase === "loading") { say(`${GETTING_READY} ${megabytes(done, total)}`); if (total) progress(done / total); } }).then(t => {
       if (closed) { t.close(); return; }
       tracker = t; root.dataset.tracker = "ready"; root.dataset.delegate = t.delegate;
-      progress(0); go("idle"); say(FACE_LIMITS); button("Start", () => void begin(), true);
+      progress(0); idle();
     }, e => {
       if (closed) return;
       root.dataset.tracker = "failed"; go("failed"); progress(0);
@@ -143,7 +176,8 @@ export function openFaceCheck(onClose: () => void) {
     stillPen.setTransform(1, 0, 0, 1, 0, 0); stillPen.clearRect(0, 0, still.width, still.height);
     say("Starting the camera…"); progress(0);
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, frameRate: { ideal: 30 } }, audio: false });
+      // 1280 wide, so the 720 x 900 diary photo has the detail to be read (the frames themselves are read small).
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 1280 }, frameRate: { ideal: 30 } }, audio: false });
       video.srcObject = stream; await video.play();
       if (closed) { stopCamera(); return; }
       awake = await keepAwake();
@@ -300,15 +334,41 @@ export function openFaceCheck(onClose: () => void) {
       if (!response.ok) throw new Error(check.error ?? "That could not be sent.");
       if (closed) return;
       go("done"); say(""); progress(0);
-      result.hidden = false; result.replaceChildren(el("p", check.words, "check-words"), el("p", FACE_LIMITS, "face-limits"));
-      button("Done", close, true);
-      if (check.quality === "good" && (check.values as { still?: boolean }).still) button("Face diary", () => void import("./face-diary").then(m => m.openFaceDiary({ phone: true })));
-      button("Take it again", () => void begin());
+      show(check);
+      if (check.quality === "good" && (check.values as FaceValues).look_why === "waiting") void look(check);
     } catch {
       if (closed) return;
       say("That could not be sent. Check the connection and try again.");
       button("Send again", () => void send(input), true); button("Cancel", close);
     }
+  }
+  /** The result: what the photo shows first, the measured part smaller below. */
+  function show(check: BodyCheck, words = check.words) {
+    const v = check.values as FaceValues, good = check.quality === "good", [first, then] = splitLead(words);
+    // What stands out, large; the everyday reasons, notes and changes a size smaller; the measured part smaller again.
+    const lead = el("div", "", "face-lead"); lead.setAttribute("aria-live", "polite");
+    lead.append(el("p", first, "check-words"), ...(then ? [el("p", then, "face-why")] : []));
+    result.hidden = false;
+    result.replaceChildren(lead, ...(good && v.measured_words ? [el("p", v.measured_words, "face-measured")] : []), el("p", faceLimits(setting), "face-limits"));
+    actions.replaceChildren();
+    const later = good && (v.look_why === "later" || v.look_why === "limit" || words === LOOK_ON_CHECKS);
+    if (later) button(LOOK_NOW, () => void look(check), true);
+    button("Done", close, !later);
+    if (good && v.still) button("Face diary", () => void import("./face-diary").then(m => m.openFaceDiary({ phone: true })));
+    button("Take it again", () => void begin());
+  }
+  /** Wait for Claude's look at the photo (the PC reads it once; asking again gives the same). */
+  async function look(check: BodyCheck) {
+    show({ ...check, values: { ...check.values, look_why: "waiting" } } as BodyCheck, LOOKING);
+    root.dataset.looking = "yes";
+    try {
+      const response = await fetch(`/api/hq/body/face/checks/${encodeURIComponent(check.id)}/look`, { method: "POST", cache: "no-store", redirect: "error", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const read = await response.json().catch(() => ({})) as BodyCheck;
+      if (!response.ok || !read.id) throw new Error("not read");
+      if (!closed && phase === "done") show(read);
+    } catch {
+      if (!closed && phase === "done") show(check, LOOK_ON_CHECKS);
+    } finally { delete root.dataset.looking; }
   }
   return { close };
 }

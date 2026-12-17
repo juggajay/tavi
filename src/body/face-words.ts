@@ -1,15 +1,22 @@
-// Every sentence the face check says, and the few fixed sizes the phone and the PC share (the light check's limits and
-// the diary photo's template). Kept apart from face.ts so the phone's page can load them without zod or the
-// working-out. They are fixed words made in code, never by a model. They compare him only with his own earlier checks:
-// never a diagnosis, never a condition, never an age, a tiredness verdict or a word about how he looks.
+// Every sentence the face check's measured part says, and the few fixed sizes the phone and the PC share (the light
+// check's limits and the diary photo's template). Kept apart from face.ts so the phone's page can load them without zod
+// or the working-out. They are fixed words made in code, never by a model. The measured figures compare him only with
+// his own earlier checks; what the photo shows is said first, in face-look-words.ts. Never a diagnosis, never a
+// condition, never an age or a word about how attractive anyone is.
 import { building } from "./words.js";
+import { FACE_KEPT_BY, LOOK_LIMITS, type LookSetting } from "./face-look-words.js";
 
 export const FACE_NAME = "Face check";
 export const FACE_SECONDS = 30;
 export const FACE_WHAT = "A still, relaxed face to the front camera, the same way each time. 30 seconds.";
 export const FACE_STEPS = "Hold the phone straight out at eye level. Face the light, keep your face still and relaxed, and look at the lens. 30 seconds.";
-export const FACE_KEPT = "One still photo goes to your face diary on your PC. It is never sent to a bot or into a conversation.";
-export const FACE_LIMITS = "Compared only with your own earlier checks. Colour depends on the light and is low confidence; the face pulse is experimental.";
+/** Where the photo goes, true in each setting of body.face_look (face-look-words.ts): FACE_KEPT while nothing is sent. */
+export const FACE_KEPT = FACE_KEPT_BY.ask;
+export const faceKept = (setting: LookSetting) => FACE_KEPT_BY[setting];
+/** What the result rests on: with photo reading on, a fixed scale from the first check; off, his own earlier checks. */
+export const FACE_LIMITS = LOOK_LIMITS;
+export const FACE_LIMITS_OFF = "The measured figures are compared with your own earlier checks. Colour depends on the light; the face pulse is experimental.";
+export const faceLimits = (setting: LookSetting) => setting === "on" ? FACE_LIMITS : FACE_LIMITS_OFF;
 export const FACE_ON_THE_PHONE = "Face checks are taken on the phone: open Health there, then Checks.";
 
 /** The light check before recording: the face's brightness (0 to 255) under which it is too dim, the share one side of
@@ -17,8 +24,9 @@ export const FACE_ON_THE_PHONE = "Face checks are taken on the phone: open Healt
  * picture's mean colour may be from grey (a*, b*). The PC leaves colour out past the same limits. */
 export const FACE_LIGHT = { dim: 70, uneven: 0.25, backlight: 1.6, colour: 25 } as const;
 /** The diary photo: every one the same size, with the eyes at the same place and scale (shares of its width and
- * height), shown as in a mirror (his right eye on the right). */
-export const FACE_STILL = { w: 360, h: 450, eyeY: 0.4, eyeX: [0.35, 0.65] } as const;
+ * height), shown as in a mirror (his right eye on the right). 720 x 900 since the photo is read for puffiness (the
+ * first ones were 360 x 450, the same shares, and still show in the diary). */
+export const FACE_STILL = { w: 720, h: 900, eyeY: 0.4, eyeX: [0.35, 0.65] } as const;
 
 /** Guidance before and during recording, one short line at a time. */
 export const FACE_GUIDE = {
@@ -86,12 +94,11 @@ const SIDES = { eye: "eye opening", brow: "brow height", mouth: "mouth corners" 
 const list = (parts: string[]) => parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 const minutes = (n: number) => `${n} ${n === 1 ? "minute" : "minutes"}`;
 
-/** The face check's words for a good check. Nothing is compared until his normal is ready (7 days in the last 28). */
+/** The measured part of a good check, said smaller below what the photo shows: nothing is compared until his normal
+ * is ready (7 days in the last 28), and where his normal stands comes last. */
 export function faceSentence(o: FaceWords): string {
   const parts: string[] = [];
-  if (o.saved) parts.push(SAVED);
-  if (!o.ready) parts.push(o.days >= o.needed ? NORMAL_SET : building(o.days, o.needed, "days"));
-  else {
+  if (o.ready) {
     // Resting expression: one line when all three are about his usual, else the ones that are not.
     const resting = [o.brow, o.mouth, o.eyes];
     if (resting.every(c => c === "usual" || c === null)) parts.push("Resting expression about your usual.");
@@ -118,6 +125,8 @@ export function faceSentence(o: FaceWords): string {
     const finger = p.finger ? ` Your fingertip pulse ${p.finger.minutes === 0 ? "at the same time" : `${minutes(Math.abs(p.finger.minutes))} ${p.finger.minutes > 0 ? "earlier" : "later"}`} read ${p.finger.bpm}.` : "";
     parts.push(`Face pulse ${p.bpm} a minute (experimental)${against}.${finger}`);
   }
+  if (!o.ready) parts.push(o.days >= o.needed ? NORMAL_SET : building(o.days, o.needed, "days"));
+  if (o.saved) parts.push(SAVED);
   return parts.join(" ");
 }
 

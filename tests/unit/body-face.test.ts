@@ -13,8 +13,9 @@ import { db } from "../../src/store/db.js";
 import { setSetting } from "../../src/store/proactive.js";
 import { NEVER } from "../../src/body/words.js";
 import * as words from "../../src/body/face-words.js";
+import { LOOK_OFF } from "../../src/body/face-look-words.js";
 import { FACE, compare, faceDays, faceNormal, facePulse, pos, workOutFace } from "../../src/body/face.js";
-import { FACE_INPUT, type FaceInput, type FaceValues } from "../../src/body/face-shape.js";
+import { FACE_INPUT, STILL_CHARS, type FaceInput, type FaceValues } from "../../src/body/face-shape.js";
 import { faceDiary, faceScreen, readStill, takeFace } from "../../src/body/face-service.js";
 import { checksScreen, readForBot, removeCheck, reworkCheck, takeCheck } from "../../src/body/service.js";
 import { BODY_DIR, getCheck, listChecks, readRaw } from "../../src/body/store.js";
@@ -154,8 +155,9 @@ assert.equal(words.poorFace("talking"), "Couldn't get a good look. Face the ligh
   refuse(x => { x.photo = "x"; }, "an unknown field");
   refuse(x => { for (const k of Object.keys(frames(x))) frames(x)[k] = Array(3001).fill(k === "t" ? 1 : 0); for (const k of Object.keys(scores(x))) scores(x)[k] = Array(3001).fill(0); }, "too many frames");
   refuse(x => { (x.still as { w: number }).w = 400; }, "a photo of another size");
+  refuse(x => { (x.still as { w: number; h: number }).w = 360; (x.still as { w: number; h: number }).h = 450; }, "the first photos' size is no longer taken");
   refuse(x => { (x.still as { jpeg: string }).jpeg = "not base64 at all!".repeat(10); }, "a photo that isn't base64");
-  refuse(x => { (x.still as { jpeg: string }).jpeg = "A".repeat(600_004); }, "a photo too large");
+  refuse(x => { (x.still as { jpeg: string }).jpeg = "A".repeat(STILL_CHARS + 4); }, "a photo too large");
   refuse(x => { (x.light as { backlight: number }).backlight = 99; }, "a backlight past the cap");
   refuse(x => { x.pauses = 4; }, "more pauses than the page allows");
   refuse(x => { (x.colour as { frames: number }).frames = 31; }, "more colour frames than the page reads");
@@ -179,14 +181,14 @@ const say = (o: Partial<words.FaceWords>) => {
   const w = words.faceSentence({ saved: true, days: 9, needed: 7, ready: true, brow: "usual", mouth: "usual", eyes: "usual", symmetry: { eye: "usual", brow: "usual", mouth: "usual" }, colour: { redness: "usual", evenness: "usual" }, pulse: { bpm: 64, compare: "usual" }, ...o });
   sentences.push(w); return w;
 };
-assert.equal(say({}), "Saved to your face diary. Resting expression about your usual. Left-right differences about your usual. Colour about your usual (low confidence, it depends on the light). Face pulse 64 a minute (experimental), about your usual.");
-assert.equal(say({ brow: "higher", eyes: "lower" }), "Saved to your face diary. Brow tension higher than your usual. Eyes less open at rest than your usual. Left-right differences about your usual. Colour about your usual (low confidence, it depends on the light). Face pulse 64 a minute (experimental), about your usual.");
-assert.equal(say({ mouth: "lower", symmetry: { eye: "usual", brow: "higher", mouth: "lower" }, pulse: null }), "Saved to your face diary. Jaw and mouth tension lower than your usual. Left-right difference changed from your usual: brow height and mouth corners. Colour about your usual (low confidence, it depends on the light). Couldn't read a pulse from the face this time.");
-assert.equal(say({ symmetry: null, colour: { why: "coloured" }, pulse: { bpm: 71, compare: "higher", finger: { bpm: 63, minutes: 6 } } }), "Saved to your face diary. Resting expression about your usual. Left-right differences weren't read: your head wasn't level for long enough. Colour wasn't read this time: the light was coloured. Face pulse 71 a minute (experimental), higher than your usual. Your fingertip pulse 6 minutes earlier read 63.");
+assert.equal(say({}), "Resting expression about your usual. Left-right differences about your usual. Colour about your usual (low confidence, it depends on the light). Face pulse 64 a minute (experimental), about your usual. Saved to your face diary.");
+assert.equal(say({ brow: "higher", eyes: "lower" }), "Brow tension higher than your usual. Eyes less open at rest than your usual. Left-right differences about your usual. Colour about your usual (low confidence, it depends on the light). Face pulse 64 a minute (experimental), about your usual. Saved to your face diary.");
+assert.equal(say({ mouth: "lower", symmetry: { eye: "usual", brow: "higher", mouth: "lower" }, pulse: null }), "Jaw and mouth tension lower than your usual. Left-right difference changed from your usual: brow height and mouth corners. Colour about your usual (low confidence, it depends on the light). Couldn't read a pulse from the face this time. Saved to your face diary.");
+assert.equal(say({ symmetry: null, colour: { why: "coloured" }, pulse: { bpm: 71, compare: "higher", finger: { bpm: 63, minutes: 6 } } }), "Resting expression about your usual. Left-right differences weren't read: your head wasn't level for long enough. Colour wasn't read this time: the light was coloured. Face pulse 71 a minute (experimental), higher than your usual. Your fingertip pulse 6 minutes earlier read 63. Saved to your face diary.");
 assert.equal(say({ colour: { redness: "higher", evenness: "higher" } }).includes("Colour (low confidence, it depends on the light): redder than your usual and less even than your usual."), true);
 assert.equal(say({ ready: false, days: 3, saved: false, brow: null, mouth: null, eyes: null, symmetry: { eye: null, brow: null, mouth: null }, colour: { redness: null, evenness: null }, pulse: { bpm: 64, compare: null, finger: { bpm: 66, minutes: -1 } } }),
-  "Building your normal: 3 of 7 days. Face pulse 64 a minute (experimental). Your fingertip pulse 1 minute later read 66.", "nothing compared while his normal builds");
-assert.equal(say({ ready: false, days: 7, brow: null, mouth: null, eyes: null, symmetry: null, colour: { why: "dim" }, pulse: null }), `Saved to your face diary. ${words.NORMAL_SET} ${words.COLOUR_NOT_READ.dim} ${words.NO_FACE_PULSE}`);
+  "Face pulse 64 a minute (experimental). Your fingertip pulse 1 minute later read 66. Building your normal: 3 of 7 days.", "nothing compared while his normal builds");
+assert.equal(say({ ready: false, days: 7, brow: null, mouth: null, eyes: null, symmetry: null, colour: { why: "dim" }, pulse: null }), `${words.COLOUR_NOT_READ.dim} ${words.NO_FACE_PULSE} ${words.NORMAL_SET} Saved to your face diary.`);
 assert.equal(words.faceNormalLine({ ready: false, days: 2, needed: 7 }), "Building your normal: 2 of 7 days.");
 assert.equal(words.faceNormalLine({ ready: true, days: 9, needed: 7 }), "Your normal: 9 days in the last 28.");
 const fixed = [...(Object.values(words) as unknown[]).flatMap(v => typeof v === "string" ? [v] : v && typeof v === "object" && !Array.isArray(v) ? Object.values(v).filter((x): x is string => typeof x === "string") : []), ...sentences];
@@ -204,29 +206,33 @@ const kept = days.map((day, i) => takeFace(faceRecord({ seed: 20 + i, still: tru
 const first = kept[0], v0 = first.values as FaceValues;
 assert.equal(first.kind, "face"); assert.equal(first.quality, "good"); assert.equal(first.local_day, days[0]);
 assert.equal(v0.still, true); assert.equal(v0.finger_pulse, 62); assert.equal(v0.finger_minutes, 6); assert.equal(v0.pulse_diff, v0.pulse! - 62);
-assert.equal(first.words, `Saved to your face diary. Building your normal: 1 of 7 days. Face pulse ${v0.pulse} a minute (experimental). Your fingertip pulse 6 minutes earlier read 62.`);
+// Photo reading is "ask" until he answers the phone's question: nothing is sent, and the result says so first.
+assert.equal(first.words, LOOK_OFF); assert.equal(v0.look_why, "off"); assert.equal(v0.look, undefined);
+assert.equal(v0.measured_words, `Face pulse ${v0.pulse} a minute (experimental). Your fingertip pulse 6 minutes earlier read 62. Building your normal: 1 of 7 days. Saved to your face diary.`);
 assert.equal((kept[1].values as FaceValues).finger_pulse, undefined, "40 minutes apart is not set beside it");
-assert.match(kept[5].words, /^Saved to your face diary\. Building your normal: 6 of 7 days\. /);
-assert.match(kept[6].words, /^Saved to your face diary\. Your normal is set\. The next check is compared with it\. /);
-for (const c of kept) assert.ok(!/usual/.test(c.words), `no comparison while his normal builds: ${c.words}`);
+const measured = (c: { values: unknown }) => (c.values as FaceValues).measured_words ?? "";
+assert.match(measured(kept[5]), /Building your normal: 6 of 7 days\. Saved to your face diary\.$/);
+assert.match(measured(kept[6]), /Your normal is set\. The next check is compared with it\. Saved to your face diary\.$/);
+for (const c of kept) assert.ok(!/usual/.test(measured(c)), `no comparison while his normal builds: ${measured(c)}`);
 // The photo is its own file in the body folder; what the phone sent is kept without it.
 const file = path.join(BODY_DIR, `${first.id}.face.jpg`);
-assert.ok(existsSync(file)); assert.deepEqual(readFileSync(file), jpeg(360, 450)); assert.deepEqual(readStill(first.id), jpeg(360, 450));
+assert.ok(existsSync(file)); assert.deepEqual(readFileSync(file), jpeg(words.FACE_STILL.w, words.FACE_STILL.h)); assert.deepEqual(readStill(first.id), jpeg(words.FACE_STILL.w, words.FACE_STILL.h));
 const raw = readRaw(first.id) as Record<string, unknown>;
-assert.ok(!("still" in raw) && !JSON.stringify(raw).includes(jpeg(360, 450).toString("base64").slice(0, 40)), "the recording is kept without the photo");
+assert.ok(!("still" in raw) && !JSON.stringify(raw).includes(jpeg(words.FACE_STILL.w, words.FACE_STILL.h).toString("base64").slice(0, 40)), "the recording is kept without the photo");
 assert.equal(readStill("body_0000000000000000"), null); assert.equal(readStill("../harness"), null);
 // The eighth day: compared with his normal.
 const tense = takeFace(faceRecord({ seed: 40, still: true, rest: { brow_down_r: 0.25, brow_down_l: 0.25, brow_inner_up: 0.2 } }), sydney("2026-11-08"));
-assert.match(tense.words, /^Saved to your face diary\. Brow tension higher than your usual\. Left-right differences about your usual\. Colour about your usual \(low confidence, it depends on the light\)\. Face pulse \d+ a minute \(experimental\), about your usual\.$/, tense.words);
+assert.match(measured(tense), /^Brow tension higher than your usual\. Left-right differences about your usual\. Colour about your usual \(low confidence, it depends on the light\)\. Face pulse \d+ a minute \(experimental\), about your usual\. Saved to your face diary\.$/, measured(tense));
 const lopsided = takeFace(faceRecord({ seed: 41, still: true, offsets: { mouth: 0.04 } }), sydney("2026-11-08", 30));
-assert.match(lopsided.words, /Resting expression about your usual\. Left-right difference changed from your usual: mouth corners\./, lopsided.words);
+assert.match(measured(lopsided), /Resting expression about your usual\. Left-right difference changed from your usual: mouth corners\./, measured(lopsided));
 const dim = takeFace(faceRecord({ seed: 42, still: true, light: { ...LIGHT, luma: 55 } }), sydney("2026-11-08", 45));
-assert.match(dim.words, /Colour wasn't read this time: the light was too dim\./);
+assert.match(measured(dim), /Colour wasn't read this time: the light was too dim\./);
 // A check that doesn't count keeps no photo, and a photo that isn't the template's size is refused.
 const lost = takeFace(faceRecord({ seed: 43, still: true, lost: [[2000, 20000]] }), sydney("2026-11-08", 50));
 assert.equal(lost.quality, "poor"); assert.equal(lost.words, words.poorFace("face_lost")); assert.equal(readStill(lost.id), null);
-assert.throws(() => takeFace({ ...faceRecord({ seed: 44 }), still: { w: 360, h: 450, jpeg: jpeg(360, 400).toString("base64") } }), /photo could not be read/);
-assert.throws(() => takeFace({ ...faceRecord({ seed: 44 }), still: { w: 360, h: 450, jpeg: Buffer.from("plain words, not a picture at all, long enough to pass the length rule".repeat(3)).toString("base64") } }), /photo could not be read/);
+assert.throws(() => takeFace({ ...faceRecord({ seed: 44 }), still: { w: 720, h: 900, jpeg: jpeg(720, 800).toString("base64") } }), /photo could not be read/);
+assert.throws(() => takeFace({ ...faceRecord({ seed: 44 }), still: { w: 720, h: 900, jpeg: jpeg(360, 450).toString("base64") } }), /photo could not be read/, "a photo of the first size, sent as the new one");
+assert.throws(() => takeFace({ ...faceRecord({ seed: 44 }), still: { w: 720, h: 900, jpeg: Buffer.from("plain words, not a picture at all, long enough to pass the length rule".repeat(3)).toString("base64") } }), /photo could not be read/);
 assert.throws(() => takeFace({ kind: "face" }), /could not be read/);
 // His normal, the Checks page's part, the diary.
 const normal = faceNormal(faceDays(listChecks({ kind: "face" })), "2026-11-08");
@@ -242,13 +248,13 @@ assert.ok(!JSON.stringify(diary).includes(".jpg"), "dates and words only: the ph
 // Worked out again from what was sent: the same, the photo still there.
 db.prepare("UPDATE body_checks SET values_json = json_set(values_json, '$.brow', 99) WHERE id = ?").run(tense.id);
 const again = reworkCheck(tense.id);
-assert.equal((again.values as FaceValues).brow, (tense.values as FaceValues).brow); assert.equal(again.words, tense.words); assert.equal((again.values as FaceValues).still, true);
+assert.equal((again.values as FaceValues).brow, (tense.values as FaceValues).brow); assert.equal(again.words, tense.words); assert.equal(measured(again), measured(tense)); assert.equal((again.values as FaceValues).still, true);
 // The day's record says a face check was taken, and the check's own words; never the photo.
 const dayPart = daySummary(days[0]).parts.checks;
 assert.ok(dayPart); assert.match(dayPart.words, /Face check: taken\./); assert.ok(dayPart.lines?.includes(first.words));
 // The export has the figures, never the photos.
 const made = healthExport({ from: "2026-11-01", to: "2026-11-08" });
-assert.ok(!made.data.includes(jpeg(360, 450).subarray(0, 40)) && !made.data.includes(Buffer.from(".face.jpg")), "no face photo in the export");
+assert.ok(!made.data.includes(jpeg(words.FACE_STILL.w, words.FACE_STILL.h).subarray(0, 40)) && !made.data.includes(Buffer.from(".face.jpg")), "no face photo in the export");
 assert.ok(made.data.includes(Buffer.from("Face check")));
 
 /* ---------- the owner's routes ---------- */
@@ -261,7 +267,7 @@ try {
   const photo = await fetch(`${r.base}/api/hq/body/face/checks/${sentId}/still`, { headers: { "x-forwarded-for": "100.64.0.0" } });
   assert.equal(photo.status, 200); assert.equal(photo.headers.get("content-type"), "image/jpeg");
   assert.equal(photo.headers.get("cache-control"), "private, no-store"); assert.equal(photo.headers.get("cross-origin-resource-policy"), "same-origin");
-  assert.deepEqual(Buffer.from(await photo.arrayBuffer()), jpeg(360, 450), "the photo as it was sent");
+  assert.deepEqual(Buffer.from(await photo.arrayBuffer()), jpeg(words.FACE_STILL.w, words.FACE_STILL.h), "the photo as it was sent");
   const list = await r.request("/body/face", "GET", undefined, true);
   assert.equal(list.status, 200); assert.equal(list.data.entries[0].id, sentId);
   // Another website and Tavi's own browser get nothing: not the photo, the diary, or a save.
@@ -308,7 +314,7 @@ const call = async (ctx: ReturnType<typeof turn>, name: string, args: Record<str
   return { error: result.isError === true, value: JSON.parse((result.content[0] as { text: string }).text), text: (result.content[0] as { text: string }).text };
 };
 // What would give the photo away: its bytes (as sent and as base64), its file's name or place, the body folder.
-const photoBase64 = jpeg(360, 450).toString("base64");
+const photoBase64 = jpeg(words.FACE_STILL.w, words.FACE_STILL.h).toString("base64");
 const giveaways = (text: string) => [".face.jpg", "face.jpg", photoBase64.slice(0, 24), BODY_DIR, BODY_DIR.replaceAll("\\", "\\\\"), "/still", "\"still\""].filter(s => text.includes(s));
 const shown: { item: { kind: string; title: string; payload: unknown } }[] = [];
 const onItem = (e: { item: { kind: string; title: string; payload: unknown } }) => shown.push(e);

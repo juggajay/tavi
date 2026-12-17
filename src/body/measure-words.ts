@@ -3,6 +3,8 @@
 // (girth_waist ...) and are told apart by their source (manual, scan); they are drawn differently and never joined into
 // one line. Centimetres for girths (the brief's unit, to one decimal), per cent and kilograms for a scale's figures.
 
+import { WAIST_HEIGHT } from "./ranges.js";
+
 export type SiteKey =
   | "neck" | "shoulders" | "chest" | "waist" | "hips"
   | "upper_arm_l" | "upper_arm_r" | "forearm_l" | "forearm_r" | "thigh_l" | "thigh_r" | "calf_l" | "calf_r";
@@ -81,6 +83,16 @@ export function lineWords(def: Pick<MeasureDef, "name" | "unit">, entries: reado
   if (first !== prev) changes.push(changeWords(last.value, first.value, first.day, today, def.unit));
   const tail = noise !== undefined && noise !== null && Math.abs(last.value - prev.value) < noise ? ` That is within ${fmt(noise, def.unit)}, this way of measuring's own spread.` : "";
   return `${head}, ${changes.join(", and ")}.${tail}`;
+}
+/** The waist against his height (ranges.ts: NICE NG246), from the waist's latest figure and the height a body scan
+ * measured: where it sits, said plainly, with the guideline's own words for each band. */
+export function waistHeightWords(waist: number, height: number) {
+  const r = Math.round(waist / height * 100) / 100, at = r.toFixed(2), range = `${WAIST_HEIGHT.low.toFixed(2)} to ${(WAIST_HEIGHT.increased - 0.01).toFixed(2)}`;
+  const head = `With your scanned height of ${Math.round(height)} cm, your waist is ${at} of your height`;
+  if (r < WAIST_HEIGHT.low) return `${head}, under the guideline range of ${range}.`;
+  if (r < WAIST_HEIGHT.increased) return `${head}, within the guideline range of ${range}.`;
+  if (r < WAIST_HEIGHT.high) return `${head}. The guideline range is ${range}; ${WAIST_HEIGHT.increased.toFixed(2)} to ${(WAIST_HEIGHT.high - 0.01).toFixed(2)} counts as increased risk.`;
+  return `${head}. The guideline range is ${range}; ${WAIST_HEIGHT.high.toFixed(2)} or more counts as high risk.`;
 }
 /** The day record's sentence for a day's figures of one source: "Tape: waist 86.0 cm, chest 104.0 cm." */
 export function dayWordsFor(source: MeasureSource, figures: readonly { def: MeasureDef; value: number }[]) {

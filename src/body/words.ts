@@ -20,6 +20,8 @@ export const ALERT_STEPS = "Tap the screen the moment the counter starts. 3 minu
 export const TORCH_BY_HAND = "Turn the torch on from Control Centre, or do this in bright light.";
 export const ON_THE_PHONE = "Checks are taken on the phone: open Health there, then Checks.";
 
+import { LAPSE_GUIDE, RESTING_BLINKS, RESTING_PULSE } from "./ranges.js";
+
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 export const lapses = (n: number) => plural(n, "lapse", "lapses");
 
@@ -34,9 +36,17 @@ export const USUAL_SET = "Your usual is set. The next test is compared with it."
 export const runDownWords = (days: number) =>
   `Pulse up and recovery measure down ${days} days running. That pattern can go with a heavy week, short sleep, drinks or something coming on. An easier day is worth thinking about.`;
 
-/** The morning check's words for a good reading. spreads: the recovery measure against his normal; null while building. */
-export function pulseSentence(o: { pulse: number; rmssd?: number; spreads?: number | null; days?: number; needed?: number; unusual?: boolean; runDown?: number }) {
+/** Where a resting pulse sits against the published adult range (ranges.ts), said while his own normal is building. */
+export function pulseRange(pulse: number) {
+  const range = `the adult resting range of ${RESTING_PULSE.low} to ${RESTING_PULSE.high}`;
+  if (pulse < RESTING_PULSE.low) return `That's under ${range}; a lower resting pulse is common in people who exercise a lot.`;
+  return pulse > RESTING_PULSE.high ? `That's over ${range}.` : `That's within ${range}.`;
+}
+/** The morning check's words for a good reading. spreads: the recovery measure against his normal; null while building.
+ * range: say where the pulse sits against the adult range (while his normal is building). */
+export function pulseSentence(o: { pulse: number; rmssd?: number; spreads?: number | null; days?: number; needed?: number; unusual?: boolean; runDown?: number; range?: boolean }) {
   const parts = [`Pulse ${o.pulse}.`];
+  if (o.range) parts.push(pulseRange(o.pulse));
   if (o.rmssd === undefined) parts.push(NO_RECOVERY);
   else if (o.spreads === null || o.spreads === undefined) parts.push(`Recovery measure ${Math.round(o.rmssd)}.`, building(o.days ?? 0, o.needed ?? 7, "days"));
   else parts.push(`Recovery measure ${Math.round(o.rmssd)}, ${against(o.spreads)}.`);
@@ -58,11 +68,22 @@ export function alertAgainst(diff: number, lapsesNow: number, extraLapses: numbe
   if (diff < -25) return `Faster than your usual (${Math.abs(diff)} ms quicker, ${lapses(lapsesNow)}).`;
   return "About your usual.";
 }
-export function alertSentence(o: { median: number; lapses: number; practice: boolean; compare?: { diff: number; extra: number } | null; tests: number; set: boolean; slow?: boolean }) {
+/** What the lapse count means, said while his usual is building: what a lapse is, what brings them on, and whether this
+ * many is few for a test this long by the app's own rough guide (ranges.ts), never as a medical cut-off. */
+export function lapseMeaning(n: number, answers: number, lapseMs: number) {
+  const share = answers > 0 ? n / answers : 0;
+  const size = share <= LAPSE_GUIDE.few ? "few" : share <= LAPSE_GUIDE.fair ? "a fair number" : "a lot";
+  const count = n === 0 ? `None of your ${answers} answers was that slow.` : `${n} of ${answers} answers is ${size} for a 3 minute test, by this app's rough guide.`;
+  return `A lapse is an answer slower than ${lapseMs} ms; short sleep is what brings them on. ${count}`;
+}
+export function alertSentence(o: { median: number; lapses: number; practice: boolean; compare?: { diff: number; extra: number } | null; tests: number; set: boolean; slow?: boolean; meaning?: { answers: number; lapseMs: number } }) {
   const parts = [`Median ${o.median} ms, ${lapses(o.lapses)}.`];
   if (o.practice) parts.push(PRACTICE);
   if (o.compare) parts.push(alertAgainst(o.compare.diff, o.lapses, o.compare.extra));
-  else parts.push(o.set ? USUAL_SET : building(o.tests, 3, "tests"));
+  else {
+    if (o.meaning) parts.push(lapseMeaning(o.lapses, o.meaning.answers, o.meaning.lapseMs));
+    parts.push(o.set ? USUAL_SET : building(o.tests, 3, "tests"));
+  }
   if (o.slow) parts.push(SLOW_SCREEN);
   return parts.join(" ");
 }
@@ -104,6 +125,12 @@ export const blinksLonger = (ms: number, usual: number) => `Longer blinks than y
 export const moreShut = (share: number, usual: number, tired: boolean) =>
   `More of the time with your eyes mostly shut than your normal (${share}% against ${usual}%).${tired ? " That goes with tiredness." : ""}`;
 
+/** Where a blink rate sits against the published resting range (ranges.ts), said while his normal is building. */
+export function blinkRange(blinks: number) {
+  const range = `the ${RESTING_BLINKS.low} to ${RESTING_BLINKS.high} a minute typical when quietly looking ahead`;
+  if (blinks > RESTING_BLINKS.high) return `That's over ${range}, though looking at a screen, as in this check, usually lowers it.`;
+  return `That's ${blinks < RESTING_BLINKS.low ? "under" : "within"} ${range}; looking at a screen, as in this check, usually lowers it.`;
+}
 /** The eye check's words for a good reading. spreads: blinks a minute against his normal; null while it is building. */
 export function eyesSentence(o: {
   blinks: number; spreads: number | null; days: number; needed: number; medianMs?: number;
@@ -112,7 +139,7 @@ export function eyesSentence(o: {
 }) {
   const parts: string[] = [];
   if (o.spreads === null) {
-    parts.push(`${o.blinks} ${o.blinks === 1 ? "blink" : "blinks"} a minute.`);
+    parts.push(`${o.blinks} ${o.blinks === 1 ? "blink" : "blinks"} a minute.`, blinkRange(o.blinks));
     if (o.medianMs !== undefined) parts.push(`Median blink ${o.medianMs} ms.`);
     parts.push(o.days >= o.needed ? EYES_NORMAL_SET : building(o.days, o.needed, "days"));
   } else parts.push(`${o.blinks} ${o.blinks === 1 ? "blink" : "blinks"} a minute, ${against(o.spreads)}.`);

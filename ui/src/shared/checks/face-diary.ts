@@ -1,14 +1,15 @@
 // The face diary: one still photo a face check, every one on the same template (eyes at the same place and scale), so
 // two dates can be set side by side or flipped between. The dates come from /api/hq/body/face and each photo from its
-// own route, which serves only his own apps; the photos stay on his PC and are never sent to a bot. On the phone and
-// on the desktop alike.
+// own route, which serves only his own apps; the photos stay on his PC and are never sent to a bot (each goes once to
+// Claude to be read while photo reading is on, and the line at the foot says so). On the phone and on the desktop alike.
+// Photos from before photo reading are 360 x 450, the newer 720 x 900: the same template, shown the same size.
 import "./checks.css";
 import "./face.css";
 import type { FaceDiary } from "../../../../src/body/face-shape";
 import { FACE_STILL } from "../../../../src/body/face-words";
 import { el } from "./common";
+import { DIARY_STAYS } from "../../../../src/body/face-look-words";
 
-const STAYS = "The photos stay on your PC. They are never sent to a bot.";
 /** A short date and time; the year only when it isn't this year. */
 const when = (at: string, zone: string) => {
   const d = new Date(at), year = (x: Date) => x.toLocaleString("en", { timeZone: zone, year: "numeric" });
@@ -23,7 +24,8 @@ export function openFaceDiary(o: { phone: boolean; onClose?: () => void }) {
   top.append(el("h2", "Face diary"), shut);
   const body = el("div", "", "face-diary-body"), status = el("p", "Opening your face diary…", "check-status");
   status.setAttribute("role", "status");
-  root.append(top, status, body, el("p", STAYS, "check-small"));
+  const stays = el("p", DIARY_STAYS.never, "check-small");
+  root.append(top, status, body, stays);
   document.body.append(root);
   let closed = false;
   const close = () => { if (closed) return; closed = true; removeEventListener("keydown", key); root.remove(); o.onClose?.(); };
@@ -38,7 +40,7 @@ export function openFaceDiary(o: { phone: boolean; onClose?: () => void }) {
   }).then(diary => { if (!closed) show(diary); }, e => { if (!closed) status.textContent = (e as Error).message; });
 
   function show(diary: FaceDiary) {
-    status.textContent = "";
+    status.textContent = ""; if (diary.stays) stays.textContent = diary.stays;
     const list = diary.entries;
     if (!list.length) { body.replaceChildren(el("p", "No photos yet. Each face check adds one.", "face-empty")); return; }
     // Then: the oldest; now: the newest. Either can be changed.

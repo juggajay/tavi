@@ -3,7 +3,7 @@
 // checks use the phone's camera and screen. The words come from the server, worked out there in code.
 import type { BodyCheck, BodyPayload, ChecksScreen, Kind, PulseValues, AlertValues, EyesValues, SightValues } from "../../../../src/body/shape";
 import { EYES_NOTHING_KEPT, NOT_MEDICAL, ON_THE_PHONE, SAME_TIME, SIGHT_LIMITS } from "../../../../src/body/words";
-import { FACE_KEPT, FACE_LIMITS, FACE_WHAT } from "../../../../src/body/face-words";
+import { FACE_WHAT, faceKept, faceLimits } from "../../../../src/body/face-words";
 import type { FaceValues } from "../../../../src/body/face-shape";
 import "./body.css";
 import { skinRow } from "../checks/skin-history";
@@ -25,7 +25,7 @@ const CHECKS: { kind: Exclude<Kind, "skin">; name: string; what: string }[] = [
   { kind: "sight", name: "Vision test", what: "A turning E, one eye at a time, at 40 cm. Once a month is plenty." },
 ];
 /** Under each check's name, where it has one: a fixed line about it. */
-const UNDER: Partial<Record<Kind, string>> = { pulse: SAME_TIME, eyes: EYES_NOTHING_KEPT, sight: SIGHT_LIMITS, face: `${FACE_KEPT} ${FACE_LIMITS}` };
+const UNDER: Partial<Record<Kind, string>> = { pulse: SAME_TIME, eyes: EYES_NOTHING_KEPT, sight: SIGHT_LIMITS };
 const two = (n: number) => n.toFixed(2);
 /** A row's short figure: never a number from a reading that could not be read. */
 function short(c: BodyCheck) {
@@ -101,7 +101,8 @@ export function checksView(host: HTMLElement, payload: BodyPayload, o: ChecksOpt
         go.onclick = () => start(check.kind); top.append(go);
       }
       card.append(top);
-      const under = UNDER[check.kind];
+      // The face check's line follows its photo reading setting, so it is always true.
+      const under = "look" in part ? `${faceKept(part.look)} ${faceLimits(part.look)}` : UNDER[check.kind];
       if (under) card.append(el("p", under, "body-small"));
       // The face diary: two dates side by side or flipped between, once a check has kept a photo.
       if (check.kind === "face" && part.history.some(c => c.quality === "good" && (c.values as FaceValues).still)) {

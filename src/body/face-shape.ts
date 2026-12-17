@@ -1,11 +1,14 @@
 import { z } from "zod";
 import { FACE_STILL } from "./face-words.js";
+import type { FaceLook, LookSetting, LookWhy } from "./face-look-words.js";
 import type { BodyCheck, FigureNormal } from "./shape.js";
 
 // The face check's shapes: what the phone sends (numbers for every frame, a few colour medians, the light check's
 // readings and, once, the aligned diary photo) and what the PC works out from it (face.ts). Everything is capped:
 // sizes, counts and ranges, so a made-up or broken request is refused whole.
 const FRAMES = 3000;
+/** The diary photo as base64: 720 x 900 at the phone's JPEG quality is usually 100 to 300 KB; up to about 1.5 MB is taken. */
+export const STILL_CHARS = 2_000_000;
 const column = (lo: number, hi: number) => z.array(z.number().finite().min(lo).max(hi)).max(FRAMES);
 const lab = { L: z.number().finite().min(0).max(100), a: z.number().finite().min(-128).max(128), b: z.number().finite().min(-128).max(128) };
 const patch = z.object({ ...lab, n: z.number().int().min(0).max(1_000_000) }).strict();
@@ -45,7 +48,7 @@ export const FACE_INPUT = z.object({
   /** The median colour of the forehead and each cheek patch, from a few frames spread through the recording. */
   colour: z.object({ forehead: patch, cheek_r: patch, cheek_l: patch, frames: z.number().int().min(0).max(30) }).strict().optional(),
   /** The diary photo: one frame, turned and scaled so the eyes sit at the template's places, as a JPEG. */
-  still: z.object({ w: z.literal(FACE_STILL.w), h: z.literal(FACE_STILL.h), jpeg: z.string().min(100).max(600_000).regex(/^[A-Za-z0-9+/]+={0,2}$/) }).strict().optional(),
+  still: z.object({ w: z.literal(FACE_STILL.w), h: z.literal(FACE_STILL.h), jpeg: z.string().min(100).max(STILL_CHARS).regex(/^[A-Za-z0-9+/]+={0,2}$/) }).strict().optional(),
   /** How many times the face was lost for more than 3 seconds and the check paused. */
   pauses: z.number().int().min(0).max(3).default(0),
   device: z.string().trim().max(200).default(""),
@@ -62,7 +65,9 @@ export type FacePulseWhy = "short" | "timing" | "movement" | "weak";
  * percentage of the eye distance. Colour (low confidence): the skin patches' mean a* (redness) and the mean colour
  * difference between them (evenness, CIE76; lower is more even), with the light's readings beside them. The face pulse
  * (experimental) in beats a minute, with its signal-to-noise ratio in dB, and his fingertip pulse within 15 minutes.
- * still: a diary photo is kept on the PC (never its name or place here).
+ * still: a diary photo is kept on the PC (never its name or place here). look: what Claude saw in the photo
+ * (face-look.ts), kept so the same photo is never asked about again; look_why: why there is no look (yet).
+ * measured_words: the measured part's sentences, said smaller below the photo's reading.
  */
 export type FaceValues = {
   brow?: number; mouth?: number; eyes_open?: number;
@@ -74,11 +79,12 @@ export type FaceValues = {
   finger_pulse?: number; finger_minutes?: number; pulse_diff?: number;
   seconds?: number; frames?: number; fps?: number; rest_seconds?: number; level_seconds?: number; pauses?: number;
   still?: boolean; why?: string;
+  look?: FaceLook; look_why?: LookWhy; measured_words?: string;
 };
 export const FACE_FIGURES = ["brow", "mouth", "eyes_open", "eye_diff", "brow_diff", "mouth_diff", "redness", "evenness", "pulse"] as const;
 export type FaceFigure = (typeof FACE_FIGURES)[number];
 /** His normal for each face figure: the 28 local days ending today, ready with readings on at least 7. */
 export type FaceNormal = { ready: boolean; days: number; needed: number; figures: Record<FaceFigure, FigureNormal> };
 /** The face diary: every check with a photo, newest first (dates only; the photo comes from its own route). */
-export type FaceDiary = { entries: { id: string; taken_at: string; local_day: string; words: string }[]; zone: string };
-export type FaceScreen = { last: BodyCheck | null; history: BodyCheck[]; normal: FaceNormal; normal_words: string };
+export type FaceDiary = { entries: { id: string; taken_at: string; local_day: string; words: string }[]; zone: string; stays: string };
+export type FaceScreen = { last: BodyCheck | null; history: BodyCheck[]; normal: FaceNormal; normal_words: string; look: LookSetting };

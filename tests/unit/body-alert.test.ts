@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { LAPSE_MS, workOutAlert } from "../../src/body/alert.js";
 import { takeCheck } from "../../src/body/service.js";
 import { db } from "../../src/store/db.js";
-import { NEVER, SLOW_SCREEN } from "../../src/body/words.js";
+import { lapseMeaning, NEVER, SLOW_SCREEN } from "../../src/body/words.js";
 import { setSetting } from "../../src/store/proactive.js";
 import type { AlertInput } from "../../src/body/shape.js";
 
@@ -54,13 +54,16 @@ const poorFirst = said(trials(around(300, 10)));
 assert.equal(poorFirst.quality, "poor"); assert.deepEqual(poorFirst.values, { why: "few_taps" });
 assert.equal(poorFirst.words, "That one didn't count. Try again when you can give it three minutes. This was a practice run.");
 const one = said(trials(around(300, 31, 1)));
-assert.equal(one.words, "Median 300 ms, 1 lapse. Building your usual: 1 of 3 tests.", "a poor first test was the practice run");
+assert.equal(one.words, "Median 300 ms, 1 lapse. A lapse is an answer slower than 425 ms; short sleep is what brings them on. 1 of 31 answers is few for a 3 minute test, by this app's rough guide. Building your usual: 1 of 3 tests.", "a poor first test was the practice run; the first says what the number means");
 db.exec("DELETE FROM body_checks");
 const practice = said(trials(around(300, 31, 1)));
-assert.equal(practice.words, "Median 300 ms, 1 lapse. This was a practice run. Building your usual: 1 of 3 tests.");
-assert.equal(said(trials(around(310, 31))).words, "Median 310 ms, 0 lapses. Building your usual: 2 of 3 tests.");
+assert.equal(practice.words, "Median 300 ms, 1 lapse. This was a practice run. A lapse is an answer slower than 425 ms; short sleep is what brings them on. 1 of 31 answers is few for a 3 minute test, by this app's rough guide. Building your usual: 1 of 3 tests.");
+assert.equal(said(trials(around(310, 31))).words, "Median 310 ms, 0 lapses. A lapse is an answer slower than 425 ms; short sleep is what brings them on. None of your 31 answers was that slow. Building your usual: 2 of 3 tests.");
 assert.equal(said(trials(around(19, 5))).words, "That one didn't count. Try again when you can give it three minutes.");
-assert.equal(said(trials(around(305, 31, 1))).words, "Median 305 ms, 1 lapse. Your usual is set. The next test is compared with it.", "a poor test is not one of the three");
+assert.equal(said(trials(around(305, 31, 1))).words, "Median 305 ms, 1 lapse. A lapse is an answer slower than 425 ms; short sleep is what brings them on. 1 of 31 answers is few for a 3 minute test, by this app's rough guide. Your usual is set. The next test is compared with it.", "a poor test is not one of the three");
+// What the lapse count means, by the app's own rough guide (src/body/ranges.ts): few, a fair number, a lot.
+assert.match(lapseMeaning(3, 60, 425), /3 of 60 answers is few for/); assert.match(lapseMeaning(5, 60, 425), /5 of 60 answers is a fair number for/);
+assert.match(lapseMeaning(9, 60, 425), /9 of 60 answers is a lot for a 3 minute test, by this app's rough guide\.$/);
 // His usual: the median of 300, 310 and 305, and of 1, 0 and 1 lapses.
 assert.equal(said(trials(around(320, 31, 1))).words, "Median 320 ms, 1 lapse. About your usual.", "15 ms slower is within 25");
 assert.equal(said(trials(around(305, 31, 2))).words, "Median 305 ms, 2 lapses. About your usual.", "one lapse more is still about the usual");

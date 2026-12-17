@@ -25,9 +25,9 @@ const taps = { kind: "alert" as const, length_ms: 180000, device: "Test phone", 
 const morning = takeCheck(recording, new Date("2026-12-06T21:00:00Z"));
 assert.equal(morning.kind, "pulse"); assert.equal(morning.quality, "good"); assert.equal(morning.local_day, "2026-12-07", "the day in his time zone");
 assert.match(morning.id, /^body_[a-f0-9]{16}$/);
-assert.match(morning.words, /^Pulse 64\. Recovery measure \d+\. Building your normal: 1 of 7 days\.$/);
+assert.match(morning.words, /^Pulse 64\. That's within the adult resting range of 60 to 100\. Recovery measure \d+\. Building your normal: 1 of 7 days\.$/);
 const alert = takeCheck(taps, new Date("2026-12-07T03:00:00Z"));
-assert.equal(alert.words, "Median 305 ms, 0 lapses. This was a practice run. Building your usual: 1 of 3 tests.");
+assert.equal(alert.words, "Median 305 ms, 0 lapses. This was a practice run. A lapse is an answer slower than 425 ms; short sleep is what brings them on. None of your 30 answers was that slow. Building your usual: 1 of 3 tests.");
 const files = readdirSync(BODY_DIR).sort();
 assert.deepEqual(files, [`${alert.id}.json.gz`, `${morning.id}.json.gz`].sort(), "a small file for each recording");
 assert.deepEqual(readRaw(morning.id), JSON.parse(JSON.stringify(recording)), "the recording is kept as it was sent");

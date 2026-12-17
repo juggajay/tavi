@@ -2,7 +2,7 @@
 // deleting one. The routes (hq/api.ts) and the bots' tools (hq/toolbox/body.ts) both come through here.
 import { newId } from "../store/db.js";
 import { addDays, localDay, zone } from "../time.js";
-import { SLOW_FRAME_MS, workOutAlert } from "./alert.js";
+import { LAPSE_MS, SLOW_FRAME_MS, workOutAlert } from "./alert.js";
 import { alertUsual, NORMAL_DAYS, pulseDays, pulseNormal, runDown } from "./baseline.js";
 import { workOutPulse } from "./pulse.js";
 import { eyesDays, eyesFigures, eyesNormal, eyesNormalForBot, eyesWords, workOutEyes } from "./eyes.js";
@@ -26,12 +26,13 @@ export function wordsFor(kind: Kind, quality: Quality, values: CheckValues, at: 
   if (kind === "pulse") {
     const v = values as PulseValues;
     if (quality === "poor") return say.poorPulse(v.why);
-    if (quality === "pulse_only") return say.pulseSentence({ pulse: v.pulse! });
     const day = localDay(at);
     const days = pulseDays([...earlier.filter(c => c.kind === "pulse"), { id: "", kind, taken_at: at.toISOString(), local_day: day, quality, values, words: "" }]);
     const normal = pulseNormal(days, day);
+    // While his own normal builds, where the pulse sits against the published adult range.
+    if (quality === "pulse_only") return say.pulseSentence({ pulse: v.pulse!, range: !normal.ready });
     const spreads = normal.ready ? (v.ln_rmssd! - normal.ln_rmssd!.mean) / normal.ln_rmssd!.sd : null;
-    return say.pulseSentence({ pulse: v.pulse!, rmssd: v.rmssd, spreads, days: normal.days, needed: normal.needed, unusual: v.pulse! >= 120 || v.pulse! <= 40, runDown: runDown(days, day, normal) });
+    return say.pulseSentence({ pulse: v.pulse!, rmssd: v.rmssd, spreads, days: normal.days, needed: normal.needed, unusual: v.pulse! >= 120 || v.pulse! <= 40, runDown: runDown(days, day, normal), range: !normal.ready });
   }
   const v = values as AlertValues, before = earlier.filter(c => c.kind === "alert");
   const practice = before.length === 0;
@@ -40,7 +41,7 @@ export function wordsFor(kind: Kind, quality: Quality, values: CheckValues, at: 
   const usual = alertUsual(before);
   if (usual.ready) return say.alertSentence({ median: v.median_ms!, lapses: v.lapses!, practice, compare: { diff: v.median_ms! - Math.round(usual.median_ms!), extra: v.lapses! - usual.lapses! }, tests: usual.tests, set: true, slow });
   const tests = usual.tests + 1;
-  return say.alertSentence({ median: v.median_ms!, lapses: v.lapses!, practice, compare: null, tests, set: tests >= usual.needed, slow });
+  return say.alertSentence({ median: v.median_ms!, lapses: v.lapses!, practice, compare: null, tests, set: tests >= usual.needed, slow, meaning: { answers: v.trials ?? v.valid!, lapseMs: LAPSE_MS } });
 }
 
 function workOut(input: CheckInput) {

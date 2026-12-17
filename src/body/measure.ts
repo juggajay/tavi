@@ -5,7 +5,7 @@
 import { addDays, localDay } from "../time.js";
 import { addFact, changed, factsBetween, isDay, registerDayPart, removeFactsFor, type Fact } from "./day.js";
 import {
-  COMPOSITION_NOTE, dayWordsFor, FROM, lineWords, measureByKey, measureByKind, MEASURE_KINDS, MEASURES, TAPE_NOTE,
+  COMPOSITION_NOTE, dayWordsFor, FROM, lineWords, measureByKey, measureByKind, MEASURE_KINDS, MEASURES, TAPE_NOTE, waistHeightWords,
   type From, type MeasureDef, type MeasureEntry, type MeasureKey, type MeasureLine, type MeasureScreen,
 } from "./measure-words.js";
 
@@ -61,8 +61,9 @@ const entryOf = (f: Fact): MeasureEntry => ({ id: f.id, day: f.local_day, value:
 export function measureFacts(from = FIRST, to?: string, now = new Date()) {
   return factsBetween(from, to ?? localDay(now), MEASURE_KINDS).filter(f => (f.source === "manual" || f.source === "scan") && f.value !== null);
 }
-/** Each site's line: its tape and scan figures apart, a day a figure (a later one on the same day wins), and its sentence. */
-export function measureLines(facts: readonly Fact[], today: string, noise: (key: MeasureKey) => number | null = () => null): MeasureLine[] {
+/** Each site's line: its tape and scan figures apart, a day a figure (a later one on the same day wins), and its sentence.
+ * height: his height from a body scan, for the waist against height (none without one). */
+export function measureLines(facts: readonly Fact[], today: string, noise: (key: MeasureKey) => number | null = () => null, height: number | null = null): MeasureLine[] {
   const out: MeasureLine[] = [];
   for (const def of MEASURES) {
     const mine = facts.filter(f => f.kind === def.kind);
@@ -74,27 +75,28 @@ export function measureLines(facts: readonly Fact[], today: string, noise: (key:
     };
     const tape = byDay("tape"), scan = byDay("scan");
     const latest = [tape.at(-1), scan.at(-1)].filter(Boolean).sort((a, b) => a!.day.localeCompare(b!.day)).at(-1)!;
-    const words = lineWords(def, latest.source === "scan" ? scan : tape, today, latest.source === "scan" ? noise(def.key) : null);
+    let words = lineWords(def, latest.source === "scan" ? scan : tape, today, latest.source === "scan" ? noise(def.key) : null);
+    if (def.key === "waist" && height && words) words = `${words} ${waistHeightWords(latest.value, height)}`;
     out.push({ key: def.key, name: def.name, unit: def.unit, tape, scan, words });
   }
   return out;
 }
 /** The Measurements section: every site's lines, the days he typed figures on, and the two fixed notes. */
-export function measureScreen(now = new Date(), noise?: (key: MeasureKey) => number | null): MeasureScreen {
+export function measureScreen(now = new Date(), noise?: (key: MeasureKey) => number | null, height: number | null = null): MeasureScreen {
   const today = localDay(now), facts = measureFacts(FIRST, today, now);
   const days = new Map<string, number>();
   for (const f of facts.filter(f => f.source === "manual")) days.set(f.local_day, (days.get(f.local_day) ?? 0) + 1);
   return {
-    lines: measureLines(facts, today, noise),
+    lines: measureLines(facts, today, noise, height),
     tape_days: [...days].map(([day, count]) => ({ day, count })).sort((a, b) => b.day.localeCompare(a.day)),
     note: TAPE_NOTE, composition_note: COMPOSITION_NOTE,
     last_day: facts.length ? facts.reduce((a, f) => f.local_day > a ? f.local_day : a, facts[0].local_day) : null,
   };
 }
 /** For a bot: the figures in the last `days` days (tape and scan apart), every site's latest with its sentence. */
-export function measurementsForBot(days = 90, now = new Date(), noise?: (key: MeasureKey) => number | null) {
+export function measurementsForBot(days = 90, now = new Date(), noise?: (key: MeasureKey) => number | null, height: number | null = null) {
   const today = localDay(now), from = addDays(today, -(Math.max(1, Math.min(730, days)) - 1));
-  const lines = measureLines(measureFacts(FIRST, today, now), today, noise);
+  const lines = measureLines(measureFacts(FIRST, today, now), today, noise, height);
   return {
     from, to: today,
     sites: lines.map(l => {

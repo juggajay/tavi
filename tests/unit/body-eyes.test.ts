@@ -151,11 +151,12 @@ assert.equal(words({ fps: 15, median_ms: undefined }), `18 blinks a minute, abou
 for (const why of ["dim", "coloured", "few", "none"] as const)
   assert.equal(words({ whites_why: why, redness: undefined, yellowness: undefined }), `18 blinks a minute, about your normal. ${say.WHITES_NOT_READ[why]}`);
 // Building: counted with this check; set on the seventh day; compared from the eighth.
-assert.equal(words({}, [], at), "18 blinks a minute. Median blink 190 ms. Building your normal: 1 of 7 days.");
-assert.equal(words({ fps: 15, median_ms: undefined }, week.slice(0, 2), at), `18 blinks a minute. Building your normal: 3 of 7 days. ${say.SLOW_CAMERA}`);
-assert.equal(words({}, week.slice(0, 6), at), "18 blinks a minute. Median blink 190 ms. Your normal is set. The next check is compared with it.");
-assert.equal(words({ blinks_per_min: 1 }, [], at), "1 blink a minute. Median blink 190 ms. Building your normal: 1 of 7 days.");
-assert.equal(words({}, [...week.slice(0, 6), check(week[5].local_day, usual, 9)], at), "18 blinks a minute. Median blink 190 ms. Your normal is set. The next check is compared with it.", "two checks on one day are one day");
+assert.equal(say.blinkRange(24), "That's over the 8 to 21 a minute typical when quietly looking ahead, though looking at a screen, as in this check, usually lowers it.");
+assert.equal(words({}, [], at), "18 blinks a minute. That's within the 8 to 21 a minute typical when quietly looking ahead; looking at a screen, as in this check, usually lowers it. Median blink 190 ms. Building your normal: 1 of 7 days.");
+assert.equal(words({ fps: 15, median_ms: undefined }, week.slice(0, 2), at), `18 blinks a minute. That's within the 8 to 21 a minute typical when quietly looking ahead; looking at a screen, as in this check, usually lowers it. Building your normal: 3 of 7 days. ${say.SLOW_CAMERA}`);
+assert.equal(words({}, week.slice(0, 6), at), "18 blinks a minute. That's within the 8 to 21 a minute typical when quietly looking ahead; looking at a screen, as in this check, usually lowers it. Median blink 190 ms. Your normal is set. The next check is compared with it.");
+assert.equal(words({ blinks_per_min: 1 }, [], at), "1 blink a minute. That's under the 8 to 21 a minute typical when quietly looking ahead; looking at a screen, as in this check, usually lowers it. Median blink 190 ms. Building your normal: 1 of 7 days.");
+assert.equal(words({}, [...week.slice(0, 6), check(week[5].local_day, usual, 9)], at), "18 blinks a minute. That's within the 8 to 21 a minute typical when quietly looking ahead; looking at a screen, as in this check, usually lowers it. Median blink 190 ms. Your normal is set. The next check is compared with it.", "two checks on one day are one day");
 // Whites building while the blinks are compared: the redness normal needs its own seven days.
 assert.equal(words({}, week.map(c => ({ ...c, values: { ...c.values, redness: undefined } }))), "18 blinks a minute, about your normal.");
 // More yellow than his usual on two checks running.
@@ -181,7 +182,7 @@ let when = Date.parse("2026-11-01T20:00:00Z");
 const take = (p: Partial<Plan> = {}) => { when += 86_400_000; const c = takeCheck(record({ fps: 30, blinks: spread([180, 200, 220, 190, 210, 200, 180, 230]), ...p }), new Date(when)); sentences.push(c.words); return c; };
 const kept = take();
 assert.equal(kept.kind, "eyes"); assert.equal(kept.quality, "good");
-assert.match(kept.words, /^19 blinks a minute\. Median blink \d{3} ms\. Building your normal: 1 of 7 days\.$/);
+assert.match(kept.words, /^19 blinks a minute\. That's within the 8 to 21 a minute typical when quietly looking ahead; looking at a screen, as in this check, usually lowers it\. Median blink \d{3} ms\. Building your normal: 1 of 7 days\.$/);
 const raw = readRaw(kept.id) as EyesInput;
 assert.equal(raw.frames.t.length, 751, "what the phone sent is kept, to work out again after a fix");
 assert.ok(!("image" in raw) && !JSON.stringify(raw).includes("data:"), "numbers only: never a picture");

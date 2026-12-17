@@ -7,7 +7,7 @@ import { testSafe, type TurnCtx } from "../../brain/turn.js";
 import { isDay } from "../../body/day.js";
 import { logMeasurements, measurementsForBot } from "../../body/measure.js";
 import { COMPOSITION_NOTE, MEASURES, TAPE_NOTE } from "../../body/measure-words.js";
-import { scanNoise } from "../../body/scan/noise.js";
+import { scanHeight, scanNoise } from "../../body/scan/noise.js";
 import { scansScreen } from "../../body/scan/screen.js";
 import { LIMITS_SCAN, NAMES as SCAN_NAMES, NO_FAT } from "../../body/scan/words.js";
 import { addDays, localDay } from "../../time.js";
@@ -30,7 +30,7 @@ export function bodyMeasureTools(ctx: TurnCtx) {
         return { saved: out.saved.map(s => ({ site: s.name, value: s.value, unit: s.unit })), day: out.day, words: out.words, note: TAPE_NOTE, message: `Saved ${out.saved.length} measurement${out.saved.length === 1 ? "" : "s"} for ${out.day}.` };
       })),
     tool("read_measurements", `Read his body measurements: tape girths, body scan girths and a scale's or report's body fat and lean mass, each site's figures in the last days (90 when left out), and the app's own sentence for each site (its latest figure and the change since the previous and the first, of the same kind). For a scan figure, when his repeat test is done, the sentence says whether a change is within the scan's own spread: pass that on. Read-only, on any turn. ${MEASURE_LIMITS} ${DAY_LIMITS}`,
-      { days: z.number().int().min(1).max(730).optional() }, async a => safe(() => measurementsForBot(a.days ?? 90, new Date(), scanNoise()))),
+      { days: z.number().int().min(1).max(730).optional() }, async a => safe(() => measurementsForBot(a.days ?? 90, new Date(), scanNoise(), scanHeight()))),
     tool("read_scans", `Read his body scans (a LiDAR recording of him turning on the spot in front of his phone on a tripod, measured by the app in code): for each scan in the last days (90 when left out), its day, where it came from, its state (measuring, measured, or refused with the app's plain reason), its quality, his height and the girths it measured (chest, waist, hips, neck, each thigh and calf) with how much of each outline was seen, or why a girth was withheld; and the newest scan's girths against the scan before, each with the app's own sentence. Until his set-up test (three scans in a row) is done, small changes are noise: pass on the app's line about it. Once it is done the sentences say which changes are bigger than this way of measuring wobbles: say them as they are. ${SCAN_LIMITS} Read-only, on any turn. ${DAY_LIMITS}`,
       { days: z.number().int().min(1).max(730).optional() }, async a => safe(() => scansForBot(a.days ?? 90))),
   ], ["read_measurements", "read_scans"]);

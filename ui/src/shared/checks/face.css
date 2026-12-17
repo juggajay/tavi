@@ -18,7 +18,14 @@
 .face-bar i { display:block; height:100%; background:#f78a4f; transform-origin:left; transform:scaleX(0); transition:transform .25s linear; }
 .face-light { margin:0; max-width:34ch; text-align:center; font-size:15px; line-height:1.4; color:#17181d; background:#f0ce7d; border-radius:12px; padding:8px 14px; }
 .face-light:empty { display:none; }
+.face-why { margin:10px 0 0; font-size:17px; line-height:1.45; color:#eadfd5; }
+.face-measured { margin:16px 0 0; padding-top:14px; border-top:1px solid #34333a; font-size:15px; line-height:1.45; color:#cfc3b8; }
 .face-limits { margin:10px 0 0; font-size:13px; color:#b6aba2; }
+.check-face[data-looking="yes"] .check-words { animation:face-looking 1.6s ease-in-out infinite; }
+@keyframes face-looking { 50% { opacity:.55; } }
+/* Photo reading's setting: a small text button under the line that says where the photo goes. */
+.face-change { margin:-4px 0 0; min-height:44px; padding:0 14px; border:0; background:none; color:#f4e7d9; font:600 14px var(--f-ui,system-ui),sans-serif; text-decoration:underline; text-underline-offset:3px; cursor:pointer; }
+.face-change[hidden] { display:none; }
 
 /* The diary: two dates side by side, or one at a time to flip between. */
 .face-diary { justify-content:flex-start; z-index:72; }
@@ -31,9 +38,9 @@
 .face-pair { width:100%; display:grid; grid-template-columns:1fr 1fr; gap:10px; }
 .face-pair[data-mode="flip"] { grid-template-columns:1fr; max-width:360px; }
 .face-figure { margin:0; display:flex; flex-direction:column; gap:6px; }
-.face-figure img { display:block; width:100%; height:auto; aspect-ratio:360/450; object-fit:cover; border-radius:14px; background:#1c1d23; }
+.face-figure img { display:block; width:100%; height:auto; aspect-ratio:4/5; object-fit:cover; border-radius:14px; background:#1c1d23; }
 .face-pair[data-mode="flip"] .face-figure { cursor:pointer; }
 .face-figure figcaption { font-size:13px; text-align:center; color:#b6aba2; font-variant-numeric:tabular-nums; }
 .face-empty { margin:24px 0; text-align:center; color:#b6aba2; }
 .face-diary .check-actions { margin-top:0; }
-@media (prefers-reduced-motion:reduce) { .face-bar i, .face-outline ellipse { transition:none; } }
+@media (prefers-reduced-motion:reduce) { .face-bar i, .face-outline ellipse { transition:none; } .check-face[data-looking="yes"] .check-words { animation:none; } }

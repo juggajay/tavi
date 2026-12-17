@@ -5,10 +5,12 @@
 import "../isolate.js"; // first
 import assert from "node:assert/strict";
 import { setSetting } from "../../src/store/proactive.js";
+import { db } from "../../src/store/db.js";
 import { addFact, factsBetween } from "../../src/body/day.js";
 import { daySummary } from "../../src/body/day-parts.js";
 import { logMeasurements, measureScreen, measurementsForBot, removeMeasurementsFor } from "../../src/body/measure.js";
-import { changeWords, lineWords, TAPE_NOTE } from "../../src/body/measure-words.js";
+import { changeWords, lineWords, TAPE_NOTE, waistHeightWords } from "../../src/body/measure-words.js";
+import { scanHeight } from "../../src/body/scan/noise.js";
 import { bodyRoute } from "../../src/body/routes.js";
 import { NEVER } from "../../src/body/words.js";
 import { createBot } from "../../src/hq/bots.js";
@@ -73,6 +75,27 @@ assert.equal(screen.note, TAPE_NOTE);
 screen = measureScreen(at("2026-12-07"), key => key === "waist" ? 1.2 : null);
 assert.match(screen.lines.find(l => l.key === "waist")!.words!, /within 1\.2 cm/);
 for (const l of screen.lines) for (const w of NEVER) assert.ok(!w.test(l.words ?? ""), `${l.words} must not say ${w}`);
+// The waist against his height (NICE NG246, src/body/ranges.ts), only with a height a body scan measured.
+assert.ok(!/height/.test(measureScreen(at("2026-12-07")).lines.find(l => l.key === "waist")!.words!), "no height, no ratio");
+assert.equal(scanHeight(), null, "no scan, no height");
+{
+  const row = db.prepare("INSERT INTO body_scans(id,taken_at,local_day,source,device,frames,state,files,set_up,created_at,figures_json) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+  row.run("scan_00000000000000a1", "2026-12-01T08:00:00.000Z", "2026-12-01", "tavi-app", "", 100, "measured", "{}", null, "2026-12-01T08:00:00.000Z", JSON.stringify({ ok: true, height: { cm: 177.6 }, girths: {} }));
+  row.run("scan_00000000000000a2", "2026-12-05T08:00:00.000Z", "2026-12-05", "tavi-app", "", 100, "failed", "{}", null, "2026-12-05T08:00:00.000Z", "{}");
+  assert.equal(scanHeight(), 177.6, "the latest measured scan's height");
+  db.exec("DELETE FROM body_scans");
+}
+screen = measureScreen(at("2026-12-07"), undefined, 178);
+assert.equal(screen.lines.find(l => l.key === "waist")!.words, "Waist 85.9 cm (scan, 7 Dec), down 0.5 cm since 30 Nov. With your scanned height of 178 cm, your waist is 0.48 of your height, within the guideline range of 0.40 to 0.49.");
+assert.ok(!/height/.test(screen.lines.find(l => l.key === "chest")!.words!), "the waist line only");
+const ratio = [waistHeightWords(68, 178), waistHeightWords(92, 178), waistHeightWords(110, 178)];
+assert.deepEqual(ratio, [
+  "With your scanned height of 178 cm, your waist is 0.38 of your height, under the guideline range of 0.40 to 0.49.",
+  "With your scanned height of 178 cm, your waist is 0.52 of your height. The guideline range is 0.40 to 0.49; 0.50 to 0.59 counts as increased risk.",
+  "With your scanned height of 178 cm, your waist is 0.62 of your height. The guideline range is 0.40 to 0.49; 0.60 or more counts as high risk.",
+]);
+for (const text of ratio) for (const w of NEVER) assert.ok(!w.test(text), `${text} must not say ${w}`);
+assert.deepEqual(measurementsForBot(90, at("2026-12-07"), undefined, 178).sites.find(x => x.site === "waist")!.words, screen.lines.find(l => l.key === "waist")!.words, "a bot hears the same line");
 
 /* ---------- the day part ---------- */
 const part = daySummary("2026-12-07").parts.measure;

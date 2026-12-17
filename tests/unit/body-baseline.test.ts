@@ -4,7 +4,7 @@ import "../isolate.js"; // first
 import assert from "node:assert/strict";
 import { pulseDays, pulseNormal, runDown } from "../../src/body/baseline.js";
 import { wordsFor } from "../../src/body/service.js";
-import { NEVER, normalLine } from "../../src/body/words.js";
+import { NEVER, normalLine, pulseRange } from "../../src/body/words.js";
 import { addDays } from "../../src/time.js";
 import { setSetting } from "../../src/store/proactive.js";
 import type { BodyCheck, PulseValues, Quality } from "../../src/body/shape.js";
@@ -30,12 +30,15 @@ assert.deepEqual(days, [{ day: addDays(TODAY, -1), pulse: 58, ln_rmssd: 3.9 }, {
 
 /* ---------- building, then ready ---------- */
 const five = usual(1, 5);
-assert.equal(say(words(five, good(58, 3.8))), "Pulse 58. Recovery measure 45. Building your normal: 6 of 7 days.", "today's reading is the sixth day");
+assert.equal(say(words(five, good(58, 3.8))), "Pulse 58. That's under the adult resting range of 60 to 100; a lower resting pulse is common in people who exercise a lot. Recovery measure 45. Building your normal: 6 of 7 days.", "today's reading is the sixth day; while the normal builds, the adult range");
+// Where a pulse sits against the published adult range (src/body/ranges.ts): said only while his own normal builds.
+assert.equal(pulseRange(72), "That's within the adult resting range of 60 to 100."); assert.equal(pulseRange(60), pulseRange(100));
+assert.equal(pulseRange(104), "That's over the adult resting range of 60 to 100.");
 const building = pulseNormal(pulseDays([...five, reading(TODAY, 58, 3.8)]), TODAY);
 assert.deepEqual([building.ready, building.days, building.needed], [false, 6, 7]);
 assert.equal(normalLine(building), "Building your normal: 6 of 7 days.");
 assert.equal(say(words(usual(1, 6), good(58, 3.8))), "Pulse 58. Recovery measure 45, about your normal.", "the seventh day compares");
-assert.equal(say(words([...usual(2, 6), reading(addDays(TODAY, -40), 58, 3.8)], good(58, 3.8))), "Pulse 58. Recovery measure 45. Building your normal: 6 of 7 days.", "a reading older than 28 days does not count");
+assert.equal(say(words([...usual(2, 6), reading(addDays(TODAY, -40), 58, 3.8)], good(58, 3.8))), "Pulse 58. That's under the adult resting range of 60 to 100; a lower resting pulse is common in people who exercise a lot. Recovery measure 45. Building your normal: 6 of 7 days.", "a reading older than 28 days does not count");
 const window = pulseNormal(pulseDays([...usual(1, 27), usual(28, 28)[0], reading(TODAY, 58, 3.8)]), TODAY);
 assert.equal(window.days, 28, "the 28 days ending today");
 assert.ok(window.ready && Math.abs(window.pulse!.mean - 58) < 0.1 && Math.abs(window.ln_rmssd!.mean - 3.8) < 0.01);
