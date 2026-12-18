@@ -9,7 +9,9 @@ import { db } from "../../src/store/db.js";
 import { HermesEngine, limits, configYaml, type HermesMcpServers } from "../../src/hq/engines/hermes.js";
 import type { Bot, EngineEvent, SafetyLevel, TurnInput } from "../../src/hq/contract.js";
 import { fakeHermes, scripts, frame, fakeAccountProtection } from "../fake-hermes.js";
-import { standingFor } from "../../src/hq/engines/standing.js";
+import { hermesStanding as standingFor } from "../../src/hq/engines/standing.js";
+import { turnInput } from "../../src/hq/engines/turn-words.js";
+import { clearExpired, isExpired } from "../../src/hq/engines/signins.js";
 import { updateSettings } from "../../src/store/settings.js";
 
 const sessions = process.env.ENGINE_TEST_ROUTE !== "responses";
@@ -216,13 +218,15 @@ try {
   assert.equal(plain.at(-1)?.type, "done");
   const sent = gateway.requests.filter((r) => sessions ? r.path.endsWith("/chat/stream") : r.path === `/p/${bot.id}/v1/responses`).at(-1)!;
   assert.equal(sent.authorization, `Bearer ${gatewayKey(bot.id)}`);
-  assert.deepEqual(sent.body, { model: input.choice.model, provider: input.choice.provider, model_options: { reasoning_effort: input.choice.effort }, input: input.text, instructions: standingFor(bot, sessions) + "\n\n" + input.instructions, ...(sessions ? {} : { conversation: input.conversation, stream: true, store: true }) });
+  assert.deepEqual(sent.body, { model: input.choice.model, provider: input.choice.provider, model_options: { reasoning_effort: input.choice.effort },
+    // (on the session route the turn's own words go ahead of its message, and the instructions are the standing words alone)
+    input: sessions ? turnInput(input.instructions, input.text) : input.text, instructions: sessions ? standingFor(bot, true) : standingFor(bot, sessions) + "\n\n" + input.instructions, ...(sessions ? {} : { conversation: input.conversation, stream: true, store: true }) });
   await run(engine, bot, { ...input, images: ["https://example.test/picture.png"] });
   {
     // the old route sends a list of messages; a session turn sends the parts themselves
     const sentInput = gateway.requests.at(-1)!.body.input as any[];
-    assert.deepEqual(sessions ? sentInput[1] : sentInput[0].content[1], { type: "input_image", image_url: "https://example.test/picture.png" });
-    if (sessions) assert.deepEqual(sentInput[0], { type: "input_text", text: input.text });
+    assert.deepEqual(sessions ? sentInput.at(-1) : sentInput[0].content[1], { type: "input_image", image_url: "https://example.test/picture.png" });
+    if (sessions) assert.deepEqual(sentInput.at(-2), { type: "input_text", text: `The message:\n${input.text}` });
   }
   gateway.options.script = scripts.tools;
   assert.equal((await run()).filter((e) => e.type === "tool").length, 4);
@@ -248,6 +252,12 @@ try {
     assert.equal((await run(engine, noFallback)).find((e) => e.type === "failed")?.reason, reason);
   }
   gateway.options.status = 200;
+  // A turn that fails for want of a sign-in while the engine still says it is signed in is remembered as an expired
+  // sign-in (18 December 2026, hq-engine-signin-expired.test.ts). Forgotten here, as signing in again would, so the
+  // checks below stay about stopping, limits and hand-overs.
+  assert.equal(isExpired("anthropic"), true);
+  const signedInAgain = () => clearExpired("anthropic");
+  signedInAgain();
   gateway.options.script = scripts.plain;
   const stopOnText = new AbortController();
   const stoppedRows: EngineEvent[] = [];
@@ -302,13 +312,13 @@ try {
   gateway.options.reply = (body) => { tried.push(String(body.provider)); return { script: scripts.notSignedIn }; };
   assert.equal((await run(fallbackEngine, fallbackBot, fallbackInput)).find((e) => e.type === "failed")?.reason, "not_signed_in");
   assert.equal(tried.length, 1, "warning text was already streamed, so this turn cannot switch providers");
-  tried.length = 0;
+  signedInAgain(); tried.length = 0;
   const noCredentials = frame("response.failed", { response: { error: { message: "No credentials stored" } } });
   gateway.options.reply = (body) => { tried.push(String(body.provider)); return { script: noCredentials }; };
   const many = { ...fallbackBot, fallbacks: [DEFAULT_CHOICES.openai, { provider: "openrouter", model: "other" } as const] };
   await run(fallbackEngine, many, fallbackInput);
   assert.deepEqual(tried, ["anthropic", "openai-codex"], "only one retry");
-  tried.length = 0;
+  signedInAgain(); tried.length = 0;
   gateway.options.reply = (body) => { tried.push(String(body.provider)); return { script: frame("response.output_text.delta", { delta: "Already answering" }) + scripts.limit }; };
   await run(fallbackEngine, fallbackBot, fallbackInput);
   assert.deepEqual(tried, ["anthropic"]);

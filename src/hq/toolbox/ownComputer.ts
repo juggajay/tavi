@@ -9,6 +9,10 @@
 //
 // send_screenshot takes the picture on this PC's side, through the screen relay that shows him the bot's screen
 // (screens/relay.ts), and keeps it with the same rules as a picture of his PC (pc/pictures.ts). Neither needs his PC.
+//
+// open_own_page (18 December 2026) opens a page that lives on the bot's own computer (a server it started there, or a
+// file under ~/projects) in its own browser, in front, which the engine's browser tool refuses for any loopback address
+// (screens/own-page.ts says why, and what counts as its own). A picture of its screen comes back for its own checking.
 import { constants, existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
@@ -27,6 +31,7 @@ import { screenshot } from "../screens/relay.js";
 import { getBot } from "../bots.js";
 import { offerBringIn } from "./bringIn.js";
 import { botTurn, ownersOwnRequest } from "./turns.js";
+import { browserPort, openOnOwnBrowser, ownPage, OWN_PAGE_WORDS } from "../screens/own-page.js";
 
 /** Where the files bots send him are kept: in Tavi's made-things folder, beside the Word files it makes. */
 export const SENT_DIR = path.join(MODELS_DIR, "From computers");
@@ -36,6 +41,10 @@ const TOO_BIG = "That file is over 100 MB, so it was not taken. Make it smaller,
 
 /** The picture of a bot's screen, taken fresh through the screen relay. Tests put a made-up picture here; nothing else does. */
 export const ownScreen = { take: (bot: string): Promise<Buffer> => screenshot(bot, true) };
+/** The bot's own browser, reached by its control port on this PC's loopback. Tests point it at a made-up browser. */
+export const ownBrowser = { port: browserPort, open: openOnOwnBrowser, settleMs: 1000 };
+/** The largest picture of its screen handed back to the bot with an opened page. */
+const LOOK_LIMIT = 3 * 1024 * 1024;
 
 /** The kinds of file that can be sent, by their ending: what he sees, and how the first bytes must start. */
 const KINDS: Record<string, { label: string; ok(head: Buffer): boolean; text?: true }> = {
@@ -188,5 +197,37 @@ export function ownComputerTools(ctx: TurnCtx) {
           throw err;
         }
       }),
-  ], ["send_file_to_owner", "send_screenshot"]);
+    tool("open_own_page",
+      "Open a page that lives on YOUR OWN computer in your own browser, as a new tab in front, so he can watch it and " +
+        "send_screenshot shows it: a server you started there (http://localhost:8000/, or 127.0.0.1 or [::1], always with its port) " +
+        "or a file under ~/projects (~/projects/booking-page/index.html). Your browser tools cannot open these; use this. A picture " +
+        "of your screen comes back for your own checking. Any other address: use your browser tools as usual.",
+      { address: z.string().trim().min(1).max(2000).describe("http://localhost:8000/ or ~/projects/<name>/index.html") },
+      async (a) => {
+        try {
+          const nothing = "Nothing was opened.";
+          const bot = ownRequest(ctx, nothing, "nothing was opened. In his own request it opens a page on your computer in your browser.");
+          if (botTurn(bot.id, "chat") !== ctx) throw new Refused(409, `Your computer is busy with a running job, so nothing can be opened on it here. Open it from that job, or once it has finished. ${nothing}`);
+          if (!bot.box.user) throw new Refused(503, OWN_PAGE_WORDS.browser);
+          const page = ownPage(a.address, bot.box.user);
+          if (typeof page === "string") throw new Refused(400, page);
+          const opened = await ownBrowser.open(ownBrowser.port(bot), page, bot.box.user);
+          audit("system", "computer.own_page", bot.id, { bot: bot.id, kind: page.kind, opened: opened.ok });
+          if (!opened.ok) throw new Refused(409, opened.words);
+          // A moment for it to draw, then a picture of the screen for the bot's own checking (never sent to him).
+          await new Promise((resolve) => setTimeout(resolve, ownBrowser.settleMs));
+          let look: Buffer | undefined;
+          try { const shot = await ownScreen.take(bot.id); if (shot.length <= LOOK_LIMIT && shot.subarray(1, 4).toString("latin1") === "PNG") look = shot; } catch { /* words only */ }
+          const said = {
+            status: "opened", address: opened.url,
+            how: `It is the front tab on your screen now. ${look ? "The picture is your screen a moment after opening, for your own checking; never put it or a file path in your answer. " : "No picture of your screen could be taken just now. "}` +
+              "To show him, call send_screenshot next, before any other browser step: calling activate_tab or another browser tool first brings your other tab back in front. Tell him he can watch it in the panel.",
+          };
+          return look ? { isError: false, content: [{ type: "text" as const, text: JSON.stringify(said) }, { type: "image" as const, data: look.toString("base64"), mimeType: "image/png" }] } : reply(said);
+        } catch (err) {
+          if (err instanceof Refused) return reply({ error: err.message }, true);
+          throw err;
+        }
+      }),
+  ], ["send_file_to_owner", "send_screenshot", "open_own_page"]);
 }

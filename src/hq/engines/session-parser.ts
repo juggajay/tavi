@@ -19,6 +19,8 @@ export class SessionParser {
   private sse = new SseDecoder();
   private text = "";
   private reply?: string;
+  /** The engine said its reply was complete (assistant.completed, completed: true). */
+  private finished = false;
   private ending?: EngineEvent[];
   private calls = new Map<string, string[]>();
   /** A step run through use_tool, by its id: the tool itself (toolbox/core.ts), for its start and its end. */
@@ -75,7 +77,7 @@ export class SessionParser {
           out.push({ type: "question", question: { id: words(p.request_id).slice(0, 256), command: words(p.command).slice(0, 30000), description: words(p.description).slice(0, 10000), pattern_key: words(p.pattern_key).slice(0, 200), ...(seconds ? { seconds } : {}) } }); break;
         }
         case "assistant.completed":
-          if (typeof p.content === "string") this.reply = p.content;
+          if (typeof p.content === "string") { this.reply = p.content; this.finished = p.completed === true; }
           this.runtime(p.runtime); this.moved(p.session_id); break;
         case "run.completed": {
           this.runtime(p.runtime); this.moved(p.session_id);
@@ -87,7 +89,7 @@ export class SessionParser {
         }
         case "run.failed":
           this.moved(p.session_id);
-          this.ending = [failure(words(p.message) || words(p.error?.message) || words(p.error), undefined, this.now)]; break;
+          this.ending = [failure(words(p.message) || words(p.error?.message) || words(p.error) || this.engineSaid(), undefined, this.now)]; break;
         case "run.cancelled": case "run.interrupted": this.ending = [stopped()]; break;
         case "error":
           if (!this.ending && words(p.message) === "unknown_execution") this.lost = true;
@@ -95,12 +97,19 @@ export class SessionParser {
         case "done":
           for (const [step, open] of this.calls) for (const id of open) out.push({ type: "tool", phase: "end", id, name: this.real.get(id) ?? step, ok: !!this.ending?.some(e => e.type === "done") });
           this.calls.clear();
-          out.push(...(this.ending ?? [failure("", undefined, this.now)])); this.terminal = true; break;
+          out.push(...(this.ending ?? [failure(this.engineSaid(), undefined, this.now)])); this.terminal = true; break;
         default: this.note(`event ${frame.event}`);
       }
     }
     return out;
   }
+  /**
+   * The engine's own sentence for the person, when a turn fails before it starts: the reply of an assistant.completed
+   * that came with no words streamed (on 18 December, an expired sign-in: "⚠️ I couldn't connect to the AI model
+   * service, … Use /login to sign in again …", then run.failed with no message and no error). Read only to tell what
+   * kind of failure it is (failures.ts); never passed on as the bot's answer, shown or said.
+   */
+  private engineSaid(): string { return !this.text && this.reply && !this.finished ? this.reply : ""; }
   private moved(value: unknown) { if (typeof value === "string" && value && value.length <= 200) this.session = value; }
   private tokens(value: unknown) { return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0; }
   private runtime(value: unknown) {

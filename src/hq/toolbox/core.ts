@@ -13,11 +13,12 @@ import { z } from "zod";
 import { audit } from "../../store/log.js";
 import { getSettings } from "../../store/settings.js";
 import { getBot, botGroups } from "../bots.js";
-import { ALL_SERVERS, describeTool, listedTools, type ToolboxTool } from "./tools.js";
+import { ALL_SERVERS, describeTool, listedTools, listingRole, type ToolboxTool } from "./tools.js";
 import { NO_TURN, refused, runTool, switchedOff, type SafetyLevel, type ToolResult } from "./calls.js";
 import { botTurn } from "./turns.js";
 import type { TurnLane } from "./lanes.js";
 import { FIND_TOOLS, USE_TOOL, setToolHomes, toolAddress } from "./unwrap.js";
+import { GROUP_GUIDES, guidedGroup, guideGiven, guideInTurn, noteGuide } from "../engines/guides.js";
 
 /** The tools listed up front in each group a bot has: the ones used on most turns, and the PC switch's own two. */
 export const CORE_TOOLS: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -75,7 +76,7 @@ export function serverSet(servers: readonly string[] | "all"): string[] {
 
 const sizes = new Map<string, number>();
 const sizeOf = (server: string, bot: string) => {
-  const key = `${server}|${server === "team" ? bot : ""}`;
+  const key = `${server}|${server === "team" ? `${bot}|${listingRole(bot)}` : ""}`;
   let size = sizes.get(key);
   if (size === undefined) sizes.set(key, (size = listedTools(server, bot).reduce((n, t) => n + JSON.stringify(describeTool(t)).length, 0)));
   return size;
@@ -106,7 +107,8 @@ function finderTools(bot: string, set: readonly string[]): ToolboxTool[] {
   const groups = set.map((server) => {
     const core = CORE_TOOLS[server] ?? [];
     const rest = listedTools(server, bot).map((t) => t.name).filter((n) => !core.includes(n));
-    return rest.length ? `${server} (${GROUP_SUMMARY[server] ?? server}): ${rest.join(", ")}` : "";
+    // (each group's line of what it is for comes with find_tools' answer, not in this description on every step)
+    return rest.length ? `${server}: ${rest.join(", ")}` : "";
   }).filter(Boolean);
   const unused = async () => refused("That tool is not available here, so nothing was done.");
   return [
@@ -124,7 +126,7 @@ export function listedFor(server: string, bot: string, servers: readonly string[
   const set = serverSet(servers);
   if (!set.includes(server)) return [];
   if (!defersTools(bot, servers)) return listedTools(server, bot);
-  const key = `${server}|${bot}|${set.join(",")}`;
+  const key = `${server}|${bot}|${listingRole(bot)}|${set.join(",")}`;
   let listed = listings.get(key);
   if (!listed) {
     const core = CORE_TOOLS[server] ?? [];
@@ -164,11 +166,18 @@ export async function runFinder(bot: string, lane: TurnLane, servers: readonly s
   const ctx = botTurn(bot, lane);
   if (!ctx) return refused(NO_TURN);
   const set = serverSet(servers);
+  const guides = getBot(bot)?.engine === "hermes";
   if (name === USE_TOOL) {
     const parsed = z.object(useShape).safeParse(args ?? {});
     if (!parsed.success) return refused("Please fix this and try again. Give tool, the name find_tools gives it, and its arguments.");
     const found = resolve(bot, set, parsed.data.tool);
     if ("why" in found) return refused(found.why);
+    // A tool whose group has a guide (engines/guides.ts), before the guide has been read in this conversation: the guide,
+    // and nothing done yet, so the rules for those tools are read before the first of them is used.
+    if (guides && guidedGroup(found.server) && !guideGiven(bot, lane, ctx.turn, found.server)) {
+      noteGuide(bot, lane, ctx.turn, found.server);
+      return refused(`Nothing was done yet: the ${found.server} tools come with a guide that has not been read in this conversation. Read it, then call ${qualified(found.server, found.tool.name)} again.\n\n${GROUP_GUIDES[found.server]}`);
+    }
     const result = await runTool(bot, found.server, found.tool.name, parsed.data.arguments ?? {}, level, lane);
     // A wrong argument is answered with the tool's own options, so the next try can be right.
     const text = result.isError ? (result as { content?: { text?: string }[] }).content?.[0]?.text ?? "" : "";
@@ -198,6 +207,14 @@ export async function runFinder(bot: string, lane: TurnLane, servers: readonly s
       out.found = scored.length ? scored.map((s) => full(s.server, s.t)) : `Nothing matched those words. Your groups: ${set.join(", ")}.`;
     }
     if (!tools.length && !group && !words) out.groups = set.map((server) => ({ group: server, about: GROUP_SUMMARY[server] ?? server }));
+    // The guide of each guided group in the answer (engines/guides.ts), once in a turn.
+    const named = [...(out.tools as { tool: string; not_found?: string }[] | undefined ?? []).filter((t) => !t.not_found).map((t) => t.tool.split(".")[0]), ...(set.includes(String((out.group as { group?: string } | undefined)?.group)) ? [String((out.group as { group: string }).group)] : []),
+      ...(Array.isArray(out.found) ? (out.found as { tool: string }[]).map((t) => t.tool.split(".")[0]) : [])];
+    const guided = guides ? [...new Set(named)].filter((server) => set.includes(server) && guidedGroup(server)) : [];
+    if (guided.length) {
+      out.guides = Object.fromEntries(guided.map((server) => [server, guideInTurn(ctx.turn, server) ? "Given earlier in this turn." : GROUP_GUIDES[server]]));
+      for (const server of guided) noteGuide(bot, lane, ctx.turn, server);
+    }
     out.run = 'Run one with use_tool: {"tool": "group.name", "arguments": {...}}.';
     result = reply(out);
   }

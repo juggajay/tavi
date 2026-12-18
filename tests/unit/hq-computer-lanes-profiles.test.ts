@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { rig } from "./hq-api-fixture.test.js";
 import { getBot, gatewayKey } from "../../src/hq/bots.js";
 import { twinName, twinSecret } from "../../src/hq/toolbox/lanes.js";
-import { standingFor } from "../../src/hq/engines/standing.js";
+import { hermesStanding as standingFor } from "../../src/hq/engines/standing.js";
 import { ScreenGuardClient } from "../../src/hq/screens/guard.js";
 import type { ScreenPorts } from "../../src/guard/fence.js";
 import type { EngineEvent } from "../../src/hq/contract.js";
-import { completed } from "../fake-hermes.js";
+import { completed, inputWords } from "../fake-hermes.js";
 import { updateSettings } from "../../src/store/settings.js";
 
 const sessions = process.env.ENGINE_TEST_ROUTE !== "responses";
@@ -43,7 +43,11 @@ try {
       const request = r.gateway.requests.filter((q) => q.path.endsWith(sessions ? "/chat/stream" : "/v1/responses")).at(-1)!;
       assert.ok(request.path.startsWith(`/p/${lane === "work" ? twin : bot.id}/`) && request.path.endsWith(sessions ? "/chat/stream" : "/v1/responses"));
       assert.equal(request.authorization, `Bearer ${lane === "work" ? twinSecret(bot.id, "gateway-key") : gatewayKey(bot.id)}`);
-      assert.equal(request.body.instructions, standingFor(bot, sessions) + "\n\nRecent conversation supplied here.");
+      if (sessions) {
+        // the standing words alone; the turn's own words go ahead of its message (engines/turn-words.ts)
+        assert.equal(request.body.instructions, standingFor(bot, true));
+        assert.match(inputWords(request.body), /\nRecent conversation supplied here\.\nThe message:\nCheck this$/);
+      } else assert.equal(request.body.instructions, standingFor(bot, sessions) + "\n\nRecent conversation supplied here.");
       if (!sessions) assert.equal(request.body.conversation, "same-conversation");
     }
   }

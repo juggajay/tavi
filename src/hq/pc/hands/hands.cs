@@ -2,12 +2,16 @@
 // It is kept dumb: Tavi works out every position and picture size and sends real pixels; this only does what it is told,
 // and refuses by itself, at the last moment, when:
 //   - he has taken the mouse and keyboard (his own input, seen by low-level hooks; the code of a key is never read),
-//   - his own input cannot be checked (the hooks' heartbeat is missing),
+//   - his own input cannot be checked (the hooks' heartbeat is missing, or their probe is not seen even after the hooks
+//     are put back),
+//   - Windows will not take its input (a window running as administrator is in front),
 //   - the PC is locked or showing a security prompt (the input desktop is not "Default"),
 //   - the target is Tavi's own window, or the place to type is a password box.
 // Every thread it starts works in real pixels on every monitor (per-monitor DPI awareness, version 2).
 // The sign on his screen is kept out of every screenshot (SetWindowDisplayAffinity), or hidden while one is taken.
+// A small log of its own (HandsLog: times, event codes and numbers only) says afterwards why the hands stopped.
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -60,7 +64,7 @@ namespace TaviHands
         [DllImport("user32.dll")] public static extern bool GetIconInfo(IntPtr icon, out ICONINFO info);
         [DllImport("user32.dll")] public static extern bool DrawIconEx(IntPtr hdc, int x, int y, IntPtr icon, int width, int height, uint step, IntPtr brush, uint flags);
         [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr obj);
-        [DllImport("user32.dll")] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
+        [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
         [DllImport("user32.dll")] public static extern uint MapVirtualKeyW(uint code, uint type);
         [DllImport("user32.dll")] public static extern IntPtr SetWindowsHookExW(int id, LowLevelProc proc, IntPtr module, uint thread);
         [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hook);
@@ -106,6 +110,13 @@ namespace TaviHands
         [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr hdc);
         [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
         [DllImport("gdi32.dll")] public static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER info, uint usage, out IntPtr bits, IntPtr section, uint offset);
+        // Whether the program in front runs with more rights than the helper (as administrator): read, never changed.
+        [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+        [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+        [DllImport("advapi32.dll")] public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+        [DllImport("advapi32.dll")] public static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr info, int length, out int needed);
+        [DllImport("advapi32.dll")] public static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+        [DllImport("advapi32.dll")] public static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
     }
 
     /** One monitor in real pixels. */
@@ -391,6 +402,100 @@ namespace TaviHands
         }
     }
 
+    /**
+     * The helper's own small log, to tell afterwards why the hands stopped: one line for each event, its time, a short
+     * event code and numbers only. Never a key, a window title, typed text or anything he said: a line takes nothing
+     * else. It is in Tavi's data folder (Tavi says where at hello); past about 1 MB it starts again and keeps the one
+     * before as ".1". Any thread may add a line without waiting (nothing here holds a lock); the reporter writes them.
+     */
+    public static class HandsLog
+    {
+        public const long MAX_BYTES = 1024 * 1024;
+        /** Lines waiting while the file is not yet known: at most this many, the oldest dropped first. */
+        public const int MAX_WAITING = 500;
+        static readonly ConcurrentQueue<string> waiting = new ConcurrentQueue<string>();
+        static volatile string file;
+
+        /** One line: "2026-12-18T09:15:02.123Z probe-missed 1 40". A code that is not plain small letters and dashes is "bad-code". */
+        public static string Line(DateTime utc, string code, long[] numbers)
+        {
+            var b = new StringBuilder(64);
+            b.Append(utc.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture)).Append(' ').Append(Code(code));
+            if (numbers != null) foreach (long n in numbers) b.Append(' ').Append(n.ToString(CultureInfo.InvariantCulture));
+            return b.ToString();
+        }
+
+        static string Code(string code)
+        {
+            if (string.IsNullOrEmpty(code) || code.Length > 24) return "bad-code";
+            foreach (char c in code) if (!((c >= 'a' && c <= 'z') || c == '-')) return "bad-code";
+            return code;
+        }
+
+        /** Whether the file starts again before these bytes are added: only past MAX_BYTES, and never an empty file. */
+        public static bool Rotate(long size, long adding) { return size > 0 && size + adding > MAX_BYTES; }
+
+        /** An event, now, from any thread. */
+        public static void Add(string code, params long[] numbers)
+        {
+            waiting.Enqueue(Line(DateTime.UtcNow, code, numbers));
+            if (file != null) return;
+            string dropped;
+            while (waiting.Count > MAX_WAITING && waiting.TryDequeue(out dropped)) { }
+        }
+
+        /** Where the log is: a full path, from Tavi. */
+        public static void Use(string path) { if (!string.IsNullOrEmpty(path) && Path.IsPathRooted(path)) file = path; }
+
+        /** Writes what is waiting (the reporter's thread only). When the file cannot be written, those lines are lost, nothing more. */
+        public static void Flush()
+        {
+            string path = file;
+            if (path == null || waiting.IsEmpty) return;
+            var b = new StringBuilder();
+            string line;
+            while (waiting.TryDequeue(out line)) b.Append(line).Append('\n');
+            try
+            {
+                byte[] bytes = Encoding.ASCII.GetBytes(b.ToString());
+                var info = new FileInfo(path);
+                if (info.Exists && Rotate(info.Length, bytes.Length))
+                {
+                    string old = path + ".1";
+                    if (File.Exists(old)) File.Delete(old);
+                    File.Move(path, old);
+                }
+                using (var f = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) f.Write(bytes, 0, bytes.Length);
+            }
+            catch (Exception) { }
+        }
+    }
+
+    /**
+     * Putting the hooks back: how many times in the last minute. Windows takes a slow hook off without saying so; put back,
+     * it usually stays. More than MAX in a minute and putting them back is not holding: the rest of the access reads his
+     * use from Windows' idle clock instead. Times are Environment.TickCount, which wraps.
+     */
+    public class ReHooks
+    {
+        public const int MAX = 3, MINUTE_MS = 60000;
+        readonly Queue<int> times = new Queue<int>();
+
+        public int InLastMinute(int now)
+        {
+            while (times.Count > 0 && unchecked(now - times.Peek()) >= MINUTE_MS) times.Dequeue();
+            return times.Count;
+        }
+
+        /** Whether one more now would be too many; when it would not, it is counted. */
+        public bool TooMany(int now)
+        {
+            if (InLastMinute(now) >= MAX) return true;
+            times.Enqueue(now);
+            return false;
+        }
+    }
+
     /** The sign: a pill while full hands is open, and a glow in the bot's colour round the screen being driven. */
     public class Sign
     {
@@ -405,6 +510,15 @@ namespace TaviHands
         System.Windows.Forms.Timer pulse;
         int phase, lastTick;
         byte level = 255;
+        // Kept from one change to the next, so a change makes nothing new it does not need (each new font and outline was
+        // a Windows drawing object that stayed until the next clean-up): the pill's font at its scaling, the outline at its
+        // size, and the glow's strips for a screen of one size, scaling and colour (moved, they are only put again).
+        Font font;
+        float fontScale;
+        Size outline = Size.Empty;
+        GlowStrip[] strips;
+        int stripsWidth, stripsHeight, stripsDpi, stripsColour = -1;
+        bool paintedNow;
 
         public bool Excluded
         {
@@ -462,23 +576,57 @@ namespace TaviHands
             if (pill == null) return;
             pill.Invoke((MethodInvoker)delegate
             {
-                if (string.IsNullOrEmpty(text)) { pill.Hide(); HideGlow(); return; }
-                float scale = Math.Max(1f, dpi / 96f);
-                label.Font = new Font("Segoe UI", 13f * scale, GraphicsUnit.Pixel);
-                label.Text = text;
-                Size size = TextRenderer.MeasureText(text, label.Font);
-                int width = size.Width + (int)(32 * scale), height = (int)(30 * scale);
-                pill.Bounds = new Rectangle(at.Left + Math.Max(0, (at.Width - width) / 2), at.Top + (int)(10 * scale), width, height);
+                // How long each change takes on the sign's own thread goes in the log (the hooks never wait for it).
+                long started = Stopwatch.GetTimestamp();
+                paintedNow = false;
+                try { ShowNow(text, at, dpi, frame, frameDpi, colour, acting); }
+                finally { HandsLog.Add("sign-paint", (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency, paintedNow ? 1 : 0); }
+            });
+        }
+
+        void ShowNow(string text, Rectangle at, int dpi, Rectangle frame, int frameDpi, int colour, bool acting)
+        {
+            if (string.IsNullOrEmpty(text)) { pill.Hide(); HideGlow(); return; }
+            float scale = Math.Max(1f, dpi / 96f);
+            if (font == null || fontScale != scale)
+            {
+                Font old = font;
+                font = new Font("Segoe UI", 13f * scale, GraphicsUnit.Pixel);
+                fontScale = scale;
+                label.Font = font;
+                if (old != null) old.Dispose();
+            }
+            label.Text = text;
+            Size size = TextRenderer.MeasureText(text, font);
+            int width = size.Width + (int)(32 * scale), height = (int)(30 * scale);
+            pill.Bounds = new Rectangle(at.Left + Math.Max(0, (at.Width - width) / 2), at.Top + (int)(10 * scale), width, height);
+            if (outline.Width != width || outline.Height != height)
+            {
+                Region old = pill.Region;
                 using (GraphicsPath path = new GraphicsPath())
                 {
                     int r = height;
                     path.AddArc(0, 0, r, r, 90, 180); path.AddArc(width - r, 0, r, r, 270, 180); path.CloseFigure();
                     pill.Region = new Region(path);
                 }
-                if (!pill.Visible) pill.Show();
-                if (frame.Width <= 0 || frame.Height <= 0) { HideGlow(); return; }
-                ShowGlow(frame, frameDpi, colour, acting);
-            });
+                outline = new Size(width, height);
+                if (old != null) old.Dispose();
+            }
+            if (!pill.Visible) pill.Show();
+            if (frame.Width <= 0 || frame.Height <= 0) { HideGlow(); return; }
+            ShowGlow(frame, frameDpi, colour, acting);
+        }
+
+        /** The glow's strips for a screen this size: the ones kept when nothing but its place has changed. */
+        GlowStrip[] StripsFor(int colour, int width, int height, int dpi)
+        {
+            if (strips == null || width != stripsWidth || height != stripsHeight || dpi != stripsDpi || colour != stripsColour)
+            {
+                strips = null;
+                strips = Glow.Paint(colour, width, height, dpi);
+                stripsWidth = width; stripsHeight = height; stripsDpi = dpi; stripsColour = colour;
+            }
+            return strips;
         }
 
         void ShowGlow(Rectangle frame, int dpi, int colour, bool acting)
@@ -486,12 +634,13 @@ namespace TaviHands
             if (!solid && (frame != painted || dpi != paintedDpi || colour != paintedColour))
             {
                 painted = Rectangle.Empty;
+                paintedNow = true;
                 bool ok;
                 try
                 {
-                    GlowStrip[] strips = Glow.Paint(colour, frame.Width, frame.Height, dpi);
+                    GlowStrip[] glow = StripsFor(colour, frame.Width, frame.Height, dpi);
                     ok = true;
-                    for (int i = 0; i < 4 && ok; i++) ok = edges[i].Put(strips[i], frame.Left, frame.Top, level);
+                    for (int i = 0; i < 4 && ok; i++) ok = edges[i].Put(glow[i], frame.Left, frame.Top, level);
                 }
                 catch (Exception) { ok = false; }
                 if (ok) { painted = frame; paintedDpi = dpi; paintedColour = colour; }
@@ -639,6 +788,18 @@ namespace TaviHands
         static LowLevelProc keyboardProc, mouseProc;
         static IntPtr keyboardHook, mouseHook;
         static uint hookThreadId;
+        // Putting the hooks back (HooksCheck asks, the hook thread does it): the message, the answer, and how often.
+        const uint WM_PUT_BACK = 0x8001;
+        static readonly AutoResetEvent putBack = new AutoResetEvent(false);
+        static volatile bool keyboardOn, mouseOn;
+        static readonly ReHooks rehooks = new ReHooks();
+        // Where a mouse hook's numbers are (read one by one: nothing is made for each move of his mouse).
+        static readonly int FLAGS_AT = (int)Marshal.OffsetOf(typeof(MSLLHOOKSTRUCT), "flags");
+        static readonly int EXTRA_AT = (int)Marshal.OffsetOf(typeof(MSLLHOOKSTRUCT), "dwExtraInfo");
+        // The probe's answer, and Windows' own error number when it would not take the last input.
+        const int SEEN = 0, MISSED = 1, REFUSED = 2;
+        static int sendError;
+        static bool wasLocked;
 
         static string[] taviPrograms = new string[0];
         static string[] taviBrowsers = new string[0];
@@ -797,9 +958,11 @@ namespace TaviHands
                 string op = Str(req, "op");
                 if (op == "bye") break;
                 Dictionary<string, object> reply;
+                sendError = 0;
                 try { reply = Handle(op, req); }
                 catch (ArgumentException) { reply = Fail("bad"); }
                 catch (Exception) { reply = Fail("failed"); }
+                Refused(op, reply);
                 reply["id"] = id;
                 Write(reply);
             }
@@ -807,7 +970,21 @@ namespace TaviHands
             LetGo();
             if (hookThreadId != 0) Native.PostThreadMessageW(hookThreadId, 0x0012, IntPtr.Zero, IntPtr.Zero);
             if (sign != null) sign.Close();
+            HandsLog.Add("end");
+            HandsLog.Flush();
             return 0;
+        }
+
+        static readonly string[] OPS = { "hello", "screens", "look", "front", "windows", "click", "hover", "drag", "scroll", "type", "keys", "focus", "open", "sign", "hand-back" };
+        static readonly string[] WHYS = { "owner", "locked", "watch", "blocked", "send-refused", "tavi", "password", "unsure", "layout", "bad", "failed" };
+        /** A refusal goes in the log as numbers: which (WHYS, from 1), for which request (OPS, from 1), and Windows' own error
+         *  number when it would not take input. */
+        static void Refused(string op, Dictionary<string, object> reply)
+        {
+            object ok, why;
+            if (!reply.TryGetValue("ok", out ok) || !(ok is bool) || (bool)ok) return;
+            reply.TryGetValue("why", out why);
+            HandsLog.Add("refused", Array.IndexOf(WHYS, why as string) + 1, Array.IndexOf(OPS, op) + 1, sendError);
         }
 
         static Dictionary<string, object> Handle(string op, Dictionary<string, object> req)
@@ -838,6 +1015,8 @@ namespace TaviHands
             object t;
             var tavi = req.TryGetValue("tavi", out t) ? t as Dictionary<string, object> : null;
             if (tavi != null) SetTaviRule(Strings(tavi, "programs"), Strings(tavi, "browsers"), Str(tavi, "title"));
+            HandsLog.Use(Str(req, "log"));
+            HandsLog.Add("hello", watchMode == "hooks" ? 1 : watchMode == "clock" ? 2 : 0, dpiOk ? 1 : 0);
             var r = Screens();
             // Tavi starts afresh at hello (a move while the helper was starting is not a takeover of anything), and so
             // does the helper: otherwise it would refuse every input while Tavi offered no Hand back.
@@ -882,6 +1061,8 @@ namespace TaviHands
             // If this thread fails, the hooks go and the heartbeat check fails with them: no hands.
             Thread hooks = new Thread(delegate() { UseMonitorDpi(); try { HookLoop(ready); } catch (Exception) { ready.Set(); } });
             hooks.IsBackground = true;
+            // Above the helper's other work: a hook that answers late is one Windows takes off without saying so.
+            hooks.Priority = ThreadPriority.Highest;
             hooks.Start();
             ready.WaitOne(5000);
             if (watchMode != "hooks")
@@ -889,6 +1070,7 @@ namespace TaviHands
                 // The plan's fallback: no hooks, so his use is read from Windows' idle clock against the hands' own sends.
                 lastOwnTick = Environment.TickCount;
                 watchMode = "clock";
+                HandsLog.Add("mode-clock", 1);
             }
         }
 
@@ -900,6 +1082,7 @@ namespace TaviHands
             IntPtr module = Native.GetModuleHandleW(null);
             keyboardHook = Native.SetWindowsHookExW(13, keyboardProc, module, 0);
             mouseHook = Native.SetWindowsHookExW(14, mouseProc, module, 0);
+            HandsLog.Add("hook-on", keyboardHook != IntPtr.Zero ? 1 : 0, mouseHook != IntPtr.Zero ? 1 : 0);
             if (keyboardHook == IntPtr.Zero || mouseHook == IntPtr.Zero)
             {
                 if (keyboardHook != IntPtr.Zero) Native.UnhookWindowsHookEx(keyboardHook);
@@ -913,16 +1096,49 @@ namespace TaviHands
             loopTick = Environment.TickCount;
             Native.SetTimer(IntPtr.Zero, UIntPtr.Zero, 250, IntPtr.Zero);
             watchMode = "hooks";
+            HandsLog.Add("mode-hooks");
             ready.Set();
             MSG msg;
             while (Native.GetMessageW(out msg, IntPtr.Zero, 0, 0) > 0)
             {
                 if (msg.message == 0x0113) loopTick = Environment.TickCount;
+                else if (msg.message == WM_PUT_BACK && msg.hwnd == IntPtr.Zero) { PutHooksBack(); continue; }
                 Native.TranslateMessage(ref msg);
                 Native.DispatchMessageW(ref msg);
             }
-            Native.UnhookWindowsHookEx(keyboardHook);
-            Native.UnhookWindowsHookEx(mouseHook);
+            if (keyboardHook != IntPtr.Zero) Native.UnhookWindowsHookEx(keyboardHook);
+            if (mouseHook != IntPtr.Zero) Native.UnhookWindowsHookEx(mouseHook);
+        }
+
+        /**
+         * On the hook thread, when HooksCheck asks: both hooks taken off and set again (a hook belongs to the thread that set
+         * it, and is called on it). The anchor is set first to where the mouse is now: his moves while they were gone were
+         * never seen, so the next move is measured from here, not taken as a takeover.
+         */
+        static void PutHooksBack()
+        {
+            POINT p;
+            if (Native.GetCursorPos(out p)) { anchorX = p.X; anchorY = p.Y; }
+            if (keyboardHook != IntPtr.Zero) Native.UnhookWindowsHookEx(keyboardHook);
+            if (mouseHook != IntPtr.Zero) Native.UnhookWindowsHookEx(mouseHook);
+            IntPtr module = Native.GetModuleHandleW(null);
+            keyboardHook = Native.SetWindowsHookExW(13, keyboardProc, module, 0);
+            mouseHook = Native.SetWindowsHookExW(14, mouseProc, module, 0);
+            keyboardOn = keyboardHook != IntPtr.Zero;
+            mouseOn = mouseHook != IntPtr.Zero;
+            loopTick = Environment.TickCount;
+            putBack.Set();
+        }
+
+        /** Asks the hook thread to put both hooks back, and waits a second at most. True when both are set again. */
+        static bool ReHook()
+        {
+            uint thread = hookThreadId;
+            putBack.Reset();
+            bool done = thread != 0 && Native.PostThreadMessageW(thread, WM_PUT_BACK, IntPtr.Zero, IntPtr.Zero) && putBack.WaitOne(1000);
+            bool on = done && keyboardOn && mouseOn;
+            HandsLog.Add("hook-again", done ? 1 : 0, keyboardOn ? 1 : 0, mouseOn ? 1 : 0, rehooks.InLastMinute(Environment.TickCount));
+            return on;
         }
 
         // Whether a key went down by his own hand. Only the flags are read: the key itself is never read, let alone kept.
@@ -942,7 +1158,10 @@ namespace TaviHands
         {
             if (code >= 0)
             {
-                MSLLHOOKSTRUCT m = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                MSLLHOOKSTRUCT m;
+                m.pt.X = Marshal.ReadInt32(lParam, 0); m.pt.Y = Marshal.ReadInt32(lParam, 4);
+                m.flags = (uint)Marshal.ReadInt32(lParam, FLAGS_AT); m.dwExtraInfo = Marshal.ReadIntPtr(lParam, EXTRA_AT);
+                m.mouseData = 0; m.time = 0;
                 int message = wParam.ToInt32();
                 if ((m.flags & 1) != 0)
                 {
@@ -963,6 +1182,8 @@ namespace TaviHands
             ownerKind = kind;
             ownerControl = true;
             wake.Set();
+            // What kind as a number (1 key, 2 move, 3 wheel, 4 click, 5 the idle clock): never which key or where.
+            HandsLog.Add("owner-taken", ownerSeq, kind == "key" ? 1 : kind == "move" ? 2 : kind == "wheel" ? 3 : kind == "click" ? 4 : 5);
         }
 
         /** The idle clock (only without hooks): any input newer than the hands' own last send is his. */
@@ -980,19 +1201,103 @@ namespace TaviHands
             return watchMode == "clock";
         }
 
-        /** Proves the hooks are still there before acting: Windows removes a slow hook without saying so. */
-        static bool Probe()
+        /**
+         * Proves the hooks are still there before acting: Windows removes a slow hook without saying so. SEEN, MISSED (not
+         * seen within 300 ms), or REFUSED (Windows would not take it: its own reason, not a lost hook).
+         */
+        static int Probe()
         {
             int before = Thread.VolatileRead(ref probeSeen);
             var probe = new INPUT[] { Mouse(MOUSEEVENTF_MOVE, 0, PROBE) };
-            if (!Send(probe)) return false;
+            long started = Stopwatch.GetTimestamp();
+            if (!Send(probe)) { if (!ownerControl) HandsLog.Add("probe-refused", sendError); return REFUSED; }
             int until = unchecked(Environment.TickCount + 300);
             while (unchecked(Environment.TickCount - until) < 0)
             {
-                if (Thread.VolatileRead(ref probeSeen) != before) return true;
+                if (Thread.VolatileRead(ref probeSeen) != before) { HandsLog.Add("probe-ok", (Stopwatch.GetTimestamp() - started) * 1000 / Stopwatch.Frequency); return SEEN; }
                 Thread.Sleep(5);
             }
-            return false;
+            return MISSED;
+        }
+
+        /**
+         * In hooks mode, before any input: null when the hooks are proved there. A probe Windows refused is its own reason.
+         * A probe missed with a window running as administrator in front is "blocked": Windows keeps the hands' input (the
+         * probe's too) from that window, and putting the hooks back cannot change that. Otherwise Windows may have taken the
+         * hooks off: they are put back once and proved again. Past ReHooks.MAX times in a minute, the rest of this access
+         * reads his use from the idle clock instead. Only when none of that works is it "watch".
+         */
+        static Dictionary<string, object> HooksCheck()
+        {
+            if (!WatchAlive()) { HandsLog.Add("watch-stuck", unchecked(Environment.TickCount - loopTick)); return Fail("watch"); }
+            int probe = Probe();
+            if (probe == SEEN || ownerControl) return null;
+            if (probe == REFUSED) return Fail("send-refused");
+            int front = FrontHigher();
+            HandsLog.Add("probe-missed", front, unchecked(Environment.TickCount - loopTick));
+            if (front == 1 || front == 2) return Fail("blocked");
+            if (rehooks.TooMany(Environment.TickCount)) { UseClock(2); return null; }
+            bool back = ReHook();
+            int again = back ? Probe() : MISSED;
+            if (again == SEEN || ownerControl) return null;
+            if (again == REFUSED) return Fail("send-refused");
+            HandsLog.Add("probe-missed", FrontHigher(), unchecked(Environment.TickCount - loopTick));
+            var r = Fail("watch"); r["rehooked"] = back;
+            return r;
+        }
+
+        /** For the rest of this access, his use is read from Windows' idle clock (the plan's fallback). Why, for the log:
+         *  1, the hooks could not be set; 2, Windows kept taking them off. */
+        static void UseClock(int why)
+        {
+            lastOwnTick = Environment.TickCount;
+            watchMode = "clock";
+            HandsLog.Add("mode-clock", why);
+            ClockCheck();
+        }
+
+        /**
+         * Whether the program whose window is in front runs with more rights than the helper (as administrator), so that
+         * Windows keeps the hands' input from it: 0 no, 1 yes, 2 its rights could not be read (a program with more rights
+         * than the helper, or a protected one), 3 no window in front. Read, never changed.
+         */
+        static int FrontHigher()
+        {
+            IntPtr front = Native.GetForegroundWindow();
+            uint pid = 0;
+            if (front != IntPtr.Zero) Native.GetWindowThreadProcessId(front, out pid);
+            if (pid == 0) return 3;
+            int theirs = Integrity(pid), ours = Integrity((uint)ownPid);
+            if (theirs < 0 || ours < 0) return 2;
+            return theirs > ours ? 1 : 0;
+        }
+
+        /** A program's integrity level (Windows' measure of its rights: 0x2000 usual, 0x3000 as administrator), or -1. */
+        static int Integrity(uint pid)
+        {
+            // PROCESS_QUERY_LIMITED_INFORMATION, TOKEN_QUERY, TokenIntegrityLevel
+            IntPtr process = Native.OpenProcess(0x1000, false, pid);
+            if (process == IntPtr.Zero) return -1;
+            IntPtr token = IntPtr.Zero, buffer = IntPtr.Zero;
+            try
+            {
+                if (!Native.OpenProcessToken(process, 0x0008, out token)) return -1;
+                int needed;
+                Native.GetTokenInformation(token, 25, IntPtr.Zero, 0, out needed);
+                if (needed <= 0 || needed > 4096) return -1;
+                buffer = Marshal.AllocHGlobal(needed);
+                if (!Native.GetTokenInformation(token, 25, buffer, needed, out needed)) return -1;
+                IntPtr sid = Marshal.ReadIntPtr(buffer);
+                int count = Marshal.ReadByte(Native.GetSidSubAuthorityCount(sid));
+                if (count < 1) return -1;
+                return Marshal.ReadInt32(Native.GetSidSubAuthority(sid, (uint)(count - 1)));
+            }
+            finally
+            {
+                if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+                if (token != IntPtr.Zero) Native.CloseHandle(token);
+                Native.CloseHandle(process);
+            }
         }
 
         static void Reporter()
@@ -1022,7 +1327,10 @@ namespace TaviHands
                     first = false;
                     lastBeat = now;
                     Event("beat", "watch", watchMode, "alive", WatchAlive(), "locked", Locked(), "seq", ownerSeq);
+                    bool locked = Locked();
+                    if (locked != wasLocked) { wasLocked = locked; HandsLog.Add("locked", locked ? 1 : 0); }
                 }
+                HandsLog.Flush();
             }
         }
 
@@ -1046,6 +1354,7 @@ namespace TaviHands
         static Dictionary<string, object> HandBack()
         {
             var r = Ok(); r["seq"] = ForgetOwner();
+            HandsLog.Add("handed-back", (int)r["seq"]);
             return r;
         }
 
@@ -1069,7 +1378,7 @@ namespace TaviHands
         {
             if (ownerControl) return Owner();
             if (Locked()) return Fail("locked");
-            if (watchMode == "hooks") { if (!WatchAlive() || !Probe()) return ownerControl ? Owner() : Fail("watch"); }
+            if (watchMode == "hooks") { var no = HooksCheck(); if (no != null) return ownerControl ? Owner() : no; }
             else if (watchMode == "clock") ClockCheck();
             else return Fail("watch");
             return ownerControl ? Owner() : null;
@@ -1083,6 +1392,7 @@ namespace TaviHands
             if (ownerControl || inputs.Length == 0) return false;
             uint sent = Native.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
             lastOwnTick = Environment.TickCount;
+            sendError = sent == inputs.Length ? 0 : Marshal.GetLastWin32Error();
             return sent == inputs.Length;
         }
 
@@ -1818,6 +2128,22 @@ namespace TaviHands
             }
             check("pulse: from all of it down to 55% and back every 2.4 seconds", Glow.Level(0) == 255 && Glow.Level(Glow.PERIOD_MS) == 255 && Glow.Level(Glow.PERIOD_MS / 2) == 140 && lowest == 140 && Glow.Level(-Glow.PERIOD_MS / 2) == 140);
             check("pulse: never more than a small step at a time (no flashing)", steepest <= 11 && Glow.TICK_MS >= 60 && Glow.TICK_MS <= 70 && Glow.PERIOD_MS == 2400);
+
+            // The helper's own log: a line's form, and when the file starts again (made-up times, codes and sizes; nothing is written).
+            var when = new DateTime(2026, 12, 18, 9, 15, 2, 123, DateTimeKind.Utc);
+            check("log line: the time, the event code and numbers only", HandsLog.Line(when, "probe-missed", new long[] { 1, 40 }) == "2026-12-18T09:15:02.123Z probe-missed 1 40"
+                && HandsLog.Line(when, "end", new long[0]) == "2026-12-18T09:15:02.123Z end" && HandsLog.Line(when, "sign-paint", new long[] { -3, 0 }) == "2026-12-18T09:15:02.123Z sign-paint -3 0");
+            check("log line: any other code is bad-code", HandsLog.Line(when, "Probe missed", null) == "2026-12-18T09:15:02.123Z bad-code" && HandsLog.Line(when, "a\nb", null).EndsWith(" bad-code")
+                && HandsLog.Line(when, "", null).EndsWith(" bad-code") && HandsLog.Line(when, null, null).EndsWith(" bad-code") && HandsLog.Line(when, "probe-ok-2", null).EndsWith(" bad-code")
+                && HandsLog.Line(when, new string('a', 25), null).EndsWith(" bad-code"));
+            check("log starts again past 1 MB, keeping the one before", HandsLog.MAX_BYTES == 1048576 && !HandsLog.Rotate(0, 2000000) && !HandsLog.Rotate(1000, 60)
+                && !HandsLog.Rotate(1048576 - 60, 60) && HandsLog.Rotate(1048576 - 60, 61) && HandsLog.Rotate(2000000, 1));
+            var put = new ReHooks();
+            check("hooks put back at most 3 times a minute, then the idle clock", !put.TooMany(0) && !put.TooMany(10000) && !put.TooMany(20000) && put.TooMany(30000)
+                && put.InLastMinute(30000) == 3 && put.TooMany(59999) && !put.TooMany(60000) && put.InLastMinute(60000) == 3 && ReHooks.MAX == 3);
+            var wraps = new ReHooks();
+            check("hooks put back: counted right across the clock's wrap", !wraps.TooMany(int.MaxValue - 1000) && !wraps.TooMany(int.MaxValue - 500) && !wraps.TooMany(int.MinValue + 100)
+                && wraps.TooMany(int.MinValue + 200) && wraps.InLastMinute(int.MinValue + 70000) == 0 && !wraps.TooMany(int.MinValue + 70000));
 
             var report = new Dictionary<string, object>();
             report["selftest"] = all ? "ok" : "failed";

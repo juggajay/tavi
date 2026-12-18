@@ -14,6 +14,7 @@ import { comingOrder, homeTransaction } from "./store.js";
 import type { Origin } from "../shared/protocol.js";
 import { getItem } from "../store/items.js";
 import { webPicture } from "../pages/pictures.js";
+import { openOrderPass } from "../hq/holds/passes.js";
 
 let resume: ((bot: string, origin: Origin | null) => boolean) | undefined;
 export function installHomeOrders(next: NonNullable<typeof resume>) {
@@ -386,7 +387,10 @@ export function orderYes(ctx: TurnCtx, input: { review: string; cart: CartIn }) 
     const changed = db.prepare("UPDATE home_reviews SET used=? WHERE id=? AND used=0 AND placed=0").run(Date.now(), r.id);
     if (Number(changed.changes) !== 1) throw new No("used", "Not placed: this permission was already used. Do not press the button again.");
     audit("brain", "home.yes", input.review, { yes: true, method, job: ctx.turn.job_id, cartHash: hash(cart) });
-    return { yes: true, message: "Place this exact order now, once. Any cart change needs another review.", method };
+    // The page hold lets one press of the shop's order button through on the bot's browser, on his chosen shop only, for
+    // a few minutes (hq/holds/passes.ts). His yes is this; no other card.
+    openOrderPass(bot.id, cart.shop, "grocery", input.review);
+    return { yes: true, message: "Place this exact order now, once: press the shop's final order button once. Any cart change needs another review.", method };
   } catch (error) { refused = error instanceof No ? error : new No("error", (error as Error).message); }
   audit("brain", "home.yes", input.review, { yes: false, code: refused.code, reason: refused.message, job: ctx.turn.job_id });
   return { yes: false, code: refused.code, message: refused.message, ...(refused.ask ? { ask: refused.ask } : {}) };

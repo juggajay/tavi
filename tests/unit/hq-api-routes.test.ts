@@ -1,4 +1,5 @@
 import { TEST_DIR } from "../isolate.js";
+import { messageOf } from "../fake-hermes.js";
 import { earlier } from "../../src/shared/earlier.js";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -12,7 +13,7 @@ updateSettings({ "engine.route": sessions ? "sessions" : "responses" }, "local")
 const r = await rig();
 const { listBots, gatewayKey, teamGatewayKey } = await import("../../src/hq/bots.js");
 const { db } = await import("../../src/store/db.js");
-const { standingFor } = await import("../../src/hq/engines/standing.js");
+const { hermesStanding: standingFor } = await import("../../src/hq/engines/standing.js");
 try {
   await until(() => r.gateway.requests.some((q) => q.path === "/health"));
   await until(() => db.prepare("SELECT value FROM settings WHERE key='team:restart-needed'").get()?.value === "no");
@@ -87,7 +88,7 @@ try {
   assert.equal(asked.status, 202); assert.equal(typeof asked.data.job_id, "string");
   await until(() => r.gateway.requests.some((q) => q.path.endsWith(sessions ? "/chat/stream" : "/v1/responses")));
   await until(() => r.hq.turns.live("pebble").state === "idle");
-  const sent = r.gateway.requests.find((q) => q.path.startsWith("/p/pebble/") && q.path.endsWith(sessions ? "/chat/stream" : "/v1/responses") && q.body.input === "Hello")!;
+  const sent = r.gateway.requests.find((q) => q.path.startsWith("/p/pebble/") && q.path.endsWith(sessions ? "/chat/stream" : "/v1/responses") && messageOf(q.body) === "Hello")!;
   assert.ok(String(sent.body.instructions).startsWith(standingFor(listBots()[0], sessions)));
   if (sessions) assert.equal(db.prepare("SELECT COUNT(*) n FROM engine_sessions WHERE conversation LIKE 'lh-pebble-test-%'").get()?.n, 0);
   else assert.match(String(sent.body.conversation), /lh-pebble-test-/);

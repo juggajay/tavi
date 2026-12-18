@@ -104,6 +104,7 @@ export const TOOL_LABELS: Record<string, string> = {
   send_drawing_to_computer: "Copying a drawing to its own computer",
   send_file_to_owner: "Sending you a file from its computer",
   send_screenshot: "Sending you a picture of its computer",
+  open_own_page: "Opening the page on its computer",
   show_again: "Bringing it back up",
   show_list: "Putting it on your screen",
   show_table: "Putting it on your screen",
@@ -245,4 +246,5 @@ export const TOOL_LABELS: Record<string, string> = {
   sent_finds: "Checking what it has sent before",
   call_settings: "Changing how calls work",
   command_settings: "Changing when it asks before running things",
+  voices: "Telling voices apart",
 };

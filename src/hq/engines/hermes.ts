@@ -1,23 +1,29 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { db } from "../../store/db.js";
 import { gatewayKey, teamGatewayKey, toolboxToken, getBot, botGroups } from "../bots.js";
 import { guardClient, type GuardClient } from "../guardClient.js";
-import { soulFor, standingFor, turnLines } from "./standing.js";
+import { hermesStanding, soulFor, turnLines } from "./standing.js";
 import { BOT_ID, ENGINE_SILENCE_MS, PORTS, type Bot, type Engine, type EngineChoice, type EngineEvent, type TurnInput } from "../contract.js";
 import { EngineParser } from "./parser.js";
 import { SessionParser } from "./session-parser.js";
 import { Sessions, sessionMarks } from "./sessions.js";
+import { forSession, forgetSession, noteSeen, turnInput } from "./turn-words.js";
+import { guideSession } from "./guides.js";
 import { defersTools, toolsListing } from "../toolbox/core.js";
 import { dropJobAllows, engineQuestion, ENGINE_WAIT_SECONDS } from "./approvals.js";
 import { audit } from "../../store/log.js";
 import { getSettings } from "../../store/settings.js";
-import { engineDown, failure, stopped, type Failure } from "./failures.js";
+import { engineDown, engineWords, failure, keptWords, stopped, type Failure } from "./failures.js";
+import { clearExpired, isExpired, isSubscription, markExpired, retryExpired, signInSentence, withExpiry } from "./signins.js";
+import { SIGNIN_CHECK } from "./signin-check.js";
 import { ensureComputer, stopComputer } from "../screens/computer.js";
 import { ScreenGuardClient } from "../screens/guard.js";
 import { screenPorts } from "../../guard/fence.js";
 import { twinName, twinSecret, forgetTwin, separateWork } from "../toolbox/lanes.js";
 import { botTurn } from "../toolbox/turns.js";
 import { lookUpOffered, modelRefused, openaiChoice } from "../../guest/openaiModels.js";
+import { helperLines, openAiState, type OpenAiState } from "./helper.js";
+import { setLiveRun, clearLiveRun } from "../holds/steer.js";
 
 export type McpServers = Record<string, { url: string; headers: { Authorization: string }; timeout: number; connect_timeout: number }>;
 export type HermesMcpServers = (botId: string, options: { baseUrl: string; token: string; servers: string[] }) => McpServers;
@@ -31,6 +37,8 @@ export type HermesOptions = {
   computer?: (bot: Bot) => Promise<void>;
   computerFenced?: (user: string) => Promise<boolean>;
   computerStop?: (bot: Bot) => Promise<void>;
+  /** The time added to a piece of work's own limit for its engine turn's cut (tests set it). */
+  jobMarginMs?: number;
 };
 export type ProviderLimit = { bot: string; provider: EngineChoice["provider"]; resetsAt: string };
 const heldLimits = new Map<string, ProviderLimit>();
@@ -65,14 +73,25 @@ function compressionLines(): string[] {
   const at = getSettings()["engine.summarise_at_tokens"];
   return ["compression:", "  prepare_ahead: false", "  codex_responses_native: false", ...(at === null ? [] : [`  threshold_tokens: ${at}`])];
 }
+/** The card-number check's place in each computer bot's engine settings. Only calls that can type into or send from the
+ *  bot's browser or terminal; never the login vault (it fills saved logins by handle, with no number in the call). */
+export const CARD_HOOK = { matcher: "^(browser_exec|browser_cdp|browser_dialog|terminal|process_manage|execute_code)$", command: "/usr/bin/python3 -I -S /opt/lh/hooks/card-hold.py" };
 /** The team root's settings: no tools of its own (each bot is a profile under it), no outside logins, no update checks. */
 export function teamConfigYaml(): string {
   return ["platform_toolsets:", "  api_server: []", "auth:", "  adopt_external_logins: false", "updates:", "  check: false", "curator:", "  enabled: false",
     ...PLUGINS_OFF, ...FETCH_OFF, ...compressionLines()].join("\n") + "\n";
 }
 
-/** JSON strings are also safe quoted words in YAML. No caller's text becomes a setting name. */
-export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false): string {
+/** The cut for one engine turn: 30 minutes, as always, for his conversation; a piece of work's own time limit
+ *  (work.max_minutes, TurnInput.jobMs) and a short margin for a job's turn, so the job's own limit, which says so
+ *  plainly, ends it first. Until 18 December every turn was cut at 30 minutes, a job given more time included. */
+export const TURN_CUT_MS = 30 * 60_000, JOB_MARGIN_MS = 2 * 60_000;
+export const turnCut = (jobMs: number | undefined, conversationMs = TURN_CUT_MS, marginMs = JOB_MARGIN_MS) =>
+  jobMs !== undefined && Number.isFinite(jobMs) && jobMs > 0 ? jobMs + marginMs : conversationMs;
+
+/** JSON strings are also safe quoted words in YAML. No caller's text becomes a setting name. openai: whether his
+ *  OpenAI plan can carry the coding helper of a bot with a computer (helper.ts). */
+export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false, openai: OpenAiState = "usable"): string {
   if (bot.computer && !fenceApplied) throw new Error("The checks between bots must pass before giving a bot its computer tools.");
   if (bot.computer) {
     screenPorts(bot.box.user, bot.box);
@@ -89,12 +108,16 @@ export function configYaml(bot: Bot, servers: McpServers, fenceApplied = false):
     // Tavi's own backstop for longer work. The job's time limit and the engine's silence rule end a turn long before.
     "agent:", `  reasoning_effort: ${q(primary.effort || "medium")}`, "  max_turns: 3000",
     ...(fallbacks.length ? ["fallback_providers:", ...fallbacks.flatMap((c) => [`  - provider: ${q(c.provider)}`, `    model: ${q(c.model)}`])] : ["fallback_providers: []"]),
-    "platform_toolsets:", bot.computer ? "  api_server: [todo, skills, web, terminal, file, browser, vision]" : "  api_server: [todo, skills]",
+    // A bot with a computer can hand a build to the engine's own coding helper on that computer (helper.ts).
+    "platform_toolsets:", bot.computer ? "  api_server: [todo, skills, terminal, file, browser, vision, delegation]" : "  api_server: [todo, skills]",
     ...(bot.computer ? ["terminal:", '  backend: "ssh"', '  ssh_host: "127.0.0.1"', `  ssh_user: ${q(bot.box.user!)}`, "  ssh_port: 2222",
       `  ssh_key: ${q(`/srv/lh/team/keys/${bot.id}`)}`, `  cwd: ${q(`/home/${bot.box.user}/work`)}`, "browser:", `  cdp_url: ${q(`http://127.0.0.1:${bot.box.cdpPort}`)}`] : []),
     // The look-up sheet (box/lookups) lives where both the engine and a bot's own terminal can read it. A space
     // without the look-up tools has no such folder, and the engine then skips it.
-    ...(bot.computer ? ["skills:", '  external_dirs: ["/opt/lh/skills"]'] : []),
+    ...(bot.computer ? ["skills:", '  external_dirs: ["/opt/lh/skills"]', ...helperLines(bot, openai)] : []),
+    // The card-number check on the engine's own browser and terminal calls (18 December 2026): box/hooks/card-hold.py,
+    // which box/setup.sh installs. Local and small; it lets a call through if it is missing, fails or is slow (5 seconds).
+    ...(bot.computer ? ["hooks:", "  pre_tool_call:", `    - matcher: ${q(CARD_HOOK.matcher)}`, `      command: ${q(CARD_HOOK.command)}`, "      timeout: 5", "hooks_auto_accept: true"] : []),
     "tools:", "  tool_search:", '    enabled: "off"',
     // Every tool listed up front (tools.listing "all"): a changed listing changes this file, so the engine starts again
     // and asks the toolbox for its tools afresh (it keeps a server's list from when it connected).
@@ -130,6 +153,8 @@ export class HermesEngine implements Engine {
   private quietTimer?: ReturnType<typeof setTimeout>;
   private quietOff?: () => void;
   private stopRequested = new Set<string>();
+  /** The state of his OpenAI sign-in each bot with a computer had its helper settings written for (helper.ts). */
+  private helperRoutes = new Map<string, OpenAiState>();
   private clock: () => number;
   constructor(private options: HermesOptions = {}) { this.guard = options.guard || guardClient(); this.clock = options.now || Date.now; }
   private rootUrl() { return this.options.teamGatewayUrl || `http://127.0.0.1:${PORTS.gatewayBase}`; }
@@ -154,14 +179,23 @@ export class HermesEngine implements Engine {
     const data = await this.getRoot("/api/model/options", true) as { providers?: { slug?: string; id?: string; provider?: string; authenticated?: boolean }[] };
     return Object.fromEntries((data.providers || []).map((p) => [p.slug || p.id || p.provider || "", p.authenticated === true]));
   }
+  /** The engine's flag is not the whole truth: a sign-in a real turn found expired is not signed in (signins.ts), and
+   *  says so (`expired`, only then). */
   async subscriptions() {
-    const signed = await this.signedIn();
+    const { signedIn, expired } = withExpiry(await this.signedIn());
     const held = this.limits();
     return ([{ provider: "anthropic", name: "Claude" }, { provider: "openai-codex", name: "OpenAI" }] as const).map((s) => ({
-      ...s, signedIn: signed[s.provider] === true,
+      ...s, signedIn: signedIn[s.provider] === true, ...(expired.includes(s.provider) ? { expired: true as const } : {}),
       limitedUntil: held.filter((l) => l.provider === s.provider).map((l) => l.resetsAt).sort().at(-1) ?? null,
     }));
   }
+  /**
+   * A bot is ready when its first choice is signed in. When its first choice's sign-in has expired (signins.ts) and one of
+   * its fallbacks is signed in and not expired, it is ready too: its turns go to that fallback first (runTurn), so it
+   * works without failing a turn on the expired one each time. With no such fallback it is not ready, and says why in
+   * the sentence its turns would end with. Turns are never held back by this: each still tries, so a sign-in that works
+   * again is found by a real turn.
+   */
   async ready(bot: Bot): Promise<Ready> {
     if (!this.allowed()) return this.blocked();
     if (this.setting("team:restart-needed") === "yes" || this.restarting) return this.pending();
@@ -169,7 +203,11 @@ export class HermesEngine implements Engine {
     try {
       const signed = await this.signedIn();
       if (!this.allowed()) return this.blocked();
-      return signed[bot.primary.provider] ? { ok: true } : { ok: false, reason: "not_signed_in", why: "Sign in to this bot's chosen subscription before asking it to work." };
+      const first = bot.primary.provider, usable = (p: string) => signed[p] === true && !isExpired(p);
+      if (usable(first)) return { ok: true };
+      if (!signed[first]) return { ok: false, reason: "not_signed_in", why: "Sign in to this bot's chosen subscription before asking it to work." };
+      if (bot.fallbacks.some((c) => c.provider !== first && usable(c.provider))) return { ok: true };
+      return { ok: false, reason: "not_signed_in", why: signInSentence(bot.name, first) };
     } catch { return { ok: false, reason: "engine_down", why: "The bot's engine could not check its sign-in." }; }
   }
   private one<T>(work: () => Promise<T>): Promise<T> {
@@ -223,7 +261,8 @@ export class HermesEngine implements Engine {
       const groups = botGroups(bot);
       // What his OpenAI plan offers, asked now if not known (at most half a minute, and never in a test), so the settings
       // file names a model the plan offers.
-      if ([bot.primary, ...bot.fallbacks].some((c) => c.provider === "openai-codex")) await lookUpOffered();
+      // (a bot with a computer names an OpenAI model for its coding helper too)
+      if (bot.computer || [bot.primary, ...bot.fallbacks].some((c) => c.provider === "openai-codex")) await lookUpOffered();
       const servers = hermesMcpServers(bot.id, { baseUrl: toolboxBaseUrl, token: toolboxToken(bot.id), servers: groups === "all" ? [...allServers!] : groups });
       await this.teamFiles();
       if (!canStart()) return this.blocked();
@@ -236,11 +275,15 @@ export class HermesEngine implements Engine {
           (await new ScreenGuardClient().fence(bot.box.user!)).applied;
         if (!fenced) throw new Error("The checks between bots must pass first.");
       } else if (bot.box.user && bot.box.display !== null) await (this.options.computerStop ?? stopComputer)(bot);
+      // Whether his OpenAI plan can carry the coding helper, asked of the engine now (not known when it is not answering).
+      const openai = bot.computer ? openAiState(await this.signedIn().catch(() => null)) : undefined;
+      if (!canStart()) return this.blocked();
       await this.writeFiles(bot.id, {
-        "config.yaml": configYaml(bot, servers, fenced),
+        "config.yaml": configYaml(bot, servers, fenced, openai),
         ".env": `API_SERVER_ENABLED=true\nAPI_SERVER_KEY=${gatewayKey(bot.id)}\n`,
         "SOUL.md": soulFor(bot),
       });
+      if (openai) this.helperRoutes.set(bot.id, openai); else this.helperRoutes.delete(bot.id);
       if (!canStart()) return this.blocked();
       const twin = twinName(bot.id);
       const twinServers = hermesMcpServers(twin, { baseUrl: toolboxBaseUrl, token: twinSecret(bot.id, "toolbox-token", true)!,
@@ -278,9 +321,12 @@ export class HermesEngine implements Engine {
     if (db.prepare("SELECT key FROM settings WHERE key LIKE 'team:incomplete:%' AND value='yes' LIMIT 1").get()) return this.setupFailed();
     const changed = this.setting("team:restart-needed") === "yes";
     if (changed && this.busy()) { this.scheduleQuiet(); return this.pending(); }
-    this.restarting = true;
+    // Turns are turned away only while the engine is really being stopped or started: with nothing changed and the
+    // engine answering, this is just a look, and a turn that began during it was told "the engine isn't running".
+    this.restarting = changed;
     try {
       const healthy = await this.healthy();
+      if (!healthy) this.restarting = true;
       if (!canStart()) return this.blocked();
       // A turn may have started while the health reply was on its way.
       if (changed && this.busy()) { this.scheduleQuiet(); return this.pending(); }
@@ -351,6 +397,8 @@ export class HermesEngine implements Engine {
   }
   private async runTurn(bot: Bot, input: TurnInput, on: (event: EngineEvent) => void, signal: AbortSignal): Promise<void> {
     const sessionRoute = getSettings()["engine.route"] === "sessions";
+    // (a trial turn remembers nothing about sign-ins and tells nobody, as for a refused model)
+    const trial = () => botTurn(bot.id, input.lane === "work" ? "work" : "chat")?.test === true;
     try {
       if (signal.aborted || !this.allowed()) { on(stopped()); return; }
       // An OpenAI model his plan no longer offers is never sent (src/guest/openaiModels.ts).
@@ -362,15 +410,27 @@ export class HermesEngine implements Engine {
         return;
       }
       if (choices[0].provider !== input.choice.provider) on({ type: "status", text: `${label(input.choice)}'s limit is reached, carrying on with ${label(choices[0])}.` });
+      // A subscription whose sign-in has expired (signins.ts) goes last, quietly: the bot answers with its other choice
+      // without first failing a turn on the expired one each time (he was told once when it was found). It is still tried
+      // when nothing before it answers, and first again once in every half hour (signins.ts retryExpired), so a sign-in
+      // mended some other way is found by a real turn and forgotten.
+      if (!(isExpired(choices[0].provider) && retryExpired(choices[0].provider, this.clock())))
+        choices = [...choices.filter((c) => !isExpired(c.provider)), ...choices.filter((c) => isExpired(c.provider))];
       for (let attempt = 0, swapped = false; attempt < Math.min(2, choices.length); attempt++) {
         let canReplay = true;
+        let answered: EngineChoice | undefined;
         const choice = choices[attempt];
         const request = sessionRoute ? this.sessionRequest.bind(this) : this.request.bind(this);
         const result = await request(bot, { ...input, choice }, (event) => {
           if ((event.type === "text" && event.delta) || (event.type === "tool" && event.phase === "start")) canReplay = false;
+          if (event.type === "done") answered = event.engine;
           on(event);
         }, signal);
-        if (!result) return;
+        if (!result) {
+          // It finished: the service that answered is signed in, whatever was remembered about it.
+          if (answered && !trial()) clearExpired(answered.provider, "turn", this.clock());
+          return;
+        }
         // OpenAI refused the model: it no longer offers it on his plan. Said once (the problem list and a line in the
         // lead's conversation), and this turn tried once more on the model the plan offers in its place.
         const gone = result.refusedModel;
@@ -387,15 +447,110 @@ export class HermesEngine implements Engine {
           const resetsAt = result.resetsAt && Date.parse(result.resetsAt) > this.clock() ? result.resetsAt : new Date(this.clock() + 15 * 60000).toISOString();
           heldLimits.set(`${bot.id}:${choice.provider}`, { bot: bot.id, provider: choice.provider, resetsAt });
         }
-        if (canReplay && attempt === 0 && choices[1] && (result.reason === "limit" || result.reason === "not_signed_in" || gone) && !signal.aborted && this.allowed()) {
-          on({ type: "status", text: gone ? `OpenAI no longer offers ${gone} on your plan, carrying on with ${label(choices[1])}${choices[1].provider === "openai-codex" ? ` (${choices[1].model})` : ""}.`
-            : `${label(choice)}${result.reason === "limit" ? "'s limit is reached" : " needs a sign-in"}, carrying on with ${label(choices[1])}.` });
+        const next = canReplay && attempt === 0 && choices[1] && (result.reason === "limit" || result.reason === "not_signed_in" || gone) && !signal.aborted && this.allowed() ? choices[1] : undefined;
+        if (result.reason === "not_signed_in") await this.signInFailed(bot, choice, next, trial());
+        if (next) {
+          // (a sign-in found expired: the working line only, never a line in the conversation each time; the one notice
+          // for the expiry is HQ's, hq.ts onExpired)
+          on({ type: "status", text: gone ? `OpenAI no longer offers ${gone} on your plan, carrying on with ${label(next)}${next.provider === "openai-codex" ? ` (${next.model})` : ""}.`
+            : `${label(choice)}${result.reason === "limit" ? "'s limit is reached" : " needs a sign-in"}, carrying on with ${label(next)}.`,
+            ...(result.reason === "not_signed_in" && isExpired(choice.provider) ? { quiet: true } : {}) });
           continue;
         }
-        on(result);
+        if (result.reason === "error" && !gone) this.keepReason(bot, input, choice, result);
+        on(result.reason === "not_signed_in" ? { ...result, provider: choice.provider } : result);
         return;
       }
     } catch { on(signal.aborted ? stopped() : engineDown()); }
+  }
+  /**
+   * A turn on this choice failed for want of a sign-in. While the engine still says it is signed in, the sign-in has
+   * expired for good (18 December 2026): remembered, and the owner told once (signins.ts). One the engine says is not
+   * signed in is plainly that, and shows so already.
+   */
+  private async signInFailed(bot: Bot, choice: EngineChoice, next: EngineChoice | undefined, trial: boolean) {
+    if (trial || !isSubscription(choice.provider) || isExpired(choice.provider)) return;
+    const flag = await this.signedIn().then((signed) => signed[choice.provider], () => undefined);
+    if (flag === false) return;
+    markExpired({ bot: bot.id, botName: bot.name, provider: choice.provider, answering: next?.provider ?? null }, this.clock());
+  }
+  /**
+   * The bots with a computer whose coding helper was set up for another state of his OpenAI sign-in than the engine and
+   * Tavi's own record say now (helper.ts helperWatch sets them up again). None when the engine cannot say.
+   */
+  async staleHelpers(bots: Bot[]): Promise<Bot[]> {
+    let signed: Record<string, boolean>;
+    try { signed = await this.signedIn(); } catch { return []; }
+    const now = openAiState(signed);
+    return bots.filter((b) => b.computer && this.helperRoutes.has(b.id) && this.helperRoutes.get(b.id) !== now);
+  }
+  /** Nothing is restarting and nothing is waiting to restart: the quiet sign-in check may use the engine. */
+  settled() { return this.allowed() && !this.restarting && this.setting("team:restart-needed") !== "yes" && !this.busy(); }
+  /**
+   * The quiet sign-in check (signin-check.ts): one tiny turn on a fresh engine session in this bot's own profile, naming
+   * this subscription and model. A session with no model yet makes the named service required (the engine's own rule),
+   * so an expired sign-in fails it at once, before any model runs: "expired". Anything else first (words, a tool, its
+   * thinking, an answer, or the run going on with no failure for a few seconds) means the sign-in works: "ok", and the
+   * run is stopped there as a stopped turn is (the engine's stop, and the stream given up). Anything else at all (the
+   * engine down, a limit, a refused model, an error from the engine, the limit below) is "unknown".
+   *
+   * Nothing of it reaches him or the bot: the session is never recorded (engine_sessions), so no turn of the bot's goes
+   * to it and nothing is carried into it; no standing words, no toolbox turn, no lane, no live state, no usage. A tool the
+   * model might call is refused by the toolbox, which has no turn for it, and the run is stopped at its first event.
+   */
+  async checkSignIn(bot: Bot, asked: EngineChoice, limitMs = 15_000): Promise<"ok" | "expired" | "unknown"> {
+    if (!this.allowed() || bot.engine !== "hermes") return "unknown";
+    const key = gatewayKey(bot.id);
+    if (!key) return "unknown";
+    const choice = openaiChoice(asked), base = this.url(bot), session = randomUUID();
+    const headers = { "Content-Type": "application/json", Authorization: `Bearer ${key}` };
+    const controller = new AbortController(), limit = setTimeout(() => controller.abort(), limitMs);
+    const off = this.guard.events?.(() => { if (!this.allowed()) controller.abort(); });
+    let run: string | undefined, reader: ReadableStreamDefaultReader<Uint8Array> | undefined, settle: ReturnType<typeof setTimeout> | undefined;
+    let result: "ok" | "expired" | "unknown" = "unknown", over = false;
+    try {
+      const made = await fetch(base + "/api/sessions", { method: "POST", redirect: "error", headers, body: JSON.stringify({ id: session }), signal: controller.signal });
+      await made.body?.cancel();
+      if (!made.ok || !this.allowed()) return result;
+      const response = await fetch(base + `/api/sessions/${encodeURIComponent(session)}/chat/stream`, {
+        method: "POST", redirect: "error", headers: { ...headers, Accept: "text/event-stream" }, signal: controller.signal,
+        body: JSON.stringify({ model: choice.model, provider: choice.provider, model_options: { reasoning_effort: "low" }, input: "OK", instructions: "Reply with the one word OK." }),
+      });
+      if (!response.ok || !response.body) { await response.body?.cancel(); return result; }
+      reader = response.body.getReader();
+      const parser = new SessionParser(session, choice, this.clock());
+      let wake = () => {};
+      const settled = new Promise<null>((resolve) => { wake = () => resolve(null); });
+      read: while (true) {
+        const next = await Promise.race([reader.read(), settled]);
+        if (next === null) { result = "ok"; break; }
+        if (next.done) { over = true; break; }
+        const events = parser.push(next.value);
+        run = parser.run ?? run;
+        // (the run has started: an expired sign-in fails it within a moment, so a while with no failure means it works)
+        if (run && !settle) settle = setTimeout(wake, SIGNIN_CHECK.settleMs);
+        for (const event of events) {
+          if (event.type === "failed") { over = true; result = event.reason === "not_signed_in" && !event.refusedModel ? "expired" : "unknown"; break read; }
+          result = "ok"; over = parser.terminal; break read;
+        }
+        if (parser.terminal) { over = true; break; }
+      }
+    } catch { /* the limit, the switch, the engine: not known */ }
+    finally {
+      clearTimeout(limit); clearTimeout(settle); off?.();
+      if (run && !over) await fetch(base + `/v1/runs/${encodeURIComponent(run)}/stop`, { method: "POST", redirect: "error", headers, signal: AbortSignal.timeout(3000) })
+        .then((r) => r.body?.cancel(), () => undefined);
+      controller.abort(); await reader?.cancel().catch(() => {});
+    }
+    return result;
+  }
+  /** The engine's own words for a failure it gave no plainer reason for, kept in the record (keptWords: one line, 300
+   *  characters, keys and tokens taken out). Never his message: only what the engine said. */
+  private keepReason(bot: Bot, input: TurnInput, choice: EngineChoice, result: Failure) {
+    const words = engineWords(result);
+    if (words === undefined) return;
+    try { audit("system", "engine.failed", null, { bot: bot.id, lane: input.lane === "work" ? "work" : "chat", provider: choice.provider, model: choice.model, words: keptWords(words) }); }
+    catch { /* the record never breaks a turn */ }
   }
   /** The wait before sending a turn again to a draining engine: its Retry-After, 0.5 to 3 seconds (1 when it gives
    *  none). False when the turn is stopped meanwhile. */
@@ -410,9 +565,9 @@ export class HermesEngine implements Engine {
       signal.addEventListener("abort", stop, { once: true });
     });
   }
-  private streamClock(controller: AbortController) {
+  private streamClock(controller: AbortController, jobMs?: number) {
     let idle = setTimeout(() => controller.abort(), this.options.firstByteMs ?? 30000);
-    const deadline = setTimeout(() => controller.abort(), this.options.turnTimeoutMs ?? 30 * 60000);
+    const deadline = setTimeout(() => controller.abort(), turnCut(jobMs, this.options.turnTimeoutMs, this.options.jobMarginMs));
     return {
       activity: () => {
         clearTimeout(idle);
@@ -465,7 +620,7 @@ export class HermesEngine implements Engine {
       method, redirect: "error", headers: { ...headers, ...(stream ? { Accept: "text/event-stream" } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body), signal: stream ? controller.signal : AbortSignal.any([controller.signal, AbortSignal.timeout(this.options.requestTimeoutMs ?? 10000)]),
     });
-    let run: string | undefined, reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let run: string | undefined, reader: ReadableStreamDefaultReader<Uint8Array> | undefined, steering: string | undefined;
     let question: Awaited<ReturnType<typeof engineQuestion>> | undefined;
     const receiveQuestion = (value: Parameters<typeof engineQuestion>[3]) => engineQuestion(bot, work ? "work" : "chat", run!, value, () => this.allowed() && !signal.aborted,
       choice => this.answerQuestion(base, headers, run!, value.id, choice), on, text => this.steerRun(base, headers, run!, text));
@@ -479,7 +634,7 @@ export class HermesEngine implements Engine {
     // Summing up the bot's tools takes a moment the first time. Do it before the clock for the engine's first word starts
     // (and the sizes that decide what the toolbox lists up front, which the standing words ask: toolbox/core.ts).
     sessionMarks.tools(bot); defersTools(bot.id);
-    const timer = this.streamClock(controller);
+    const timer = this.streamClock(controller, input.jobMs);
     try {
       if (signal.aborted || !this.allowed()) return stopped();
       const sessions = new Sessions(bot, input);
@@ -501,11 +656,16 @@ export class HermesEngine implements Engine {
       let moved = false;
       turn: while (true) {
         let response: Response | undefined;
+        // The instructions are the standing words alone, the same on every turn; the turn's own words go ahead of its
+        // message, with the recent conversation cut to what this session has not seen (turn-words.ts).
+        let words: ReturnType<typeof forSession> | undefined;
         for (let attempt = 0, tries = 1; attempt < 2; attempt++) {
+          words = forSession(record.session, input.instructions, input.recent);
+          guideSession(bot.id, work ? "work" : "chat", record.session);
           response = await call(`/api/sessions/${encodeURIComponent(record.session)}/chat/stream`, "POST", {
             model: input.choice.model, provider: input.choice.provider, model_options: { reasoning_effort: input.choice.effort || "medium" },
-            input: input.images?.length ? [{ type: "input_text", text: input.text }, ...input.images.map((image_url) => ({ type: "input_image", image_url }))] : input.text,
-            instructions: standingFor(bot, true) + "\n\n" + turnLines(bot) + input.instructions + sessions.carry(record),
+            input: turnInput(turnLines(bot) + words.words + sessions.carry(record), input.text, input.images),
+            instructions: hermesStanding(bot, true),
           }, true);
           if (response.ok) break;
           const message = await response.text();
@@ -526,7 +686,7 @@ export class HermesEngine implements Engine {
         reader = response.body.getReader();
         const parser = new SessionParser(record.session, input.choice, this.clock());
         // (anything passed on or asked: a refusal after it is this turn's own, and the turn is never sent again)
-        let shown = false;
+        let shown = false, answer: string | undefined;
         while (true) {
           const { value, done } = await reader.read();
           // (the engine put the words in a queue behind a turn still winding down: it is not down, and saying so helps nobody)
@@ -535,6 +695,8 @@ export class HermesEngine implements Engine {
           let events: ReturnType<SessionParser["push"]>;
           try { events = parser.push(value); }
           finally { run = parser.run; }
+          // The page hold's words reach this turn while it runs (holds/steer.ts): the profile with the computer only.
+          if (!work && run && run !== steering) { const id = run; steering = id; setLiveRun(bot.id, id, (text) => this.steerRun(base, headers, id, text)); }
           if (signal.aborted || !this.allowed()) {
             if (!this.allowed()) { await question?.safety(); for (const event of events) if (event.type === "question") await receiveQuestion(event.question); }
             stop(); return stopped();
@@ -560,10 +722,12 @@ export class HermesEngine implements Engine {
               record = await create();
               audit("system", "engine.lost_turn", refused ?? null, { bot: bot.id, lane: work ? "work" : "chat", from, to: record.session, cancelled });
               continue turn;
-            } else { shown = true; on(event); }
+            } else { shown = true; if (event.type === "done") answer = event.text; on(event); }
           }
           if (parser.terminal) {
-            if (parser.session !== record.session) { record.session = parser.session; sessions.save(record); }
+            // (a conversation the engine moved on to a continuation is assumed to know nothing: its next turn has it all)
+            if (parser.session !== record.session) { forgetSession(record.session); record.session = parser.session; sessions.save(record); }
+            else if (answer !== undefined && words) noteSeen(record.session, words.recent, words.sent, answer);
             if (parser.odd.length) audit("system", "engine.unexpected", run ?? null, { bot: bot.id, seen: parser.odd });
             return;
           }
@@ -574,7 +738,7 @@ export class HermesEngine implements Engine {
       if (error instanceof SyntaxError || error instanceof Error && error.message.startsWith("The engine")) { stop(); return failure(""); }
       return engineDown();
     } finally {
-      timer.close(); signal.removeEventListener("abort", abort); off?.();
+      timer.close(); signal.removeEventListener("abort", abort); off?.(); clearLiveRun(bot.id, steering);
       if (!this.allowed()) await question?.safety();
       question?.close(signal.aborted || !this.allowed() ? "The turn was stopped." : "The turn has ended.");
       if (controller.signal.aborted) stop();
@@ -606,16 +770,19 @@ export class HermesEngine implements Engine {
     if (signal.aborted) abort();
     const off = this.guard.events?.(() => { if (!this.allowed()) abort(); });
     defersTools(bot.id); // its first time takes a moment: before the clock for the engine's first word, as above
-    const timer = this.streamClock(controller);
+    const timer = this.streamClock(controller, input.jobMs);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const work = input.lane === "work";
       const key = work ? twinSecret(bot.id, "gateway-key") : gatewayKey(bot.id);
       if (!key) return stopped();
+      // (this older route keeps the turn's words after the standing words in the instructions, with the whole recent
+      // conversation: no session here tells what the engine has seen. The session route is the default: turn-words.ts.)
+      guideSession(bot.id, work ? "work" : "chat", input.conversation);
       const body = JSON.stringify({ model: input.choice.model, provider: input.choice.provider,
         model_options: { reasoning_effort: input.choice.effort || "medium" },
         input: input.images?.length ? [{ role: "user", content: [{ type: "input_text", text: input.text }, ...input.images.map((image_url) => ({ type: "input_image", image_url }))] }] : input.text,
-        instructions: standingFor(bot) + "\n\n" + turnLines(bot) + input.instructions, conversation: input.conversation, stream: true, store: true });
+        instructions: hermesStanding(bot) + "\n\n" + turnLines(bot) + input.instructions, conversation: input.conversation, stream: true, store: true });
       let response: Response;
       for (let tries = 1; ; tries++) {
         response = await fetch(this.url(bot, work) + "/v1/responses", {

@@ -420,6 +420,8 @@ export function createVoice(clientId: string, h: Handlers, bot?: string) {
     get audioContext() {
       return audioCtx;
     },
+    /** The call's microphone (telling voices apart sends a copy of it: shared/voices.ts). */
+    get mic() { return mic; },
     /** Tap: start the call, or mute/unmute during one. */
     tap() {
       if (live === "off") return void start();

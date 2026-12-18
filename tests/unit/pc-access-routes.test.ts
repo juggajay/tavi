@@ -97,7 +97,7 @@ try {
   assert.equal((await r.request("/pc-access/record?access=nope")).status, 400);
   assert.equal((await r.request("/pc-access/record?access=acc_0000000000000000")).status, 404);
 
-  // Hand back: his tap, and his next own words to that bot. The hands report; the band shows it.
+  // Hand back: his tap, and his next own words to that bot. The hands report; the card at the top shows it.
   const handed: unknown[] = []; const listen = (e: unknown) => handed.push(e); pcEvents.on("hand-back", listen);
   pcEvents.emit("hands", { bot: "pebble", driving: true, ownerHasControl: true, locked: false });
   assert.equal((await r.request("/pc-access")).data.hands.ownerHasControl, true);

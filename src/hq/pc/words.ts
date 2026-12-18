@@ -96,3 +96,5 @@ export function backgroundNote(mode: "tavi" | "cua" | "both"): string {
   return mode === "cua" ? "Moving your mouse won't pause it; only Close stops it."
     : mode === "both" ? "Moving your mouse pauses Tavi's own hands, but only Close stops everything." : "";
 }
+/** On the band while he has taken the mouse and keyboard (Hand back itself is on the card at the top, not the band). */
+export const HANDS_TAKEN = "You have the mouse and keyboard.";

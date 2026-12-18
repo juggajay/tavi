@@ -381,8 +381,10 @@ export const showTools = (ctx: TurnCtx) =>
     ...markPhotoTools(ctx),
     tool(
       "show_answer",
-      "Show one figure or decision, then say it in one sentence. Keep value and units separate and exact: the screen never rounds or changes them. Value: at most 60 characters; why: at most 140. Working, checks, warnings and sources open under Details. The first warning is always visible. A small sketch or table stays closed below. Use a page or table for something to read through.",
-      { title: z.string().min(1).max(120), source: z.string().max(200).optional(), ...ANSWER.shape },
+      "Show one figure or decision, then say it in one sentence. Keep value and units separate and exact: the screen never rounds or changes them. Value: at most 60 characters; why: at most 140. Working, checks, warnings and sources open under Details. The first warning is always visible. A small table stays closed below. Use a page or table for something to read through.",
+      // (no sketch here: its options were two thirds of this tool's words on every step; show_sketch draws one, and a
+      // calculator's own card still carries its sketch: the trim, 18 December 2026)
+      { title: z.string().min(1).max(120), source: z.string().max(200).optional(), ...ANSWER.omit({ sketch: true }).shape },
       async a => json({ shown: showAnswer(ctx.turn, a).item.title }),
     ),
     tool(

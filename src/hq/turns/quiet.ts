@@ -3,6 +3,7 @@ import type { TurnCtx } from "../../brain/turn.js";
 import { sourcesOf } from "../../brain/sourceLedger.js";
 import { addUsage } from "./usage.js";
 import { turnRecorder } from "./record.js";
+import { withoutMedia } from "./media.js";
 
 export type QuietRequest = {
   id: string; text: string; test: boolean; choice: EngineChoice; signal: AbortSignal;
@@ -51,7 +52,7 @@ export function createQuietTurns(d: Deps) {
             if (event.type === "usage" && !request.test) addUsage(bot.id, event.engine.provider, event.input, event.output, new Date());
             if (signal.aborted) return;
             if (event.type === "tool" && event.phase === "start") { steps++; show(); }
-            if (event.type === "done") { text = event.text; ok = true; }
+            if (event.type === "done") { text = withoutMedia(event.text); ok = true; }
             if (event.type === "failed") ok = false;
           }, signal);
           const ctx = d.turn(bot);

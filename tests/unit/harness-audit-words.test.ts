@@ -46,8 +46,13 @@ for (const phrase of ["drawing it wrong", "never ask him for a screenshot", "Pho
 }
 assert.ok(!brain.includes("While the sketch pad is open you can see it"));
 assert.ok(!leadTools.includes("LOOK AT THE PICTURE"));
-// The 3D model rules are said once: the wall frames, a pick on a model, a joint pick.
-for (const phrase of ["every wall up with check_walls and wait for his yes", "Put a window here", "parts he boxed or Shift-clicked together", "show_part with a piece's name lights it"]) assert.equal(times(standing, phrase), 1, phrase);
+// The 3D model rules are said once: the wall frames, a pick on a model, a joint pick. A bot that fetches its model tools
+// with find_tools reads them in the model guide that comes with them (engines/guides.ts), and not in its standing words.
+const { GROUP_GUIDES } = await import("../../src/hq/engines/guides.js");
+for (const phrase of ["every wall up with check_walls and wait for his yes", "Put a window here", "parts he boxed or Shift-clicked together", "show_part with a piece's name lights it"]) {
+  assert.equal(times(standing, phrase), 0, phrase);
+  assert.equal(times(GROUP_GUIDES.model, phrase), 1, phrase);
+}
 // Pages: the standing words say when to make one; the parts are in show_page's own description.
 assert.ok(standing.includes("make it a page with show_page"));
 for (const phrase of ["picture_style", "Made pictures take about a minute", "a steps block (each step"]) assert.ok(!standing.includes(phrase), phrase);
@@ -69,7 +74,8 @@ createBot({ id: "narrow", name: "Narrow" }); saveCard("narrow", card(["team"]), 
 createBot({ id: "wide", name: "Wide" }); saveCard("wide", card(["team", "show", "files", "web", "model", "connections"]), "owner", "A wider bot.");
 const { getBot } = await import("../../src/hq/bots.js");
 const narrow = standingFor(getBot("narrow")!), wide = standingFor(getBot("wide")!);
-const groupWords: [string, string][] = [["show_page", "show"], ["use show_answer", "show"], ["travel_time", "web"], ["type_recording", "files"], ["make_spreadsheet", "files"], ["assembly_view", "model"], ["connection_look", "connections"]];
+const groupWords: [string, string][] = [["show_page", "show"], ["use show_answer", "show"], ["travel_time", "web"], ["type_recording", "files"], ["make_spreadsheet", "files"], ["given with find_tools for the group: model", "model"], ["connection_look", "connections"]];
+assert.ok(GROUP_GUIDES.model.includes("assembly_view"), "(the model rules come with its tools: engines/guides.ts)");
 for (const [phrase] of groupWords) { assert.ok(!narrow.includes(phrase), phrase); assert.ok(wide.includes(phrase), phrase); }
 for (const phrase of ["watch_page", "search_history", "Tap to talk is an optional phone setting", "propose_lesson"]) assert.ok(narrow.includes(phrase), phrase);
 console.log(`standing words: lead ${standing.length}, narrow ${narrow.length}, wider ${wide.length} characters`);

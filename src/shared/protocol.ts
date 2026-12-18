@@ -90,7 +90,9 @@ export type ClientRevise = { type: "revise"; id: string; nonce: string; subject?
 
 /** The round table (Stage 17): End tapped; a line it was asked to say has been said; the owner cut in on it. */
 export type ClientTable = { type: "table_end" } | { type: "table_played"; id: string; ok: boolean; first_ms?: number; waited_ms?: number } | { type: "table_cut"; id: string };
-export type ClientMessage = ClientHello | ClientTyped | ClientDecide | ClientSeen | ClientScreen | ClientCancel | ClientRevise | ClientTable | ClientCallControl;
+/** The cards of the "needs you" layer this app has up now, while it is in front of him ([] when none or hidden). */
+export type ClientNeedsShown = { type: "needs_shown"; ids: string[] };
+export type ClientMessage = ClientHello | ClientTyped | ClientDecide | ClientSeen | ClientScreen | ClientCancel | ClientRevise | ClientTable | ClientCallControl | ClientNeedsShown;
 
 /* ---------------- server → client ---------------- */
 
@@ -498,6 +500,9 @@ export type ServerTableSay = { type: "table_say"; id: string; speaker: "pebble" 
  * app), and un-mutes it when it's over. Sent to the v2 apps when one starts with a call on, when a call starts while one
  * is on, and when it ends. (The `table` message's `on` says the same, for an app that connects in the middle.) */
 export type ServerCallVoice = { type: "call_voice"; muted: boolean };
+/** Telling voices apart (src/voices/voices.ts): sent only to the app the call is on. on: send a second copy of the call's
+ * microphone to /api/hq/voices/live with this key (ui/src/shared/voices.ts); off: stop. */
+export type ServerVoices = { type: "voices"; on: boolean; key?: string };
 
 /** Desktop pings: something on that page changed, refetch it. */
 export type ServerRefresh = { type: "activity" | "memory" | "files" };
@@ -532,6 +537,7 @@ export type ServerMessage =
   | ServerTable
   | ServerTableSay
   | ServerCallVoice
+  | ServerVoices
   | ServerRefresh
   | ServerBody
   | ServerBrowser
@@ -543,6 +549,9 @@ export type HqEngine = {
   status: "ready" | "starting" | "stopped" | "not_signed_in" | "error";
   why: string; version: string; primary: import("../hq/contract.js").EngineChoice;
   fallbacks: import("../hq/contract.js").EngineChoice[]; signedIn: Record<string, boolean>;
+  /** Subscriptions whose sign-in a real turn found expired while the engine still says signed in (hq/engines/signins.ts):
+   *  not signed in in `signedIn`; named here only when there are any. */
+  expired?: ("anthropic" | "openai-codex")[];
   limits: { bot: string; provider: import("../hq/contract.js").Provider; resetsAt: string }[];
   usage: { day: string; week: string;
     today: Partial<Record<import("../hq/contract.js").Provider, { input: number; output: number }>>;
@@ -580,4 +589,7 @@ export type ServerHq =
   | { type: "hq_bots"; bots: Omit<import("../hq/contract.js").Bot, "box">[] }
   | { type: "hq_safety"; safety: HqSafety }
   | { type: "hq_engine"; bot: string; engine: HqEngine }
-  | { type: "hq_access"; access: HqAccess };
+  | { type: "hq_access"; access: HqAccess }
+  /** What waits for his tap from any bot (src/hq/needs.ts), oldest first; and a pulse when he spoke on a call and it stays. */
+  | { type: "hq_needs"; needs: import("./needs.js").Need[] }
+  | { type: "hq_needs_pulse" };

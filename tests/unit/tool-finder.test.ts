@@ -14,11 +14,13 @@ import { unwrapUse } from "../../src/hq/toolbox/unwrap.js";
 import { EngineParser } from "../../src/hq/engines/parser.js";
 import { HermesEngine, configYaml } from "../../src/hq/engines/hermes.js";
 import { standingFor } from "../../src/hq/engines/standing.js";
-import { createBot } from "../../src/hq/bots.js";
+import { createBot, getBot } from "../../src/hq/bots.js";
 import { getSettings, updateSettings } from "../../src/store/settings.js";
 import type { EngineEvent, SafetyLevel } from "../../src/hq/contract.js";
 import { fakeAccountProtection, fakeHermes, frame, completed } from "../fake-hermes.js";
 import { stopCadEngine } from "../../src/cad/service.js";
+import { GROUP_GUIDES, GUIDED_BLOCKS, SIZE_STANDING } from "../../src/hq/engines/guides.js";
+import { MODEL_RULES, SIZE_RULES } from "../../src/brain/rules.js";
 
 fakeAccountProtection();
 // Every core name is a real tool, and every group has its one line.
@@ -63,7 +65,7 @@ try {
     if ((CORE_TOOLS[server] ?? []).includes(t.name)) continue;
     assert.ok(listing.description.includes(t.name), `${server}.${t.name} is named`);
   }
-  assert.ok(listing.description.includes(`model (${GROUP_SUMMARY.model})`));
+  assert.ok(listing.description.includes("\nmodel: ") && !listing.description.includes(GROUP_SUMMARY.model), "each group by name; what it is for comes with find_tools' answer");
   // A small specialist is listed every tool it has, and no finder.
   assert.equal(defersTools("small", ["team"]), false);
   assert.deepEqual(await names("small", "team"), listedTools("team", "small").map((t) => t.name));
@@ -167,6 +169,18 @@ try {
   beginBotTurn("maker-a", { job_id: null, origin: null, test: false, background: false });
   beginBotTurn("maker-b", { job_id: null, origin: null, test: false, background: false });
   const cabinet = { kind: "base", width_mm: 600, from: "A made-up sketch", title: "Made-up base" };
+  // The model tools' rules are a guide, not standing words (engines/guides.ts): a first use_tool before the guide was
+  // read gives the guide and does nothing; find_tools for the group gives it with the tools, once in a turn.
+  const standing = standingFor(getBot("maker-a")!, true);
+  assert.ok(!standing.includes(MODEL_RULES) && standing.includes("These groups come with a guide, given with find_tools for the group: model, shop, reference, computers."));
+  const first = await use("maker-a", "model.check_cabinet", { cabinet });
+  assert.ok(first.said.startsWith("Nothing was done yet: the model tools come with a guide that has not been read in this conversation. Read it, then call model.check_cabinet again.\n\n"), first.said?.slice(0, 200));
+  assert.ok(first.said.endsWith(GROUP_GUIDES.model) && GROUP_GUIDES.model.startsWith(MODEL_RULES.split("\"Design choices")[0]));
+  const guided = async (bot: string, args: unknown) => JSON.parse(text((await (await fetch(`${shop.baseUrl}/mcp/${bot}/team`, { method: "POST", headers: { Authorization: `Bearer key-${bot}`, "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: id++, method: "tools/call", params: { name: "find_tools", arguments: args } }) })).json()).result));
+  const fetched = await guided("maker-b", { group: "model" });
+  assert.equal(fetched.guides.model, GROUP_GUIDES.model);
+  assert.equal((await guided("maker-b", { tools: ["model.make_cabinet"] })).guides.model, "Given earlier in this turn.");
+  assert.equal((await guided("maker-b", { tools: ["memory.list_routines"] })).guides, undefined, "no guide for a group without one");
   const checked = await use("maker-a", "model.check_cabinet", { cabinet });
   assert.equal(checked.next, "Wait for his yes, then call make_cabinet with this check and confirmed true.");
   assert.match((await use("maker-a", "model.make_cabinet", { check: checked.item, confirmed: false })).error, /no yes yet/);
@@ -197,7 +211,11 @@ assert.equal(toolsListing(), "all");
 assert.equal(defersTools(back.id), false);
 // the standing words: the same, less the one line about finding tools
 const all = standingFor(back, true);
-assert.equal(all, before.standing.split("\n\n").filter((part) => !part.startsWith("Only your most used tools are listed up front.")).join("\n\n"));
+// (and the guided groups' rules back in them, as before the guides: engines/guides.ts)
+const plain = (words: string) => { let w = words.split("\n\n").filter((part) => !part.startsWith("Only your most used tools are listed up front.")).join("\n\n"); for (const block of Object.values(GUIDED_BLOCKS).flat()) w = w.replace(`\n\n${block}`, ""); return w.replace(SIZE_RULES, SIZE_STANDING); };
+assert.equal(plain(all), plain(before.standing));
+for (const block of Object.values(GUIDED_BLOCKS).flat()) { assert.ok(all.includes(block)); assert.ok(!before.standing.includes(block)); }
+assert.ok(all.includes(SIZE_RULES) && !before.standing.includes(SIZE_RULES) && before.standing.includes(SIZE_STANDING));
 assert.ok(!all.includes("find_tools") && !all.includes("use_tool"));
 // the conversations' tools mark: the one it was before the core listing (so conversations begin afresh again)
 const oldMark = createHash("sha256").update(JSON.stringify(ALL_SERVERS.slice().sort().map((server) => [server, listedTools(server).map(describeTool)]))).digest("hex").slice(0, 10);
@@ -221,6 +239,25 @@ try {
 updateSettings({ "tools.listing": "core" }, "local"); forgetToolsListing();
 assert.equal(sessionMarks.tools(back), before.mark);
 assert.equal(standingFor(back, true), before.standing);
+
+// No bot is listed a team tool its own checks would refuse (the trim, 18 December 2026): the job card tools only to the
+// lead, hand_back never to the lead, a bot's own computer's tools only to a bot with one. Each one listed is still there.
+{
+  const names = (bot: string) => listedTools("team", bot).map((t) => t.name);
+  const lead = createBot({ id: "list-lead", name: "List lead", servers: "all", lead: true });
+  const plain = createBot({ id: "list-plain", name: "List plain", servers: ["team"] });
+  const own = createBot({ id: "list-own", name: "List own", servers: ["team"], computer: true });
+  for (const name of ["draft_job_card", "propose_bot", "change_job_card"]) {
+    assert.ok(names(lead.id).includes(name), name); assert.ok(!names(plain.id).includes(name), name); assert.ok(!names(own.id).includes(name), name);
+  }
+  assert.ok(!names(lead.id).includes("hand_back") && names(plain.id).includes("hand_back"));
+  for (const name of ["saved_logins", "ask_for_code", "ask_to_order", "command_settings"]) { assert.ok(names(own.id).includes(name), name); assert.ok(!names(plain.id).includes(name), name); }
+  // the lead (here without a computer of its own) is listed every other team tool, and a computer adds only its own four
+  for (const name of listedTools("team").map((t) => t.name).filter((n) => !["hand_back", "saved_logins", "ask_for_code", "ask_to_order", "command_settings"].includes(n))) assert.ok(names(lead.id).includes(name), name);
+  assert.deepEqual(names(own.id).filter((n) => !["saved_logins", "ask_for_code", "ask_to_order", "command_settings"].includes(n)), names(plain.id));
+  // what a bot is listed is part of its conversations' tools mark: a bot whose role changes starts afresh
+  assert.notEqual(sessionMarks.tools(plain), sessionMarks.tools(own));
+}
 
 // A specialist with only the team's tools is told nothing about finding them.
 const narrow = createBot({ id: "narrow-finder", name: "Narrow", servers: ["team"] });

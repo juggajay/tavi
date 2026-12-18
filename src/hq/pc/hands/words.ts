@@ -7,6 +7,12 @@ export const TAVI = "That is Tavi's own window; the hands never use it. Nothing 
 export const PASSWORD = "The place to type is a password box. Never type passwords, PINs or codes: tell him, and let him type it himself. Nothing was typed there.";
 export const UNSURE = "I couldn't tell whether the place to type is a password box, so nothing was typed. Click into the box you want first and try again, or ask him.";
 export const BLOCKED = "Windows did not let the keys through: that window may belong to a program running as administrator. Ask him to do that part. Nothing more was done.";
+/** Windows refused the hands' check that his own use is being watched (their first input): a reason of its own. */
+export const SEND_REFUSED = "Windows refused the hands' input just now: a program running as administrator may be in front. Nothing was done. Ask him to do that part, or try again once that window is closed.";
+/** After a "watch" refusal, the first time in an access: he has been shown LOST in this conversation. */
+export const LOST_TOLD = "He has been shown a line in your conversation asking him to close access and open it again.";
+/** The line in the bot's conversation, once for each access, when Tavi can no longer tell whether he is using his own mouse. */
+export const lostWords = (name: string) => `${name} can't use the mouse and keyboard right now: Tavi lost track of your own mouse. Close access and open it again.`;
 export const DIED = "The part of Tavi that sees the screen and uses the mouse stopped unexpectedly. Nothing more was done. Try again; if it happens again, tell him.";
 export const NO_START = "The part of Tavi that sees the screen and uses the mouse could not start on this PC. Nothing was done. Tell him; files and commands may still work.";
 export const TOO_MANY_STARTS = "The part of Tavi that sees the screen and uses the mouse keeps stopping, so it stays off until access is opened again. Nothing was done. Tell him.";
@@ -28,11 +34,20 @@ export const RECORD_WHY: Record<string, string> = {
   password: "the place to type was a password box",
   unsure: "the place to type could not be checked for a password box",
   blocked: "Windows did not let the keys through",
+  "send-refused": "Windows refused the hands' input",
   dead: "the screen helper stopped",
   layout: "his screens had changed",
   closed: "access closed",
   turn: "the request ended",
 };
+
+/** The refusals the helper's own log explains: their record line carries the code, to find them there. */
+const LOGGED = new Set(["watch", "blocked", "send-refused"]);
+/** The reason for the record, after "Refused: " or "stopped: ", or undefined for a code it does not name. */
+export function recordWhy(code: string): string | undefined {
+  const why = RECORD_WHY[code];
+  return why && LOGGED.has(code) ? `${why} (${code})` : why;
+}
 
 /** A window title for the record: short, on one line. */
 export function titleWords(title: unknown): string {

@@ -7,6 +7,7 @@ import { itemBot } from "../ownership.js";
 import { audit } from "../../store/log.js";
 import { validCode, type CodeAsk } from "../../logins/code-shape.js";
 import { typeCode, type TypedCode } from "./code-typing.js";
+import { openTyping } from "../holds/passes.js";
 
 type Card = Extract<ReturnType<typeof createItem>, { kind: "code_ask" }>;
 export type CodeDeps = {
@@ -82,7 +83,10 @@ export class CodeAsks {
       else {
         release = this.deps.reserve(botId);
         await Promise.allSettled(this.pictures.get(botId) ?? []);
-        result = await typeCode(bot!, code, allowed);
+        // The page hold lets Tavi's own typing of his code through, for this moment only (hq/holds/passes.ts).
+        const typed = await openTyping(botId);
+        try { result = await typeCode(bot!, code, allowed); }
+        finally { await typed(); }
       }
     } catch { /* A browser or transport error may contain the input. Keep fixed words only. */ }
     finally { code = undefined; release?.(); }

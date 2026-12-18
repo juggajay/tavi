@@ -14,6 +14,8 @@ const { noteRequester } = await import("../../src/hq/turns/requester.js");
 const { toolsFor } = await import("../../src/hq/toolbox/tools.js");
 const { db } = await import("../../src/store/db.js");
 const { CLOSED } = await import("../../src/hq/pc/words.js");
+const { ownerMovedOnNeeds, ownerSpokeOverNeeds, waitingNeeds, needsClient, reportShown, resetNeeds } = await import("../../src/hq/needs.js");
+const { callNeeds } = await import("../../src/gateway/callNeeds.js");
 
 class Time {
   time = Date.parse("2026-12-08T09:00:00Z");
@@ -146,7 +148,7 @@ const s2 = pcSwitch()!;
   s2.close("owner");
 }
 
-// A bot's ask: shown until he opens access, says no, two minutes pass, or its request ends.
+// A bot's ask: shown until he opens access, says no, five minutes pass, or its request ends.
 askTimes.pollMs = 20;
 // The ask's own watch does not hold the process open (in the app the server does): this does, while asks wait here.
 const keepAlive = setInterval(() => {}, 1000);
@@ -187,12 +189,66 @@ const keepAlive = setInterval(() => {}, 1000);
   assert.match(status(await waiting), /^He opened access for you, 15 min left: only Look and change files\. Do only what that allows/);
   s2.close("owner");
 
-  // Two minutes pass.
+  // Five minutes pass (two until 18 December 2026: on a call, his talking used the time up). At two it still waits, and
+  // it is one of the cards waiting for his tap, with Open and No, on both apps' "needs you" layer.
   waiting = call(ctx, "pc_ask_for_access", { level: 1, why: "to find a photo" });
   await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(waitingNeeds().map((n) => [n.kind, n.bot, n.line, n.blocking]), [["pc-ask", "pebble", "Pebble asks to use your PC for 15 minutes: to find a photo", true]]);
   time.advance(120_000);
-  assert.match(status(await waiting), /^He did not answer within two minutes/);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.ok(s2.asked, "still waiting at two minutes");
+  time.advance(180_000);
+  answer = await waiting;
+  // no app of his had it up: the bot is told so, never that it was in front of him
+  assert.match(status(answer), /^He did not answer within five minutes, so his PC stays closed\. Nothing was done\. No app of his had the ask up, so it was never in front of him\./);
   assert.equal(s2.asked, null);
+  assert.deepEqual(waitingNeeds(), []);
+  // With the phone showing it, the same five minutes say nothing of that.
+  needsClient("phone-1", "phone");
+  waiting = call(ctx, "pc_ask_for_access", { level: 1, why: "to find a photo" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  reportShown("phone-1", "phone", [(s2.asked as { id: string } | null)!.id]);
+  time.advance(300_000);
+  answer = await waiting;
+  assert.match(status(answer), /^He did not answer within five minutes/); assert.doesNotMatch(status(answer), /No app of his/);
+  resetNeeds();
+
+  // His own new message to this bot while it waits (typed, or passed on from a call): the ask closes as moved on, his
+  // PC stays closed, and the bot is told he did not say no. Another bot's message leaves it waiting.
+  waiting = call(ctx, "pc_ask_for_access", { level: 1, why: "to find a photo" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  ownerMovedOnNeeds("tim");
+  assert.ok(s2.asked, "another bot's message leaves it");
+  ownerMovedOnNeeds("pebble");
+  answer = await waiting;
+  assert.equal(answer.isError, true);
+  assert.match(status(answer), /^He sent you a new message while the ask was waiting, so it closed\. He did not say no, and his PC stays closed\. Nothing was done\./);
+  assert.equal(s2.asked, null); assert.equal(s2.current(), null);
+  // On a call, a no or a request for something else (the voice passed his words on): it closes, nothing opens, and the
+  // call is given its line to tell the new turn. Nothing he says opens it.
+  waiting = call(ctx, "pc_ask_for_access", { level: 1, why: "to find a photo" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(ownerSpokeOverNeeds("tim"), []);
+  assert.deepEqual(ownerSpokeOverNeeds("pebble"), ["Pebble asks to use your PC for 15 minutes: to find a photo"]);
+  answer = await waiting;
+  assert.match(status(answer), /^On the call he said no, or asked for something else, while the ask was waiting, so it closed and his PC stays closed\. Nothing was done\./);
+  assert.equal(s2.asked, null); assert.equal(s2.current(), null);
+  // On a call with that bot, his chatter is held while the ask waits (the call holds for it): the layer pulses, and
+  // nothing ends the ask until the voice passes on a no or a request for something else.
+  waiting = call(ctx, "pc_ask_for_access", { level: 1, why: "to find a photo" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const onCall = (bot: string) => callNeeds({ live: () => true, bot: () => bot, instruct: () => {}, alert: () => {}, quiet: () => false });
+  const withPebble = onCall("pebble"), withTim = onCall("tim");
+  assert.equal(withPebble.holding(), true, "a call with Pebble holds his words for its ask");
+  assert.equal(withTim.holding(), false, "a call with another bot does not");
+  withPebble.pulse(); withPebble.pulse();
+  time.advance(120_000);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.ok(s2.asked, "his chatter on the call does not end it");
+  assert.match(withPebble.spokeOver()!, /^While he spoke, a card was waiting for his tap: Pebble asks to use your PC for 15 minutes: to find a photo\. It closed unrun/);
+  assert.match(status(await waiting), /^On the call he said no, or asked for something else/);
+  assert.equal(s2.current(), null, "nothing he said opened it");
+  withPebble.close(); withTim.close();
 
   // The request ends while it waits.
   waiting = call(ctx, "pc_ask_for_access", { level: 1, why: "to find a photo" });
@@ -228,6 +284,14 @@ clearInterval(keepAlive);
   assert.deepEqual(handedBack, [{ bot: "pebble" }]);
   assert.equal(s2.view().hands.ownerHasControl, false);
   assert.equal(s2.handBack(), false, "nothing to hand back now");
+  // The hands lost track of his own mouse (hands/session.ts): their line reaches this access's bot's conversation only.
+  const lost = "Pebble can't use the mouse and keyboard right now: Tavi lost track of your own mouse. Close access and open it again.";
+  const g2 = s2.current()!;
+  pcEvents.emit("hands-notice", { bot: "pebble", grant: "another-access", text: lost });
+  pcEvents.emit("hands-notice", { bot: "tim", grant: g2.id, text: lost });
+  assert.notEqual(notices.at(-1), lost, "not for another access or another bot");
+  pcEvents.emit("hands-notice", { bot: "pebble", grant: g2.id, text: lost });
+  assert.equal(notices.at(-1), lost);
   s2.close("owner");
   assert.deepEqual(s2.view().hands, { driving: false, ownerHasControl: false, locked: false }, "closing clears the hands");
   pcEvents.off("hand-back", listen);

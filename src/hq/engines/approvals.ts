@@ -7,7 +7,8 @@ import { ownerRequested } from "../turns/requester.js";
 import { createItem, getItem, publishItem, updateItem } from "../../store/items.js";
 import { audit } from "../../store/log.js";
 import { db } from "../../store/db.js";
-import { deliverDue, queueNotification } from "../../proactive/notify.js";
+import { needHandlers, needSource, needsChanged, whereShown } from "../needs.js";
+import { JOB_CHOICES, REQUEST_CHOICES, whereWords, type Need } from "../../shared/needs.js";
 import { getSettings } from "../../store/settings.js";
 import { alwaysAsks, plainCommand } from "./plain-command.js";
 import { dropTaskAllows, endTaskAllow } from "../../broker/broker.js";
@@ -17,10 +18,13 @@ type Answer = "once" | "deny";
  *  to later questions of the same job, or of the same conversation turn. */
 type Choice = Answer | "job" | "request";
 type Scope = "job" | "request";
-type Pending = { bot: string; forJob: boolean; close(message: string): void; answer(choice: Choice): Promise<void>; safety(): Promise<void>; movedOn(): Promise<void> };
+type Pending = { bot: string; forJob: boolean; need: Need; close(message: string): void; answer(choice: Choice): Promise<void>; safety(): Promise<void>;
+  movedOn(): Promise<void>; spokeOver(): Promise<void> };
 type QuestionHandle = Pick<Pending, "close" | "safety">;
 const pending = new Map<string, Pending>();
 export const waitingForEngine = (bot: string) => [...pending.values()].some(q => q.bot === bot);
+// Every open card is in the "needs you" layer on both apps (hq/needs.ts), with the same answers as its page.
+needSource("command", () => [...pending.values()].map((q) => ({ ...q.need })));
 
 /**
  * How long the engine waits for an answer: the approvals.timeout Tavi writes on the session route (hermes.ts configYaml).
@@ -33,6 +37,8 @@ export const waitingForEngine = (bot: string) => [...pending.values()].some(q =>
 export const ENGINE_WAIT_SECONDS = 600;
 const NO_ANSWER = "No answer came in time, so the command did not run.";
 const MOVED_ON = "You moved on, so the command did not run.";
+/** On a call he said no, or asked for something else, while the card waited (gateway/voiceCall.ts): nothing spoken allows. */
+export const SPOKEN = "You answered on the call, so it did not run.";
 
 /**
  * Allow for this job, and Allow for this request (11 December 2026). His one tap on a card answers later questions too:
@@ -60,6 +66,18 @@ export const allowedForJob = (bot: string, job: string) => grants.has(grantKey(b
  * the bot is told he moved on and did not say no. A job's card is left as it is: it is not in the way of his message.
  */
 export function ownerMovedOn(bot: string) { for (const q of [...pending.values()]) if (q.bot === bot && !q.forJob) void q.movedOn().catch(() => undefined); }
+/**
+ * On a call, while a card of his conversation waited, the voice passed on his words: a no, or a request for something else
+ * (it answers questions about the card and chatter itself, and never hands over a yes: gateway/voiceCall.ts). The card
+ * closes with the command not run, as for a no, and the bot is told. Returns the plain line of each card closed, for the
+ * turn that takes his words.
+ */
+export function ownerSpokeOver(bot: string): string[] {
+  const closed: string[] = [];
+  for (const q of [...pending.values()]) if (q.bot === bot && !q.forJob) { closed.push(q.need.line); void q.spokeOver().catch(() => undefined); }
+  return closed;
+}
+needHandlers("command", { spokeOver: ownerSpokeOver });
 
 /** The title of a running job of his, for the card and the notice. */
 const jobTitle = (job: string) => (db.prepare("SELECT source FROM jobs WHERE id = ?").get(job) as { source: string } | undefined)?.source.trim().slice(0, 120) || "this job";
@@ -150,8 +168,9 @@ export async function engineQuestion(bot: Bot, lane: "chat" | "work", run: strin
   if (waitingForEngine(bot.id)) {
     // One card at a time. A second question is refused by its own name; with no name it is left to run out, because a
     // bare "deny" would land on the question the owner is looking at.
+    const other = [...pending.values()].find((q) => q.bot === bot.id), at = other ? whereWords(whereShown(other.need.id)) : "";
     await refuse(run, detail, "another question was already open", send, tell,
-      "(Tavi) That command was refused automatically because another permission card is already waiting for the owner. He did not say no. Wait for his answer to that card, then try this one again.", !!question.id);
+      `(Tavi) That command was refused automatically because another permission card is already waiting for the owner. He did not say no. ${at ? `That card is up ${at} now.` : "No app of his has that card up yet: it appears when he opens Tavi. Never say it is in front of him."} Wait for his answer to that card, then try this one again.`, !!question.id);
     return none;
   }
   const title = forJob ? jobTitle(job) : undefined;
@@ -165,7 +184,7 @@ export async function engineQuestion(bot: Bot, lane: "chat" | "work", run: strin
   const timer = setTimeout(() => expire(), seconds * 1000); timer.unref();
   const close = (message: string) => {
     if (closed) return;
-    closed = true; clearTimeout(timer); pending.delete(item.id);
+    closed = true; clearTimeout(timer); pending.delete(item.id); needsChanged();
     updateItem(item.id, { payload: { state: "done", message } });
     on({ type: "tool", phase: "end", id: item.id, name: "engine_approval", ok: true });
     on({ type: "status", text: "The permission question has closed." });
@@ -207,21 +226,26 @@ export async function engineQuestion(bot: Bot, lane: "chat" | "work", run: strin
       ? "(Tavi) The owner sent a new message while the permission card was waiting, so the card closed and the command did not run. He did not say no. Finish this request without that command and say in a sentence what you did not run; his new message comes next, and he can ask for it again."
       : undefined);
   };
-  const value: Pending = { bot: bot.id, forJob, close, answer: choice => answer(choice, "owner"), safety: () => answer("deny", "automatic"), movedOn };
+  // On a call he said no, or asked for something else (ownerSpokeOver): closed as answered on the call, the engine told no.
+  const spokeOver = async () => {
+    if (closed) return;
+    close(SPOKEN);
+    await refuse(run, detail, "he answered on the call", send, tell, open()
+      ? "(Tavi) On the call the owner said no, or asked for something else, while the permission card was waiting, so the card closed and the command did not run. Nothing he says can allow a command: only his tap. His words come next."
+      : undefined);
+  };
+  const need: Need = { id: item.id, kind: "command", bot: bot.id, botName: bot.name, line: plain, at: Date.now(), item: item.id,
+    choices: forJob ? JOB_CHOICES : REQUEST_CHOICES, blocking: !forJob };
+  const value: Pending = { bot: bot.id, forJob, need, close, answer: choice => answer(choice, "owner"), safety: () => answer("deny", "automatic"), movedOn, spokeOver };
   pending.set(item.id, value);
+  needsChanged();
   publishItem(item, ctx.turn, true, false);
   on({ type: "tool", phase: "start", id: item.id, name: "engine_approval" });
   on({ type: "status", text: "Waiting for your OK" });
-  // Work goes on while he is elsewhere, and in his own conversation he may be on a call or have looked away: the card
-  // reaches his phone as a notice (a push, and said aloud on a call at once, even while the turn waits: gateway/server.ts),
-  // the way anything urgent that needs him does. The card itself is in the bot's conversation and on his screen.
-  try {
-    // The plain sentence first, as on the card; never the command itself.
-    queueNotification({ title: `${bot.name} needs your OK`, priority: "urgent", source: `command:${item.id}`,
-      spoken: title ? `${plain} It is for "${title}". Open the permission card to answer.`
-        : `${plain} The permission card is waiting on your phone: tap your answer there.` });
-    void deliverDue(new Date()).catch(() => undefined);
-  } catch { /* the card still shows on both screens */ }
+  // Work goes on while he is elsewhere, and in his own conversation he may be on a call or have looked away. The card is
+  // in the "needs you" layer over everything on both apps (hq/needs.ts); when no app of his has it up within a few
+  // seconds, it reaches his phone as one push, with the bot's name only. On a call the voice says where it is, and his
+  // talking does not close it (18 December 2026: before, the push said it was on his phone when it was not).
   return { close, safety: value.safety };
 }
 

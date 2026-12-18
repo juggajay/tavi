@@ -39,6 +39,30 @@ export function ownerAsked(ctx: TurnCtx): boolean {
 }
 
 /**
+ * A web or X look-up he asked for himself (18 December 2026), which nothing holds back: his own typed, voice or Siri turn
+ * (a tap he made in the app counts), or work he started himself that is still running. A routine, a quiet look, work
+ * another bot gave, the app's own lines and trial runs are not his own request: their look-ups go through the filter
+ * that keeps his private details out (src/web/privacy.ts). Turns with no bot keep ownerAsked's rule.
+ */
+export function searchHeAsked(ctx: TurnCtx): boolean {
+  if (!ctx.bot) return ownerAsked(ctx);
+  if (ctx.unasked) return false;
+  // (work runs in the background, so his own work is asked about first)
+  if (ownersOwnRequest(ctx)) return true;
+  if (ctx.background || ctx.turn.background) return false;
+  return ownerRequested(ctx.turn.job_id) === true;
+}
+/** Why a look-up that is not his own request was refused, before the filter's own words on what to leave out. */
+export const NOT_HIS_OWN = "Not sent: this look-up is not one he asked for himself (it is part of a routine, a quiet look, or work another bot passed on), so his private details stay out of it.";
+/** The filter's own refusals (src/web/privacy.ts privacyReason), told apart from other failures. */
+const PRIVACY = /private name|Leave out (email addresses|phone numbers|street addresses)|private notes or file text|hidden or encoded text/;
+/** A refusal on a look-up that is not his own: why, what the filter said, and what works. Other failures as they are. */
+export function notHisOwnWords(message: string, asked: boolean): string {
+  if (asked || !PRIVACY.test(message) || message.startsWith(NOT_HIS_OWN)) return message;
+  return `${NOT_HIS_OWN} ${message} If he wants it looked up as it is, he can ask for it himself.`;
+}
+
+/**
  * Narrower than ownerAsked: only a request the owner made himself. His own typed, voice or Siri turn, or work he started
  * from his conversation that is still running. Never a routine, a quiet look, a test, the system or another bot's
  * message, nor words the app wrote for him (a tap on Approve, an onboarding button: turns/requester.ts madeByApp). Work

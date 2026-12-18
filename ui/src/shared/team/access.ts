@@ -1,10 +1,11 @@
 // Access to his PC on the phone (src/hq/pc): a band under the top bar while it is open ("Pebble has access to your PC ·
-// 42 min left", What it did, Close, and Hand back when he has taken the mouse and keyboard); a bot's ask with Open and
-// No; the sheet that opens it with his PIN, from the shield or the ask; and "What it did". He opens all of it or nothing:
-// the sheet asks only which bot (when more than one could have it), for how long, and his PIN.
+// 42 min left", What it did, Close, and a plain line while he has the mouse and keyboard); the sheet that opens it with
+// his PIN, from the shield or a bot's ask; and "What it did". He opens all of it or nothing: the sheet asks only which
+// bot (when more than one could have it), for how long, and his PIN. A bot's ask (Open, No) and Hand back are answered
+// on the card over everything (needs.ts) and on the ask's line in the conversation, not on the band.
 import "./access.css";
 import type { HqAccess, HqAccessRecord } from "../../../../src/shared/protocol";
-import { accessWarning, askWords, backgroundNote, bandWords, LONGER_PIN, timeName, TIMES, type Minutes } from "../../../../src/hq/pc/words";
+import { accessWarning, askWords, backgroundNote, bandWords, HANDS_TAKEN, LONGER_PIN, timeName, TIMES, type Minutes } from "../../../../src/hq/pc/words";
 import { esc } from "../items/describe";
 
 type Sheet = {
@@ -25,27 +26,29 @@ export function createPhoneAccess(root: HTMLElement, app: HTMLElement, s: Sheet)
   const band = document.createElement("div"); band.className = "team-access"; band.hidden = true;
   root.querySelector(".team-band")!.after(band);
   let access: HqAccess | null = null, ticking: ReturnType<typeof setInterval> | undefined, shownRecord = "";
+  // How tall the band is now (one line or three): the card over everything and a page shown start below it (needs.css).
+  const measure = () => band.hidden ? app.style.removeProperty("--access-h") : app.style.setProperty("--access-h", `${Math.ceil(band.getBoundingClientRect().height)}px`);
+  new ResizeObserver(measure).observe(band);
   // Counted from what the PC says is left when it said it, not the phone's own clock (which may differ from the PC's).
   let until: number | null = null;
   const words = () => access?.grant ? bandWords(s.name(access.grant.bot), { until, finishing: access.grant.finishing }, Date.now()) : "";
 
   function paint() {
-    const grant = access?.grant, asked = access?.asked;
-    band.hidden = !grant && !asked;
+    const grant = access?.grant;
+    band.hidden = !grant;
     app.classList.toggle("team-accessing", !band.hidden);
     clearInterval(ticking); ticking = undefined;
-    if (band.hidden) { band.replaceChildren(); return; }
-    band.dataset.state = grant ? "open" : "ask";
+    if (band.hidden) { band.replaceChildren(); measure(); return; }
+    band.dataset.state = "open";
     // Cua Driver's hands work in the background: moving the mouse does not stop everything, so the band says what does.
     const note = grant && access!.cuaReady ? backgroundNote(access!.handsMode) : "";
-    band.innerHTML = (asked ? `<div class="team-access-row" data-ask><p role="status">${esc(askWords(s.name(asked.bot), asked))}</p><div class="team-access-acts"><button type="button" data-open-ask>Open</button><button type="button" data-no>No</button></div></div>` : "")
-      + (grant ? `<div class="team-access-row" data-grant><p role="status" aria-label="Access to your PC">${esc(words())}</p><div class="team-access-acts">${access!.hands.ownerHasControl ? '<button type="button" data-hand-back>Hand back</button>' : ""}<button type="button" data-record>What it did</button><button type="button" data-close>Close</button></div>${note ? `<small class="team-access-note" data-background>${esc(note)}</small>` : ""}</div>` : "");
-    band.querySelector<HTMLButtonElement>("[data-open-ask]")?.addEventListener("click", () => asked && sheet({ bot: asked.bot, minutes: asked.minutes }));
-    band.querySelector<HTMLButtonElement>("[data-no]")?.addEventListener("click", () => void act("/decline", "POST"));
-    band.querySelector<HTMLButtonElement>("[data-hand-back]")?.addEventListener("click", () => void act("/hand-back", "POST"));
+    band.innerHTML = `<div class="team-access-row" data-grant><p role="status" aria-label="Access to your PC">${esc(words())}</p><div class="team-access-acts"><button type="button" data-record>What it did</button><button type="button" data-close>Close</button></div>`
+      + (access!.hands.ownerHasControl ? `<small class="team-access-note" data-hands>${esc(HANDS_TAKEN)}</small>` : "")
+      + (note ? `<small class="team-access-note" data-background>${esc(note)}</small>` : "") + `</div>`;
     band.querySelector<HTMLButtonElement>("[data-record]")?.addEventListener("click", () => grant && void record(grant.id));
     band.querySelector<HTMLButtonElement>("[data-close]")?.addEventListener("click", () => void act("", "DELETE"));
     // The time left counts down here; the PC closes it when the time is up.
+    measure();
     if (until !== null) ticking = setInterval(() => { const line = band.querySelector<HTMLElement>("[data-grant] p"); if (line && access?.grant) line.textContent = words(); }, 1000);
   }
   async function act(path: string, method: string) {

@@ -113,6 +113,7 @@ Results on screen, searchable pages, saved pages, newsletters, pins and setup gu
 | `mark_photo` | [src/brain/markPhoto.ts](../src/brain/markPhoto.ts) |
 | `send_file_to_owner` | [src/hq/toolbox/ownComputer.ts](../src/hq/toolbox/ownComputer.ts) |
 | `send_screenshot` | [src/hq/toolbox/ownComputer.ts](../src/hq/toolbox/ownComputer.ts) |
+| `open_own_page` | [src/hq/toolbox/ownComputer.ts](../src/hq/toolbox/ownComputer.ts) |
 
 ## files
 
@@ -304,6 +305,7 @@ Job cards, trials, bounded hand-overs, questions, engine settings, optional find
 | `set_look` | [src/hq/toolbox/looks.ts](../src/hq/toolbox/looks.ts) |
 | `saved_logins` | [src/hq/toolbox/logins.ts](../src/hq/toolbox/logins.ts) |
 | `ask_for_code` | [src/hq/toolbox/logins.ts](../src/hq/toolbox/logins.ts) |
+| `ask_to_order` | [src/hq/toolbox/shopOrders.ts](../src/hq/toolbox/shopOrders.ts) |
 | `ways_of_working` | [src/hq/toolbox/ways.ts](../src/hq/toolbox/ways.ts) |
 | `propose_lesson` | [src/hq/toolbox/ways.ts](../src/hq/toolbox/ways.ts) |
 | `search_history` | [src/hq/toolbox/ways.ts](../src/hq/toolbox/ways.ts) |
@@ -314,6 +316,7 @@ Job cards, trials, bounded hand-overs, questions, engine settings, optional find
 | `report_problem` | [src/hq/toolbox/problems.ts](../src/hq/toolbox/problems.ts) |
 | `call_settings` | [src/hq/toolbox/callSettings.ts](../src/hq/toolbox/callSettings.ts) |
 | `command_settings` | [src/hq/toolbox/commandSettings.ts](../src/hq/toolbox/commandSettings.ts) |
+| `voices` | [src/hq/toolbox/voices.ts](../src/hq/toolbox/voices.ts) |
 
 ## web
 

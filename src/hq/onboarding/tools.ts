@@ -8,7 +8,7 @@ import { AREAS, changeMap, mapWords, readMap, writeMap, type KnowledgeMap } from
 import { onboardingBrief } from "./brief.js";
 import { userLines, USER_SECTIONS } from "../../profile/profile.js";
 import type { PageInput } from "../../shared/pages/shape.js";
-import { approvalNote, registerOperation, requestOperationApproval } from "../../broker/broker.js";
+import { approvalTold, registerOperation, requestOperationApproval } from "../../broker/broker.js";
 import { aboutCard } from "../about.js";
 import { isConversationStart, isMaterialTurn } from "./sources.js";
 import { db } from "../../store/db.js";
@@ -117,11 +117,11 @@ export function onboardingTools(ctx: TurnCtx): Parameters<typeof testSafe>[1] {
       const result = await showPage(ctx.test ? { ...ctx.turn, persist: false } : ctx.turn, summaryPage(mapOf(ctx)));
       return "error" in result ? result : { shown: result.item.title, item_id: result.item.id, map: mapWords(mapOf(ctx)), test: ctx.test };
     }),
-    wrap("onboarding_proposal", "Offer one routine, useful-finds choice or pinned website, with its reason. Always asks for a separate approval tap; a suggestion does nothing by itself. Specialists use draft_job_card and propose_bot instead.", { proposal }, a => {
+    wrap("onboarding_proposal", "Offer one routine, useful-finds choice or pinned website, with its reason. Always asks for a separate approval tap; a suggestion does nothing by itself. Specialists use draft_job_card and propose_bot instead.", { proposal }, async a => {
       const bot = lead(ctx, true);
       if (ctx.test) return { test: true, message: "Nothing was added and no approval was saved." };
       const view = requestOperationApproval("onboarding.proposal", { proposal: a.proposal, by: bot.id }, { jobId: ctx.turn.job_id ?? undefined, own: ownersOwnRequest(ctx) });
-      return { approval: view.id, ...approvalNote(view) };
+      return { approval: view.id, ...(await approvalTold(view)) };
     }),
   ];
 }

@@ -9,6 +9,18 @@ import type { Duplex } from "node:stream";
 import { WebSocketServer } from "ws";
 import { attach, screenshot } from "./screens/index.js";
 import { clientById } from "../gateway/clients.js";
+import { SseDecoder } from "./engines/sse.js";
+import { clearExpired, signInChanged } from "./engines/signins.js";
+
+/** Sign-ins started from this app, by the guard's id for each: the subscription it is for. When one ends (done, given
+ *  up or closed), a sign-in remembered as expired is forgotten (engines/signins.ts); the next real turn on that
+ *  subscription marks it again if it is still broken. */
+const signIns = new Map<string, string>();
+function signInEnded(id: string) {
+  const provider = signIns.get(id);
+  if (!provider) return;
+  signIns.delete(id); clearExpired(provider, "sign-in"); signInChanged(provider);
+}
 
 const screenSockets = new WebSocketServer({ noServer: true, maxPayload: 32 * 1024 * 1024,
   handleProtocols: protocols => protocols.has("binary") ? "binary" : false });
@@ -38,6 +50,17 @@ export function handleLiveUpgrade(req: IncomingMessage, socket: Duplex, head: Bu
     socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); return true;
   }
   void import("./dictation-live.js").then(m => m.liveDictation.upgrade(req, socket, head), () => socket.destroy());
+  return true;
+}
+/** A second copy of the call's sound while voices are told apart (src/voices/voices.ts): the same checks as the live
+ *  words above; the socket is then closed unless it carries this call's key, given only to the app on the call. */
+export function handleVoicesUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, helpers: Helpers): boolean {
+  if (new URL(req.url ?? "/", "http://local").pathname !== "/api/hq/voices/live") return false;
+  socket.on("error", () => socket.destroy());
+  if (req.method !== "GET" || !req.headers.origin || !helpers.sameOrigin(req) || screenshot.isAgentRequest(req.headers)) {
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"); return true;
+  }
+  void import("../voices/voices.js").then(m => m.voices.upgrade(req, socket, head), () => socket.destroy());
   return true;
 }
 
@@ -323,7 +346,12 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       // space. With the usual five-second limit this side gave up while the guard carried on and opened the session,
       // leaving a sign-in nobody could see (found on the real server). So: a long limit here.
       const response = await guardRequest(route, method, method === "POST" ? {} : undefined, { ...relay, timeoutMs: Math.max(relay.timeoutMs ?? 0, 120_000) });
-      send(res, response.status, await response.json()); return true;
+      const result = await response.json() as { session?: unknown };
+      // (which subscription a sign-in is for, so its end can forget a sign-in found expired; signing out is said by the
+      // engine's own flag from then on)
+      if (response.ok && method === "POST" && typeof result?.session === "string") signIns.set(result.session, subscription[1]);
+      if (response.ok && method === "DELETE") { clearExpired(subscription[1], "sign-out"); signInChanged(subscription[1]); }
+      send(res, response.status, result); return true;
     }
     const signin = /^\/sign-in\/([a-zA-Z0-9_-]{1,100})(?:\/(events|input))?$/.exec(route);
     if (signin) {
@@ -339,10 +367,13 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
         res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive" });
         res.flushHeaders();
         const reader = response.body.getReader();
+        // Only the frames' names are read, to see the guard's "ended" (never the sign-in's own lines, which pass as they are).
+        const frames = new SseDecoder();
         try {
           while (!controller.signal.aborted) {
             const { done, value } = await reader.read(); if (done) break;
             if (res.writableLength > 512 * 1024) { controller.abort(); break; }
+            if (frames.push(value).some((frame) => frame.event === "ended")) signInEnded(signin[1]);
             res.write(value);
           }
         } finally { controller.abort(); await reader.cancel().catch(() => undefined); res.end(); }
@@ -352,6 +383,7 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
         const data = method === "POST" ? await body(req) : undefined;
         // These words go straight to the guard and are never recorded here.
         const response = await guardRequest(route, method, data, relay);
+        if (response.ok && method === "DELETE") signInEnded(signin[1]);
         send(res, response.status, await response.json()); return true;
       }
     }

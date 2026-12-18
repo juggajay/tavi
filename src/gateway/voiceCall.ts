@@ -129,10 +129,27 @@ export type HandOver = {
   check?: boolean;
   /** Talking fast: lines the bot was checking when these words came; they were answered on the call already. */
   checked?: { line: string; said: string }[];
+  /** A card waiting for his tap closed unrun when these words were passed on (a no, or a request for something else):
+   *  what the bot is told about it. */
+  cardClosed?: string;
+  /** The heard words of this turn with their place on the call's clock (telling voices apart, src/voices/voices.ts). */
+  words?: { text: string; start: number; end: number }[];
 };
 
 export type VoiceDeps = {
   bot?: () => string | undefined;
+  /**
+   * A card waits for his tap that the call's bot's turn is waiting on (a command card of his conversation, or an ask to
+   * open his PC: hq/needs.ts). While it does, the gateway never passes his words to the bot by itself (they stay with the
+   * voice, which was told what the card is, where it is up, and to pass on only a no or a request for something else),
+   * and a hand-over closes the card first. 18 December 2026: on a call the card went away when he spoke.
+   */
+  holding?: () => boolean;
+  /** The voice passed on his words while holding: the call's bot's waiting cards close unrun. Returns the words for the
+   *  turn that takes his words, or undefined when none closed. */
+  spokeOver?: () => string | undefined;
+  /** He spoke while holding and his words stayed with the voice: the "needs you" layer pulses so he can find the card. */
+  pulse?: () => void;
   deliver?: (text: string, ref: string | null, signal: AbortSignal) => Promise<boolean>;
   /** Answer a hand-over: the fast path or the brain. null when it failed (the voice says sorry). */
   answer: (t: HandOver) => Promise<Answer>;
@@ -181,6 +198,9 @@ export type VoiceDeps = {
   chat?: (text: string) => boolean;
   /** Talking fast: a line of his the voice answered by itself, and what it said, for the bot's conversation: one memory. */
   own?: (o: { heard?: string; said?: string }) => void;
+  /** Every finished line heard on the call, however it was dealt with, with its words' place on the call's clock
+   * (telling voices apart learns from a hello: src/voices/voices.ts). */
+  line?: (text: string, words: { text: string; start: number; end: number }[]) => void;
 };
 export type Activity = { kind: "heard"; text: string } | { kind: "said"; until: number };
 
@@ -563,6 +583,7 @@ export class VoiceCall {
 
   private heard(text: string, words: Heard[], handed: boolean, by?: ActedBy) {
     audit("user", "heard", null, { text, start_ms: words[0]?.start ?? null, end_ms: words.at(-1)?.end ?? null, at_ms: words[0]?.start ?? this.atMs(), handed, ...(by ? { acted: by } : {}) });
+    this.deps.line?.(text, spans(words));
   }
 
   private armLineTimer() {
@@ -774,13 +795,17 @@ export class VoiceCall {
     turn.done = true;
     turn.ignored = true;
     if (prev) this.turn = prev; // what's said next still belongs to the hand-over being answered
+    const holding = !!prev && !prev.done && this.deps.holding?.();
     const content = !prev
       ? "(Tavi) Nothing new: the round table already has what the user said. Say nothing about it."
+      : holding
+        ? "(Tavi) Nothing new for the bot: it is waiting for his tap on the card. Nothing he says can answer the card. If he said yes, tell him in a few words to tap it; otherwise say nothing more."
       : prev.done || prev.check
         ? `(Tavi) Nothing new: that was "${prev.utterance}", already answered. Don't answer it again; say nothing more about it.`
         : `(Tavi) Nothing new: that's "${prev.utterance}", still being worked on. Its answer will come; don't answer for it and don't fill the wait.`;
     this.sb?.send({ type: "session.thinking.append", delegation_id: turn.id, content });
-    if (why === "check-in" && prev && !prev.done) this.filler(prev); // "you still there?": the one "Still on it.", now
+    if (why === "check-in" && prev && !prev.done && !holding) this.filler(prev); // "you still there?": the one "Still on it.", now
+    if (holding) this.deps.pulse?.();
     audit("voice", "ignored_repeat", turn.id, { why, utterance: prev?.utterance ?? null, previous: prev?.id ?? null, ms_since: prev?.done ? this.now() - prev.finishedAt : null, at_ms: this.atMs() });
     console.log(`[live] delegation ${turn.id}: ignored (${why}${prev ? ` of ${prev.id}` : ""})`);
   }
@@ -959,6 +984,11 @@ export class VoiceCall {
     const checking = corrects?.check ? corrects : null;
     // (what he stopped with the Stop button is dropped, not answered along with the new words)
     turn.carried = corrects && !corrects.stopped && !checking ? [...(corrects.carried ?? []), corrects.utterance] : [];
+    // A card waits for his tap and the voice passed his words on: a no, or a request for something else (it keeps questions
+    // about the card and chatter to itself). The card closes unrun before the turn waiting on it is replaced, and the
+    // turn that takes his words is told. Nothing he says allows anything.
+    const cardClosed = fresh && !o.by && this.deps.holding?.() ? this.deps.spokeOver?.() : undefined;
+    if (cardClosed) audit("voice", "card_spoken_over", delegationId, { at_ms: this.atMs() });
     if (corrects) {
       corrects.superseded = delegationId;
       corrects.abort.abort();
@@ -996,7 +1026,8 @@ export class VoiceCall {
     if (tapChange !== null) {
       updateSettings({ "ui.tap_to_talk": tapChange }, "brain");
       res = { spoken: `Tap to talk is ${tapChange ? "on" : "off"}.`, fast: true };
-    } else res = await this.deps.answer({ delegationId, utterance, jobId, corrects: corrects && !corrects.stopped && !checking ? corrects.utterance : undefined, carried: turn.carried, signal: turn.abort.signal, speak, early, note, by: o.by, voiceSaid: o.voiceSaid, heard,
+    } else res = await this.deps.answer({ delegationId, utterance, jobId, corrects: corrects && !corrects.stopped && !checking ? corrects.utterance : undefined, carried: turn.carried, signal: turn.abort.signal, speak, early, note, by: o.by, voiceSaid: o.voiceSaid, heard, ...(cardClosed ? { cardClosed } : {}),
+      ...(fresh && words.length ? { words: spans(words) } : {}),
       ...(turn.check ? { check: true } : {}), ...(checking ? { checked: [{ line: checking.utterance, said: checking.voiceSaid ?? "" }] } : {}) }).catch(() => null);
     clearTimeout(turn.fillerTimer);
     if (!this.currentCall(turn) || turn.abort.signal.aborted) return;
@@ -1231,6 +1262,9 @@ export class VoiceCall {
   /** check: talking fast, the turn checks what the voice answered by itself (fastTalk.ts). firstWords: where the voice
    * began saying it (call timeline). */
   private gatewayTurn(words: Heard[], text: string, by: ActedBy, voiceSaid?: string, check = false, firstWords?: number) {
+    // A card waits for his tap and the bot's turn waits on it: his words stay with the voice (it answers questions about
+    // the card and chatter itself), the card stays, and the layer pulses. Only the voice's own hand-over passes words on.
+    if (by !== "table" && by !== "table-start" && this.deps.holding?.()) return this.held(words, text, by);
     const id = `gw_${Date.now().toString(36)}${(++this.seq).toString(36)}`;
     const turn: Turn = { id, gateway: true, by, utterance: "", jobId: null, handedAt: this.now(), answered: false, readOut: false, done: false, finishedAt: 0, sent: [], abort: new AbortController(), pieces: [] };
     if (this.fast) {
@@ -1250,6 +1284,41 @@ export class VoiceCall {
     this.turns.set(id, turn);
     void this.run(turn, words, text, prev, { offsetMs: words.at(-1)?.end ?? 0, by, voiceSaid, ...(turn.check ? { check: true } : {}) });
   }
+
+  /** His words while a card waits, not passed on by the voice: kept as heard, and the layer pulses. Nothing is asked. */
+  private held(words: Heard[], text: string, by: ActedBy) {
+    this.recordWaiting(words, null);
+    if (text && !noise(text)) {
+      this.heard(text, words, false);
+      this.deps.remember?.(`User: ${text}`);
+      this.lastUserLine = text;
+      this.deps.pulse?.();
+    }
+    audit("voice", "held", null, { by, text, at_ms: this.atMs() });
+  }
+
+  /**
+   * A note for the voice (an instruction it never reads out), sent at the next quiet moment: an instruction can cut into
+   * its speech. A newer note replaces one still waiting. Resolves true when sent, false when replaced or the call ended.
+   * waitMs and pollMs are for the tests.
+   */
+  instruct(text: string, waitMs = 30_000, pollMs = 200): Promise<boolean> {
+    const session = this.sb, mine = ++this.noteSeq, until = Date.now() + waitMs;
+    return new Promise((resolve) => {
+      const tick = () => {
+        if (!this.sb || this.sb !== session || mine !== this.noteSeq) return resolve(false);
+        const quiet = !this.line && !this.capturing && !this.gathering && !this.claimable && !this.promise && Date.now() - this.lastHeardAt > 1500;
+        if (quiet || Date.now() > until) {
+          this.sb.send({ type: "session.instructions.append", delegation_id: null, content: text });
+          audit("voice", "noted", null, { chars: text.length, at_ms: this.atMs() });
+          return resolve(true);
+        }
+        setTimeout(tick, pollMs).unref?.();
+      };
+      tick();
+    });
+  }
+  private noteSeq = 0;
 
   /**
    * The voice is answering him by itself (no hand-over has its words). If that's a promise of work, a refusal or a claim
@@ -1329,3 +1398,5 @@ export class VoiceCall {
 /** Only a filler or "are you there?": while an answer is still coming, that's not a new question. */
 const CHECK_IN = /^(?:(?:are )?you (?:still )?there|still there|hello|mm+|hmm+|uh[- ]?huh|yeah|yep|yes|okay|ok|right|cool|sure)[?.!,\s]*$/i;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Heard words with only their text and their place on the call's clock. */
+const spans = (words: Heard[]) => words.map((w) => ({ text: w.text, start: w.start, end: w.end }));

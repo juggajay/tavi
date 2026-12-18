@@ -5,6 +5,7 @@
 // still bring a card, work he did not ask for, a routine, another bot's message, a practice turn and a closed safety
 // switch are still refused, a question with no name still gets a card. The setting both ways, and who may change it.
 import "../isolate.js";
+import { messageOf, sentWords } from "../fake-hermes.js";
 import assert from "node:assert/strict";
 import { rig, until } from "./hq-api-fixture.test.js";
 import { listBots, getBot } from "../../src/hq/bots.js";
@@ -91,8 +92,8 @@ try {
     assert.equal(cards.length, before); assert.equal(notices(), pushed);
     assert.deepEqual(answered().slice(sent).map(q => q.body.choice), ["once", "once", "once"]);
     assert.deepEqual(answers().slice(-3).map(a => [a.why, a.scope]), Array(3).fill(["his own request", "a job he asked for"]));
-    const told = r.gateway.requests.filter(q => q.path.endsWith("/chat/stream") && String(q.body.input).startsWith("Make the club newsletter PDF")).at(-1)!;
-    assert.match(String(told.body.instructions), /He asked for this job, so a command on your own computer needs no permission: do the work, then check it\./);
+    const told = r.gateway.requests.filter(q => q.path.endsWith("/chat/stream") && messageOf(q.body).startsWith("Make the club newsletter PDF")).at(-1)!;
+    assert.match(sentWords(told.body), /He asked for this job, so a command on your own computer needs no permission: do the work, then check it\./);
     await idle();
     r.gateway.options.approvalCount = 1;
     const sentOther = answered().length;

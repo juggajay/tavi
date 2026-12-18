@@ -25,6 +25,7 @@ import { db } from "../../store/db.js";
 import { audit } from "../../store/log.js";
 import { askOwner, BRING_IN_LIMIT, checkHeld, cleanFileName, findSet, heldFor, PER_BOT, receive, Refused, sourceOf, TOO_BIG, type Received, type SetChoice, type Source } from "../../drawings/bringIn.js";
 import { getBot } from "../bots.js";
+import { whereNow } from "../needs.js";
 import { botTurn, ownersOwnRequest } from "./turns.js";
 import type { TurnLane } from "./lanes.js";
 import type { SafetyLevel } from "./calls.js";
@@ -118,7 +119,8 @@ async function fromWebsiteJob(job: string, plan: Plan, bot: { id: string; name: 
     status: view.allowed ? "being_added" : "waiting_for_owner",
     will_be_added_as: { name: plan.name, drawing_set: plan.set.name, ...(plan.set.isNew ? { new_set: true } : {}) },
     size: sizeWords(got.size), pages,
-    note: view.allowed ? COVERED : "It is on the owner's screen for his OK. Nothing is added until he approves. Tell him it is there, then wait: you will be told the result.",
+    // (where the card is: a bot never says it is in front of him when no app of his has it up)
+    note: view.allowed ? COVERED : `It waits for his OK; nothing is added until he approves. ${(await whereNow(view.id)).words} Then wait: you will be told the result.`,
   };
 }
 
@@ -245,7 +247,7 @@ export async function receiveBringIn(req: IncomingMessage, res: ServerResponse, 
       const bot = getBot(slot.bot)!;
       const approval = askOwner({ ...got, pages }, { ...plan, bot: { id: bot.id, name: bot.name }, jobId: slot.jobId, own: ownersOwnRequest(slot.ctx) });
       audit("system", "drawings.bring_in_received", slot.ref, { approval: approval.id, size: got.size, pages });
-      say(200, `Received "${plan.name}" (${sizeWords(got.size)}, ${pageWords(pages)}). ${approval.allowed ? COVERED : "It is on the owner's screen for his OK; nothing is added until he approves. Tell him it is there, then wait: you will be told the result."}`);
+      say(200, `Received "${plan.name}" (${sizeWords(got.size)}, ${pageWords(pages)}). ${approval.allowed ? COVERED : `It waits for his OK; nothing is added until he approves. ${(await whereNow(approval.id)).words} Then wait: you will be told the result.`}`);
     });
   } catch (err) {
     if (err instanceof Refused) return say(err.status, err.message);

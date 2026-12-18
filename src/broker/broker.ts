@@ -7,6 +7,7 @@ import { DEV } from "../dev.js";
 import { DefiniteFailure, findAccount, sendMail, verifySent } from "../connectors/google.js";
 import { ConnectorRefused, permissionsFor, runConnectorCall, serverOf, stableJson } from "../connectors/claudeai.js";
 import { planSoulEdit, saveSoul, soulHash } from "../profile/profile.js";
+import { cardNote } from "../hq/needs.js";
 
 const APPROVAL_TTL_MS = 15 * 60_000;
 
@@ -382,6 +383,9 @@ export const taskKinds = () => Object.fromEntries([...operations.keys()].map(nam
 export const approvalNote = (v: ApprovalView) => v.allowed
   ? { allowed_for_this_task: true, note: "He already said yes for this whole task, so no tap is needed: it is being done now. You will be told the result." }
   : {};
+/** The same, and for a card waiting on his tap, whether an app of his has it up now and where (hq/needs.ts): a bot never
+ *  says it is in front of him when it is not. Waits up to a couple of seconds for an app to say it is up. */
+export const approvalTold = async (v: ApprovalView) => v.allowed ? approvalNote(v) : await cardNote(v.id);
 
 /**
  * Ask the owner to approve a registered operation with this exact grant. waitMs: how long it waits for him, when an

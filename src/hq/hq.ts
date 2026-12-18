@@ -17,6 +17,8 @@ import { HermesEngine, BuiltinEngine, limits, standingFor } from "./engines/inde
 import type { HermesOptions } from "./engines/hermes.js";
 import { hermesPin } from "./engines/pin.js";
 import { endJobAllow } from "./engines/approvals.js";
+import { expiredNotice, onExpired, onExpiryChange, onSignInChange, serviceName, signInSentence, withExpiry } from "./engines/signins.js";
+import { helperWatch } from "./engines/helper.js";
 import { setTaskSwitch } from "../broker/broker.js";
 import { ownersOwnRequest } from "./toolbox/turns.js";
 import type { TurnCtx } from "../brain/turn.js";
@@ -36,7 +38,7 @@ import { bus } from "../events.js";
 import { rowsOf, rewriteRow } from "./rows.js";
 import { adequacyClaim, RESAY, withoutClaimSentences } from "../brain/claims.js";
 import { setTaskRunner, onSteer, workDoing, workLimits, turnFinished, type TaskSpec } from "../brain/tasks.js";
-import { WORK_GO, OPEN_WORK_RULES } from "../brain/rules.js";
+import { WORK_GO } from "../brain/rules.js";
 import { addUsage } from "./turns/usage.js";
 import { LimitStop, turnRecorder } from "./turns/record.js";
 import { ourToolName } from "./toolbox/config.js";
@@ -53,9 +55,13 @@ import { setProactiveRunner } from "../proactive/runner.js";
 import { teamProactive } from "./proactive.js";
 import { installLooks } from "./toolbox/looks.js";
 import { installHomeOrders } from "../home/orders.js";
+import { PageHolds } from "./holds/page-hold.js";
+import { ownerControl, forgetPasses } from "./holds/passes.js";
 import { installLogins } from "../logins/service.js";
 import { twinName, twinSecret, separateWork, workLane, conversationLane, laneKey, type TurnLane } from "./toolbox/lanes.js";
-import { wireFinds } from "./finds/wiring.js";
+import { wireFinds, voiceOn } from "./finds/wiring.js";
+import { signInCheck } from "./engines/signin-check.js";
+import { devAllows } from "../dev.js";
 import { installWebLevel } from "../web/index.js";
 import { createQuietTurns } from "./turns/quiet.js";
 import { updateState } from "../updates/check.js";
@@ -65,8 +71,10 @@ import { onModelRefused, refusedWords } from "../guest/openaiModels.js";
 const weekProblems = () => { try { return problemsThisWeek(); } catch { return 0; } };
 import { installBringIn } from "../drawings/bringIn.js";
 import { installPc } from "./pc/access.js";
+import { needEvents, waitingNeeds } from "./needs.js";
 import { mayHaveAccess } from "./pc/routes.js";
 import { CLOSED_WORDS } from "./pc/words.js";
+import { withoutMedia } from "./turns/media.js";
 
 /** How long the clean-up of trial copies leaves one alone after its removal left the safety switch looking shut. */
 const TRIAL_REST_MS = 60_000;
@@ -101,6 +109,12 @@ export type HqOptions = {
   chat?: Engine;
   screenGuard?: ScreenGuardClient;
   screenReady?: (bot: Bot) => Promise<void>;
+  /** The quiet sign-in check's own timing (engines/signin-check.ts): on in the real app, off in tests and practice unless
+   *  a test turns it on. A test can always run a check itself (signinCheck.run). */
+  signInChecks?: boolean;
+  /** The page hold on each bot's browser (holds/page-hold.ts): on in the real app, off in tests and practice unless asked
+   *  for (it links to the browsers on this PC's screen ports, which in a test could be the live bots'). */
+  pageHolds?: boolean;
 };
 
 // Hold answer words until the strength check has passed, including words meant for speech.
@@ -163,6 +177,8 @@ export class Hq extends EventEmitter {
   readonly guard: GuardClient;
   readonly hermes: HermesEngine;
   readonly computers: Computers;
+  /** Holds order presses and typed passwords and card numbers in the bots' browsers (18 December 2026). */
+  readonly pageHolds?: PageHolds;
   private screens?: ReturnType<typeof connectScreens>;
   readonly turns: ReturnType<typeof createTurns> & { work: (bot: string, spec: TaskSpec, signal?: AbortSignal) => Promise<void> };
   private toolbox?: Awaited<ReturnType<typeof startToolbox>>;
@@ -189,6 +205,13 @@ export class Hq extends EventEmitter {
   private offHome: () => void;
   private offWays: () => void;
   private offModels: () => void;
+  private offExpired: () => void;
+  /** The quiet sign-in check (engines/signin-check.ts). Runs by itself only in the real app (not in tests or practice). */
+  readonly signinCheck: ReturnType<typeof signInCheck>;
+  /** Sets bots with a computer up again when his OpenAI sign-in changes their coding helper (engines/helper.ts). */
+  private helpers: ReturnType<typeof helperWatch>;
+  private offSignIns: () => void;
+  private get signinChecksOn() { return this.options.signInChecks ?? (process.env.LH_V3 === "1" && devAllows("SCHEDULER")); }
   private offLogins: () => void;
   private offProactive?: () => void;
   private offFinds?: () => Promise<void>;
@@ -196,6 +219,7 @@ export class Hq extends EventEmitter {
   private offWeb?: () => void;
   private offBringIn?: () => void;
   private pc?: ReturnType<typeof installPc>;
+  private offNeeds?: () => void;
   private booted = false;
   private spaceReady?: Promise<void>;
   private setups = new Map<string, Promise<void>>();
@@ -223,8 +247,46 @@ export class Hq extends EventEmitter {
       if (this.closed) return;
       const lead = leadBot();
       if (lead) this.turns.post(lead.id, { kind: "message", from: "system", text: refusedWords(heard.model, heard.instead) });
-      for (const bot of this.members()) if ([bot.primary, ...bot.fallbacks].some((c) => c.provider === "openai-codex")) void this.ensure(bot);
+      // (a bot with a computer names an OpenAI model for its coding helper too: engines/helper.ts)
+      for (const bot of this.members()) if (bot.computer || [bot.primary, ...bot.fallbacks].some((c) => c.provider === "openai-codex")) void this.ensure(bot);
     });
+    // A subscription's sign-in was found expired (engines/signins.ts, once for each expiry, by the turn that found it): one
+    // notice in that bot's conversation with the sign-in button, when another subscription answered in its place (with
+    // none, that turn's own notice says it: turns/index.ts), and the same once to his phone, the way anything that needs
+    // him goes (proactive/notify.ts: a push, and on a call said once when he isn't mid-sentence). Nothing more each turn.
+    this.offExpired = onExpired((found) => {
+      if (this.closed) return;
+      const text = found.answering ? expiredNotice(found.botName, found.provider, found.answering) : signInSentence(found.botName, found.provider);
+      // (found by the quiet check with nothing else to answer with: no turn of his says it, so this notice does)
+      if (found.answering || found.by === "check") this.turns.post(found.bot, { kind: "notice", tone: "warn", action: "sign_in", text });
+      try {
+        queueNotification({ title: `${serviceName(found.provider)}'s sign-in has expired`, spoken: text, priority: "normal", source: `sign-in:${found.provider}` });
+        void deliverDue(new Date()).catch(() => undefined);
+      } catch { /* the notice in the conversation and the Subscriptions page still say it */ }
+    });
+    // (found or forgotten: every bot's engine line, and with it the apps' Subscriptions, shows it at once)
+    // (and forgotten by a finished turn, which is not proof, or by a sign-in's end: the quiet check looks again soon)
+    const offFound = this.offExpired, offChange = onExpiryChange((change) => {
+      if (this.closed) return;
+      for (const member of this.members()) void this.engineState(member).then((engine) => this.publish({ type: "hq_engine", bot: member.id, engine }), () => undefined);
+      if (!change.marked && (change.how === "turn" || change.how === "sign-in") && this.signinChecksOn) this.signinCheck.soon();
+      // (a new expiry of OpenAI's sign-in moves the coding helper to the bot's own model; a finished turn's clearing is no
+      // proof and changes nothing here, and a sign-in or sign-out comes through onSignInChange below)
+      if (change.provider === "openai-codex" && change.marked) this.helpers.changed();
+    });
+    this.helpers = helperWatch({
+      quiet: () => this.teamQuiet(),
+      stale: () => this.hermes.staleHelpers(this.members().filter((b) => b.engine === "hermes" && b.computer)),
+      apply: (bot) => { const now = getBot(bot.id); if (now && !this.closed && !this.stopped) void this.ensure(now); },
+    });
+    this.offSignIns = onSignInChange((provider) => { if (provider === "openai-codex" && !this.closed) this.helpers.changed(); });
+    this.signinCheck = signInCheck({
+      bots: () => this.members().filter((b) => b.engine === "hermes"),
+      signedIn: () => this.hermes.signedIn(),
+      check: (bot, choice, ms) => this.hermes.checkSignIn(bot, choice, ms),
+      quiet: () => this.teamQuiet(),
+    });
+    this.offExpired = () => { offFound(); offChange(); };
     this.offLogins = installLogins(this.guard);
     this.offHome = installHomeOrders((bot, origin) => {
       if (this.closed || this.stopped || this.guard.level() !== "open") return false;
@@ -233,8 +295,14 @@ export class Hq extends EventEmitter {
       catch { return false; }
     });
     const guard = this.guard;
+    this.pageHolds = (options.pageHolds ?? (process.env.LH_V3 === "1" && devAllows("BROWSER"))) ? new PageHolds() : undefined;
     this.computers = new Computers(guard, (bot, computer) => {
       if (!computer.has || computer.state === "error" || computer.state === "stopped") this.screens?.invalidate(bot);
+      // The page hold links to a ready computer's browser and lets go of one that stopped; while he has the screen,
+      // nothing in it is held.
+      const held = getBot(bot);
+      if (held && computer.has && computer.state === "ready") this.pageHolds?.watch(held); else this.pageHolds?.unwatch(bot);
+      if (!computer.has) forgetPasses(bot); else ownerControl(bot, computer.controlledBy === "owner");
       this.publish({ type: "hq_computer", bot, computer });
     }, options.screenGuard, options.screenReady);
     this.hermesSetup = { ...options.hermes, guard: new Proxy(guard, { get: (target, key) => {
@@ -304,7 +372,9 @@ export class Hq extends EventEmitter {
             await this.withBot(b.id, together, () => { ran = true; return engine.run(b, { ...input,
               ...(managed?.background ? { conversation: `lh-${b.id}-routine-${managed.job}`, instructions: input.instructions + "\nThis is separate scheduled work. Return the requested decision." } :
                 managed?.brief ? { conversation: `lh-${b.id}-brief-${managed.job}`, instructions: "This is a separate job from another bot. Use only this brief and your job card.\n" + managed.brief } :
-                { instructions: input.instructions + "\n\n" + OPEN_WORK_RULES + (details ? `\n\nDetails supplied with this request:\n${details}` : "") }),
+                // (longer work is said once, in the standing words: engines/standing.ts START_WORK; until 18 December the
+                // brain's own rule was added here on every conversation turn as well)
+                { instructions: input.instructions + (details ? `\n\nDetails supplied with this request:\n${details}` : "") }),
             }, (event) => { record.event(event); managed?.event?.(event); on(event); }, together); },
               managed?.job && !managed.background ? { ...this.pendingTurns.get(b.id)!, job_id: managed.job, given_items: managed.given_items } : undefined, lane);
             if (ran) record.end(together);
@@ -437,6 +507,12 @@ export class Hq extends EventEmitter {
       level: () => this.closed || this.stopped ? "killed" : this.guard.level(),
     });
     this.installPc();
+    // What waits for his tap from any bot (hq/needs.ts): the "needs you" layer on both apps, and its pulse when he spoke on
+    // a call and the card stays.
+    const needs = () => { if (!this.closed) this.publish({ type: "hq_needs", needs: waitingNeeds() }); };
+    const pulse = () => { if (!this.closed) this.publish({ type: "hq_needs_pulse" }); };
+    needEvents.on("changed", needs); needEvents.on("pulse", pulse);
+    this.offNeeds = () => { needEvents.off("changed", needs); needEvents.off("pulse", pulse); };
     await this.guard.state().then((s) => { this.state = s; }).catch(() => undefined);
     const lookedUp = this.options.toolboxHost === undefined;
     const host = lookedUp ? this.linkAddress() : this.options.toolboxHost;
@@ -630,6 +706,12 @@ export class Hq extends EventEmitter {
     void waiting.finally(() => { if (this.spaceReady === waiting) this.spaceReady = undefined; }).catch(() => undefined);
     return waiting;
   }
+  /** Nothing going on that the engine may not get in the way of: no call, no bot thinking, working, queued or with work,
+   *  nothing starting, the engine settled and the switch open. The quiet sign-in check and the helper watch both wait for it. */
+  private teamQuiet(): boolean {
+    return !this.closed && !this.stopped && this.guard.level() === "open" && !voiceOn() && !this.starting.size && !this.pendingTurns.size
+      && this.hermes.settled() && this.members().every((b) => { const live = this.turns.live(b.id); return live.state === "idle" && !live.queued && !live.work?.length; });
+  }
   ensure(bot: Bot) {
     // Older settings forms save first. Keep the job's arrangement until its work has ended.
     const working = [...this.workRuns.values()].find((r) => r.bot === bot.id);
@@ -672,6 +754,10 @@ export class Hq extends EventEmitter {
         }
       } finally {
         this.starting.delete(bot.id);
+        // (the team's engine ready after a start: the quiet sign-in check's first look, a few minutes on)
+        if (!this.closed && !this.starting.size && this.signinChecksOn) this.signinCheck.ready();
+        // (and a set-up made while the engine could not say whether OpenAI is signed in is looked at again: helper.ts)
+        if (!this.closed && !this.starting.size) this.helpers.changed();
         if (!this.closed) for (const member of this.members())
           void this.engineState(member).then((engine) => this.publish({ type: "hq_engine", bot: member.id, engine }));
       }
@@ -975,7 +1061,7 @@ export class Hq extends EventEmitter {
   async snapshot() {
     await this.guard.state().then((s) => { this.state = s; }).catch(() => { this.state = undefined; });
     return { on: true as const, bots: this.members().map(publicBot), live: this.turns.liveAll().filter((l) => isActive(l.bot) && !!getBot(l.bot)), safety: safetyOf(this.state),
-      guard: this.guard.guardDown() ? "down" : "up", toolbox: this.toolbox ? "up" : "off", limits: limits(), update: updateState(), access: this.pc?.switch.view() ?? null, problems: weekProblems() };
+      guard: this.guard.guardDown() ? "down" : "up", toolbox: this.toolbox ? "up" : "off", limits: limits(), update: updateState(), access: this.pc?.switch.view() ?? null, needs: waitingNeeds(), problems: weekProblems() };
   }
   async refreshSafety() {
     await this.guard.state().then((state) => { this.state = state; }).catch(() => { this.state = undefined; });
@@ -983,17 +1069,19 @@ export class Hq extends EventEmitter {
   }
   trialState() { return { probe: this.state?.probe ?? null, toolboxAddress: this.toolbox?.baseUrl ?? null }; }
   async engineState(bot: Bot): Promise<HqEngine> {
-    let signedIn: Record<string, boolean> = {};
-    if (bot.engine === "hermes" && this.guard.level() === "open") signedIn = await this.hermes.signedIn().catch(() => ({}));
+    let signedIn: Record<string, boolean> = {}, expired: HqEngine["expired"] = [];
+    // (a sign-in a real turn found expired is not signed in, whatever the engine's flag says: engines/signins.ts)
+    if (bot.engine === "hermes" && this.guard.level() === "open") ({ signedIn, expired } = withExpiry(await this.hermes.signedIn().catch(() => ({}))));
     const ready = await (this.options.engine ?? (bot.engine === "hermes" ? this.hermes : new BuiltinEngine({ guard: this.guard }))).ready(bot);
     // (the space's address still being looked for: starting, in the words a request is answered with)
     const waiting = this.linkWait && !ready.ok && this.guard.level() === "open" ? this.notStartable(bot) : null;
     const starting = !!waiting || bot.engine === "hermes" && this.guard.level() === "open" && this.starting.has(bot.id) && !ready.ok && ready.reason === "engine_down";
     const computer = this.computers.get(bot);
-    if (bot.computer && computer.state === "error") return { status: "error", why: computer.why, version: HERMES_VERSION, primary: bot.primary, fallbacks: bot.fallbacks, signedIn, limits: [], usage: this.turns.usage(bot.id) };
+    const marked = expired?.length ? { expired } : {};
+    if (bot.computer && computer.state === "error") return { status: "error", why: computer.why, version: HERMES_VERSION, primary: bot.primary, fallbacks: bot.fallbacks, signedIn, ...marked, limits: [], usage: this.turns.usage(bot.id) };
     return { status: starting ? "starting" : ready.ok ? "ready" : ready.reason === "not_signed_in" ? "not_signed_in" : ready.reason === "stopped" ? "stopped" : "error",
       why: waiting ?? (starting ? "The team is starting. Wait a moment." : ready.why ?? ""), version: bot.engine === "hermes" ? HERMES_VERSION : "built-in", primary: bot.primary, fallbacks: bot.fallbacks,
-      signedIn, limits: limits().filter((l) => l.bot === bot.id), usage: this.turns.usage(bot.id) };
+      signedIn, ...marked, limits: limits().filter((l) => l.bot === bot.id), usage: this.turns.usage(bot.id) };
   }
   async subscriptions() {
     const subscriptions = await this.hermes.subscriptions().catch(() => ([
@@ -1155,7 +1243,7 @@ export class Hq extends EventEmitter {
         run.controller.signal.addEventListener("abort", passOn, { once: true });
         await this.withBot(botId, stopTurn.signal, () => { ran = true; return base.run(current, {
           text: step ? "The owner added to this job while you worked (above). Take it in, then give the finished result." : spec.brief,
-          instructions, conversation, choice: asked, lane,
+          instructions, conversation, choice: asked, lane, jobMs: lim.ms,
         }, (e) => {
           record.event(e);
           const stepLabel = e.type === "tool" ? workSteps?.tool({ ...e, id: `${step}:${e.id}` }) : undefined;
@@ -1183,10 +1271,11 @@ export class Hq extends EventEmitter {
             if (!run.test) addUsage(botId, e.engine.provider, e.input, e.output, new Date());
             if (run.total >= tokenLimit) { heldLimit = `I stopped at this job's usage limit (about ${Math.round(tokenLimit / 1_000_000)} million tokens).`; stopAt("usage"); }
           }
-          if (e.type === "done") { text = e.text.replace(/\s*\[MORE\]\s*$/, ""); choice = e.engine; ended = true; }
+          if (e.type === "done") { text = withoutMedia(e.text.replace(/\s*\[MORE\]\s*$/, "")); choice = e.engine; ended = true; }
           if (e.type === "failed" && hurried && !run.controller.signal.aborted) ended = true; // stopped for "now": the next turn answers
           else if (e.type === "failed") {
-            failure = e.reason === "limit" ? limitSentence({ resets: e.resetsAt ?? null }).replace("Claude plan", `${current.primary.provider === "anthropic" ? "Claude" : "OpenAI"} plan`) : e.reason === "not_signed_in" ? "Sign in to this bot's subscription on the PC before asking it to work."
+            // (a sign-in: the same sentence as a conversation turn's, turns/index.ts)
+            failure = e.reason === "limit" ? limitSentence({ resets: e.resetsAt ?? null }).replace("Claude plan", `${current.primary.provider === "anthropic" ? "Claude" : "OpenAI"} plan`) : e.reason === "not_signed_in" ? signInSentence(current.name, e.provider ?? current.primary.provider)
               : e.reason === "engine_down" && this.notStartable(current) || e.message || "The work could not finish.";
             ended = true;
           }
@@ -1258,13 +1347,15 @@ export class Hq extends EventEmitter {
     if (toolbox) { toolbox.server.closeAllConnections(); await toolbox.close().catch(() => undefined); }
   }
   async close() {
+    this.pageHolds?.close();
     this.offLooks();
     this.offHome();
     this.offWays();
     this.offModels();
+    this.offExpired(); this.signinCheck.close(); this.offSignIns(); this.helpers.close();
     this.offLogins();
     this.closed = true; this.offGuard(); this.offTeam?.(); this.offProactive?.(); this.offBringIn?.(); setTaskSwitch(null);
-    this.pc?.close(); this.pc = undefined;
+    this.pc?.close(); this.pc = undefined; this.offNeeds?.();
     await connectionsService().close();
     await this.emergencyStop();
     this.offWeb?.();

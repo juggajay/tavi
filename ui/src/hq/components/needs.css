@@ -1,0 +1,22 @@
+/* "Needs you" on the PC app (NeedsLayer.tsx): a quiet band at the top of the window, in its flow, so the window's parts
+   move down below it; what opens over the whole window (settings, Subscriptions, dialogs, the large viewer) starts below
+   it. In the browser's full screen it is a card at the top of that. */
+.needs-layer { position:relative; z-index:400; flex-shrink:0; display:flex; align-items:center; gap:12px; padding:8px 16px 8px 14px; background:var(--raised); color:var(--ink); border-bottom:1px solid var(--line); box-shadow:inset 4px 0 0 var(--color-primary, #b74717); font-size:14px; line-height:1.4; }
+.needs-layer.is-hands { box-shadow:inset 4px 0 0 var(--bad, #b02c43); }
+.needs-layer__face { flex:none; display:grid; place-items:center; }
+.needs-layer__words { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+.needs-layer__words small { font-size:12px; font-weight:500; color:var(--ink-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.needs-layer__line { margin:0; font-size:14px; font-weight:500; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.needs-layer__error { margin:2px 0 0; font-size:13px; }
+.needs-layer__acts { flex:none; display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:6px; max-width:60%; }
+.needs-layer__page { text-decoration:underline; text-underline-offset:3px; }
+.needs-layer__nav { flex:none; display:flex; align-items:center; gap:2px; padding-left:8px; border-left:1px solid var(--line); font-size:13px; color:var(--ink-2); font-variant-numeric:tabular-nums; }
+.needs-layer__nav .icon-btn { width:28px; height:28px; font-size:18px; }
+/* what opens over the whole window starts below the band */
+:root .app-settings, :root .modal-root, :root .viewer { top:var(--needs-bottom, 0px); }
+/* in the browser's full screen (a page or model made full screen): a card at the top of it */
+.needs-layer.is-floating { position:fixed; top:12px; left:50%; transform:translateX(-50%); width:min(760px, calc(100vw - 32px)); border:1px solid var(--line); border-radius:14px; box-shadow:inset 4px 0 0 var(--color-primary, #b74717), 0 12px 32px #0000002e; }
+/* he spoke on a call and the card stays: a short ring so he can find it */
+.needs-layer.is-pulsing { animation:needs-layer-pulse 1.6s ease-out; }
+@keyframes needs-layer-pulse { 0%,100% { background:var(--raised); } 25%,60% { background:var(--accent-soft, #f2d8c7); } }
+@media (prefers-reduced-motion: reduce) { .needs-layer.is-pulsing { animation:none; background:var(--accent-soft, #f2d8c7); } }

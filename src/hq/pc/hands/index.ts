@@ -78,7 +78,7 @@ const isOut = (u: Use | Out): u is Out => "content" in u;
 
 /** A refusal that matters to him goes in his record too. */
 function refused(ctx: TurnCtx, g: Grant, name: string, stop: Stop): Out {
-  const why = W.RECORD_WHY[stop.code];
+  const why = W.recordWhy(stop.code);
   if (why && stop.code !== "closed" && stop.code !== "turn") pcAccess().note(g, ctx, name, "refused", `Refused: ${why}`).done(false);
   return refuse(stop.words);
 }
@@ -89,7 +89,7 @@ function stopOf(ctx: TurnCtx, s: HandsSession, r: Reply, fallback: string): Stop
   if (stop.code === "dead") { const now = s.stopWhy(ctx, false); if (now) return now; }
   return stop.words ? stop : { code: stop.code, words: fallback };
 }
-const recordStop = (stop: Stop) => (W.RECORD_WHY[stop.code] ? `Refused: ${W.RECORD_WHY[stop.code]}` : "It could not be done");
+const recordStop = (stop: Stop) => { const why = W.recordWhy(stop.code); return why ? `Refused: ${why}` : "It could not be done"; };
 
 type Shot = { jpeg: string; text: string };
 /** A picture of a screen, or of part of it, with the words that go with it. */
@@ -343,7 +343,7 @@ export const pcHandsTools: PcTools = (ctx) => {
         } finally { s.setDriving(false); }
         const into = W.titleWords(win?.title);
         if (stop) {
-          const why = W.RECORD_WHY[stop.code] ?? "it could not go on";
+          const why = W.recordWhy(stop.code) ?? "it could not go on";
           line.done(false, typed ? `Typed ${typed} of ${characters(total)} into ${into}, then stopped: ${why}` : `Refused: ${why}`);
           return refuse(typed ? `Typed ${typed} of ${characters(total)} into ${into}, then stopped. ${stop.words}` : stop.words);
         }
@@ -375,7 +375,7 @@ export const pcHandsTools: PcTools = (ctx) => {
         } finally { s.setDriving(false); }
         const into = W.titleWords(win?.title);
         if (stop) {
-          const why = W.RECORD_WHY[stop.code] ?? "it could not go on";
+          const why = W.recordWhy(stop.code) ?? "it could not go on";
           line.done(false, pressed ? `Pressed ${keysWords(combos.slice(0, pressed))} in ${into}, then stopped: ${why}` : `Refused: ${why}`);
           return refuse(pressed ? `Pressed ${keysWords(combos.slice(0, pressed))} in ${into}, then stopped. ${stop.words}` : stop.words);
         }

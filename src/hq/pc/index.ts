@@ -8,6 +8,8 @@ import { ownersOwnRequest, startedBeforeOwnerAsked } from "../toolbox/turns.js";
 import type { Level, PcTools } from "./contract.js";
 import { pcSwitch, type AskEnd } from "./access.js";
 import { CLOSED_RULES, NOT_HIS, OLD_WORK, openWhat, timeLeft } from "./words.js";
+import { whereShown } from "../needs.js";
+import { whereWords } from "../../shared/needs.js";
 import { pcFileTools } from "./files/index.js";
 import { pcRunTools } from "./run/index.js";
 import { pcHands } from "./cua/index.js";
@@ -35,7 +37,9 @@ function switchTools(ctx: TurnCtx) {
           return reply("Closed. Access to his PC is closed now. Tell him in a few words.");
         }
         if (!mine) return reply(`Access to his PC is closed for you. ${CLOSED_RULES}`);
-        const took = s!.hands.ownerHasControl ? " He has taken the mouse and keyboard: stop, say where you were, and wait." : "";
+        // (where Hand back is up for him, so a bot never says it is in front of him when no app has it up)
+        const back = whereWords(whereShown(`hands-${mine.id}`));
+        const took = s!.hands.ownerHasControl ? ` He has taken the mouse and keyboard: stop, say where you were, and wait. ${back ? `Hand back is up ${back} now.` : "No app of his has Hand back up yet; it appears when he opens Tavi."}` : "";
         return reply(`Access to his PC is open for you, ${openFor(mine.level, mine.until, mine.finishing)}. He opened it with his PIN, for what he asks in his own messages.${took}`);
       },
     ),
@@ -44,7 +48,7 @@ function switchTools(ctx: TurnCtx) {
       "Ask the owner to open access to his PC for you, when he asked for something there and access is closed. Access is " +
         "all or nothing: he opens all of it (files, commands, his screen, mouse and keyboard) or none, so there is nothing " +
         "to choose; just say why in one plain sentence he will read. It shows on his screens with Open and No, and waits up " +
-        "to two minutes for his answer. Only in a request he made himself; never on a routine or a quiet look.",
+        "to five minutes for his answer. Only in a request he made himself; never on a routine or a quiet look.",
       {
         level: z.number().int().min(1).max(3).optional().describe("Not needed: he opens all of it whatever this says"),
         minutes: z.union([z.literal(15), z.literal(60)]).optional().describe("How long: 15 or 60 minutes (he can choose otherwise)"),
@@ -65,9 +69,13 @@ function switchTools(ctx: TurnCtx) {
             : reply(`He opened access for you, ${openFor(now.level, now.until)}. Do only what that allows, and tell him what needs more.`);
           return reply("Access opened and closed again before you could use it. Nothing was done. Tell him.", true);
         }
+        // Whether the ask was ever up on an app of his: a bot never says he saw it when no app had it up.
+        const seen = s.askWasShown() ? "" : " No app of his had the ask up, so it was never in front of him.";
         const why: Record<Exclude<AskEnd, "opened">, string> = {
           declined: "He said no, so his PC stays closed. Nothing was done. Tell him plainly what you could not do.",
-          timeout: "He did not answer within two minutes, so his PC stays closed. Nothing was done. Tell him what you need; he can open access from the shield on either app.",
+          timeout: `He did not answer within five minutes, so his PC stays closed. Nothing was done.${seen} Tell him what you need; he can open access from the shield on either app.`,
+          "moved-on": "He sent you a new message while the ask was waiting, so it closed. He did not say no, and his PC stays closed. Nothing was done. His new message comes next; he can ask for it again.",
+          spoken: "On the call he said no, or asked for something else, while the ask was waiting, so it closed and his PC stays closed. Nothing was done. His words come next.",
           replaced: "Another ask took its place before he answered. Nothing was done.",
           ended: "This request ended before he answered. Nothing was done.",
           safety: "The safety switch was used while he was being asked, so his PC stays closed. Only he can switch it back on. Nothing was done.",

@@ -1,4 +1,5 @@
 import "../isolate.js";
+import { messageOf, sentWords } from "../fake-hermes.js";
 import assert from "node:assert/strict";
 import { mock } from "node:test";
 import { rig, until } from "./hq-api-fixture.test.js";
@@ -76,11 +77,11 @@ try {
   ctx.test = false;
   r.gateway.options.firstDelayMs = 80;
   r.hq.ask("tim", { text: "First queued choice", via: "typed", origin: null, test: true });
-  await until(() => r.gateway.requests.some((q) => q.body.input === "First queued choice"));
+  await until(() => r.gateway.requests.some((q) => messageOf(q.body) === "First queued choice"));
   r.hq.ask("tim", { text: "Second queued choice", via: "typed", origin: null, test: true });
   await call("set_engine", { ...input, model: "astra", effort: "high" });
   await until(() => r.hq.turns.live("tim").state === "idle");
-  const second = r.gateway.requests.find((q) => q.body.input === "Second queued choice")!;
+  const second = r.gateway.requests.find((q) => messageOf(q.body) === "Second queued choice")!;
   assert.equal(second.body.model, "gpt-6-astra", "a waiting message takes the choice held when its turn starts");
   assert.deepEqual(second.body.model_options, { reasoning_effort: "high" });
   const options = readEngineOptions({ providers: [{ id: "anthropic", authenticated: true }], models: { anthropic: [{ id: "claude-opus-5-5" }] } });

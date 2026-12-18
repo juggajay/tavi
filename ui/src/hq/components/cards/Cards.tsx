@@ -2,7 +2,7 @@
 import { useState } from "react";
 import type { Approval } from "../../../../../src/shared/protocol";
 import type { Row } from "../../types";
-import { useStore, sendSocket } from "../../store";
+import { useStore, sendSocket, set } from "../../store";
 type Card = Extract<Row["body"], { kind: "card" }>;
 function revisedApproval(original: Approval, requestId: string, edit: { subject: string; body: string }) {
   let stop: () => void;
@@ -25,7 +25,7 @@ function revisedApproval(original: Approval, requestId: string, edit: { subject:
   return { promise, cancel: () => { stop(); clearTimeout(timer); } };
 }
 export function ApprovalCard({ card }: { card: Card }) {
-  const approvals = useStore(s => s.approvals);
+  const approvals = useStore(s => s.approvals), decided = useStore(s => s.decided);
   const items = useStore(s => s.items);
   const direct = approvals[card.ref];
   const approval = direct ?? Object.values(approvals).find(a => a.item_id === card.ref);
@@ -41,7 +41,8 @@ export function ApprovalCard({ card }: { card: Card }) {
   const email = approval?.kind === "email" || payload?.operation === "email.send";
   const subjectValue = subject ?? approval?.subject ?? payload?.subject ?? "";
   const bodyValue = body ?? approval?.body ?? payload?.body ?? "";
-  const sent = !!approval && sentFor === approval.id;
+  // (answered here, or from the "needs you" layer: NeedsLayer.tsx)
+  const sent = !!approval && (sentFor === approval.id || !!decided[approval.id]);
   const decide = async (decision: "approve" | "reject", task = false) => {
     if (!approval || busy || sent) return;
     setBusy(true); setError(null);
@@ -54,7 +55,7 @@ export function ApprovalCard({ card }: { card: Card }) {
         finally { next.cancel(); }
       }
       sendSocket({ type: "decide", id: current.id, nonce: current.nonce, decision, ...(task && current.task ? { scope: "task" as const } : {}) });
-      setSentFor(current.id);
+      setSentFor(current.id); set(s => ({ decided: { ...s.decided, [current.id]: true } }));
     } catch (err) { setError(err instanceof Error ? err.message : "Nothing was sent. Please try again."); }
     finally { setBusy(false); }
   };

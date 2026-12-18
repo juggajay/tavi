@@ -25,6 +25,17 @@ export function Composer({ bot, running, chip }: { bot: TeamBot; running: boolea
   useEffect(() => () => { voice.current?.destroy(); set({ call: null }); }, [bot.id]);
   useEffect(() => { if (safety !== "open") { voice.current?.end(); set({ call: null }); } }, [safety]);
   useEffect(() => { const closed = (e: Event) => { if (voice.current?.on) voice.current.end((e as CustomEvent<string>).detail || undefined); }; addEventListener("tavi:call-closed", closed); return () => removeEventListener("tavi:call-closed", closed); }, []);
+  // Telling voices apart on this call (src/voices/voices.ts): a copy of the call's microphone goes to the PC, once asked.
+  useEffect(() => {
+    let off: (() => void) | undefined, turn = 0;
+    const changed = (e: Event) => {
+      const { on, key } = (e as CustomEvent<{ on: boolean; key: string }>).detail, mine = ++turn, mic = voice.current?.mic, context = voice.current?.audioContext;
+      off?.(); off = undefined;
+      if (on && key && mic && context && voice.current?.on) void import("../../shared/voices").then(v => { if (mine === turn) off = v.sendVoices(mic, context, key); }).catch(() => {});
+    };
+    addEventListener("tavi:voices", changed);
+    return () => { removeEventListener("tavi:voices", changed); turn++; off?.(); };
+  }, []);
   useEffect(() => { if (!chatBusy) voice.current?.brainDone(); }, [chatBusy]);
   useEffect(() => { drafts.set(bot.id, text); }, [bot.id, text]);
   useLayoutEffect(() => { if (input.current) { input.current.style.height = "0px"; input.current.style.height = `${Math.min(200, input.current.scrollHeight)}px`; } }, [text]);

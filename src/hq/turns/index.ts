@@ -1,7 +1,7 @@
 // Chat requests take turns per bot. Longer work has its own queue in HQ.
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
-import type { Bot, Engine, EngineChoice, EngineEvent, FailReason, Live, Row, RowBody, SafetyLevel } from "../contract.js";
+import type { Bot, Engine, EngineChoice, EngineEvent, FailReason, Live, Row, RowBody, SafetyLevel, TurnInput } from "../contract.js";
 import type { Origin } from "../../shared/protocol.js";
 import { appendRow, dropRow, rewriteRow, rowsOf, type DroppedRow, type RowOptions } from "../rows.js";
 import { buildContext } from "../../brain/context.js";
@@ -12,7 +12,8 @@ import { limitIn, limitSentence, noteMissedForLimit } from "../../brain/limit.js
 import { audit, logConversation, type Channel } from "../../store/log.js";
 import { db } from "../../store/db.js";
 import { bus } from "../../events.js";
-import { onBrokerEvent, type BrokerEvent, type Outcome } from "../../broker/broker.js";
+import { onBrokerEvent, type ApprovalView, type BrokerEvent, type Outcome } from "../../broker/broker.js";
+import { needSource, needsChanged, ownerMovedOnNeeds } from "../needs.js";
 import { addUsage, usageOf } from "./usage.js";
 import { ourToolName } from "../toolbox/config.js";
 /** Looking up a tool (toolbox/core.ts) is not a step of the work: no step row, as for the engine's own tool search. */
@@ -24,6 +25,8 @@ import { laneReason } from "../toolbox/lanes.js";
 import { noteRequester, forgetRequester } from "./requester.js";
 import { asksToThinkHarder, forgetDeeper, noteDeeper, turnChoice } from "./effort.js";
 import { dropJobAllows, endJobAllow, ownerMovedOn, waitingForEngine } from "../engines/approvals.js";
+import { signInSentence } from "../engines/signins.js";
+import { withoutMedia } from "./media.js";
 
 export type TurnDeps = {
   engineFor(bot: Bot): Engine;
@@ -89,7 +92,8 @@ type Active = { job: Job; abort: AbortController; safety: boolean };
 type Lane = { queue: Job[]; active?: Active; live: Live; draining: boolean };
 /** row: the card in the conversation; none for one his yes for the whole task covered (broker.ts TaskWide), whose
  *  result still reaches the bot. */
-type Approval = { job: Job; row: Row | null; settled: boolean; title?: string };
+/** view, at: a card waiting for his tap, for the "needs you" layer (hq/needs.ts). */
+type Approval = { job: Job; row: Row | null; settled: boolean; title?: string; view?: ApprovalView; at?: number };
 const providerName = (p: EngineChoice["provider"]) => p === "anthropic" ? "Claude" : p === "openrouter" ? "OpenRouter" : "OpenAI";
 /** "[a photo]", "[3 photos]": his photos in a line of the recent conversation, or his whole message when it had no words. */
 const photoWords = (photos?: string[]) => photos?.length ? `[${photos.length === 1 ? "a photo" : `${photos.length} photos`}]` : "";
@@ -148,12 +152,17 @@ export class TurnQueues extends EventEmitter<Events> {
   private closed = false;
   private lastLevel: SafetyLevel;
   private unsubscribe: () => void;
+  private offNeeds: () => void;
   private now: () => Date;
   constructor(private deps: TurnDeps) {
     super();
     this.now = deps.now ?? (() => new Date());
     this.lastLevel = deps.level();
     this.unsubscribe = onBrokerEvent((event) => this.broker(event));
+    // Tavi's own approvals waiting in a bot's conversation are in the "needs you" layer on both apps, answered as before.
+    this.offNeeds = needSource("approval", () => [...this.approvals.values()].filter((a) => !a.settled && a.row && a.view).map((a) => ({
+      id: a.view!.id, kind: "approval" as const, bot: a.job.bot.id, botName: a.job.bot.name, line: a.view!.subject || "Waiting for your tap", at: a.at ?? 0,
+      approval: { nonce: a.view!.nonce, ...(a.view!.task ? { task: a.view!.task } : {}) } })));
     bus.on("item", this.item);
     this.restore();
   }
@@ -336,7 +345,8 @@ export class TurnQueues extends EventEmitter<Events> {
     // His own new words while this bot's turn waits on a command card of his conversation: the card closes as "You moved
     // on" (engines/approvals.ts), so his message is not held behind it for the engine's ten minutes. (On a call, words
     // said while the bot works stop that turn and start one with all his words: the card has closed with it already.)
-    if (lane.active && owner && !ask.test && !ask.background && !ask.byApp && ask.question === undefined && ["typed", "voice", "siri"].includes(ask.via)) ownerMovedOn(botId);
+    // So does a bot's ask to open his PC from the turn that is running (pc/access.ts): his new message is not held for it.
+    if (lane.active && owner && !ask.test && !ask.background && !ask.byApp && ask.question === undefined && ["typed", "voice", "siri"].includes(ask.via)) { ownerMovedOn(botId); ownerMovedOnNeeds(botId); }
     this.startDrain(botId);
     return { job_id: id, position };
   }
@@ -420,7 +430,10 @@ export class TurnQueues extends EventEmitter<Events> {
     if (spoken !== full) audit("voice", "spoken.shortened", job.id, { bot: job.bot.id, via: job.ask.via, shortened: true, full_chars: text.length, spoken_chars: spoken.length });
     return { ok, text, spoken, ...(failed ? { failed } : {}) };
   }
-  private instructions(job: Job) {
+  private instructions(job: Job) { return this.turnWords(job).text; }
+  /** The turn's own words, and the recent conversation in them line by line with the rows they came from (an engine that
+   *  keeps the conversation gives a session only the lines it has not seen: engines/turn-words.ts). */
+  private turnWords(job: Job): { text: string; recent: NonNullable<TurnInput["recent"]> } {
     const a = job.ask;
     const how = a.background || a.via === "routine" ? "This is a routine with nobody listening."
       : a.from === "system" ? "This is a system update about this bot's work."
@@ -429,17 +442,21 @@ export class TurnQueues extends EventEmitter<Events> {
       : a.via === "bot" ? `This message is from ${a.who ?? "another bot"}.` : "The owner typed this on the phone.";
     const messages = a.test ? [] : this.conversationMessages(job.bot);
     const recent = a.question !== undefined ? messages.slice(-17) : messages.filter(r => r.seq !== job.contextSeq).slice(-16);
-    return [
+    const rows = recent.map((r) => ({ seq: r.seq, line: r.body.kind === "message" ? `${r.body.who ?? r.body.from}: ${[r.body.text, photoWords(r.body.photos)].filter(Boolean).join(" ")}` : "" }));
+    const block = `Recent conversation:\n${rows.map((r) => r.line).join("\n")}`;
+    const text = [
       `Context:\n${buildContext(askWords(a), a.onScreen, { background: a.background || a.via === "routine", bot: job.bot.id, given_items: a.given_items })}`,
       `You are ${job.bot.name}, one of the owner's team of bots. Your role: ${job.bot.role}.`,
       how,
-      `Recent conversation:\n${recent.map((r) => r.body.kind === "message" ? `${r.body.who ?? r.body.from}: ${[r.body.text, photoWords(r.body.photos)].filter(Boolean).join(" ")}` : "").join("\n")}`,
+      block,
       `Current work:\n${(this.live(job.bot.id).work ?? []).map((w) => `${w.title}: ${w.state}; ${w.doing ?? "waiting to start"}; ${w.steps} steps`).join("\n") || "Nothing running."}`,
       ...(a.via === "voice" || a.via === "siri" ? [SPOKEN_AFTER_HANDOVER] : []),
       ...(asWritten(a) ? [AS_WRITTEN] : []),
       ...(a.images?.length ? [`Sent with this message: ${a.images.length} ${a.images.length === 1 ? "picture" : "pictures"}. Look at them before answering about them.`] : []),
       ...(a.question !== undefined ? [a.question] : []),
     ].join("\n\n");
+    // (his own message is this turn's input: with a question, the line that asks is in the recent words instead)
+    return { text, recent: { block, rows, ...(a.question === undefined && job.contextSeq ? { own: job.contextSeq } : {}) } };
   }
   quietInstructions(bot: Bot, text: string) {
     return this.instructions({ id: "quiet", bot, hops: 0, rows: { test: true }, ask: {
@@ -472,7 +489,7 @@ export class TurnQueues extends EventEmitter<Events> {
       return finish(this.result(job, false, text, "stopped"));
     }
     let answer: Row | undefined;
-    let text = "";
+    let text = "", written = ""; // (written: as the engine wrote it; text: as he sees it, media.ts)
     let lastFlush = -Infinity;
     let choice = bot.primary;
     let terminal: Extract<EngineEvent, { type: "done" | "failed" }> | undefined;
@@ -499,7 +516,7 @@ export class TurnQueues extends EventEmitter<Events> {
       switch (e.type) {
         case "draft": early?.text(e.delta); break;
         case "text":
-          text += e.delta;
+          written += e.delta; text = withoutMedia(written);
           this.update(bot.id, { state: this.waiting(bot.id) ? "waiting_for_owner" : "working" });
           if (this.now().getTime() - lastFlush >= 150) flush();
           break;
@@ -527,7 +544,7 @@ export class TurnQueues extends EventEmitter<Events> {
           // A switch of subscription arrives whole; a bot's own words arrive a few letters at a time.
           { const line = switched(e.text) ? e.text : inWords(said, e.text); if (line) this.update(bot.id, { doing: line }); }
           if (switched(e.text)) {
-            this.add(job, { kind: "notice", tone: "info", text: e.text });
+            if (!e.quiet) this.add(job, { kind: "notice", tone: "info", text: e.text });
             const target = e.text.split(/\b(?:with|to|using)\b/i).at(-1) ?? "";
             choice = [bot.primary, ...bot.fallbacks].find((c) => target.toLowerCase().includes(providerName(c.provider).toLowerCase())) ?? choice;
           }
@@ -538,12 +555,12 @@ export class TurnQueues extends EventEmitter<Events> {
           ask.onUsage?.(used);
           if (!ask.test) addUsage(bot.id, e.engine.provider, e.input, e.output, this.now());
           break;
-        case "done": choice = e.engine; text = e.text; terminal = e; break;
+        case "done": choice = e.engine; text = withoutMedia(e.text); terminal = e; break;
         case "failed": terminal = e; break;
       }
     };
     try {
-      const instructions = this.instructions(job);
+      const { text: instructions, recent } = this.turnWords(job);
       const engine = level === "walled" ? this.deps.chatOnlyEngine() : this.deps.engineFor(bot);
       noteRequester(job.id, (!ask.from || ask.from === "owner") && ["typed", "voice", "siri"].includes(ask.via), !!ask.byApp);
       // His own line in his conversation with the bot (typed, spoken or Siri; not a routine, a quiet look, a question
@@ -564,7 +581,7 @@ export class TurnQueues extends EventEmitter<Events> {
       const images = sent?.images.length ? [...(ask.images ?? []), ...sent.images] : ask.images;
       // His photos that travel with this message (his spoken words too) are shown with it in his conversation.
       if (sent?.photos?.length) this.showPhotos(job, sent.photos);
-      if (!active.abort.signal.aborted) await engine.run(bot, { text: askWords(ask), images, instructions: sent?.images.length ? `${instructions}\n\n${sent.words}` : instructions, conversation, choice: turnChoice(bot, { own, deeper }), ...(own ? { own: true } : {}), ...(deeper ? { deeper: true } : {}), ...(ask.via === "voice" && !ask.background && (!ask.from || ask.from === "owner") ? { call: true } : {}) }, event, active.abort.signal);
+      if (!active.abort.signal.aborted) await engine.run(bot, { text: askWords(ask), images, instructions: sent?.images.length ? `${instructions}\n\n${sent.words}` : instructions, recent, conversation, choice: turnChoice(bot, { own, deeper }), ...(own ? { own: true } : {}), ...(deeper ? { deeper: true } : {}), ...(ask.via === "voice" && !ask.background && (!ask.from || ask.from === "owner") ? { call: true } : {}) }, event, active.abort.signal);
       if (sent?.ids.length && (terminal as { type?: string } | undefined)?.type === "done") this.deps.picturesGiven?.(conversation, sent.ids);
       if (active.abort.signal.aborted) terminal = { type: "failed", reason: "stopped", message: "" };
       terminal ??= { type: "failed", reason: "engine_down", message: "" };
@@ -608,7 +625,8 @@ export class TurnQueues extends EventEmitter<Events> {
     const plan = providerName(choice.provider);
     let message: string;
     switch (failure.reason) {
-      case "not_signed_in": message = `${bot.name} isn't signed in to ${plan} yet. Sign in from the bot's Engine panel on the desktop app.`; break;
+      // (the same sentence for a piece of work, hq.ts, and so the same by voice, on the phone and on the PC)
+      case "not_signed_in": message = signInSentence(bot.name, ("provider" in failure && failure.provider) || choice.provider); break;
       case "limit": {
         const lim = { resets: ("resetsAt" in failure ? failure.resetsAt : null) ?? limitIn(failure.message)?.resets ?? null };
         message = limitSentence(lim, this.now()).replace("Claude plan", `${plan} plan`);
@@ -657,7 +675,8 @@ export class TurnQueues extends EventEmitter<Events> {
         }
       }
       const row = this.add(job, { kind: "card", card: "approval", ref: id, title: event.approval.subject || "Waiting for your tap", state: "waiting" });
-      this.approvals.set(id, { job, row, settled: false });
+      this.approvals.set(id, { job, row, settled: false, view: event.approval, at: this.now().getTime() });
+      needsChanged();
       this.update(job.bot.id, { state: "waiting_for_owner", doing: "Waiting for your tap", waitingSince: this.lane(job.bot.id).live.waitingSince ?? this.now().toISOString() });
       return;
     }
@@ -681,6 +700,7 @@ export class TurnQueues extends EventEmitter<Events> {
     } catch (error) { db.exec("ROLLBACK TO settle_turn_approval; RELEASE settle_turn_approval"); throw error; }
     approval.settled = true;
     this.approvals.delete(id);
+    needsChanged();
     const job = approval.job;
     if (!this.waiting(job.bot.id)) this.update(job.bot.id, { waitingSince: null, ...(this.lane(job.bot.id).active || this.lane(job.bot.id).queue.length ? {} : { state: "idle", doing: null }) });
     if (this.lanes.get(job.bot.id)?.active?.job !== job && ![...this.approvals.values()].some((a) => a.job === job && !a.settled)) this.jobs.delete(job.id);
@@ -790,6 +810,7 @@ export class TurnQueues extends EventEmitter<Events> {
       try { job.ask.onDone?.(this.result(job, false, "The app closed before this request started. Your message is kept.", "stopped")); } catch {}
     }
     this.unsubscribe();
+    this.offNeeds();
     bus.off("item", this.item);
     await Promise.all([...this.lanes.values()].map(async (lane) => {
       while (lane.draining) await new Promise((resolve) => setTimeout(resolve, 1));

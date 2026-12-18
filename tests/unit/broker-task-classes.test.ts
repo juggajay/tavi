@@ -24,6 +24,7 @@ try {
   assert.deepEqual(named, {
     "brain.start": null, "brain.answer": null,                        // spends money (US dollars)
     "home.order": null, "home.settings": null,                         // orders; widens what may be spent
+    "browser.order": null,                                              // an order at any other shop, in a bot's browser: his tap each time
     "connection.change": null,                                          // a change in an outside service, as him
     "drawing.bring_in": "drawings brought in",
     "team.about": null, "team.card.*": null, "team.computer.*": null,     // what the bots may do, beyond the task

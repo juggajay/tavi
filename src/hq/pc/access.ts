@@ -23,17 +23,21 @@ import { cuaPathOk } from "./cua/child.js";
 import { cuaFor } from "./cua/session.js";
 import * as record from "./record.js";
 import { askWords, type Minutes } from "./words.js";
+import { needHandlers, needSource, needsChanged, wasShown, whereShown } from "../needs.js";
+import type { Need } from "../../shared/needs.js";
 
 export type Hands = { driving: boolean; ownerHasControl: boolean; locked: boolean };
-/** A bot asking him to open access (pc_ask_for_access), shown in the band on both apps with Open and No. Open opens all
- *  of it (level 3, as every ask is now); level stays for the record and code. */
+/** A bot asking him to open access (pc_ask_for_access), on the card at the top of both apps with Open and No. Open
+ *  opens all of it (level 3, as every ask is now); level stays for the record and code. */
 export type Asked = { id: string; bot: string; level: Level; minutes: Minutes; why: string; at: number };
 /** What both apps are told (hq_access, and the state's access): never a PIN, never anything a bot could use. */
 export type AccessView = { grant: Grant | null; asked: Asked | null; hands: Hands; pinSet: boolean; recorded: number; left: number | null;
   /** Which hands a bot has while access is open (pc.hands, in effect), and whether Cua Driver is set up and found, for
    *  the band's line that moving the mouse does not stop Cua Driver's hands. */
   handsMode: "tavi" | "cua" | "both"; cuaReady: boolean };
-export type AskEnd = "opened" | "declined" | "timeout" | "ended" | "replaced" | "safety";
+/** moved-on: he sent the bot a new message of his own while it waited; spoken: on a call the voice passed on his words
+ *  (a no, or something else) while it waited (gateway/voiceCall.ts). Neither opens anything. */
+export type AskEnd = "opened" | "declined" | "timeout" | "ended" | "replaced" | "safety" | "moved-on" | "spoken";
 
 export type SwitchDeps = {
   now(): number;
@@ -57,8 +61,8 @@ export type SwitchDeps = {
 /** Lasting the task: how often it looks whether his task is done, and the most it may run on past his chosen time. */
 export const finishTimes = { pollMs: 1_000, maxMs: 30 * 60_000 };
 
-/** Tests move these; nothing else does. */
-export const askTimes = { waitMs: 120_000, pollMs: 500 };
+/** Tests move these; nothing else does. Five minutes (18 December 2026: two minutes ran out while he looked for the card). */
+export const askTimes = { waitMs: 300_000, pollMs: 500 };
 const idle: Hands = { driving: false, ownerHasControl: false, locked: false };
 const clean = (words: string, max: number) => words.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 
@@ -67,11 +71,15 @@ export class PcSwitch implements PcAccess {
   private cancelTimer?: () => void;
   private closers = new Set<(g: Grant, why: Closed) => void>();
   private openers = new Set<(g: Grant) => void>();
-  private waiting: { id: string; end: (why: AskEnd) => void } | null = null;
+  private waiting: { id: string; end: (why: AskEnd) => void; mine: boolean } | null = null;
+  /** Whether the last ask that ended was ever up on an app of his (hq/needs.ts), for the bot's words. */
+  private lastAsk: { id: string; shown: boolean } | null = null;
   private lines = 0;
   /** Its time ran out while these requests of his were running: open for them only, until cap at the latest. */
   private finishing: { held: Set<TurnCtx>; cap: number } | null = null;
   hands: Hands = { ...idle };
+  /** When he took the mouse and keyboard (for oldest first in the layer). */
+  private handsSince: number | null = null;
   asked: Asked | null = null;
   constructor(private deps: SwitchDeps) {}
 
@@ -177,7 +185,9 @@ export class PcSwitch implements PcAccess {
 
   onClose(fn: (g: Grant, why: Closed) => void): () => void { this.closers.add(fn); return () => { this.closers.delete(fn); }; }
 
-  /** A bot's ask: shown on both apps until he opens access for it, says no, two minutes pass, or its request ends. */
+  /** A bot's ask: shown on both apps until he opens access for it, says no, five minutes pass, or its request ends. His
+   *  own new message to that bot ends an ask from his conversation (not from work in the background), as it does a
+   *  command card; on a call, his talking ends it only when the voice passes his words on (a no, or something else). */
   async ask(ctx: TurnCtx, a: { level: Level; minutes: Minutes; why: string }): Promise<AskEnd> {
     const bot = ctx.bot!;
     if (this.waiting) this.endAsk("replaced");
@@ -192,31 +202,64 @@ export class PcSwitch implements PcAccess {
         else if (!(["chat", "work"] as const).some((lane) => botTurn(bot, lane) === ctx)) this.endAsk("ended");
       }, askTimes.pollMs);
       poll.unref();
-      this.waiting = { id: asked.id, end: (why) => { clearInterval(poll); stopTimer(); resolve(why); } };
+      this.waiting = { id: asked.id, end: (why) => { clearInterval(poll); stopTimer(); resolve(why); }, mine: !ctx.background && !ctx.turn.background };
       stopTimer = this.deps.later(() => { if (this.waiting?.id === asked.id) this.endAsk("timeout"); }, askTimes.waitMs);
     });
   }
   private endAsk(why: AskEnd) {
     const waiting = this.waiting;
+    if (this.asked) this.lastAsk = { id: this.asked.id, shown: wasShown(this.asked.id) || whereShown(this.asked.id).length > 0 };
     this.waiting = null; this.asked = null;
     waiting?.end(why);
     this.deps.changed();
   }
   /** He tapped No. */
   decline(): boolean { if (!this.asked) return false; this.endAsk("declined"); return true; }
+  /** Was the ask that just ended ever up on an app of his? */
+  askWasShown(id?: string): boolean { return !!this.lastAsk && (id === undefined || this.lastAsk.id === id) && this.lastAsk.shown; }
+  /** His own new message to this bot while its ask from his conversation waited: it closes, he did not say no. */
+  movedOn(bot: string): boolean { if (!this.asked || this.asked.bot !== bot || !this.waiting?.mine) return false; this.endAsk("moved-on"); return true; }
+  /** On a call the voice passed on his words while this bot's ask from his conversation waited. Returns its line. */
+  spokeOver(bot: string): string[] {
+    const a = this.asked;
+    if (!a || a.bot !== bot || !this.waiting?.mine) return [];
+    const line = askWords(this.deps.name?.(bot) ?? "A bot", a);
+    this.endAsk("spoken");
+    return [line];
+  }
+  /** What waits for his tap here, for the "needs you" layer (hq/needs.ts): the ask, and Hand back while he has the mouse. */
+  needs(): Need[] {
+    const out: Need[] = [], name = (bot: string) => this.deps.name?.(bot) ?? "A bot";
+    if (this.asked) out.push({ id: this.asked.id, kind: "pc-ask", bot: this.asked.bot, botName: name(this.asked.bot), line: askWords(name(this.asked.bot), this.asked),
+      at: this.asked.at, minutes: this.asked.minutes, blocking: !!this.waiting?.mine });
+    const g = this.grant;
+    if (g && this.hands.ownerHasControl) out.push({ id: `hands-${g.id}`, kind: "hands", bot: g.bot, botName: name(g.bot),
+      line: `You have the mouse and keyboard, so ${name(g.bot)} has stopped. Hand them back when it may carry on.`, at: this.handsSince ?? this.deps.now() });
+    return out;
+  }
   /** The gateway is stopping: an ask still waiting is taken down. */
   dropAsk(): void { if (this.asked || this.waiting) this.endAsk("ended"); }
 
-  /** The hands report what they are doing; the band offers Hand back while he has the mouse and keyboard. */
+  /** The hands report what they are doing; the card at the top offers Hand back while he has the mouse and keyboard. */
   hearHands(h: { bot?: unknown; driving?: unknown; ownerHasControl?: unknown; locked?: unknown }): void {
     const g = this.grant;
     if (!g || h.bot !== g.bot) return;
     const took = !this.hands.ownerHasControl && h.ownerHasControl === true;
     this.hands = { driving: h.driving === true, ownerHasControl: h.ownerHasControl === true, locked: h.locked === true };
+    if (took) this.handsSince = this.deps.now();
     if (took) this.deps.notice?.(g.bot, `You took the mouse and keyboard, so ${this.deps.name?.(g.bot) ?? "the bot"} stopped. Tap Hand back when it may carry on.`);
     this.deps.changed();
   }
-  /** He handed the mouse and keyboard back: by the band's tap, or by his next own message to that bot. */
+  /**
+   * The hands could not prove they see his own mouse, even after putting their watch on it back (hands/session.ts): their
+   * line goes in the bot's conversation. Only for the access open now and its bot; the hands send it once per access.
+   */
+  handsNotice(e: { bot?: unknown; grant?: unknown; text?: unknown }): void {
+    const g = this.grant;
+    if (!g || e.bot !== g.bot || e.grant !== g.id || typeof e.text !== "string" || !e.text) return;
+    this.deps.notice?.(g.bot, clean(e.text, 300));
+  }
+  /** He handed the mouse and keyboard back: by the card's tap, or by his next own message to that bot. */
   handBack(bot?: string): boolean {
     const g = this.grant;
     if (!g || !this.hands.ownerHasControl || (bot !== undefined && bot !== g.bot)) return false;
@@ -248,12 +291,17 @@ export function installPc(deps: InstallDeps): { switch: PcSwitch; close(): void 
   const now = deps.now ?? Date.now;
   const later = deps.later ?? ((fn: () => void, ms: number) => { const t = setTimeout(fn, Math.min(ms, 2_147_000_000)); t.unref(); return () => clearTimeout(t); });
   try { record.closeLeftOpen(now()); } catch { /* the record is history; access starts closed whatever it says */ }
-  const s = new PcSwitch({ ...deps, now, later });
+  // Every change both apps show is also a change to what waits for his tap (the "needs you" layer, hq/needs.ts).
+  const s = new PcSwitch({ ...deps, now, later, changed: () => { deps.changed(); needsChanged(); } });
   installed = s;
+  const offNeeds = needSource("pc", () => s.needs());
+  const offHandlers = needHandlers("pc", { movedOn: (bot) => { s.movedOn(bot); }, spokeOver: (bot) => s.spokeOver(bot) });
   setPcAccess(s);
   const offLevel = deps.onLevel(() => s.check());
   const hands = (h: Parameters<PcSwitch["hearHands"]>[0]) => s.hearHands(h ?? {});
   pcEvents.on("hands", hands);
+  const handsNotice = (e: Parameters<PcSwitch["handsNotice"]>[0]) => s.handsNotice(e ?? {});
+  pcEvents.on("hands-notice", handsNotice);
   // All of it (level 3): the hands start the moment he opens it, not at the bot's first use. Tavi's own screen helper (and
   // with it the sign on his screen, "move the mouse to take over") whenever they are on, as they are unless pc.hands is
   // changed in code to Cua Driver's only; then its child instead (it works in the background, so the band says moving the
@@ -267,7 +315,7 @@ export function installPc(deps: InstallDeps): { switch: PcSwitch; close(): void 
     else if (hands.cua && cuaPathOk(hands.path)) void cuaFor(g, hands.path).catch(() => undefined);
   });
   return { switch: s, close() {
-    offLevel(); offOpen(); pcEvents.off("hands", hands);
+    offLevel(); offOpen(); offNeeds(); offHandlers(); pcEvents.off("hands", hands); pcEvents.off("hands-notice", handsNotice);
     s.dropAsk();
     s.close("restart");
     if (installed === s) { installed = null; setPcAccess(null); }

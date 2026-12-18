@@ -7,7 +7,7 @@ import changes from "../../../../docs/v3/CHANGELOG.md?raw";
 import { UPDATE_COMMAND, UPDATE_LEAD } from "../../../../src/shared/update-line";
 
 type TeamBot = Omit<Bot, "box">;
-type Subscription = { provider: string; signedIn: boolean; limitedUntil?: string; usedBy: string[]; models?: { id: string; name?: string }[] };
+type Subscription = { provider: string; signedIn: boolean; expired?: boolean; limitedUntil?: string; usedBy: string[]; models?: { id: string; name?: string }[] };
 type Hooks = {
   bots: () => TeamBot[]; rows: Map<string, Row[]>; engines: Map<string, { status?: string; why?: string }>; selected: () => string; fixture: () => typeof import("./fixtures") | undefined;
   body: HTMLElement; show: (title: string, mode: string) => void; close: () => void; error: (words: string) => void;
@@ -61,7 +61,7 @@ export function createLayers(h: Hooks) {
     try {
       const info = await options();
       if (!current("subscriptions")) return;
-      body.innerHTML = `<p class="team-muted">Sign in to subscriptions on the PC.</p>` + info.map(s => `<article class="team-message"><h3>${esc(company(s.provider))}</h3><p>${s.signedIn ? "Signed in" : "Not signed in"}</p><p class="team-muted">Used by ${esc(h.bots().filter(b => b.primary.provider === s.provider || b.fallbacks.some(f => f.provider === s.provider)).map(b => b.name).join(", ") || "no bots yet")}</p>${s.limitedUntil ? `<p class="team-warning">Limit reached · Available again ${esc(new Date(s.limitedUntil).toLocaleString())}</p>` : `<p class="team-muted">No reset time reported.</p>`}${h.bots().filter(b => b.primary.provider === s.provider).flatMap(b => (h.rows.get(b.id) ?? []).filter(r => r.body.kind === "notice" && r.body.action === "sign_in").slice(-1).map(r => `<p class="team-muted">${esc(b.name)}: ${r.body.kind === "notice" ? esc(r.body.text) : ""}</p>`)).join("")}</article>`).join("");
+      body.innerHTML = `<p class="team-muted">Sign in to subscriptions on the PC.</p>` + info.map(s => `<article class="team-message"><h3>${esc(company(s.provider))}</h3><p>${s.expired ? "Sign-in expired" : s.signedIn ? "Signed in" : "Not signed in"}</p><p class="team-muted">Used by ${esc(h.bots().filter(b => b.primary.provider === s.provider || b.fallbacks.some(f => f.provider === s.provider)).map(b => b.name).join(", ") || "no bots yet")}</p>${s.limitedUntil ? `<p class="team-warning">Limit reached · Available again ${esc(new Date(s.limitedUntil).toLocaleString())}</p>` : `<p class="team-muted">No reset time reported.</p>`}${h.bots().filter(b => b.primary.provider === s.provider).flatMap(b => (h.rows.get(b.id) ?? []).filter(r => r.body.kind === "notice" && r.body.action === "sign_in").slice(-1).map(r => `<p class="team-muted">${esc(b.name)}: ${r.body.kind === "notice" ? esc(r.body.text) : ""}</p>`)).join("")}</article>`).join("");
     } catch (e) { if (current("subscriptions")) error((e as Error).message); }
   }
   function current(mode: string) { return !body.closest<HTMLElement>(".team-panel")?.hidden && body.closest<HTMLElement>(".team-panel")?.dataset.layer === mode; }

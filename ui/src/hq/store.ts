@@ -4,6 +4,7 @@ import { checkScreens } from "./lib/selfUpdate";
 import { create } from "zustand";
 import { createGateway, type Gateway } from "../shared/gateway";
 import type { Approval, Item, ClientMessage, ModelPayload, Pin, SpacePreview, HqAccess } from "../../../src/shared/protocol";
+import type { Need } from "../../../src/shared/needs";
 import type { TeamBot, Row, Live, Safety, HqState, EngineInfo, Subscription, UpdateState } from "./types";
 import { request, oldRequest, setFixtureRequest } from "./lib/api";
 import { fixtureMode, makeFixtures, toolGroups, fixtureItems, fixtureApproval, newFixtureBot } from "./dev/fixtures";
@@ -51,8 +52,14 @@ type State = {
   accessSheet: { bot?: string; minutes?: 15 | 60 | null } | null;
   /** "What it did": one time access was open (its id), or the last few ("recent"). */
   accessRecord: string | null;
+  /** What waits for his tap from any bot (src/hq/needs.ts), oldest first: the "needs you" layer over everything. */
+  needs: Need[];
+  /** Counts up each time he spoke on a call and the card stayed: the layer pulses. */
+  needsPulse: number;
+  /** Approvals answered from the layer: the conversation's card shows them as sent, as its own tap does. */
+  decided: Record<string, true>;
 };
-export const useStore = create<State>(() => ({ unread: {}, computers: {}, subscriptions: [], composeDraft: null, bots: [], selected: null, transcripts: {}, live: {}, safety: { level: "walled", until: null, pinSet: false }, guard: "down", engines: {}, items: {}, approvals: {}, connected: false, loaded: false, error: null, page: "chat", viewer: null, modal: null, collapsed: false, detailsOpen: false, setupBot: null, call: null, room: null, update: null, problems: 0, space: false, stripFolded: false, spaceChip: null, replaced: {}, preview: null, previewGone: null, spaceShow: null, health: null, access: null, accessSheet: null, accessRecord: null }));
+export const useStore = create<State>(() => ({ unread: {}, computers: {}, subscriptions: [], composeDraft: null, bots: [], selected: null, transcripts: {}, live: {}, safety: { level: "walled", until: null, pinSet: false }, guard: "down", engines: {}, items: {}, approvals: {}, connected: false, loaded: false, error: null, page: "chat", viewer: null, modal: null, collapsed: false, detailsOpen: false, setupBot: null, call: null, room: null, update: null, problems: 0, space: false, stripFolded: false, spaceChip: null, replaced: {}, preview: null, previewGone: null, spaceShow: null, health: null, access: null, accessSheet: null, accessRecord: null, needs: [], needsPulse: 0, decided: {} }));
 /** A Health item (a bot's open_health or log_sets) opens the Health space at its part instead of beside the conversation.
  * While the space is open any Health item stays in it: a check's card goes to Body, the day's card to Today. Any other
  * item closes the space and opens beside the conversation, as it does from the project space. */
@@ -76,7 +83,7 @@ let refreshNumber = 0;
 // What has arrived over the live link since a load of the whole state was asked for. Kept by kind: the first build
 // kept one count for everything and threw the whole load away if anything at all had arrived, so opening the app
 // while a bot was working (a live update every second) left the team empty: "Add your first bot".
-const wire = { bots: 0, safety: 0, access: 0, live: new Map<string, number>() };
+const wire = { bots: 0, safety: 0, access: 0, needs: 0, live: new Map<string, number>() };
 export function mergeRows(bot: string, generation: number, rows: Row[], rev = 0) {
   const current = useStore.getState().transcripts[bot];
   const known = useStore.getState().bots.find(b => b.id === bot)?.generation ?? 0;
@@ -113,7 +120,7 @@ export async function refreshSubscriptions() {
   set({ subscriptions });
 }
 export async function refresh() {
-  const number = ++refreshNumber, before = { bots: wire.bots, safety: wire.safety, access: wire.access, live: new Map(wire.live) };
+  const number = ++refreshNumber, before = { bots: wire.bots, safety: wire.safety, access: wire.access, needs: wire.needs, live: new Map(wire.live) };
   try {
     const state = await request<HqState>("/state");
     if (number !== refreshNumber) return;
@@ -124,6 +131,8 @@ export async function refresh() {
     set(s => ({ live: { ...s.live, ...Object.fromEntries(fresh.map(l => [l.bot, l])) }, ...(before.safety === wire.safety ? { safety: state.safety, guard: state.guard } : {}) }));
     const access = (state as HqState & { access?: HqAccess | null }).access;
     if (before.access === wire.access && access !== undefined) set({ access });
+    const needs = (state as HqState & { needs?: Need[] }).needs;
+    if (before.needs === wire.needs && Array.isArray(needs)) set({ needs });
     set({ loaded: true, error: null, update: state.update?.available === true ? state.update : null, problems: typeof state.problems === "number" ? state.problems : 0 });
     await refreshSubscriptions().catch(() => {});
     const id = useStore.getState().selected;
@@ -137,6 +146,7 @@ export function handleEvent(message: unknown) {
   if (m.type === "hq_bots") wire.bots++;
   if (m.type === "hq_safety") wire.safety++;
   if (m.type === "hq_access") wire.access++;
+  if (m.type === "hq_needs") wire.needs++;
   if (m.type === "hq_live" && typeof m.live?.bot === "string") wire.live.set(m.live.bot, (wire.live.get(m.live.bot) ?? 0) + 1);
   switch (m.type) {
     case "hq_row": if (m.row?.body && typeof m.row.bot === "string" && Number.isInteger(m.row.generation) && Number.isInteger(m.row.seq) && Number.isInteger(m.row.rev)) {
@@ -158,6 +168,8 @@ export function handleEvent(message: unknown) {
     case "hq_show_looks": if (typeof m.bot === "string" && useStore.getState().bots.some(b => b.id === m.bot)) set({ lookTarget: m.bot, modal: "bot-look" }); break;
     case "hq_safety": if (["open", "paused", "walled", "killed"].includes(m.safety?.level)) set({ safety: m.safety, ...(m.guard ? { guard: m.guard } : {}) }); break;
     case "hq_access": if (m.access && typeof m.access === "object" && "grant" in m.access) set({ access: m.access }); break;
+    case "hq_needs": if (Array.isArray(m.needs)) set(s => ({ needs: m.needs, decided: Object.fromEntries(Object.keys(s.decided).filter(id => m.needs.some((n: Need) => n.id === id)).map(id => [id, true as const])) })); break;
+    case "hq_needs_pulse": set(s => ({ needsPulse: s.needsPulse + 1 })); break;
     case "hq_engine": void refreshSubscriptions().catch(() => {}); if (m.engine && typeof m.bot === "string") set(s => ({ engines: { ...s.engines, [m.bot]: m.engine } })); break;
     case "hello": void checkScreens(); if (Array.isArray(m.approvals)) set({ approvals: Object.fromEntries(m.approvals.map((a: Approval) => [a.id, a])) }); break;
     case "approval": if (m.approval?.nonce) set(s => ({ approvals: { ...s.approvals, [m.approval.id]: m.approval } })); break;
@@ -184,6 +196,8 @@ export function handleEvent(message: unknown) {
     case "body": dispatchEvent(new CustomEvent("tavi:body", { detail: Array.isArray(m.parts) ? m.parts : [] })); break;
     // this device's call was closed on the PC (another call started there): the call on the screen ends too
     case "live": if (m.state === "closed") dispatchEvent(new CustomEvent("tavi:call-closed", { detail: typeof m.message === "string" ? m.message : "" })); break;
+    // telling voices apart on this device's call (src/voices/voices.ts): the call sends a copy of its microphone, or stops
+    case "voices": dispatchEvent(new CustomEvent("tavi:voices", { detail: { on: m.on === true, key: typeof m.key === "string" ? m.key : "" } })); break;
   }
 }
 export function startConnection() {

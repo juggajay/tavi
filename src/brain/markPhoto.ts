@@ -53,8 +53,8 @@ const refuse = (error: string) => reply({ error }, true);
 /* ---------- the words ---------- */
 
 export const DESCRIPTION =
-  "Mark a photo and show it to him: a ring, box, arrow, numbered pins or words drawn where something is. Use it when he asks you to mark, " +
-  "circle or point to something on a photo, or asks where something is in one and words alone would be vague. Two steps, so a mark is " +
+  // (when to use it is in MARK_PHOTO_RULES, which every bot with this tool reads: said once, the trim of 18 December 2026)
+  "Mark a photo and show it to him: a ring, box, arrow, numbered pins or words drawn where something is. Two steps, so a mark is " +
   "checked before he sees it. 1. A draft: file (the photo's id, like doc_…), marks (1 to 12) and title (a few words he sees). You get " +
   "back the whole marked photo and close-ups round the marks, for you only, with rulers in the margins. Look at every mark; if one is " +
   "off, send a new draft with better positions. 2. Show: show with the draft id and nothing else puts the marked photo on his screen, " +

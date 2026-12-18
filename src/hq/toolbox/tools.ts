@@ -20,11 +20,13 @@ import { computerTools } from "../../brain/computerTools.js";
 import { brainLinkTools } from "../../brainlink/tools.js";
 import { newTurnCtx, type TurnCtx } from "../../brain/turn.js";
 import { teamTools } from "../team/index.js";
+import { getBot } from "../bots.js";
 import { webTools } from "./web.js";
 import { findsTools } from "../finds/tools.js";
 import { lookTools } from "./looks.js";
 import { homeTools } from "./home.js";
 import { loginTools } from "./logins.js";
+import { shopOrderTools } from "./shopOrders.js";
 import { travelTools } from "../../brain/travelTools.js";
 import { xTools } from "./x.js";
 import { bringInTools } from "./bringIn.js";
@@ -40,6 +42,7 @@ import { pcTools } from "../pc/index.js";
 import { problemTools } from "./problems.js";
 import { callSettingsTools } from "./callSettings.js";
 import { commandSettingsTools } from "./commandSettings.js";
+import { voicesTools } from "./voices.js";
 
 const factories = {
   site: siteTools,
@@ -55,7 +58,7 @@ const factories = {
   shop: shopTools,
   computers: computerTools,
   brainlink: brainLinkTools,
-  team: (ctx: TurnCtx) => [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx), ...watchTools(ctx), ...routeTools(ctx), ...problemTools(ctx), ...callSettingsTools(ctx), ...commandSettingsTools(ctx)],
+  team: (ctx: TurnCtx) => [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...shopOrderTools(ctx), ...waysTools(ctx), ...watchTools(ctx), ...routeTools(ctx), ...problemTools(ctx), ...callSettingsTools(ctx), ...commandSettingsTools(ctx), ...voicesTools(ctx)],
   web: (ctx: TurnCtx) => [...webTools(ctx), ...travelTools(ctx), ...xTools(ctx)],
   home: homeTools,
   connections: connectionTools,
@@ -84,8 +87,16 @@ listingCtx.turn.persist = false;
 export const listedTools = (server: string, bot?: string) => {
   if (server !== "team" || !bot) return toolsFor(listingCtx, server);
   const ctx = newTurnCtx(); ctx.bot = bot; ctx.test = true; ctx.turn.persist = false;
-  return [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...waysTools(ctx), ...watchTools(ctx), ...routeTools(ctx), ...problemTools(ctx), ...callSettingsTools(ctx), ...commandSettingsTools(ctx)];
+  const me = getBot(bot);
+  return [...teamTools(ctx), ...findsTools(ctx), ...lookTools(ctx), ...loginTools(ctx), ...shopOrderTools(ctx), ...waysTools(ctx), ...watchTools(ctx), ...routeTools(ctx), ...problemTools(ctx), ...callSettingsTools(ctx), ...commandSettingsTools(ctx), ...voicesTools(ctx)]
+    .filter((t) => !me || !(me.lead ? NOT_LEAD : LEAD_ONLY).includes(t.name) && (me.computer || !OWN_COMPUTER.includes(t.name)));
 };
+/** Team tools a bot could never use are not listed to it (the trim, 18 December 2026): the job card tools only the lead
+ *  may use, hand_back that the lead never may, and the tools for a bot's own computer to a bot without one. Each still
+ *  refuses by itself, with its reason, if it is ever called. */
+const LEAD_ONLY = ["draft_job_card", "propose_bot", "change_job_card"], NOT_LEAD = ["hand_back"], OWN_COMPUTER = ["saved_logins", "ask_for_code", "ask_to_order", "command_settings"];
+/** What decides which team tools a bot is listed, as one word (in the caches and the conversations' tools mark). */
+export const listingRole = (bot?: string) => { const me = bot ? getBot(bot) : null; return me ? `${me.lead ? "lead" : "specialist"}${me.computer ? "+computer" : ""}` : ""; };
 export const toolNames = (server: string): string[] => listedTools(server).map((t) => t.name);
 
 /** Some tools give a list of fields; others already wrap their fields in an object. */

@@ -122,7 +122,7 @@ try {
   const revB = sheet("A-101", "B", "first issue");
   const sent = await upload("drafter", { name: "A-101.pdf", sheet: "A-101", revision: "B" }, revB);
   assert.equal(sent.status, 200, sent.text);
-  assert.equal(sent.text, `Received "A-101.pdf" (${kb(revB)}, 1 page). It is on the owner's screen for his OK; nothing is added until he approves. Tell him it is there, then wait: you will be told the result.\n`);
+  assert.equal(sent.text, `Received "A-101.pdf" (${kb(revB)}, 1 page). It waits for his OK; nothing is added until he approves. No app of his has the card up yet, so it is not in front of him: it will appear when he opens Tavi. Say that, and never say it is on his screen. Then wait: you will be told the result.\n`);
   const first = waiting("A-101.pdf")!;
   assert.equal(first.subject, `Add "A-101.pdf" (${kb(revB)}, 1 page) to the drawings for "Lot 12", brought in by Drafter from Example Plans (plans.example.com).`);
   assert.deepEqual(first.rows?.map((r) => r.label), ["Drawing set", "The site says", "Page", "Copy"]);

@@ -128,17 +128,18 @@ for (const [name, args] of [["pc_click", { screen: 1, x: 10, y: 10 }], ["pc_type
   assert.deepEqual([r.error, r.text], [true, W.NO_WATCH], `${name}: no heartbeat, no hands`);
 }
 assert.equal(inputs(), sentInputs, "no input was sent");
-assert.equal(sw.lines.at(-1)!.words, "Refused: his own use of the mouse and keyboard could not be checked");
+assert.equal(sw.lines.at(-1)!.words, "Refused: his own use of the mouse and keyboard could not be checked (watch)", "the record line carries the code the helper's log uses");
 r = await callHands(turn, "pc_look");
 assert.equal(r.error, false, "looking sends no input, so it does not need the heartbeat");
 handsTiming.now = now;
 fake.beats = true;
 fake.beat();
 await tick(); await tick();
-// The helper finds its hooks gone (Windows removes a slow one without a word): it refuses, and Tavi says why.
+// The helper finds its hooks gone (Windows removes a slow one without a word) and cannot prove them even put back: it
+// refuses, and Tavi says why; the first time in an access he is also told, in the bot's conversation (pc-hands-rehook).
 fake.onRequest = (q) => (q.op === "click" ? { ok: false, why: "watch" } : null);
 r = await callHands(turn, "pc_click", { screen: 1, x: 10, y: 10 });
-assert.deepEqual([r.error, r.text], [true, W.NO_WATCH]);
+assert.deepEqual([r.error, r.text], [true, `${W.NO_WATCH} ${W.LOST_TOLD}`]);
 fake.onRequest = undefined;
 fake.beat();
 await tick(); await tick();

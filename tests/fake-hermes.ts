@@ -6,6 +6,26 @@ import { syncBuiltinESMExports } from "node:module";
 import { mock } from "node:test";
 import { SseDecoder } from "../src/hq/engines/sse.js";
 
+/** A request's words as the engine reads them: its instructions, then the words in its message (on the session route
+ *  a turn's own words travel ahead of its message: src/hq/engines/turn-words.ts). */
+export function sentWords(body: Record<string, unknown>): string {
+  const input = body.input;
+  const parts = typeof input === "string" ? [input] : Array.isArray(input)
+    ? input.flatMap((p: any) => p?.role ? (p.content ?? []) : [p]).filter((p: any) => typeof p?.text === "string").map((p: any) => p.text) : [];
+  return [String(body.instructions ?? ""), ...parts].join("\n");
+}
+/** The words of a request's message alone (its turn words and the message, without the instructions). */
+export function inputWords(body: Record<string, unknown>): string { return sentWords({ ...body, instructions: "" }).replace(/^\n/, ""); }
+/** What was asked, without the turn's words ahead of it: the text after "The message:" on the session route, the
+ *  input's own words otherwise. */
+export function messageOf(body: Record<string, unknown>): string {
+  const input = body.input;
+  if (typeof input === "string") return input;
+  const parts: any[] = Array.isArray(input) ? input.flatMap((p: any) => p?.role ? (p.content ?? []) : [p]) : [];
+  const message = parts.find((p) => typeof p?.text === "string" && p.text.startsWith("The message:\n"));
+  return message ? message.text.slice("The message:\n".length) : parts.find((p) => typeof p?.text === "string")?.text ?? "";
+}
+
 /** Windows sign-in protection needs a loaded owner account. Only that outer wrapping is replaced in unit tests. */
 export function fakeAccountProtection() {
   const original = childProcess.execFileSync;
@@ -46,7 +66,9 @@ export const scripts = {
   cutOff: frame("response.output_text.delta", { delta: "Half an answer" }),
   never: null,
 };
-export type FakeReply = { script?: string | null; status?: number; chunkBytes?: number; delayMs?: number; firstDelayMs?: number; cutAt?: number; holdOpen?: boolean };
+export type FakeReply = { script?: string | null; status?: number; chunkBytes?: number; delayMs?: number; firstDelayMs?: number; cutAt?: number; holdOpen?: boolean;
+  /** A session turn's own frames, exactly (one reply may differ from the next: `reply` below). */
+  sessionScript?: (frame: (event: string, data?: Record<string, unknown>) => string) => string };
 export type FakeHermesOptions = FakeReply & {
   approval?: "wait" | "end";
   approvalStatus?: number;
@@ -65,7 +87,6 @@ export type FakeHermesOptions = FakeReply & {
   lostTurns?: Set<string>;
   /** After a stop, the run's state says "running" this many more times before it says it has ended. */
   windDown?: number;
-  sessionScript?: (frame: (event: string, data?: Record<string, unknown>) => string) => string;
   authenticated?: boolean | Record<string, boolean>; health?: boolean;
   rootKey?: string;
   profiles?: Record<string, { key: string; tools: string[] }>;
@@ -201,7 +222,7 @@ export async function fakeHermes(options: FakeHermesOptions = {}) {
         if (options.approval === "end") { const endTimer = setTimeout(finish, options.approvalEndMs ?? 80); res.once("close", () => clearTimeout(endTimer)); }
         return;
       }
-      if (options.sessionScript) script = options.sessionScript(sf);
+      if (reply.sessionScript) script = reply.sessionScript(sf);
       else if (reply.script !== null && (reply.status ?? 200) < 400) script = sessionVersion(script, sf);
     }
     if (reply.script === null) return;

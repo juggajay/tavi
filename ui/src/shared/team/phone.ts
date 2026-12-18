@@ -18,11 +18,12 @@ import { phoneWelcome } from "./onboarding";
 import { setOut } from "./words";
 import { TYPED_MAX, TYPED_TOO_LONG, type TypedResult } from "../../../../src/shared/typed";
 import { createPhoneAccess } from "./access";
+import { createNeedsLayer } from "./needs";
 import type { Shots } from "../../phone/photos";
 
 type TeamBot = Omit<Bot, "box">;
 type Safety = { level: SafetyLevel; until?: string | null; pinSet?: boolean };
-type State = { on: boolean; bots: TeamBot[]; live: Live[]; safety: Safety; guard: "up" | "down"; update?: { available: boolean; checked_at: string | null }; access?: unknown };
+type State = { on: boolean; bots: TeamBot[]; live: Live[]; safety: Safety; guard: "up" | "down"; update?: { available: boolean; checked_at: string | null }; access?: unknown; needs?: unknown };
 type Hooks = { gateway: Gateway; animator: Animator; voice: Voice;
   /** Open a thing in the phone's viewer, or a set of them to swipe through (at: which page to start on). */
   open: (item: Item | Item[], at?: number) => void; approvals: Map<string, Approval>; line: (text: string) => void; say: (text: string) => void; fixtures: boolean;
@@ -86,6 +87,8 @@ export function createTeamPhone(h: Hooks) {
   const unread = (id: string) => { const at = newest(id); return !!at && read[id] !== undefined && read[id] !== at; };
   const panel = find(".team-panel"), body = find(".team-body"), shade = find(".team-shade");
   let bots: TeamBot[] = [], lives: Live[] = [], selected = "", safety: Safety = { level: "walled" }, guard = "up", newer = false;
+  /** The "needs you" layer steps aside while the PIN sheet is open for an ask (set once the layer is made, below). */
+  let needsRedraw = () => {};
   let fixture: Fixture | undefined, screenClose: (() => void) | undefined, pictureTimer: ReturnType<typeof setInterval> | undefined;
   let mode = "", focusBack: HTMLElement | null = null, rowsRequest = 0, safetyRequest = 0, joined = false;
   let visibleRows = 50, historyLoaded = false, following = true, roomMembers: string[] = [];
@@ -133,14 +136,14 @@ export function createTeamPhone(h: Hooks) {
   function cleanup() { endDictation(); screenClose?.(); screenClose = undefined; clearInterval(pictureTimer); pictureTimer = undefined; }
   /** The message box goes; photos waiting in it go back to the older typing field and wait there, hidden, as before. */
   function dropCompose() { const shots = document.getElementById("shots"), typer = document.getElementById("typer"); if (shots && typer && shots.parentElement !== typer) typer.prepend(shots); panel.querySelector(".team-compose")?.remove(); }
-  function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; dropCompose(); panel.querySelector(".team-figures")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); pebble3d.sync(); }
+  function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; dropCompose(); panel.querySelector(".team-figures")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); pebble3d.sync(); needsRedraw(); }
   function show(title: string, nextMode: string) {
     cleanup(); dropCompose(); panel.querySelector(".team-figures")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null;
     const fromMenu = !menu.hidden; closeMenu(false);
     if (panel.hidden) focusBack = fromMenu ? nav().querySelector<HTMLElement>(".team-pick") : document.activeElement as HTMLElement;
     if (mode === "room" && nextMode !== "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); }
     app.classList.add("team-sheet");
-    mode = nextMode; panel.hidden = shade.hidden = false; panel.classList.toggle("team-full", mode === "screen");
+    mode = nextMode; panel.hidden = shade.hidden = false; panel.classList.toggle("team-full", mode === "screen"); needsRedraw();
     panel.setAttribute("aria-modal", String(!h.voice.on));
     panel.dataset.layer = nextMode;
     find("h2").textContent = title; body.replaceChildren(); panel.focus({ preventScroll: true });
@@ -310,6 +313,11 @@ export function createTeamPhone(h: Hooks) {
   find(".team-shield").onclick = () => safetyPanel(); find(".team-band").onclick = () => safetyPanel();
   const access = createPhoneAccess(root, app, { show, close, body, error, request, name: id => bots.find(b => b.id === id)?.name ?? "A bot", mode: () => mode, talking: () => selected,
     changed: () => { if (mode === "conversation") renderRows(); } });
+  // "Needs you" (needs.ts): what waits for his tap from any bot, over everything, answered by the cards' own routes.
+  const needs = createNeedsLayer(app, { face: id => { const b = bots.find(x => x.id === id); return b ? face(b.look) : ""; }, send, request,
+    openCard: (ref, kind) => void openCard(ref, kind), openAsk: () => access.openAsk(), decline: () => access.decline(), access: value => access.accept(value),
+    decided: id => { answered.add(id); if (mode === "conversation") renderRows(); }, sheetOpen: () => mode === "access", error: text => { if (!mode) show("A message", "feedback"); error(text); } });
+  needsRedraw = () => needs.redraw();
   /* Who he is talking to: one face at the top with its name; a tap drops a small menu of the team (a long press on a
      row, or the menu key, opens that bot's card). With one bot there is no menu: a tap opens its card. */
   const menu = find(".team-menu"), menuShade = find(".team-menu-shade");
@@ -647,12 +655,12 @@ export function createTeamPhone(h: Hooks) {
           if (i === newestOwn && delivered) html += `<p class="team-status" role="status">Delivered</p>`;
         }
       }
-      else if (b.kind === "notice") html += `<aside class="team-notice"><p>${esc(b.text)}</p>${b.action === "sign_in" ? "<small>Sign in on the PC.</small>" : b.action === "open_switch" ? '<button data-switch>Open safety switch</button>' : ""}${row === askRow ? '<div class="team-work-actions team-ok"><button data-access-ask="open">Open</button><button data-access-ask="no">No</button></div>' : ""}</aside>`;
+      else if (b.kind === "notice") html += `<aside class="team-notice"><p>${esc(b.text)}</p>${b.action === "sign_in" ? (/on the PC/.test(b.text) ? "" : "<small>Sign in on the PC.</small>") : b.action === "open_switch" ? '<button data-switch>Open safety switch</button>' : ""}${row === askRow ? '<div class="team-work-actions team-ok"><button data-access-ask="open">Open</button><button data-access-ask="no">No</button></div>' : ""}</aside>`;
       else html += `<button class="team-card team-card-row" data-ref="${esc(b.ref)}" data-card="${b.card}" ${b.card === "approval" && b.state && b.state !== "waiting" ? "disabled" : ""}><span class="team-card-ic">${b.card === "approval" ? okIcon : pageIcon}</span><span class="team-card-words"><small>${b.card === "approval" ? "Needs your OK" : "Page"}</small><b>${esc(b.title)}</b>${b.state && b.state !== "waiting" ? `<span>${esc(b.state)}</span>` : ""}</span><span class="team-card-go" aria-hidden="true">›</span></button>${b.card === "approval" && b.state === "waiting" ? (answered.has(b.ref) ? `<div class="team-work-actions team-ok"><button disabled>Approve</button><button disabled>Don't</button></div><p class="team-muted" role="status">Sent. The result shows here when it's done.</p>` :`<div class="team-work-actions team-ok"><button data-decide="approve" data-approval="${esc(b.ref)}">Approve</button>${h.approvals.get(b.ref)?.task ? `<button data-decide="approve" data-scope="task" data-approval="${esc(b.ref)}">Allow for this task</button>` : ""}<button data-decide="reject" data-approval="${esc(b.ref)}">Don't</button></div>${h.approvals.get(b.ref)?.task ? `<p class="team-muted">Allow for this task also covers the other ${esc(h.approvals.get(b.ref)!.task!)} in this task, with no more taps.</p>` : ""}`) : ""}`;
       html = html.slice(0, start) + html.slice(start).replace(/^(<\w+)/, `$1 data-row="${row.generation}:${row.seq}"`);
     }
     const engineNotice = engineNotices.get(selected);
-    if (engineNotice && !list.some(r => r.body.kind === "notice" && r.body.text === engineNotice)) html += `<aside class="team-notice"><p>${esc(engineNotice)}</p><small>Sign in on the PC.</small></aside>`;
+    if (engineNotice && !list.some(r => r.body.kind === "notice" && r.body.text === engineNotice)) html += `<aside class="team-notice"><p>${esc(engineNotice)}</p>${/on the PC/.test(engineNotice) ? "" : "<small>Sign in on the PC.</small>"}</aside>`;
     // His words on their way, faded, with their photos; under the newest only, Sending (or, after a while, that it has
     // not gone yet).
     const mine = sending.filter(s => s.bot === selected);
@@ -682,7 +690,7 @@ export function createTeamPhone(h: Hooks) {
       else if (!answered.has(approval.id)) {
         for (const other of body.querySelectorAll<HTMLButtonElement>(`[data-approval="${CSS.escape(approval.id)}"]`)) other.disabled = true;
         send({ type: "decide", id: approval.id, nonce: approval.nonce, decision: b.dataset.decide, ...(b.dataset.scope === "task" && approval.task ? { scope: "task" } : {}) });
-        answered.add(approval.id);
+        answered.add(approval.id); needs.sent(approval.id);
       }
     });
   }
@@ -902,13 +910,13 @@ export function createTeamPhone(h: Hooks) {
     }
     return nativeFetch(input, options);
   };
-  function hello() { if (!fixture && bots.length) send({ type: "hello", v: 2, client: "phone", id: h.gateway.id, hq: true }); }
+  function hello() { if (!fixture && bots.length) { send({ type: "hello", v: 2, client: "phone", id: h.gateway.id, hq: true }); needs.again(); } }
   // A phone goes to sleep and its line drops. What it showed when it slept may no longer be true (a job finished, another
   // started), and updates sent meanwhile are gone. So on every rejoin, and whenever the app comes back into view, ask for
   // the whole state again rather than trusting what is on screen.
   let syncing = false;
   // Counts of what has arrived over the live link, so a state that was asked for earlier never replaces something newer.
-  const seen = { bots: 0, safety: 0, access: 0, live: new Map<string, number>() };
+  const seen = { bots: 0, safety: 0, access: 0, needs: 0, live: new Map<string, number>() };
   h.gateway.on("typed_delivery", m => {
     const at = sending.findIndex(s => s.requestId === m.request_id);
     if (at < 0) return;
@@ -927,7 +935,7 @@ export function createTeamPhone(h: Hooks) {
     if (fixture || syncing || !bots.length) return;
     syncing = true;
     try {
-      const before = { bots: seen.bots, safety: seen.safety, access: seen.access, live: new Map(seen.live) };
+      const before = { bots: seen.bots, safety: seen.safety, access: seen.access, needs: seen.needs, live: new Map(seen.live) };
       const reply = await fetch("/api/hq/state", { signal: AbortSignal.timeout(4000) });
       const s = reply.ok ? await reply.json() as State : null;
       if (!s?.on) return;
@@ -937,6 +945,7 @@ export function createTeamPhone(h: Hooks) {
       for (const [id, job] of work) if (unchanged(job.bot)) work.delete(id);
       if (before.safety === seen.safety) { guard = s.guard; acceptSafety({ safety: s.safety, guard: s.guard }); }
       if (before.access === seen.access && s.access !== undefined) access.accept(s.access);
+      if (before.needs === seen.needs && s.needs !== undefined) needs.accept(s.needs);
       newer = s.update?.available === true;
       if (!bots.some(b => b.id === selected)) choose(bots.find(b => b.lead)?.id ?? bots[0]?.id ?? "");
       updateLive(); if (mode === "work") renderWork();
@@ -944,6 +953,14 @@ export function createTeamPhone(h: Hooks) {
   }
   h.gateway.on("hello", () => { if (bots.length) { void resync(); void loadRows(selected); peek(); } });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) { void resync(); void loadRows(selected); peek(); } });
+  // Telling voices apart (src/voices/voices.ts): only once he has asked on this call, a copy of the call's microphone goes
+  // to the PC (../voices, loaded then and not before).
+  let voicesOff: (() => void) | undefined, voicesTurn = 0;
+  h.gateway.on("voices", m => {
+    const turn = ++voicesTurn, mic = h.voice.mic, context = h.voice.audioContext;
+    voicesOff?.(); voicesOff = undefined;
+    if (m.on && m.key && mic && context && h.voice.on) void import("../voices").then(v => { if (turn === voicesTurn) voicesOff = v.sendVoices(mic, context, m.key!); }).catch(() => {});
+  });
   // Rejoin after a dropped line without changing the shared connection used by the older apps.
   let wasOpen = h.gateway.status === "open";
   setInterval(() => { const open = h.gateway.status === "open"; if (open && !wasOpen) hello(); wasOpen = open; if (!document.hidden) updateWorkTime(); }, 1000);
@@ -956,7 +973,7 @@ export function createTeamPhone(h: Hooks) {
     if (mode === "conversation") body.querySelectorAll<HTMLDetailsElement>("details[data-steps]").forEach(el => { const steps = chips.get(el.dataset.entry!); if (steps) el.querySelector("summary")!.textContent = stepSummary(steps, jobs().find(j => j.id === el.dataset.job)); });
   }
   h.gateway.on("*", raw => {
-    const m = raw as unknown as { type: string; row?: Row; live?: Live; bots?: TeamBot[]; safety?: Safety; guard?: string; bot?: string; engine?: { status?: string; why?: string; resetsAt?: string; limits?: { resetsAt?: string } }; generation?: number; seq?: number; phase?: string; title?: string; doing?: string; job_id?: string; speaker?: string; text?: string; audio?: string; id?: string };
+    const m = raw as unknown as { type: string; row?: Row; live?: Live; bots?: TeamBot[]; safety?: Safety; guard?: string; bot?: string; engine?: { status?: string; why?: string; expired?: string[]; resetsAt?: string; limits?: { resetsAt?: string } }; generation?: number; seq?: number; phase?: string; title?: string; doing?: string; job_id?: string; speaker?: string; text?: string; audio?: string; id?: string };
     if (m.type === "hq_row" && m.row) {
       // An answer for the chosen bot, seen whole for the first time: the 3D Pebble's hop. On a call only after real
       // work, or every "you're welcome" would get one.
@@ -976,11 +993,13 @@ export function createTeamPhone(h: Hooks) {
     }
     else if (m.type === "hq_safety" && m.safety) { seen.safety++; acceptSafety({ safety: m.safety, guard: m.guard }); if (mode === "safety") safetyPanel(); }
     else if (m.type === "hq_access") { seen.access++; access.accept((raw as { access?: unknown }).access); }
+    else if (m.type === "hq_needs") { seen.needs++; needs.accept((raw as { needs?: unknown }).needs); }
+    else if (m.type === "hq_needs_pulse") needs.pulse();
     else if (m.type === "hq_engine" && m.bot && m.engine) {
       engines.set(m.bot, m.engine);
       if (!["not_signed_in", "limit", "limited"].includes(m.engine.status ?? "")) { engineNotices.delete(m.bot); if (mode === "conversation" && m.bot === selected) renderRows(); return; }
       const until = m.engine.resetsAt || m.engine.limits?.resetsAt;
-      const text = m.engine.status === "not_signed_in" ? "This subscription isn't signed in. Sign in on the PC." : `This subscription has reached its limit.${until ? ` Try again after ${new Date(until).toLocaleString()}.` : " The subscription hasn't given a reset time yet."}`;
+      const text = m.engine.status === "not_signed_in" ? (m.engine.expired?.length && m.engine.why ? m.engine.why : "This subscription isn't signed in. Sign in on the PC.") : `This subscription has reached its limit.${until ? ` Try again after ${new Date(until).toLocaleString()}.` : " The subscription hasn't given a reset time yet."}`;
       engineNotices.set(m.bot, text); engines.set(m.bot, { ...m.engine, why: text });
       if (mode === "conversation" && m.bot === selected) renderRows();
     } else if (m.type === "background" && m.job_id) {
@@ -1012,7 +1031,7 @@ export function createTeamPhone(h: Hooks) {
     chat: openChat,
     safety: acceptSafety,
     previewApproval(button: HTMLButtonElement) { if (!fixture) return false; button.disabled = true; button.textContent = "Preview: approved";  h.approvals.delete(fixture.approval.id); for (const list of rows.values()) for (const row of list) if (row.body.kind === "card" && row.body.ref === fixture.approval.id) row.body.state = "approved"; return true; },
-    state(s: State) { if (!s.on) return; bots = s.bots; lives = s.live; guard = s.guard; newer = s.update?.available === true; acceptSafety(s.safety); if (s.access !== undefined) access.accept(s.access); app.classList.add("team-on"); choose(selected || bots.find(b => b.lead)?.id || bots[0]?.id || ""); if (!joined) { joined = true; hello(); peek(); } },
+    state(s: State) { if (!s.on) return; bots = s.bots; lives = s.live; guard = s.guard; newer = s.update?.available === true; acceptSafety(s.safety); if (s.access !== undefined) access.accept(s.access); if (s.needs !== undefined) needs.accept(s.needs); app.classList.add("team-on"); choose(selected || bots.find(b => b.lead)?.id || bots[0]?.id || ""); if (!joined) { joined = true; hello(); peek(); } },
     async preview() {
       fixture = await import("./fixtures"); h.approvals.set(fixture.approval.id, fixture.approval);
       fixture.rows.forEach(merge);

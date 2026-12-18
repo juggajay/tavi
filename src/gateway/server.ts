@@ -99,7 +99,10 @@ import { asksProgress, smallTalk } from "./smalltalk.js";
 import { chatLine, checkedNote, fastCheckNote } from "./fastTalk.js";
 import { briefing, briefingUpdate, toldOf, type Told } from "./briefing.js";
 import { nowLine } from "../time.js";
+import { voices } from "../voices/voices.js";
 import type { Hq } from "../hq/hq.js";
+import { clientGone, needsClient, reportShown } from "../hq/needs.js";
+import { callNeeds } from "./callNeeds.js";
 
 let hq: Hq | undefined;
 if (process.env.LH_V3 === "1") {
@@ -173,6 +176,10 @@ const call = new VoiceCall({
   } : {}),
   answer: (t) => answerHandOver(t),
   cancel: (jobId) => void cancelJob(jobId, "user"),
+  // A card waiting for his tap that the call's bot's turn waits on (callNeeds.ts): his talking does not close it.
+  holding: () => cards.holding(),
+  spokeOver: () => cards.spokeOver(),
+  pulse: () => cards.pulse(),
   // One person on a team call: small talk is the voice's to answer, everything else the bot's (smalltalk.ts).
   ...(process.env.LH_V3 === "1" ? {
     talk: (text: string) => !table.on && smallTalk(text, (hq?.members() ?? []).filter((b) => b.id === callBot).map((b) => b.name), [...(hq?.members() ?? []).filter((b) => b.id !== callBot).map((b) => b.name), guestConfig().name]),
@@ -196,10 +203,20 @@ const call = new VoiceCall({
   activity: (a) => appVoice.activity(a),
   guest: () => guestConfig().name,
   echo: (text, heard) => table.echo(text, heard),
+  // telling voices apart (src/voices/voices.ts): a hello teaches a voice; nothing happens unless asked on this call
+  line: (text, words) => voices.line(text, words),
+});
+/** What waits for his tap, on a call: the voice is told what each card is and where it is up, and says a new one once. */
+const cards = callNeeds({
+  live: () => call.live && process.env.LH_V3 === "1",
+  bot: () => callBot,
+  instruct: (text) => void call.instruct(text),
+  alert: (text, ref) => { appVoice.workDone(); void call.alert(text, ref); },
+  quiet: () => table.on || call.resting,
 });
 
 function onLiveEvent(e: LiveEvent) {
-  if (e.type === "session.input_transcript.delta") hq?.seen();
+  if (e.type === "session.input_transcript.delta") { hq?.seen(); voices.word(Number(e.start_ms ?? 0), Number(e.end_ms ?? 0)); }
   call.onEvent(e);
   switch (e.type) {
     case "session.closed":
@@ -554,6 +571,19 @@ const appVoice = createAppVoice({
   },
 });
 
+/* ---------- telling voices apart on a call (a trial, src/voices/voices.ts): off until the owner asks a bot ---------- */
+voices.connect({
+  // the phone or PC app the call is on (the linked iPhone app can't send its sound here)
+  device: () => {
+    if (!call.live || appVoice.live() || !voiceOwner) return null;
+    const c = clientById(voiceOwner);
+    return c && c.v === 2 ? c.id : null;
+  },
+  send: (client, message) => toClient(client, message),
+  say: (text) => void call.announce(text, null, 30_000),
+  avoid: () => [...(hq?.members() ?? []).map((b) => b.name), assistantName() ?? "", "Tavi"],
+});
+
 /* ---------- Siri and the Action Button (Stage 14.3): a Shortcut's message is the owner's own turn ---------- */
 const shortcutTurns: ShortcutTurn = {
   botChoice: true,
@@ -579,7 +609,7 @@ const shortcutTurns: ShortcutTurn = {
 
 /** A hand-over from the voice (voiceCall.ts has already logged the words and made the job): screen commands at once,
  * everything else to the brain. The answer goes back to the voice from voiceCall.ts. */
-async function answerHandOver({ delegationId, utterance, jobId, corrects, carried, speak, early, note, by, voiceSaid, heard, check, checked }: HandOver): Promise<Answer> {
+async function answerHandOver({ delegationId, utterance, jobId, corrects, carried, speak, early, note, by, voiceSaid, heard, check, checked, cardClosed, words }: HandOver): Promise<Answer> {
   hq?.seen();
   const switched = !table.on && hq?.switchCall(utterance);
   if (switched) {
@@ -615,6 +645,9 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, carrie
   // The round table (Stage 17): on, or these words bring the guest in. It says its own lines; the voice is closed quietly.
   // (A hands-free call from the linked iPhone app doesn't start one: the app can't play the table's other voices.)
   if (utterance && (table.on || !appVoice.live()) && table.wants(utterance)) return table.handOver(utterance, { origin: owner, clientId: ownerId, jobId, heard });
+  // Telling voices apart (src/voices/voices.ts), only once asked on this call: who said each part of the line, or not sure.
+  const who = !switched && words?.length && voices.on() ? await voices.label(words).catch(() => null) : null;
+  const said = who?.said ?? utterance;
   const request = [
     `Context:\n${buildContext(utterance, ownerId ? describeScreen(ownerId) : undefined)}`,
     ...(recentPadWords() ? [recentPadWords()] : []),
@@ -628,7 +661,10 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, carrie
     // its own is checked: the bot puts it right or adds what is missing, or has nothing to add (fastTalk.ts).
     ...(by && voiceSaid ? [check ? fastCheckNote(voiceSaid) : voiceSaidNote(voiceSaid)] : []),
     ...(checked?.length ? [checkedNote(checked)] : []),
-    `The user said (by voice, transcribed, may contain errors): "${utterance || "(transcript missing)"}"`,
+    // a card waiting for his tap closed unrun when the call passed these words on (callNeeds.ts)
+    ...(cardClosed ? [cardClosed] : []),
+    ...(who ? [who.note] : []),
+    `The user said (by voice, transcribed, may contain errors): "${said || "(transcript missing)"}"`,
   ].join("\n\n");
   db.prepare("UPDATE jobs SET request = ? WHERE id = ?").run(request, jobId);
   toAll({ type: "heard", text: utterance, job_id: jobId }, { type: "heard", text: utterance });
@@ -643,7 +679,7 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, carrie
   const asWritten = process.env.LH_V3 === "1" && early && !check && !table.on && callBot === callVoiceBot && getSettings()["voice.speak_as_written"] ? early : undefined;
   const res = await askBrain({
     request,
-    said: utterance,
+    said,
     source: "voice",
     origin: voiceOrigin(),
     jobId,
@@ -668,6 +704,7 @@ function endLive(usage?: unknown, reason?: string) {
   live.setup?.abort();
   live.setup = undefined;
   endBriefing();
+  voices.callEnded();
   call.end(usage, reason);
   live.sideband?.close();
   live.sideband = undefined;
@@ -724,6 +761,7 @@ async function startCall(o: { sdp: unknown; clientId: unknown; bot: unknown; mic
   });
   live.sideband = sb;
   call.attach(sb, session.id, told ? { fast: true } : undefined);
+  cards.started(); // (the voice hears at once what is waiting for his tap)
   audit("voice", "call.setup", session.id, told ? { ...setup, fast: true, briefing_chars: told.text.length } : setup);
   if (told) {
     Object.assign(brief, { told: told.told, afterSeq: told.last, timeAt: Date.now() });
@@ -1550,7 +1588,7 @@ server.on("upgrade", (req, socket, head) => {
 function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
   // a bot's screen, and the live words while he speaks a message: each with the checks in hq/api.ts
   if (process.env.LH_V3 === "1" && new URL(req.url ?? "/", "http://local").pathname.startsWith("/api/hq/")) {
-    void import("../hq/api.js").then(m => { if (!m.handleScreenUpgrade(req, socket, head, hq, { isLocal, sameOrigin }) && !m.handleLiveUpgrade(req, socket, head, { isLocal, sameOrigin })) socket.destroy(); }).catch(() => socket.destroy());
+    void import("../hq/api.js").then(m => { if (!m.handleScreenUpgrade(req, socket, head, hq, { isLocal, sameOrigin }) && !m.handleLiveUpgrade(req, socket, head, { isLocal, sameOrigin }) && !m.handleVoicesUpgrade(req, socket, head, { isLocal, sameOrigin })) socket.destroy(); }).catch(() => socket.destroy());
     return;
   }
   if (helperUpgrade(req, socket, head)) return; // another computer's helper (Stage 11): remote/hub.ts
@@ -1590,8 +1628,11 @@ function greet(ws: WebSocket, v: 1 | 2, kind = "legacy") {
 const vec3 = (a: unknown): a is [number, number, number] => Array.isArray(a) && a.length === 3 && a.every((n) => typeof n === "number" && Number.isFinite(n));
 const cameraOf = (c: unknown) => (c && typeof c === "object" && vec3((c as { pos?: unknown }).pos) && vec3((c as { target?: unknown }).target) ? (c as ScreenState["camera"]) : null);
 
+/** Each socket's own key for which cards of the "needs you" layer it has up (hq/needs.ts): one app may have two open. */
+let sockets = 0;
 wss.on("connection", (ws) => {
   const me = addClient(ws);
+  const shownKey = `ws-${++sockets}`;
   // A v2 app says hello first. The original phone page never does: after a short wait it's greeted as before.
   let greeted = false;
   const v1Greeting = setTimeout(() => {
@@ -1617,6 +1658,7 @@ wss.on("connection", (ws) => {
         if (me.v === 2) { if (msg.hq === true) hq?.attach(ws); return; }
         Object.assign(me, { v: 2, kind, id: msg.id });
         if (msg.hq === true) hq?.attach(ws);
+        needsClient(shownKey, kind);
         if (kind === "phone" && !getSetting("phone_seen")) setSetting("phone_seen", nowIso()); // a first-run step done
         if (!greeted) {
           clearTimeout(v1Greeting);
@@ -1625,6 +1667,11 @@ wss.on("connection", (ws) => {
         } else {
           ws.send(JSON.stringify({ type: "hello", v: 2, voiceReady: !!openaiKey(), notice: null, name: assistantName(), settings: settingsFor(kind), dev: DEV, first_run: neverSpoken(), ...opening(), build: uiBuild(kind) }));
         }
+        return;
+      }
+      // The cards of the "needs you" layer this app has up now (hq/needs.ts): a bot is told the truth about where its card is.
+      if (msg.type === "needs_shown" && me.v === 2 && (me.kind === "phone" || me.kind === "desktop") && Array.isArray(msg.ids)) {
+        reportShown(shownKey, me.kind, (msg.ids as unknown[]).filter((x): x is string => typeof x === "string" && x.length <= 80));
         return;
       }
       if (msg.type === "seen" && Array.isArray((msg as { ids?: unknown }).ids)) {
@@ -1756,6 +1803,7 @@ wss.on("connection", (ws) => {
   ws.on("close", () => {
     clearTimeout(v1Greeting);
     clients.delete(ws);
+    clientGone(shownKey);
   });
 });
 

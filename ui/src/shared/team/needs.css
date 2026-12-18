@@ -1,0 +1,43 @@
+/* "Needs you" on the phone (needs.ts): one small card at the top, over everything, clear of the call bar, the message
+   box and the keyboard at the bottom. It follows the part of the screen the keyboard leaves (--team-vv-top). */
+.needs{position:fixed;z-index:120;left:calc(env(safe-area-inset-left,0px) + 10px);right:calc(env(safe-area-inset-right,0px) + 10px);top:calc(var(--team-vv-top,0px) + var(--team-top,calc(env(safe-area-inset-top,0px) + 72px)) + 4px);max-width:520px;margin:0 auto;font:14px/1.35 var(--f-ui);color:var(--ink)}
+.needs[hidden]{display:none}
+/* under the access band while it shows, however tall it is now (--access-h: access.ts) */
+.team-accessing .needs{top:calc(var(--team-vv-top,0px) + var(--team-top,calc(env(safe-area-inset-top,0px) + 72px)) + var(--access-h,76px) + 4px)}
+/* A page or model shown moves down below it (as for the access band), so its title and close stay in view. */
+.team-on.needs-on .pull{top:calc(env(safe-area-inset-top,0px) + 76px + var(--needs-h,0px))}
+.team-on.team-accessing.needs-on .pull{top:calc(var(--team-top,calc(env(safe-area-inset-top,0px) + 72px)) + var(--access-h,76px) + 4px + var(--needs-h,0px))}
+.team-on.fs.needs-on .pull{top:var(--needs-h,0px)}
+.fs .needs{top:calc(env(safe-area-inset-top,0px) + 4px)}
+/* the conversation starts below it (it fills the screen; its header stays above the layer) */
+.needs-on .team-panel[data-layer=conversation] .team-body{padding-top:calc(16px + var(--needs-h,0px))}
+.needs-card{display:grid;gap:6px;padding:10px 12px 12px;border-radius:18px;background:var(--raised);box-shadow:0 0 0 1px var(--line),0 10px 28px var(--shadow,#14121825)}
+.needs-top{display:flex;align-items:center;gap:8px;min-height:24px}
+.needs-face{flex:none;width:24px;height:24px;display:grid;place-items:center}
+.needs-face svg{width:24px;height:24px}
+.needs-top small{flex:1;min-width:0;font-size:13px;font-weight:500;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.needs-count{flex:none;font-size:13px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.needs .needs-next{flex:none;width:32px;height:28px;min-height:28px;padding:0;border:0;border-radius:10px;background:var(--sunk);color:var(--ink);font:500 18px/1 var(--f-ui)}
+.needs-line{margin:0;font-size:15px;font-weight:500;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.needs-acts{display:flex;flex-wrap:wrap;gap:6px}
+.needs .needs-acts button{min-height:36px;padding:0 12px;border:0;border-radius:12px;background:var(--accent);color:var(--on-accent);font:500 14px/1 var(--f-ui)}
+.needs .needs-acts .needs-no{background:var(--sunk);color:var(--ink);box-shadow:inset 0 0 0 1px var(--line)}
+.needs .needs-acts .needs-page{margin-left:auto;background:none;color:var(--ink-2);padding:0 6px;text-decoration:underline;text-underline-offset:3px}
+.needs .needs-acts button:disabled{opacity:.55}
+.needs[data-kind=hands] .needs-card{box-shadow:0 0 0 2px var(--bad),0 10px 28px var(--shadow,#14121825)}
+/* Over a sheet that leaves a dimmed strip at the top (a bot's card, More, the safety sheet): small, in that strip, clear
+   of the sheet's own title and close. The conversation fills the screen: there it stays under its header. */
+.team-sheet:not(:has(.team-panel[data-layer=conversation])) .needs{top:calc(var(--team-vv-top,0px) + env(safe-area-inset-top,0px) + 4px)}
+.team-sheet:not(:has(.team-panel[data-layer=conversation])) .needs-card{grid-template-columns:24px minmax(0,1fr) auto auto;align-items:center;column-gap:8px;row-gap:4px;padding:6px 8px 8px 10px;border-radius:14px}
+.team-sheet:not(:has(.team-panel[data-layer=conversation])) .needs-top{display:contents}
+.team-sheet:not(:has(.team-panel[data-layer=conversation])) .needs-top small{display:none}
+.team-sheet:not(:has(.team-panel[data-layer=conversation])) .needs-face{grid-row:1;grid-column:1}
+.team-sheet:not(:has(.team-panel[data-layer=conversation])) .needs-line{grid-row:1;grid-column:2;font-size:14px;-webkit-line-clamp:1}
+.team-sheet:not(:has(.team-panel[data-layer=conversation])) .needs-count{grid-row:1;grid-column:3}
+.team-sheet:not(:has(.team-panel[data-layer=conversation])) .needs-next{grid-row:1;grid-column:4}
+.team-sheet:not(:has(.team-panel[data-layer=conversation])) .needs-acts{grid-row:2;grid-column:1/-1;flex-wrap:nowrap;overflow:hidden}
+.team-sheet:not(:has(.team-panel[data-layer=conversation])) .needs .needs-acts button{min-height:32px;padding:0 10px;font-size:13px;white-space:nowrap}
+/* he spoke on a call and the card stays: a short ring so he can find it */
+.needs-pulse .needs-card{animation:needs-pulse 1.6s var(--ease-out,ease-out)}
+@keyframes needs-pulse{0%,100%{box-shadow:0 0 0 1px var(--line),0 10px 28px var(--shadow,#14121825)}25%,60%{box-shadow:0 0 0 4px var(--accent),0 10px 28px var(--shadow,#14121825)}}
+@media (prefers-reduced-motion:reduce){.needs-pulse .needs-card{animation:none;box-shadow:0 0 0 3px var(--accent),0 10px 28px var(--shadow,#14121825)}}

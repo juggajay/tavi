@@ -1,10 +1,10 @@
 /* Access to this PC (AccessBand.tsx): a band under the safety band while it is open (all of it, so always the strong
-   colour), or while a bot asks. */
+   colour). A bot's ask and Hand back are on the card at the top (needs.css), not here. */
 .access-bands { position:relative; z-index:110; flex-shrink:0; display:flex; flex-direction:column; }
 .access-band { min-height:42px; display:flex; justify-content:center; align-items:center; gap:10px; flex-wrap:wrap; padding:6px 16px; font-size:13px; color:var(--bad); background:var(--bad-soft); border-bottom:2px solid var(--bad); }
-.access-band.is-ask { color:var(--ink); background:var(--accent-soft); border-color:var(--accent); }
 .access-band__words { font-weight:500; overflow-wrap:anywhere; }
 .access-band__note { font-size:12px; overflow-wrap:anywhere; }
+.access-band__hands { font-weight:500; overflow-wrap:anywhere; }
 .access-band .link-btn { font-size:13px; color:inherit; text-decoration:underline; text-underline-offset:3px; }
 .access-band__error { margin:0; padding:6px 16px; font-size:13px; background:var(--raised); text-align:center; }
 /* the sheet */

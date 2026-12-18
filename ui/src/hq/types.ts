@@ -4,7 +4,7 @@ export type Work = NonNullable<import("../../../src/hq/contract").Live["work"]>[
 export type Live = import("../../../src/hq/contract").Live & { work?: Work[] };
 export type Usage = { today?: number | { input: number; output: number }; week?: number | { input: number; output: number } };
 export type Model = { id: string; name: string };
-export type Subscription = { provider: import("../../../src/hq/contract").Provider; name: string; signedIn: boolean; limitedUntil?: string | null; usedBy: string[]; usage?: Usage; models?: Model[] };
+export type Subscription = { provider: import("../../../src/hq/contract").Provider; name: string; signedIn: boolean; /** A real turn found its sign-in expired while the engine still said signed in. */ expired?: boolean; limitedUntil?: string | null; usedBy: string[]; usage?: Usage; models?: Model[] };
 export type ToolGroup = { id: string; name: string; description: string };
 export type SavedJobCard = import("../../../src/hq/cards/index").JobCard;
 export type TeamBot = Omit<Bot, "box"> & { card?: SavedJobCard | null };
@@ -22,6 +22,7 @@ export type EngineInfo = {
   primary: import("../../../src/hq/contract").EngineChoice;
   fallbacks: import("../../../src/hq/contract").EngineChoice[];
   signedIn?: Record<string, boolean>;
+  expired?: string[];
   models?: Partial<Record<import("../../../src/hq/contract").Provider, Model[]>>;
   usage?: { today?: number | { input: number; output: number }; week?: number | { input: number; output: number } };
   limits?: { message?: string; resetsAt?: string | null } | null;

@@ -2,8 +2,11 @@
 // It knows what the helper has said: his screens, whether he has taken the mouse and keyboard, whether the PC is locked,
 // and when it last heard the heartbeat that proves his own input is being watched. It tells the rest of Tavi on
 // pcEvents "hands", and gives control back on pcEvents "hand-back" (his tap on Hand back, or his next own message).
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 import type { TurnCtx } from "../../../brain/turn.js";
 import { colours } from "../../../shared/faces/shapes.js";
+import { DATA_DIR } from "../../../store/db.js";
 import { getBot } from "../../bots.js";
 import { botTurn } from "../../toolbox/turns.js";
 import type { TurnLane } from "../../toolbox/lanes.js";
@@ -26,8 +29,15 @@ export const handsTiming = {
   signMs: 30_000,
   /** After an input action, how long the glow round the screen keeps pulsing before it settles. */
   actingMs: 3_000,
+  /** The helper put its hooks back but could not prove them yet: the request is tried once more after this long. */
+  againMs: 300,
 };
 export const MAX_STARTS = 3;
+
+/** The helper's own small log (times, event codes and numbers only), in Tavi's data folder. */
+export const handsLogPath = () => path.join(DATA_DIR, "pc-hands", "hands.log");
+/** The accesses he has already been told in the bot's conversation that Tavi lost track of his mouse: once for each. */
+const lostTold = new Set<string>();
 
 /** The glow's colour when the bot's colour is not one Tavi knows: the old frame's orange. */
 export const GLOW_ORANGE = "#f28c28";
@@ -112,8 +122,17 @@ export class HandsSession {
     return run;
   }
 
-  request(req: Record<string, unknown>, ms = handsTiming.requestMs): Promise<Reply> {
-    if (this.stopped) return Promise.resolve({ ok: false, why: "dead" });
+  /**
+   * One request to the helper. When it refused with "watch" having just put its hooks back (rehooked), the hooks may need
+   * a moment before they can be proved: the same request goes once more, a moment later. Nothing was sent before the
+   * refusal, so trying again cannot do anything twice.
+   */
+  async request(req: Record<string, unknown>, ms = handsTiming.requestMs): Promise<Reply> {
+    if (this.stopped) return { ok: false, why: "dead" };
+    const r = await this.client.request(req, ms);
+    if (r.ok || r.why !== "watch" || r.rehooked !== true) return r;
+    await new Promise((done) => setTimeout(done, handsTiming.againMs));
+    if (this.stopped) return { ok: false, why: "dead" };
     return this.client.request(req, ms);
   }
 
@@ -221,7 +240,8 @@ export class HandsSession {
     switch (r.why) {
       case "owner": if (typeof r.seq === "number") this.stillHas(r.seq); else this.took(this.takenSeq + 1); return { code: "owner", words: W.OWNER };
       case "locked": this.setLocked(true); return { code: "locked", words: W.LOCKED };
-      case "watch": this.alive = false; return { code: "watch", words: W.NO_WATCH };
+      case "watch": this.alive = false; return { code: "watch", words: this.lost() ? `${W.NO_WATCH} ${W.LOST_TOLD}` : W.NO_WATCH };
+      case "send-refused": return { code: "send-refused", words: W.SEND_REFUSED };
       case "tavi": return { code: "tavi", words: W.TAVI };
       case "password": return { code: "password", words: W.PASSWORD };
       case "unsure": return { code: "unsure", words: W.UNSURE };
@@ -230,6 +250,20 @@ export class HandsSession {
       case "dead": return { code: "dead", words: W.DIED };
       default: return { code: String(r.why ?? "failed"), words: "" };
     }
+  }
+
+  /**
+   * The helper could not prove it sees his own input, even after putting its hooks back: he is told in the bot's
+   * conversation, once for each access (a helper started again for the same access does not tell him again). True when
+   * he was told just now.
+   */
+  private lost(): boolean {
+    if (lostTold.has(this.grant.id)) return false;
+    lostTold.add(this.grant.id);
+    let name = this.bot;
+    try { name = getBot(this.bot)?.name ?? this.bot; } catch { /* the name is only for the words */ }
+    pcEvents.emit("hands-notice", { bot: this.bot, grant: this.grant.id, text: W.lostWords(name) });
+    return true;
   }
 
   // ---------------- telling the rest of Tavi ----------------
@@ -262,7 +296,9 @@ export class HandsSession {
     try { link = helperLaunch()(); } catch { return W.NO_START; }
     this.client = new HelperClient(link, (e) => this.hear(e), () => this.died());
     this.offClose = pcAccess().onClose((g) => { if (g.id === this.grant.id) this.stop("closed"); });
-    const hello = await this.request({ op: "hello", tavi: TAVI_WINDOWS }, handsTiming.helloMs);
+    let log: string | undefined = handsLogPath();
+    try { mkdirSync(path.dirname(log), { recursive: true }); } catch { log = undefined; }
+    const hello = await this.request({ op: "hello", tavi: TAVI_WINDOWS, ...(log ? { log } : {}) }, handsTiming.helloMs);
     if (!hello.ok || this.stopped) { this.stop("dead"); return W.NO_START; }
     this.layout(hello);
     this.watch = typeof hello.watch === "string" ? hello.watch : "";

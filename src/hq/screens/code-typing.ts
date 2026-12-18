@@ -22,7 +22,7 @@ export const focusedField = `(() => {
     s.visibility === 'visible' && s.display !== 'none' && s.opacity !== '0'), host: location.hostname };
 })()`;
 
-function channel(address: string) {
+export function channel(address: string) {
   const socket = new WebSocket(address, { followRedirects: false, handshakeTimeout: 1000, maxPayload: 64 * 1024 });
   let next = 0;
   const waiting = new Map<number, { resolve(value: any): void; reject(): void; timer: ReturnType<typeof setTimeout> }>();

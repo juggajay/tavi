@@ -174,6 +174,8 @@ legend { font-size:13px; }
 @media (max-width:950px) { .sidebar { width:88px; } .app-mark { display:none; } .sidebar-actions { flex-direction:column; align-items:center; } .bot-row__text,.pinned__label,.destinations button:not(svg) { font-size:0; } .details { width:300px; } .sidebar__footer .quiet { display:none; } }
 .subscription-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--ink-3); margin-right:7px; flex-shrink:0; }
 .subscription-dot.is-signed-in { background:var(--ok); }
+.subscription-dot.is-expired { background:var(--warn); }
+.subscription-expired { color:var(--warn); }
 .subscriptions-page { width:100%; overflow:auto; padding:40px clamp(24px,5vw,80px); }
 .subscriptions-page h1 { margin:0 0 12px; font-size:28px; font-weight:500; }
 .subscriptions-page header p { color:var(--ink-2); line-height:1.6; }

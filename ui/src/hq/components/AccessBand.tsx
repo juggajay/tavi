@@ -1,14 +1,15 @@
 // Access to this PC on the desktop (src/hq/pc): the band while it is open ("Pebble has access to your PC · 42 min left ·
-// What it did · Close"), a bot's ask with Open and No, Hand back when he has taken the mouse and keyboard, the sheet that
-// opens it with his PIN, and "What it did". He opens all of it or nothing: the sheet asks only which bot (when more than
-// one could have it), for how long, and his PIN.
+// What it did · Close", and a plain line while he has the mouse and keyboard), the sheet that opens it with his PIN, and
+// "What it did". He opens all of it or nothing: the sheet asks only which bot (when more than one could have it), for how
+// long, and his PIN. A bot's ask (Open, No) and Hand back are answered on the card at the top (NeedsLayer.tsx), in one
+// place, not twice; the band shows only while access is open.
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import "./access.css";
 import { useStore, set } from "../store";
 import { Icon } from "./Icon";
 import { Modal } from "./Modal";
 import type { HqAccess, HqAccessRecord } from "../../../../src/shared/protocol";
-import { accessWarning, askWords, backgroundNote, bandWords, LONGER_PIN, timeName, TIMES, type Minutes } from "../../../../src/hq/pc/words";
+import { accessWarning, backgroundNote, bandWords, HANDS_TAKEN, LONGER_PIN, timeName, TIMES, type Minutes } from "../../../../src/hq/pc/words";
 
 /** These calls show the PC's own words when something is refused ("The PIN was refused."). */
 async function call<T>(path: string, method = "GET", body?: unknown): Promise<T> {
@@ -40,19 +41,16 @@ export function AccessBand() {
     catch (err) { setError(err instanceof Error ? err.message : "That didn't go through. Try again."); }
     finally { setBusy(false); }
   };
-  const grant = access?.grant, asked = access?.asked;
+  const grant = access?.grant;
   // Cua Driver's hands work in the background: moving the mouse does not stop everything, so the band says what does.
   const note = grant && access?.cuaReady ? backgroundNote(access.handsMode) : "";
   return <>
-    {(grant || asked) && <div className="access-bands">
-      {asked && <div className="access-band is-ask" role="status"><Icon name="monitor" /><span className="access-band__words">{askWords(name(asked.bot), asked)}</span>
-        <button className="btn btn--primary btn--sm" onClick={() => set({ accessSheet: { bot: asked.bot, minutes: asked.minutes } })}>Open</button>
-        <button className="btn btn--secondary btn--sm" disabled={busy} onClick={() => void act("/pc-access/decline", "POST")}>No</button></div>}
-      {grant && <div className="access-band is-open" role="status" aria-label="Access to this PC"><Icon name="monitor" /><span className="access-band__words">{bandWords(name(grant.bot), { until, finishing: grant.finishing }, now)}</span>
+    {grant && <div className="access-bands">
+      <div className="access-band is-open" role="status" aria-label="Access to this PC"><Icon name="monitor" /><span className="access-band__words">{bandWords(name(grant.bot), { until, finishing: grant.finishing }, now)}</span>
         {note && <span className="access-band__note">{note}</span>}
-        {access?.hands.ownerHasControl && <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void act("/pc-access/hand-back", "POST")}>Hand back</button>}
+        {access?.hands.ownerHasControl && <span className="access-band__hands">{HANDS_TAKEN}</span>}
         <button className="link-btn" onClick={() => set({ accessRecord: grant.id })}>What it did</button>
-        <button className="btn btn--secondary btn--sm" disabled={busy} onClick={() => void act("/pc-access", "DELETE")}>Close</button></div>}
+        <button className="btn btn--secondary btn--sm" disabled={busy} onClick={() => void act("/pc-access", "DELETE")}>Close</button></div>
       {error && <p className="access-band__error error" role="alert">{error}</p>}
     </div>}
     {sheet && <AccessSheet start={sheet} />}

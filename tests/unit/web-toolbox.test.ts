@@ -29,7 +29,7 @@ assert.ok(standingFor({ ...allowed, engine: "builtin" }).includes("mcp__web__sea
 const config = hermesMcpServers(allowed.id, { baseUrl: "http://127.0.0.1:3090", token: "test-only", servers: ["web"] });
 assert.equal(config.public_web.url, "http://127.0.0.1:3090/mcp/reader/web");
 assert.equal(ourToolName("mcp__public_web__read"), "mcp__web__read");
-assert.ok(standingFor(allowed).includes("Specialists never look"));
+assert.ok(standingFor(allowed).includes("Unasked finds are the lead's (only the lead has the finds tools)."));
 assert.ok(!standingFor(denied).includes("Use mcp__public_web__search and"));
 assert.ok(standingFor(lead).includes("mcp__team__look_now"));
 assert.ok(!listedTools("team", allowed.id).some((t) => t.name === "look_now"));

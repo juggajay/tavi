@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { rig, until } from "./hq-api-fixture.test.js";
 import { createBot, listBots, updateBot, gatewayKey } from "../../src/hq/bots.js";
 import { twinName, twinSecret } from "../../src/hq/toolbox/lanes.js";
-import { standingFor } from "../../src/hq/engines/standing.js";
+import { hermesStanding as standingFor } from "../../src/hq/engines/standing.js";
 import type { EngineEvent, TurnInput } from "../../src/hq/contract.js";
-import { completed, frame } from "../fake-hermes.js";
+import { completed, frame, inputWords } from "../fake-hermes.js";
 import { updateSettings } from "../../src/store/settings.js";
 
 const sessions = process.env.ENGINE_TEST_ROUTE !== "responses";
@@ -41,7 +41,8 @@ try {
   const request = requests().at(-1)!;
   assert.ok(request.path.startsWith(`/p/${twinName(bot.id)}/`) && request.path.endsWith(sessions ? "/chat/stream" : "/v1/responses"));
   assert.equal(request.authorization, `Bearer ${twinSecret(bot.id, "gateway-key")}`);
-  assert.equal(request.body.instructions, standingFor(bot, sessions) + "\n\n" + input.instructions);
+  if (sessions) { assert.equal(request.body.instructions, standingFor(bot, true)); assert.ok(inputWords(request.body).endsWith(`\n${input.instructions}\nThe message:\n${input.text}`)); }
+  else assert.equal(request.body.instructions, standingFor(bot, sessions) + "\n\n" + input.instructions);
   const before = r.calls.filter((c) => c.route.endsWith("/stop")).length;
   bot = updateBot(bot.id, { primary: { provider: "anthropic", model: "new-model", effort: "high" }, fallbacks: [{ provider: "openai-codex", model: "other-model" }] });
   assert.equal((await run()).at(-1)?.type, "done");

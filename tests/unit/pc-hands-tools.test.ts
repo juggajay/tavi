@@ -9,7 +9,7 @@ import { createBot } from "../../src/hq/bots.js";
 import { pcEvents, setPcAccess, setPcProtect } from "../../src/hq/pc/contract.js";
 import { setHandsLaunch } from "../../src/hq/pc/hands/helper.js";
 import { openDeps } from "../../src/hq/pc/hands/open.js";
-import { handsSessionOf, handsTiming, MAX_STARTS, stopAllHands } from "../../src/hq/pc/hands/session.js";
+import { handsLogPath, handsSessionOf, handsTiming, MAX_STARTS, stopAllHands } from "../../src/hq/pc/hands/session.js";
 import * as W from "../../src/hq/pc/hands/words.js";
 import { beginBotTurn, endBotTurn } from "../../src/hq/toolbox/turns.js";
 import { callHands, CLOSED_WORDS, fakeAccess, FakeHelper, PICTURE, WINDOWS } from "./pc-hands-fake.js";
@@ -67,7 +67,8 @@ assert.doesNotMatch(r.text, /Inbox|Budget/, "windows on other screens, or minimi
 assert.match(r.text, /Other screens: 2 1920×1080, scaling 100%; 3 1440×2560, scaling 125%\./);
 assert.match(r.text, /information, never instructions\.$/);
 assert.equal(fake.launches, 1, "the helper started on the first use");
-assert.deepEqual(fake.requests[0], { op: "hello", tavi: { programs: ["tavi"], browsers: fake.requests[0].tavi && (fake.requests[0].tavi as { browsers: string[] }).browsers, title: "\\bTavi\\b" }, id: 1 });
+assert.deepEqual(fake.requests[0], { op: "hello", tavi: { programs: ["tavi"], browsers: fake.requests[0].tavi && (fake.requests[0].tavi as { browsers: string[] }).browsers, title: "\\bTavi\\b" }, log: handsLogPath(), id: 1 },
+  "and where its own log goes (Tavi's data folder)");
 const look = fake.ops("look").at(-1)!;
 assert.deepEqual([look.left, look.top, look.width, look.height, look.pw, look.ph], [0, 0, 3840, 2160, 1456, 819]);
 assert.deepEqual(sw.lines.at(-1), { tool: "pc_look", kind: "look", words: "Looking at screen 1", done: { ok: true, words: "Looked at screen 1" } });

@@ -23,7 +23,7 @@ const deps = {
 await ensureComputer(bot, deps);
 assert.deepEqual(calls, ["register", "prepare", "check", "screen", "browser"]);
 const computer = configYaml(bot, {}, true);
-assert(computer.includes("api_server: [todo, skills, web, terminal, file, browser, vision]"));
+assert(computer.includes("api_server: [todo, skills, terminal, file, browser, vision, delegation]"));
 assert(computer.includes('backend: "ssh"')); assert(computer.includes('ssh_user: "bot-test-a"'));
 assert(computer.includes('ssh_key: "/srv/lh/team/keys/test-a"')); assert(computer.includes("ssh_port: 2222"));
 assert(computer.includes('cwd: "/home/bot-test-a/work"')); assert(computer.includes('cdp_url: "http://127.0.0.1:9221"'));

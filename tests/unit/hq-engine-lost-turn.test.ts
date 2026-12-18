@@ -1,6 +1,6 @@
 import "../isolate.js";
 import assert from "node:assert/strict";
-import { fakeAccountProtection, fakeHermes } from "../fake-hermes.js";
+import { fakeAccountProtection, fakeHermes, sentWords, messageOf } from "../fake-hermes.js";
 import { createBot, getBot } from "../../src/hq/bots.js";
 import { HermesEngine } from "../../src/hq/engines/hermes.js";
 import { SessionParser } from "../../src/hq/engines/session-parser.js";
@@ -64,10 +64,10 @@ try {
     assert.notEqual(after.session, before.session); assert.equal(after.carried, 1);
     assert.equal(chats().at(-1)!.path, `/api/sessions/${after.session}/chat/stream`, "to the fresh session");
     assert.equal(creates().length, made + 1, "one fresh session");
-    assert.ok(!carried.test(String(chats().at(-2)!.body.instructions)));
-    assert.match(String(chats().at(-1)!.body.instructions), carried, "carrying the recent words over");
-    assert.match(String(chats().at(-1)!.body.instructions), /Ring the supplier about the order/);
-    assert.equal(chats().at(-1)!.body.input, input.text, "his words are sent as they were");
+    assert.ok(!carried.test(sentWords(chats().at(-2)!.body)));
+    assert.match(sentWords(chats().at(-1)!.body), carried, "carrying the recent words over");
+    assert.match(sentWords(chats().at(-1)!.body), /Ring the supplier about the order/);
+    assert.equal(messageOf(chats().at(-1)!.body), input.text, "his words are sent as they were");
     assert.deepEqual(events.map(e => e.type), ["text", "usage", "done"], "answered as any turn is, with nothing said about it");
     const end = events.at(-1)!;
     assert.ok(end.type === "done" && end.text === "Ready ✨.", JSON.stringify(end));
@@ -80,7 +80,7 @@ try {
     // the next message goes to the fresh session, with nothing carried twice
     await turn();
     assert.equal(chats().at(-1)!.path, `/api/sessions/${after.session}/chat/stream`); assert.equal(creates().length, made + 1);
-    assert.ok(!carried.test(String(chats().at(-1)!.body.instructions)));
+    assert.ok(!carried.test(sentWords(chats().at(-1)!.body)));
   }
 
   // Never round again: a fresh session refusing the same way (never on the real engine) ends the turn plainly.
@@ -113,7 +113,7 @@ try {
     const sent = chats().length, made = creates().length, stopped = stops().length, session = recorded().session;
     const events = await turn();
     assert.equal(chats().length, sent + 2); assert.equal(creates().length, made + 1); assert.equal(stops().length, stopped, "nothing was taken, so nothing to cancel");
-    assert.notEqual(recorded().session, session); assert.match(String(chats().at(-1)!.body.instructions), carried);
+    assert.notEqual(recorded().session, session); assert.match(sentWords(chats().at(-1)!.body), carried);
     assert.equal(events.at(-1)?.type, "done");
     first = true;
     gateway.options.reply = () => ({ status: 409, script: JSON.stringify({ error: { message: "unknown_execution", code: "unknown_execution" } }) });

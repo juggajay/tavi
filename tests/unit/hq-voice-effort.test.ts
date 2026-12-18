@@ -6,6 +6,7 @@
 // calls; "think harder" in his own line runs that one request, and work started from it, at xhigh (or the most the
 // bot's model takes); the next line is back to normal; quoted or pasted words, routines and quiet looks never change it.
 import "../isolate.js";
+import { messageOf, sentWords } from "../fake-hermes.js";
 import assert from "node:assert/strict";
 import { rig, until } from "./hq-api-fixture.test.js";
 import { db } from "../../src/store/db.js";
@@ -52,7 +53,7 @@ try {
   await until(() => db.prepare("SELECT value FROM settings WHERE key='team:restart-needed'").get()?.value === "no");
   assert.equal(getBot("pebble")!.primary.effort, "high", "the bots think at high by default");
   assert.equal(getSettings()["conversation.quick_thinking"], false, "off by default");
-  const sent = (words: string) => r.gateway.requests.findLast((q) => q.path.endsWith("/chat/stream") && String(q.body.input).startsWith(words));
+  const sent = (words: string) => r.gateway.requests.findLast((q) => q.path.endsWith("/chat/stream") && messageOf(q.body).startsWith(words));
   // (the made-up engine writes a request down once it has read all of it, which can be just after the answer)
   const effort = async (words: string) => { await until(() => !!sent(words)); return (sent(words)!.body.model_options as { reasoning_effort: string }).reasoning_effort; };
   // and the turn record keeps the effort used
