@@ -172,6 +172,17 @@ export const FILE_RULES = `The user's files (folders they've let you read on the
 - If a file couldn't be read, say so and why (old format, password protected). You only ever read these folders;
   you never change, move or delete anything in them.`;
 
+/** Marking a photo (18 December 2026): told to every bot with the show group, whether it reads files or not. */
+export const MARK_PHOTO_RULES = `Marking a photo (mark_photo):
+- When they ask you to mark, circle or point to something on a photo, or ask where something is in one and words alone
+  would be vague, use mark_photo. Never try to draw on a photo with a command on your own computer, and never say you
+  have no way to mark a photo.
+- Look closely before marking: use the close-ups its draft gives back (and view_file with a box, if you have it) rather
+  than guessing from the whole photo.
+- Be honest: if it is a best guess, say so in one short sentence, and use numbered pins for two or three likely spots.
+  If you cannot find it, say so plainly; never mark a guess as certain.
+- Show it with one short sentence. Don't also describe the spot in a paragraph, and never talk about tools or drafts.`;
+
 export const REFERENCE_RULES = `Reference books (the user's own copies of standards and span tables on their PC; list_references shows the shelf):
 - Look sizes, spans, spacings and limits up: find_in_reference, then read_reference the page and read the value off the
   picture of the page, using its text to double-check. Never answer one from a snippet or from memory.
@@ -452,14 +463,14 @@ export const SITDOWN_RULES = `The sit-down is ON: a short conversation to get to
 const files = (soul: string, user: string) => [`=== SOUL.md (your personality; the user's file) ===\n${soul.trim()}`, `=== USER.md (about the user) ===\n${user.trim()}`];
 
 /** The tool facts, in the order the mind reads them (the source ladder before the 3D model rules, which point to it). */
-const TOOL_FACTS = [FOLLOW_THROUGH_RULES, PROFILE_RULES, RELATIONSHIP_RULES, DRAWING_RULES, FILE_RULES, REFERENCE_RULES, GUIDE_RULES, SIZE_RULES, SOURCE_RULES, MODEL_RULES, SHOP_RULES, COMPUTER_RULES, BRAINLINK_RULES];
+const TOOL_FACTS = [FOLLOW_THROUGH_RULES, PROFILE_RULES, RELATIONSHIP_RULES, DRAWING_RULES, FILE_RULES, MARK_PHOTO_RULES, REFERENCE_RULES, GUIDE_RULES, SIZE_RULES, SOURCE_RULES, MODEL_RULES, SHOP_RULES, COMPUTER_RULES, BRAINLINK_RULES];
 
 // A group with no extra written rules still has its tools' own descriptions.
 export const GROUP_BLOCKS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   site: [], mail: [], memory: [FOLLOW_THROUGH_RULES, PROFILE_RULES, RELATIONSHIP_RULES],
   drawings: [DRAWING_RULES], files: [FILE_RULES], reference: [REFERENCE_RULES, GUIDE_RULES, SIZE_RULES],
   model: [MODEL_RULES], shop: [SHOP_RULES], computers: [COMPUTER_RULES], brainlink: [BRAINLINK_RULES],
-  actions: [], show: [], calc: [], team: [],
+  actions: [], show: [MARK_PHOTO_RULES], calc: [], team: [],
 });
 export const BOT_ALWAYS_BLOCKS = [CORE, WALLS, OPEN_WORK_RULES, SOURCE_RULES, OUTPUT_RULES] as const;
 export const BOT_INSTRUCTION_BLOCKS = [CORE, WALLS, OPEN_WORK_RULES, ...TOOL_FACTS, OUTPUT_RULES] as const;

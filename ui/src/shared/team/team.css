@@ -204,8 +204,8 @@ body.call-open .team-home{display:none}
 .team-screen-content img{display:block;width:100%;height:100%;object-fit:contain}
 .team-screen-content>div{width:100%;height:100%}
 .team-compose{display:flex;gap:8px;padding:10px 10px calc(env(safe-area-inset-bottom,0px) + 10px);border-top:1px solid var(--line);background:var(--bg);flex-shrink:0}
-.team-compose button{width:44px;min-width:44px;display:grid;place-items:center;background:var(--raised)}
-.team-compose button svg{width:20px;height:20px}
+.team-compose>button{width:44px;min-width:44px;display:grid;place-items:center;background:var(--raised)}
+.team-compose>button svg{width:20px;height:20px}
 .team-on .team-dictate[data-state=recording]{background:var(--accent);color:var(--on-accent)}
 .team .team-compose textarea{display:block;width:100%;min-width:0;min-height:44px;max-height:132px;height:44px;font-size:16px;line-height:1.4;border-radius:22px;padding:10px 16px;resize:none;overflow-y:auto}
 .team-compose{align-items:flex-end}
@@ -303,18 +303,21 @@ html:has(.team-panel[data-layer=conversation]:not([hidden])){overflow:hidden}
 .team-panel[data-layer=conversation] .team-notice{border-radius:18px;margin:-4px 0 18px}
 /* the message box: one soft pill, with the send button only when there is something to send */
 .team-panel .team-compose{margin:0 12px calc(env(safe-area-inset-bottom,0px) + 10px);padding:4px;gap:0;border-top:0;border-radius:26px;background:var(--raised);align-items:flex-end}
-.team-on .team-compose button{width:44px;min-width:44px;height:44px;border-radius:50%;background:transparent;color:var(--ink-3)}
-.team-on .team-compose button svg{width:22px;height:22px}
+.team-on .team-compose>button{width:44px;min-width:44px;height:44px;border-radius:50%;background:transparent;color:var(--ink-3)}
+.team-on .team-compose>button svg{width:22px;height:22px}
 .team .team-compose textarea{border:0;background:transparent;border-radius:0;padding:10px 4px;min-height:44px;height:44px;font-size:16.5px}
+/* photos waiting sit in the box, on their own row above the typing line (photos.ts); the box grows to hold them */
+.team-panel .team-compose{flex-wrap:wrap}
+.team .team-panel .team-compose textarea{flex:1 1 0;width:0}
+.team-panel .team-compose .shots{padding:10px 10px 4px}
 .team-on .team-compose .team-send{background:var(--accent);color:var(--on-accent)}
 .team-on .team-compose .team-send svg{width:19px;height:19px}
-.team-compose:has(textarea:placeholder-shown) .team-send{display:none}
+.team-compose:has(textarea:placeholder-shown):not(:has(.snap:not(.failed))) .team-send{display:none}
 /* With the keyboard up the box sits just above it: the home indicator's inset is under the keyboard, not under the box.
    On a call the call bar below already keeps clear of that inset. */
 body.call-open .team-panel .team-compose{margin-bottom:10px}
 .app.team-keyboard .team-panel .team-compose{margin-bottom:6px}
 .team-keyboard .team-body{padding-bottom:16px}
-.app.team-sheet.team-keyboard .shots,body.call-open .app.team-sheet .shots{bottom:calc(72px + var(--team-lift,0px))}
 .team-inset{position:fixed;left:0;bottom:0;width:0;height:env(safe-area-inset-bottom,0px);visibility:hidden;pointer-events:none}
 /* the keyboard figures, only when switched on from the PC (ui.debug.keyboard): small, at the top, never in the way */
 .team-figures{position:absolute;z-index:2;right:8px;top:calc(env(safe-area-inset-top,0px) + 58px);margin:0;padding:1px 6px;border-radius:6px;font:500 10px/1.4 var(--f-mono);color:var(--ink-3);background:color-mix(in srgb,var(--bg) 85%,transparent);pointer-events:none;white-space:nowrap}
@@ -322,13 +325,24 @@ body.call-open .team-panel .team-compose{margin-bottom:10px}
 .team-panel[data-layer=conversation] .team-words ul+p,.team-panel[data-layer=conversation] .team-words ol+p{margin-top:10px}
 .team-panel[data-layer=conversation] .team-body .team-words ul,.team-panel[data-layer=conversation] .team-body .team-words ol{margin-top:6px}
 
-/* His words on their way, and the bot on it: so a sent message is never met with a blank. */
+/* His words on their way, and the bot on it: so a sent message is never met with a blank. Under his newest message
+   only: Sending, then Delivered; then the bot's working sign, plain to read, until its reply comes. */
 .team-panel[data-layer=conversation] .team-message.team-sending{opacity:.62}
-.team-late{margin:-12px 0 18px;text-align:right;font-size:12.5px;color:var(--warn)}
-.team-typing{display:flex;align-items:center;gap:10px;margin:-4px 0 18px;font-size:13.5px;color:var(--ink-3)}
-.team-typing-dots{display:inline-flex;gap:4px;padding:9px 11px;border-radius:14px;background:var(--raised)}
+.team-status{margin:-14px 2px 18px;text-align:right;font-size:13.5px;color:var(--ink-3)}
+.team-late{margin:-12px 0 18px;text-align:right;font-size:13.5px;color:var(--warn)}
+.team-typing{display:flex;align-items:center;gap:10px;margin:-4px 0 18px;min-width:0;font-size:15px;line-height:1.35;color:var(--ink)}
+.team-typing [data-typing]{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.team-typing-face{flex:none;width:28px;height:28px;display:grid;place-items:center}
+.team-typing-face svg{width:28px;height:28px}
+.team-typing-dots{flex:none;display:inline-flex;gap:4px;padding:9px 11px;border-radius:14px;background:var(--raised)}
 .team-typing-dots i{width:6px;height:6px;border-radius:50%;background:var(--ink-3);animation:team-typing 1.2s ease-in-out infinite}
 .team-typing-dots i:nth-child(2){animation-delay:.18s}
 .team-typing-dots i:nth-child(3){animation-delay:.36s}
 @keyframes team-typing{0%,60%,100%{opacity:.35;transform:none}30%{opacity:1;transform:translateY(-3px)}}
 @media(prefers-reduced-motion:reduce){.team-typing-dots i{animation:none;opacity:.7}}
+/* his photos with his message: small, in his bubble (or on their own when he sent no words); a tap shows one large */
+.team-photos{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;margin:2px 0 8px}
+.team-photos:last-child{margin-bottom:2px}
+.team-photos .team-pic{display:block;width:76px;height:76px;padding:0;border:0;border-radius:12px;overflow:hidden;background:var(--line)}
+.team-photos .team-pic img{display:block;width:100%;height:100%;object-fit:cover}
+.team-panel[data-layer=conversation] .team-message.team-you.team-only-photos{padding:0;background:transparent}

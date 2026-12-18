@@ -29,6 +29,16 @@ function TeamLine({ body }: { body: Message }) {
   const first = body.text.trim().split(/(?<=[.!?])\s|\n/)[0];
   return <div className="team-line"><button className="team-line__toggle" aria-expanded={open} onClick={() => show(!open)}><span>{body.who || "System"}</span><span className="team-line__summary">{first}</span><Icon name="chev_right" size={12} /></button>{open && <div className="team-line__text"><Markdown text={body.text} /></div>}</div>;
 }
+/** His own photos with his message (from the phone), small; a click shows one large beside the conversation. */
+function OwnPhotos({ ids }: { ids: string[] }) {
+  const photos = ids.filter(id => /^doc_[a-f0-9]{16}$/.test(id));
+  if (!photos.length) return null;
+  const open = (id: string, img: HTMLImageElement | null) => {
+    const now = new Date().toISOString();
+    set({ viewer: { id: `photo-${id}`, kind: "image", title: "Your photo", source: "You sent this", payload: { src: `/api/hq/photos/${id}/large.jpg`, w: img?.naturalWidth || 4, h: img?.naturalHeight || 3, alt: "Your photo" }, origin: "answer", job_id: null, seq: 0, created_at: now, shown_at: now, pinned: false } });
+  };
+  return <div className="bubble__photos">{photos.map(id => <button key={id} type="button" className="bubble__photo" aria-label="Your photo. Open it large." onClick={e => open(id, e.currentTarget.querySelector("img"))}><img src={`/api/hq/photos/${id}/small.jpg`} alt="" /></button>)}</div>;
+}
 type Group = { kind: "steps"; rows: Row[] } | { kind: "row"; row: Row };
 export function buildItems(rows: Row[]): Group[] {
   const items: Group[] = [];
@@ -80,7 +90,7 @@ export function Transcript({ bot, rows, live }: { bot: TeamBot; rows: Row[]; liv
       const row = group.row, body = row.body;
       if (body.kind === "message" && (body.from === "system" || body.from === "other-bot" && /^(team|system)$/i.test(body.who ?? ""))) return <TeamLine key={row.seq} body={body} />;
       const sender = body.kind === "message" && body.from === "other-bot" ? bots.find(other => other.id === body.who || other.name === body.who) : undefined;
-      if (body.kind === "message") return <div className={`bubble-wrap is-${body.from === "owner" ? "right" : "left"}`} key={row.seq}>{body.from === "other-bot" && <span className="sender-label">{sender && <BotAvatarFor bot={sender} size={24} />}{body.who ?? "Another bot"}</span>}<div className={`bubble is-${body.from === "owner" ? "user" : "agent"}${body.streaming ? " is-streaming" : ""}`}>{body.from === "owner" ? <div className="bubble__plain">{body.text}</div> : <Markdown text={body.text} />}</div><span className="bubble__time">{new Date(row.ts).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}</span></div>;
+      if (body.kind === "message") return <div className={`bubble-wrap is-${body.from === "owner" ? "right" : "left"}`} key={row.seq}>{body.from === "other-bot" && <span className="sender-label">{sender && <BotAvatarFor bot={sender} size={24} />}{body.who ?? "Another bot"}</span>}<div className={`bubble is-${body.from === "owner" ? "user" : "agent"}${body.streaming ? " is-streaming" : ""}`}>{body.from === "owner" ? <>{body.photos?.length ? <OwnPhotos ids={body.photos} /> : null}{body.text && <div className="bubble__plain">{body.text}</div>}</> : <Markdown text={body.text} />}</div><span className="bubble__time">{new Date(row.ts).toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" })}</span></div>;
       if (body.kind === "card") return body.card === "approval" ? <ApprovalCard key={row.seq} card={body} /> : <button className="item-card" key={row.seq} onClick={() => void openItem(body.ref)}><Icon name="file" size={22} /><span><b>{body.title}</b><small>Open beside the conversation</small></span><Icon name="chev_right" /></button>;
       if (body.kind === "notice") {
         const workEnding = isWorkEndingNotice(body);

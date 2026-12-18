@@ -34,6 +34,6 @@ assert.ok(full.includes(readUser().trim()));
 assert.ok(small.length < full.length * 0.6);
 saveCard(bot.id, { ...card, privateInfo: "about-card" }, "owner", "Share the approved card.");
 assert.ok(standingFor(bot).includes("Approved shared detail"));
-// pins the general instructions with the cabinet and cabinet-run rule line (11 December 2026)
-assert.equal(createHash("sha256").update(buildSystemPrompt("Test soul.", "Test user.", "Pebble")).digest("hex"), "383ab9ca8a28cc6e8426d69175f91399ea1a4ca0a360c1aa9e35e992c4a91d68");
+// pins the general instructions with the marking-a-photo rules (18 December 2026)
+assert.equal(createHash("sha256").update(buildSystemPrompt("Test soul.", "Test user.", "Pebble")).digest("hex"), "9d9f942effd93cfbc7f67ed96114e03e115fc219651e45875397e4df266be29d");
 console.log(`standing words: specialist ${small.length} characters; lead ${full.length}; ${Math.round(small.length / full.length * 100)} percent`);

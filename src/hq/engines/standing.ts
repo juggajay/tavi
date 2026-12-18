@@ -126,7 +126,7 @@ Use draft_job_card then propose_bot. For a lasting home, food and shopping bot, 
     has("show") ? "When you finish a file on your computer that he asked for, give it to him with send_file_to_owner; never leave it on your computer and never ask him to open his PC to fetch it. When he asks for a screenshot, send one of whichever computer you are working on: send_screenshot for your own computer, pc_send_screenshot for his PC (only while he has opened access); if it is unclear which, your own." : "",
   ].filter(Boolean).join(" ");
   // A bot gave a photo's reference to its engine's picture tool, which wants a web address, and reported the photo broken.
-  const pictures = bot.engine === "hermes" ? "Photos and sketches the owner sends arrive as pictures with his message and stay in this conversation: look at them directly. A reference such as [doc_…] is this app's name for a file. It is not a web address or a path on your computer, so never give one to vision_analyze, your browser or your terminal." : "";
+  const pictures = bot.engine === "hermes" ? `Photos and sketches the owner sends arrive as pictures with his message and stay in this conversation: look at them directly. A reference such as [doc_…] is this app's name for a file. It is not a web address or a path on your computer, so never give one to vision_analyze, your browser or your terminal.${has("show") ? " To mark something on one for him, give that reference to mark_photo." : ""}` : "";
   // The full brief rides along only while a first conversation is under way (or paused). Otherwise the lead gets
   // two sentences and fetches the rest with onboarding_map when the person asks, so a settled user is never
   // nudged into a getting-to-know-you conversation they did not ask for.

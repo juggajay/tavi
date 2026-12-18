@@ -171,21 +171,22 @@ a.file-get{margin-top:22px;padding:0 22px;text-decoration:none;width:fit-content
 .msg small{display:block;margin-bottom:6px;font-size:13px;color:var(--ink-3)}
 
 /* ---------- Typing ---------- */
-.typer{position:absolute;z-index:9;left:calc(var(--sal) + 10px);right:calc(var(--sar) + 10px);bottom:calc(var(--sab) + 10px);display:flex;gap:8px;align-items:center;padding:6px 6px 6px 16px;border-radius:22px;background:var(--raised);box-shadow:0 0 0 1px var(--line-2),0 18px 40px -16px var(--shadow);transform:translateY(calc(100% + 40px));opacity:0;transition:transform .42s var(--ease),opacity .3s;pointer-events:none}
+.typer{position:absolute;z-index:9;left:calc(var(--sal) + 10px);right:calc(var(--sar) + 10px);bottom:calc(var(--sab) + 10px);display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 6px 6px 16px;border-radius:22px;background:var(--raised);box-shadow:0 0 0 1px var(--line-2),0 18px 40px -16px var(--shadow);transform:translateY(calc(100% + 40px));opacity:0;transition:transform .42s var(--ease),opacity .3s;pointer-events:none}
 .typer.open{transform:none;opacity:1;pointer-events:auto}
 .typer input{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);font:400 16.5px var(--f-ui);padding:9px 0;outline:none}
 .typer input::placeholder{color:var(--ink-3)}
-.typer button{width:40px;height:40px;border-radius:14px;background:var(--ink);color:var(--bg);display:grid;place-items:center;flex:none}
-.typer button svg{width:18px;height:18px}
+.typer>button{width:40px;height:40px;border-radius:14px;background:var(--ink);color:var(--bg);display:grid;place-items:center;flex:none}
+.typer>button svg{width:18px;height:18px}
 .typer .x{background:transparent;color:var(--ink-3)}
 .typer .cam{background:transparent;color:var(--ink-2);width:36px}
 .typer .cam svg{width:21px;height:21px}
 
-/* ---------- Photos sent (Stage 8.4): small thumbnails above the type field ---------- */
-.shots{position:absolute;z-index:9;left:calc(var(--sal) + 14px);bottom:calc(var(--sab) + 72px);display:flex;gap:8px}
+/* ---------- Photos waiting (Stage 8.4): small thumbnails inside the message box, above the typing line, so they never
+   cover the conversation; each has a small cross to take it off ---------- */
+.shots{display:flex;flex:0 0 100%;flex-wrap:wrap;gap:10px;padding:8px 0 2px}
 .shots[hidden]{display:none}
-.app.team-sheet .shots{z-index:33;bottom:calc(var(--sab) + 76px + var(--team-lift,0px))}
-.snap{position:relative;width:56px;height:56px;padding:0;border-radius:12px;overflow:hidden;background:var(--raised);box-shadow:0 0 0 1px var(--line-2),0 8px 20px -10px var(--shadow)}
+.snap-wrap{position:relative;flex:none;display:block}
+.snap{position:relative;display:block;width:56px;height:56px;padding:0;border-radius:12px;overflow:hidden;background:var(--bg);box-shadow:0 0 0 1px var(--line-2)}
 .snap img{width:100%;height:100%;object-fit:cover;display:block}
 .snap.sending img{opacity:.55}
 .snap .ring{position:absolute;inset:12px;width:32px;height:32px;transform:rotate(-90deg)}
@@ -195,6 +196,9 @@ a.file-get{margin-top:22px;padding:0 22px;text-decoration:none;width:fit-content
 .snap .tick svg{width:12px;height:12px}
 .snap.failed{box-shadow:0 0 0 2px var(--bad)}
 .snap .bang{position:absolute;inset:0;display:grid;place-items:center;background:var(--bad-soft);color:var(--bad);font:700 22px var(--f-ui)}
+/* the cross: a small dark disc on the corner, with a larger place to tap */
+.snap-x{position:absolute;top:-14px;right:-14px;width:44px;height:44px;min-width:44px;padding:0;border-radius:50%;background:transparent;display:grid;place-items:center}
+.snap-x svg{width:22px;height:22px;padding:4px;border-radius:50%;background:#1d2224;color:#fff;box-shadow:0 0 0 2px var(--raised)}
 
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}

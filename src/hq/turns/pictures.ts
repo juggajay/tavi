@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { getDoc, recentPictures } from "../../files/library.js";
 import { fileImage } from "../../brain/fileTools.js";
-import { mayUseFile } from "../ownership.js";
+import { fileMeta, mayUseFile } from "../ownership.js";
 import { newTurn } from "../../brain/turn.js";
 import { forgetShown, shownWaiting } from "../../gateway/padLink.js";
 
@@ -13,7 +13,9 @@ import { forgetShown, shownWaiting } from "../../gateway/padLink.js";
  * next message to whichever bot he is talking to, once for each conversation.
  */
 export const PICTURES_PER_TURN = 4;
-export type SentPictures = { ids: string[]; images: string[]; words: string };
+/** photos: those he sent from his apps (not the pad as shown, nor a picture dropped in the PC's inbox folder), which his
+ *  message then shows. */
+export type SentPictures = { ids: string[]; images: string[]; words: string; photos: string[] };
 const given = new Map<string, Set<string>>();
 
 export async function sentPictures(bot: string, conversation: string, room = PICTURES_PER_TURN, now = Date.now()): Promise<SentPictures> {
@@ -29,11 +31,12 @@ export async function sentPictures(bot: string, conversation: string, room = PIC
     .filter((x) => x.doc && mayUseFile(turn, x.doc))
     .slice(0, Math.max(0, Math.min(room, PICTURES_PER_TURN)))
     .reverse(); // in the order they were sent
-  const ids: string[] = [], images: string[] = [], named: string[] = [];
+  const ids: string[] = [], images: string[] = [], named: string[] = [], photos: string[] = [];
   for (const { p, doc } of fresh) {
     try {
       images.push(`data:image/jpeg;base64,${(await readFile(await fileImage(doc!, 1568))).toString("base64")}`);
       ids.push(p.id); named.push(`[${p.id}] ${p.kind === "sketch" ? "their sketch" : "a photo"}`);
+      if (fileMeta(doc!).by === "owner") photos.push(p.id);
     } catch { /* A picture that cannot be prepared stays a reference; the bot can still say so. */ }
   }
   if (pad) {
@@ -41,7 +44,7 @@ export async function sentPictures(bot: string, conversation: string, room = PIC
     images.push(`data:${pad.mime};base64,${pad.data.toString("base64")}`); ids.push(pad.id);
     named.push(`the sketch pad exactly as his screen was drawing it when he tapped Show, ${ago < 90 ? `${ago} seconds` : `${Math.round(ago / 60)} minutes`} ago (to change the pad or get its list of things, use read_pad and change_pad)`);
   }
-  return { ids, images, words: ids.length ? `Attached to this message as ${ids.length === 1 ? "a picture" : "pictures, in the order sent"}: ${named.join("; ")}. ${ids.length === 1 ? "It is" : "They are"} in front of you now: look directly, with no tool.` : "" };
+  return { ids, images, photos, words: ids.length ? `Attached to this message as ${ids.length === 1 ? "a picture" : "pictures, in the order sent"}: ${named.join("; ")}. ${ids.length === 1 ? "It is" : "They are"} in front of you now: look directly, with no tool.` : "" };
 }
 
 /** Called once the bot has answered, so a turn that failed part-way gets the pictures again. */

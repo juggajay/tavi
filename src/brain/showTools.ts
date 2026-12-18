@@ -28,6 +28,7 @@ import { changeDrawing, changeDrawingNoted, padList, type PadChange } from "../s
 import { askPadPictures, forgetShown, PAD_PICTURE_WAIT_MS } from "../gateway/padLink.js";
 import type { Drawing } from "../shared/pad-drawing.js";
 import { checkSheetPaper, sheetForPad } from "../store/pad-sheet.js";
+import { markPhotoTools } from "./markPhoto.js";
 
 const json = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
 const err = (message: string) => json({ error: message });
@@ -376,6 +377,8 @@ export const showTools = (ctx: TurnCtx) =>
   testSafe(ctx, [
     ...pageTools(ctx),
     ...newsletterTools(ctx),
+    // marking a photo and showing it (markPhoto.ts): not in the read-only list below, so a practice turn draws nothing
+    ...markPhotoTools(ctx),
     tool(
       "show_answer",
       "Show one figure or decision, then say it in one sentence. Keep value and units separate and exact: the screen never rounds or changes them. Value: at most 60 characters; why: at most 140. Working, checks, warnings and sources open under Details. The first warning is always visible. A small sketch or table stays closed below. Use a page or table for something to read through.",

@@ -331,6 +331,8 @@ type Ask = {
   voiceSaid?: string;
   /** His call turn said as it is written (voice.speak_as_written): each whole sentence to the call as it comes. */
   speak?: { say: (sentence: string) => boolean; stepped: () => void };
+  /** The file ids of his photos that went with his typed words, kept with his message so the apps show them. */
+  photos?: string[];
 };
 
 /**
@@ -388,7 +390,7 @@ async function askBrain(ask: Ask): Promise<BrainResult | undefined> {
         if (!hq) throw new Error("The bot team is not available.");
         const via = voice ? "voice" : "client" in a.origin && a.origin.id.startsWith("shortcut:") ? "siri" : "typed";
         const result = await hq.answer(said, { bot: a.bot ?? (voice ? callBot : undefined), via,
-          origin: a.origin, test, request: teamDetails(request, via !== "typed"), signal: ac.signal, onProgress, onSpoken: ask.onSpoken, ...(a.byApp ? { byApp: true } : {}), ...(a.voiceSaid ? { voiceSaid: a.voiceSaid } : {}), ...(a.speak ? { speak: a.speak } : {}) });
+          origin: a.origin, test, request: teamDetails(request, via !== "typed"), signal: ac.signal, onProgress, onSpoken: ask.onSpoken, ...(a.byApp ? { byApp: true } : {}), ...(a.voiceSaid ? { voiceSaid: a.voiceSaid } : {}), ...(a.speak ? { speak: a.speak } : {}), ...(a.photos?.length ? { photos: a.photos } : {}) });
         res = { spoken: result.spoken, ms: Date.now() - t0, ...(result.quiet ? { quiet: true } : {}), ...(a.voiceSaid && !result.ok ? { failed: true } : {}) };
       } else res = await think(request, { onProgress, said, test, turn, voice, onSpoken: ask.onSpoken, signal: ac.signal, recent: (skip) => recentConversation(16, 6, skip, jobId) });
       // where the conversation's record stood at this answer: a piece of work started in this turn begins from here (21.3)
@@ -1674,18 +1676,29 @@ wss.on("connection", (ws) => {
         }
         return;
       }
-      if (msg.type === "typed" && typeof msg.text === "string" && msg.text.trim()) {
+      // (a message may be photos alone, with no words: then a photo must really go with it)
+      if (msg.type === "typed" && typeof msg.text === "string" && (msg.text.trim() || (Array.isArray(msg.files) && msg.files.length > 0))) {
         const text = msg.text.trim();
         if (text.length > TYPED_MAX) throw new Error(TYPED_TOO_LONG);
         const test = (msg as { test?: unknown }).test === true;
         const requestId = typeof msg.request_id === "string" ? msg.request_id.slice(0, 64) : undefined;
+        // Photos sent with these words (Stage 8.4): only ids of pictures it holds, never one he took off again before
+        // sending (the cross on its thumbnail); anything else is ignored.
+        const sentWith = (Array.isArray(msg.files) ? (msg.files as unknown[]) : [])
+          .filter((f): f is string => typeof f === "string" && /^doc_[a-f0-9]{16}$/.test(f))
+          .slice(0, 4)
+          .map((f) => getDoc(f))
+          .filter((d) => d?.type === "image" && !fileMeta(d).withdrawn);
+        if (!text && !sentWith.length) throw new Error("That photo didn't reach the PC. Pick it again and send it.");
+        // In the records, a message of photos alone reads as what it is.
+        const said = text || `[${sentWith.length === 1 ? "a photo" : `${sentWith.length} photos`}] (no words)`;
         const picked = process.env.LH_V3 === "1" ? hq?.pick(text, typeof msg.bot === "string" ? msg.bot : undefined).bot : undefined;
         if (process.env.LH_V3 === "1" && !picked) throw new Error("The bot team is not available.");
-        typedJob = createJob("ask", "typed", text);
-        logConversation("user", test ? "test" : "typed", text, typedJob);
-        if (!test) remember(`User (typed): ${text}`); // the voice's short-term context never sees test lines
+        typedJob = createJob("ask", "typed", said);
+        logConversation("user", test ? "test" : "typed", said, typedJob);
+        if (!test) remember(`User (typed): ${said}`); // the voice's short-term context never sees test lines
         const origin: Origin = { client: me.kind, id: me.id };
-        if (me.v === 2 && !test) {
+        if (me.v === 2 && !test && text) {
           const fast = await tryFastPath(text, me.id, origin, picked?.id);
           if (fast) {
             if (picked) {
@@ -1703,17 +1716,11 @@ wss.on("connection", (ws) => {
           }
         }
         // The round table (Stage 17): on, or these words bring the guest in (the v2 apps only: they can show it).
-        if (me.v === 2 && table.wants(text)) {
+        if (me.v === 2 && text && table.wants(text)) {
           // (dev only, voice_test: the screens' checks stand in for a call, so the lines are said as on a real one)
           table.typed(text, { origin, clientId: me.id, test, jobId: typedJob, asVoice: DEV && (msg as { voice_test?: unknown }).voice_test === true });
           return;
         }
-        // Photos sent with these words (Stage 8.4): only ids of pictures it holds; anything else is ignored.
-        const sentWith = (Array.isArray(msg.files) ? (msg.files as unknown[]) : [])
-          .filter((f): f is string => typeof f === "string" && /^doc_[a-f0-9]{16}$/.test(f))
-          .slice(0, 4)
-          .map((f) => getDoc(f))
-          .filter((d) => d?.type === "image");
         // Their own sketch carries its sizes in words as well as its picture.
         const isSketch = (d: (typeof sentWith)[number]) => !!d?.meta_json && /"kind":"sketch"/.test(d.meta_json);
         const photos = sentWith.filter((d) => !isSketch(d)).map((d) => d!.id);
@@ -1726,9 +1733,14 @@ wss.on("connection", (ws) => {
           ...sketches,
         ];
         const withPhotos = parts.length ? `\n\nSent with this message: ${parts.join("; ")} (look with view_file).` : "";
-        const request = `Context:\n${buildContext(text, me.v === 2 ? describeScreen(me.id) : undefined)}\n\nRecent conversation:\n${RECENT}${withPhotos}\n\nThe user typed: "${text}"`;
+        // Photos with no words: what to do with them, in one line.
+        const one = sentWith.length === 1;
+        const asked = text ? `The user typed: "${text}"` : `He sent ${one ? "this photo" : "these photos"} with no words. In one short sentence, say what you take ${one ? "it" : "them"} to be and ask what he wants, or simply do it if the conversation already makes that plain.`;
+        const request = `Context:\n${buildContext(said, me.v === 2 ? describeScreen(me.id) : undefined)}\n\nRecent conversation:\n${RECENT}${withPhotos}\n\n${asked}`;
         db.prepare("UPDATE jobs SET request = ? WHERE id = ?").run(request, typedJob);
+        // (his message keeps its photos as references, so the apps show them with it: rows.ts, never the pictures)
         const answer = askBrain({ request, said: text, source: "typed", test, origin, requestId, jobId: typedJob, bot: picked?.id ?? (typeof msg.bot === "string" ? msg.bot : undefined),
+          ...(sentWith.length ? { photos: sentWith.map((d) => d!.id) } : {}),
           ...((msg as { by_app?: unknown }).by_app === true ? { byApp: true } : {}) });
         if (me.v === 2) ws.send(JSON.stringify({ type: "typed_delivery", request_id: requestId, status: "accepted" }));
         const res = await answer;

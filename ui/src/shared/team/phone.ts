@@ -18,6 +18,7 @@ import { phoneWelcome } from "./onboarding";
 import { setOut } from "./words";
 import { TYPED_MAX, TYPED_TOO_LONG, type TypedResult } from "../../../../src/shared/typed";
 import { createPhoneAccess } from "./access";
+import type { Shots } from "../../phone/photos";
 
 type TeamBot = Omit<Bot, "box">;
 type Safety = { level: SafetyLevel; until?: string | null; pinSet?: boolean };
@@ -27,8 +28,8 @@ type Hooks = { gateway: Gateway; animator: Animator; voice: Voice;
   open: (item: Item | Item[], at?: number) => void; approvals: Map<string, Approval>; line: (text: string) => void; say: (text: string) => void; fixtures: boolean;
   /** Send what was typed in the conversation, the same way the older typing field does (photos waiting go with it). */
   typed: (text: string, requestId: string) => Promise<TypedResult>;
-  /** The phone's photo picker, and how many photos are waiting to go with the next message. */
-  photos: { pick: () => void; count: () => number };
+  /** The phone's photo picker, and the photos waiting in the message box (loaded just after the app starts). */
+  photos: { pick: () => void; get: () => Shots | undefined };
   /** The phone's settings as last heard from the PC, and saving a change to them; "phone-settings-changed" says they moved. */
   settings: { get: () => Settings; save: (patch: Settings) => Promise<boolean> } };
 type Work = { id: string; bot: string; title: string; since: string; doing?: string | null; steps?: number; observed?: boolean };
@@ -130,9 +131,11 @@ export function createTeamPhone(h: Hooks) {
   }
   void fetch("/api/hq/dictation").then(r => r.ok ? r.json() : null).then(value => { dictationReady = value?.ready === true; dictationLive = value?.live === true; paintDictation(); }).catch(() => {});
   function cleanup() { endDictation(); screenClose?.(); screenClose = undefined; clearInterval(pictureTimer); pictureTimer = undefined; }
-  function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-figures")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); pebble3d.sync(); }
+  /** The message box goes; photos waiting in it go back to the older typing field and wait there, hidden, as before. */
+  function dropCompose() { const shots = document.getElementById("shots"), typer = document.getElementById("typer"); if (shots && typer && shots.parentElement !== typer) typer.prepend(shots); panel.querySelector(".team-compose")?.remove(); }
+  function close() { cleanup(); if (mode === "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); } mode = ""; dropCompose(); panel.querySelector(".team-figures")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null; panel.hidden = shade.hidden = true; panel.classList.remove("team-full"); app.classList.remove("team-sheet"); focusBack?.focus({ preventScroll: true }); pebble3d.sync(); }
   function show(title: string, nextMode: string) {
-    cleanup(); panel.querySelector(".team-compose")?.remove(); panel.querySelector(".team-figures")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null;
+    cleanup(); dropCompose(); panel.querySelector(".team-figures")?.remove(); panel.querySelector(".team-fresh")?.remove(); panel.querySelector(".team-head-face")?.remove(); find(".team-close").textContent = "×"; body.onscroll = null;
     const fromMenu = !menu.hidden; closeMenu(false);
     if (panel.hidden) focusBack = fromMenu ? nav().querySelector<HTMLElement>(".team-pick") : document.activeElement as HTMLElement;
     if (mode === "room" && nextMode !== "room") { void audio.then(a => a.hush()); h.voice.muteVoice(false); }
@@ -433,12 +436,26 @@ export function createTeamPhone(h: Hooks) {
       }
     }
   }
-  /** What he has just sent and the PC has not yet written back: shown at once, so he sees it went. */
-  const sending: { bot: string; text: string; at: number; requestId: string }[] = [];
+  /** What he has just sent and the PC has not yet written back: shown at once, with its photos, so he sees it went. */
+  const sending: { bot: string; text: string; at: number; requestId: string; pictures: string[] }[] = [];
   const LATE_MS = 8000;
+  /** His newest message the PC has, for each bot: the bot has it from then until its reply comes, the turn fails or is
+   *  stopped, or the bot is plainly idle. It never outlasts those (updateWorkTime lets go of it). */
+  // (seq: his message's place in the conversation, once its row is here; only a reply after it ends the wait)
+  const awaiting = new Map<string, { at: number; requestId: string; seq: number }>();
+  function accepted(bot: string, requestId: string, seq = Infinity) {
+    const was = awaiting.get(bot);
+    if (was?.requestId === requestId) was.seq = Math.min(was.seq, seq); else awaiting.set(bot, { at: Date.now(), requestId, seq });
+  }
   function merge(row: Row) {
-    // his own words have arrived: the one waiting with the same words is the same message
-    if (row.body.kind === "message" && row.body.from === "owner") { const text = row.body.text.trim(), at = sending.findIndex(s => s.bot === row.bot && s.text === text); if (at >= 0) sending.splice(at, 1); }
+    // his own words have arrived: the one waiting with the same words is the same message, and the PC has it
+    if (row.body.kind === "message" && row.body.from === "owner") {
+      const text = row.body.text.trim(), at = sending.findIndex(s => s.bot === row.bot && s.text === text);
+      if (at >= 0) accepted(row.bot, sending.splice(at, 1)[0].requestId, row.seq);
+      // photos still in the box that went with his words (on a call): his message shows them now
+      if (row.body.photos?.length) h.photos.get()?.travelled(row.body.photos);
+    }
+    if (row.body.kind === "message" && row.body.from === "bot" && row.seq > (awaiting.get(row.bot)?.seq ?? Infinity)) awaiting.delete(row.bot);
     const generation = generations.get(row.bot) ?? 0;
     if (row.generation < generation) return;
     if (row.generation > generation) { rows.set(row.bot, []); generations.set(row.bot, row.generation); }
@@ -479,6 +496,8 @@ export function createTeamPhone(h: Hooks) {
     const footer = document.createElement("form"); footer.className = "team-compose";
     footer.innerHTML = `<button type="button" class="team-photo" aria-label="Send a photo">${cameraIcon}</button><textarea aria-label="Reply" rows="1" placeholder="Message ${esc(bot()?.name ?? "the bot")}" enterkeyhint="send" autocapitalize="sentences" autocomplete="off"></textarea><button class="team-send" aria-label="Send reply">${sendIcon}</button>`;
     panel.append(footer);
+    // Photos waiting go inside the box, on a row of their own above the typing line, never over the words.
+    const shots = document.getElementById("shots"); if (shots) footer.prepend(shots);
     const input = footer.querySelector("textarea")!;
     // The field grows with its words, to about five lines, then scrolls. Enter sends, as it did when it was one line.
     const grow = () => { input.style.height = "auto"; input.style.height = `${Math.min(input.scrollHeight + input.offsetHeight - input.clientHeight, 132)}px`; };
@@ -523,12 +542,13 @@ export function createTeamPhone(h: Hooks) {
     footer.onsubmit = async e => {
       e.preventDefault();
       if (submitting) return;
-      const text = input.value.trim(); if (!text) return; // photos on their own start nothing: they wait for the words
+      // (photos can go on their own, with no words; one still on its way to the PC goes once it is there)
+      const text = input.value.trim(), photos = h.photos.get(); if (!text && !photos?.ready) return;
       if (text.length > TYPED_MAX) return error(TYPED_TOO_LONG);
       following = true;
       if (fixture) api.previewTyped({ type: "typed", bot: selected, text, request_id: crypto.randomUUID() } as ClientMessage);
       else {
-        const pending = { bot: selected, text, at: Date.now(), requestId: crypto.randomUUID() };
+        const pending = { bot: selected, text, at: Date.now(), requestId: crypto.randomUUID(), pictures: photos?.waiting() ?? [] };
         sending.push(pending); submitting = true; renderRows(true);
         let result: TypedResult;
         try { result = await h.typed(text, pending.requestId); }
@@ -595,6 +615,9 @@ export function createTeamPhone(h: Hooks) {
     for (const row of list) { const job = stepJob(row); if (job) grouped.set(job, [...(grouped.get(job) ?? []), row]); }
     const shown = new Set<string>(); chips.clear();
     let html = "", lastAt = 0;
+    // His newest message, and whether the bot has answered it yet: Delivered goes under it until then.
+    const newestOwn = findLastIndex(list, r => r.body.kind === "message" && r.body.from === "owner");
+    const delivered = newestOwn >= 0 && !sending.some(s => s.bot === selected) && !repliedTo(list, newestOwn) && list[newestOwn].body.kind === "message" && (list[newestOwn].body as { via?: string }).via !== "voice";
     // A bot's ask to open his PC (access.ts): its latest line here carries Open and No while it waits.
     const ask = access.pending();
     const askRow = ask?.bot === selected ? [...list].reverse().find(r => r.body.kind === "notice" && r.body.text === ask.text) : undefined;
@@ -619,7 +642,9 @@ export function createTeamPhone(h: Hooks) {
           if (Number.isFinite(at) && at - lastAt > 30 * 60_000) html += `<p class="team-day">${esc(dayAndTime(at))}</p>`;
           if (Number.isFinite(at)) lastAt = at;
           const name = b.from === "owner" ? "You" : b.who || bot()?.name || "Bot", own = b.from === "owner" || name === bot()?.name;
-          html += `<article class="team-message ${b.from === "owner" ? "team-you" : "team-bot"}"><small${own ? ' class="team-hidden"' : ""}>${esc(name)}</small>${b.from === "owner" ? `<p>${esc(text)}</p>` : `<div class="team-words">${setOut(text)}</div>`}</article>`;
+          const photos = b.from === "owner" ? (b.photos ?? []).filter(id => /^doc_[a-f0-9]{16}$/.test(id)) : [];
+          html += `<article class="team-message ${b.from === "owner" ? `team-you${text ? "" : " team-only-photos"}` : "team-bot"}"><small${own ? ' class="team-hidden"' : ""}>${esc(name)}</small>${b.from === "owner" ? `${pictures(photos.map(id => [h.photos.get()?.local(id) ?? `/api/hq/photos/${id}/small.jpg`, id]))}${text ? `<p>${esc(text)}</p>` : ""}` : `<div class="team-words">${setOut(text)}</div>`}</article>`;
+          if (i === newestOwn && delivered) html += `<p class="team-status" role="status">Delivered</p>`;
         }
       }
       else if (b.kind === "notice") html += `<aside class="team-notice"><p>${esc(b.text)}</p>${b.action === "sign_in" ? "<small>Sign in on the PC.</small>" : b.action === "open_switch" ? '<button data-switch>Open safety switch</button>' : ""}${row === askRow ? '<div class="team-work-actions team-ok"><button data-access-ask="open">Open</button><button data-access-ask="no">No</button></div>' : ""}</aside>`;
@@ -628,13 +653,15 @@ export function createTeamPhone(h: Hooks) {
     }
     const engineNotice = engineNotices.get(selected);
     if (engineNotice && !list.some(r => r.body.kind === "notice" && r.body.text === engineNotice)) html += `<aside class="team-notice"><p>${esc(engineNotice)}</p><small>Sign in on the PC.</small></aside>`;
-    for (const s of sending.filter(s => s.bot === selected)) {
-      const late = Date.now() - s.at > LATE_MS;
-      html += `<article class="team-message team-you team-sending"><small class="team-hidden">You</small><p>${esc(s.text)}</p></article>${late ? '<p class="team-late" role="status">Not delivered yet. Check the PC is on; it will go when the phone reaches it.</p>' : ""}`;
-    }
+    // His words on their way, faded, with their photos; under the newest only, Sending (or, after a while, that it has
+    // not gone yet).
+    const mine = sending.filter(s => s.bot === selected);
+    for (const s of mine) html += `<article class="team-message team-you team-sending${s.text ? "" : " team-only-photos"}"><small class="team-hidden">You</small>${pictures(s.pictures.map(url => [url]))}${s.text ? `<p>${esc(s.text)}</p>` : ""}</article>`;
+    const last = mine.at(-1);
+    if (last) html += Date.now() - last.at > LATE_MS ? '<p class="team-late" role="status">Not delivered yet. Check the PC is on; it will go when the phone reaches it.</p>' : '<p class="team-status" role="status">Sending</p>';
     // The bot has it and is on it: said here too, because the bot itself is out of sight behind the conversation.
-    const busy = jobs().filter(w => w.bot === selected), waiting = sending.some(s => s.bot === selected);
-    if ((busy.length || waiting) && safety.level === "open" && guard === "up") html += `<p class="team-typing" role="status"><span class="team-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span data-typing>${esc(busy.length ? workText(busy[0]) : "Sending")}</span></p>`;
+    const sign = signText();
+    if (sign) html += `<p class="team-typing" role="status"><span class="team-typing-face" aria-hidden="true">${bot() ? face(bot()!.look) : ""}</span><span class="team-typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span data-typing>${esc(sign)}</span></p>`;
     body.innerHTML = html || `<p class="team-muted">Your conversation with ${esc(bot()?.name ?? "this bot")} will appear here.</p>`;
     body.scrollTop = bottom || following ? body.scrollHeight : scroll;
     for (const anchor of anchors) {
@@ -645,6 +672,7 @@ export function createTeamPhone(h: Hooks) {
     }
     measure();
     body.querySelectorAll<HTMLButtonElement>("[data-ref]").forEach(b => b.onclick = () => void openCard(b.dataset.ref!, b.dataset.card!));
+    body.querySelectorAll<HTMLButtonElement>("[data-photo]").forEach(b => b.onclick = () => openPhoto(b));
     body.querySelectorAll<HTMLButtonElement>("[data-switch]").forEach(b => b.onclick = () => safetyPanel());
     body.querySelectorAll<HTMLButtonElement>("[data-access-ask]").forEach(b => b.onclick = () => { if (b.dataset.accessAsk === "open") access.openAsk(); else { b.disabled = true; void access.decline(); } });
     body.querySelectorAll<HTMLButtonElement>("[data-decide]").forEach(b => b.onclick = () => {
@@ -657,6 +685,33 @@ export function createTeamPhone(h: Hooks) {
         answered.add(approval.id);
       }
     });
+  }
+  function findLastIndex(list: Row[], test: (r: Row) => boolean) { for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return i; return -1; }
+  /** The bot has started its reply to the message at this place in the conversation. */
+  const repliedTo = (list: Row[], at: number) => list.slice(at + 1).some(r => r.body.kind === "message" && r.body.from === "bot");
+  /** His photos with his message, small: [picture, file id]; one with an id opens large when tapped. */
+  function pictures(list: string[][]) {
+    return list.length ? `<div class="team-photos">${list.map(([url, id]) => id ? `<button type="button" class="team-pic" data-photo="${esc(id)}" aria-label="Your photo. Tap to see it large."><img src="${esc(url)}" alt=""></button>` : `<span class="team-pic"><img src="${esc(url)}" alt=""></span>`).join("")}</div>` : "";
+  }
+  function openPhoto(b: HTMLButtonElement) {
+    const id = b.dataset.photo!, img = b.querySelector("img"), now = new Date().toISOString();
+    close();
+    h.open({ id: `photo-${id}`, kind: "image", title: "Your photo", source: "You sent this", payload: { src: `/api/hq/photos/${id}/large.jpg`, w: img?.naturalWidth || 4, h: img?.naturalHeight || 3, alt: "Your photo" }, origin: "answer", job_id: null, seq: 0, created_at: now, shown_at: now, pinned: false });
+  }
+  /** The working sign's words, while his newest message waits for its reply: what the bot is doing, and for how long. */
+  function signText() {
+    if (safety.level !== "open" || guard !== "up" || sending.some(s => s.bot === selected)) return "";
+    const list = rows.get(selected) ?? [], at = findLastIndex(list, r => r.body.kind === "message" && r.body.from === "owner");
+    if (at < 0 || repliedTo(list, at)) return "";
+    const live = lives.find(l => l.bot === selected), name = bot()?.name ?? "The bot", wait = awaiting.get(selected);
+    if (live?.state === "waiting_for_owner") return "Waiting for your OK";
+    if (live?.state === "thinking" || live?.state === "working") {
+      // (busy with something it started before his message came, which waits its turn: both times are the PC's)
+      if (live.queued > 0 && Date.parse(live.since ?? "") < Date.parse(list[at].ts)) return "Waiting to start";
+      const time = elapsed(live.since);
+      return live.doing ? `${live.doing} · ${time}` : `${name} is ${live.state === "thinking" ? "thinking" : "working"} · ${time}`;
+    }
+    return live?.state === "queued" || wait ? `${name} has it` : "";
   }
   async function openCard(ref: string, kind: string) {
     try {
@@ -858,6 +913,7 @@ export function createTeamPhone(h: Hooks) {
     const at = sending.findIndex(s => s.requestId === m.request_id);
     if (at < 0) return;
     const [pending] = sending.splice(at, 1);
+    if (m.status === "accepted") accepted(pending.bot, pending.requestId);
     if (mode === "conversation" && selected === pending.bot) {
       renderRows();
       if (m.status === "rejected") {
@@ -894,7 +950,9 @@ export function createTeamPhone(h: Hooks) {
   function updateWorkTime() {
     updateLive(false);
     if (mode === "work") body.querySelectorAll<HTMLElement>("[data-time]").forEach(el => { const job = jobs().find(j => j.id === el.dataset.time); if (job) el.textContent = workText(job); });
-    if (mode === "conversation") { const line = body.querySelector<HTMLElement>("[data-typing]"), busy = jobs().filter(w => w.bot === selected); if (line && busy.length) line.textContent = workText(busy[0]); else if (!!line !== (busy.length > 0 || sending.some(s => s.bot === selected))) renderRows(); }
+    // The bot had his message but is plainly not on it (idle for a few seconds, or long quiet): the sign lets go.
+    for (const [id, wait] of awaiting) { const state = lives.find(l => l.bot === id)?.state ?? "idle"; if (Date.now() - wait.at > (state === "idle" ? 4000 : 600_000)) awaiting.delete(id); }
+    if (mode === "conversation") { const line = body.querySelector<HTMLElement>("[data-typing]"), text = signText(); if (line && text) line.textContent = text; else if (!!line !== !!text) renderRows(); }
     if (mode === "conversation") body.querySelectorAll<HTMLDetailsElement>("details[data-steps]").forEach(el => { const steps = chips.get(el.dataset.entry!); if (steps) el.querySelector("summary")!.textContent = stepSummary(steps, jobs().find(j => j.id === el.dataset.job)); });
   }
   h.gateway.on("*", raw => {
@@ -906,7 +964,9 @@ export function createTeamPhone(h: Hooks) {
       if (answer && (!h.voice.on || Date.now() - lastBusy < 15_000)) pebble3d.done();
       merge(m.row); if (mode === "conversation" && m.row.bot === selected) renderRows(); if (m.row.bot === selected && m.row.body.kind === "message" && m.row.body.from === "bot") { if (!m.row.body.streaming && (mode === "conversation" || h.voice.on)) markRead(selected); caption(); if (m.row.body.via === "typed" && !m.row.body.streaming && !h.voice.on) h.say(m.row.body.text); } updateLive(); if (mode === "work") renderWork(); if (mode === "room" && roomMembers.includes(m.row.bot) && m.row.body.kind === "message" && m.row.body.from === "bot") roomAnswer(m.row.bot, m.row.body.text); }
     else if (m.type === "hq_row_dropped" && m.bot) { rows.set(m.bot, (rows.get(m.bot) ?? []).filter(r => r.generation !== m.generation || r.seq !== m.seq)); if (mode === "conversation") renderRows(); }
-    else if (m.type === "hq_live" && m.live) { seen.live.set(m.live.bot, (seen.live.get(m.live.bot) ?? 0) + 1); lives = lives.filter(l => l.bot !== m.live!.bot).concat(m.live); for (const [id, job] of work) if (job.bot === m.live.bot && m.live.work) work.delete(id); updateLive(); if (mode === "work") renderWork(); if (mode === "conversation" && m.live.bot === selected) renderRows(); }
+    // His message's turn ended (answered, failed or stopped): the working sign goes with it.
+    else if (m.type === "brain" && m.phase !== "thinking") { const id = (raw as { request_id?: string }).request_id; for (const [bot, wait] of awaiting) if (id && wait.requestId === id) { awaiting.delete(bot); if (mode === "conversation" && bot === selected) renderRows(); } }
+    else if (m.type === "hq_live" && m.live) { seen.live.set(m.live.bot, (seen.live.get(m.live.bot) ?? 0) + 1); if (m.live.state === "idle") awaiting.delete(m.live.bot); lives = lives.filter(l => l.bot !== m.live!.bot).concat(m.live); for (const [id, job] of work) if (job.bot === m.live.bot && m.live.work) work.delete(id); updateLive(); if (mode === "work") renderWork(); if (mode === "conversation" && m.live.bot === selected) renderRows(); }
     else if (m.type === "hq_show_looks" && m.bot) looks(m.bot);
     else if (m.type === "hq_bots" && m.bots) {
       seen.bots++; bots = m.bots; choose(bot()?.id ?? bots.find(b => b.lead)?.id ?? bots[0]?.id ?? "");

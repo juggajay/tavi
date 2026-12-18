@@ -100,7 +100,7 @@ function readPart(d: DocRow, part: number, fromRow = 0, rows = 200) {
 }
 
 /** A photo's on-screen copy (straightened, resized, no EXIF), made once. */
-export async function fileImage(d: DocRow, width: 1024 | 2048 | 1568) {
+export async function fileImage(d: DocRow, width: 1024 | 2048 | 1568 | 384) {
   mkdirSync(FILE_IMAGES, { recursive: true });
   const out = path.join(FILE_IMAGES, `${d.id}-${width}.jpg`);
   const { existsSync } = await import("node:fs");

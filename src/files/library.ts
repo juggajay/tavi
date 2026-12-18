@@ -393,19 +393,38 @@ export async function readOneFile(file: string, extra: Record<string, unknown> =
   return getDoc(row.id)!;
 }
 
-/** Photos and sketches the owner sent in the last 30 minutes, newest first (at most four), for the brain's Context. */
+/** Photos and sketches the owner sent in the last 30 minutes, newest first (at most four), for the brain's Context.
+ *  Never one he took off again before sending it (withdrawPhoto). */
 export function recentPictures(now = Date.now(), minutes = 30) {
   const since = new Date(now - minutes * 60_000).toISOString();
   const rows = db
     .prepare(
       `SELECT id, name, meta_json, indexed_at, path FROM docs WHERE type = 'image' AND indexed_at >= ?
-         AND (json_extract(meta_json, '$.by') = 'owner' OR path LIKE ?) ORDER BY indexed_at DESC LIMIT 4`,
+         AND (json_extract(meta_json, '$.by') = 'owner' OR path LIKE ?) AND json_extract(meta_json, '$.withdrawn') IS NULL
+         ORDER BY indexed_at DESC LIMIT 4`,
     )
     .all(since, `${path.join(DRAWINGS_DIR, "inbox")}${path.sep}%`) as { id: string; name: string; meta_json: string | null; indexed_at: string }[];
   return rows.map((r) => {
     const meta = r.meta_json ? (JSON.parse(r.meta_json) as { kind?: string; over?: string }) : {};
     return { id: r.id, name: r.name, kind: meta.kind === "sketch" ? ("sketch" as const) : ("photo" as const), over: meta.over, at: r.indexed_at };
   });
+}
+
+/** A picture he sent from one of his apps (a photo or a sketch), still meant for the bots: what his messages may show. */
+export function ownPicture(id: string): DocRow | null {
+  const d = /^doc_[a-f0-9]{16}$/.test(id) ? getDoc(id) : null;
+  if (d?.type !== "image") return null;
+  const meta = fileMeta(d);
+  return meta.by === "owner" && !meta.withdrawn ? d : null;
+}
+
+/** He took a photo off the message box before sending it (the cross on its thumbnail). The PC already holds it, so it
+ *  is marked: it is kept, but never given to a bot again (recentPictures, the typed message's own photos) or shown. */
+export function withdrawPhoto(id: string): boolean {
+  const d = ownPicture(id);
+  if (!d) return false;
+  db.prepare("UPDATE docs SET meta_json = ? WHERE id = ?").run(JSON.stringify({ ...fileMeta(d), withdrawn: true }), id);
+  return true;
 }
 
 let scanAllRunning = false;

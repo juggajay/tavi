@@ -917,7 +917,7 @@ export class Hq extends EventEmitter {
   }
   /** voiceSaid: talking fast, what the call's voice already answered by itself; the bot may reply that it has nothing to
    * add (gateway/fastTalk.ts), and then the result is quiet and the conversation keeps what the voice said. */
-  async answer(text: string, o: { bot?: string; via: Ask["via"]; origin: Origin; test?: boolean; request?: string; signal?: AbortSignal; onProgress?: (label: string, tool?: string) => void; onSpoken?: (text: string) => void; byApp?: boolean; voiceSaid?: string; speak?: Ask["speak"] }) {
+  async answer(text: string, o: { bot?: string; via: Ask["via"]; origin: Origin; test?: boolean; request?: string; signal?: AbortSignal; onProgress?: (label: string, tool?: string) => void; onSpoken?: (text: string) => void; byApp?: boolean; voiceSaid?: string; speak?: Ask["speak"]; photos?: string[] }) {
     const picked = this.pick(text, o.bot);
     if (o.signal?.aborted) return { ok: false, text: "Stopped.", spoken: "Stopped.", failed: "stopped" as const };
     let jobId: string | undefined;
@@ -934,7 +934,7 @@ export class Hq extends EventEmitter {
     o.signal?.addEventListener("abort", stop, { once: true });
     try {
       const result = await new Promise<TurnResult>((resolve) => {
-        const queued = this.ask(picked.bot.id, { text: picked.text, via: o.via, origin: o.origin, test: o.test, onDone: resolve, ...(o.byApp ? { byApp: true } : {}), ...(o.voiceSaid ? { voiceSaid: o.voiceSaid } : {}), ...(o.speak ? { speak: o.speak } : {}) });
+        const queued = this.ask(picked.bot.id, { text: picked.text, via: o.via, origin: o.origin, test: o.test, onDone: resolve, ...(o.byApp ? { byApp: true } : {}), ...(o.voiceSaid ? { voiceSaid: o.voiceSaid } : {}), ...(o.speak ? { speak: o.speak } : {}), ...(o.photos?.length ? { photos: o.photos } : {}) });
         jobId = queued.job_id;
         if (o.request) this.requestContext.set(jobId, o.request);
       });

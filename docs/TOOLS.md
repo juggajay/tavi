@@ -110,6 +110,7 @@ Results on screen, searchable pages, saved pages, newsletters, pins and setup gu
 | `show_page` | [src/brain/pageTools.ts](../src/brain/pageTools.ts) |
 | `save_page` | [src/brain/pageTools.ts](../src/brain/pageTools.ts) |
 | `make_newsletter` | [src/brain/newsletterTools.ts](../src/brain/newsletterTools.ts) |
+| `mark_photo` | [src/brain/markPhoto.ts](../src/brain/markPhoto.ts) |
 | `send_file_to_owner` | [src/hq/toolbox/ownComputer.ts](../src/hq/toolbox/ownComputer.ts) |
 | `send_screenshot` | [src/hq/toolbox/ownComputer.ts](../src/hq/toolbox/ownComputer.ts) |
 

@@ -12,7 +12,7 @@ import { fakeAccountProtection } from "../fake-hermes.js";
 fakeAccountProtection();
 // Pin the general instructions after the wording cleanup; tool and permission coverage is checked below.
 const hash = () => createHash("sha256").update(buildSystemPrompt("Test soul.", "Test user.", "Pebble")).digest("hex");
-const before = "383ab9ca8a28cc6e8426d69175f91399ea1a4ca0a360c1aa9e35e992c4a91d68"; // the cabinet and cabinet-run rule line (11 December 2026), after harness audit B2
+const before = "9d9f942effd93cfbc7f67ed96114e03e115fc219651e45875397e4df266be29d"; // the marking-a-photo rules (18 December 2026), after the cabinet and cabinet-run rule line and harness audit B2
 assert.equal(hash(), before);
 const bot = createBot({ id: "first", name: "First", role: "Check the work", soul: "Owner's extra words." });
 createBot({ id: "second", name: "Second", role: "A second opinion" });

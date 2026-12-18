@@ -20,10 +20,15 @@
         Is this file a PDF this reader can use? Prints {pages} or {error: unreadable | locked | empty}.
         Opens it only: nothing is drawn, extracted or run.
 
+    (serve only) mark_photo
+        A photo with rings, boxes, arrows, numbered pins or words drawn on it (see mark_photo below).
+
 Ideas carried over from an earlier document reader: per-page read-path from text/vector/image
 signals, title block in the bottom-right, cover register cross-check, flag-don't-guess.
 """
+import io
 import json
+import math
 import os
 import re
 import sys
@@ -954,6 +959,376 @@ def image_crop(src, out, box, longest=1568):
     return {"w": part.width, "h": part.height}
 
 
+# ---------------- marking a photo (mark_photo): a ring, box, arrow, numbered pins or words on it ----------------
+# The bot says where and what; this draws. Positions are fractions of the upright photo from its top left. A ring or a
+# box goes round the thing, never over it. Words are drawn as plain text with Pillow's own scalable font (Aileron
+# Regular, which Pillow carries inside itself, public domain): nothing in them is read as markup or run, and nothing
+# is fetched. The photo itself is only read.
+
+MARK_INK = {  # the colour, its thin contrasting edge, and the words' colour on a plate of that colour
+    "red": ((226, 32, 38), (255, 255, 255), (255, 255, 255)),
+    "yellow": ((255, 210, 0), (24, 24, 24), (24, 24, 24)),
+    "blue": ((24, 104, 236), (255, 255, 255), (255, 255, 255)),
+    "green": ((20, 156, 64), (255, 255, 255), (255, 255, 255)),
+    "white": ((255, 255, 255), (24, 24, 24), (24, 24, 24)),
+    "black": ((24, 24, 24), (255, 255, 255), (255, 255, 255)),
+}
+RULER_BACK, RULER_INK, RULER_MARGIN = (236, 238, 241), (62, 68, 78), 40
+
+
+def _mark_font(size):
+    from PIL import ImageFont
+
+    return ImageFont.load_default(size=max(8, int(size)))
+
+
+def _soft(base, box, paint):
+    """Smooth edges without a heavy layer: paint(draw, at, k) draws on a clear layer k times the size of box (at turns
+    photo pixels into the layer's), which is then shrunk onto base."""
+    from PIL import Image, ImageDraw
+
+    x0, y0 = max(0, int(box[0]) - 2), max(0, int(box[1]) - 2)
+    x1, y1 = min(base.width, int(math.ceil(box[2])) + 2), min(base.height, int(math.ceil(box[3])) + 2)
+    if x1 <= x0 or y1 <= y0:
+        return
+    w, h = x1 - x0, y1 - y0
+    k = max(1, min(4, int(math.sqrt(24_000_000 / (w * h)))))
+    layer = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+    paint(ImageDraw.Draw(layer), lambda x, y: ((x - x0) * k, (y - y0) * k), k)
+    if k > 1:
+        layer = layer.resize((w, h), Image.Resampling.BOX)
+    base.alpha_composite(layer, (x0, y0))
+
+
+def _tangents(tip, centre, r):
+    """The two points where lines from tip touch the circle round centre (the sides of a pin's point)."""
+    dx, dy = centre[0] - tip[0], centre[1] - tip[1]
+    d = math.hypot(dx, dy)
+    t = math.sqrt(max(d * d - r * r, 0.0))
+    a, base = math.asin(min(1.0, r / d)), math.atan2(dy, dx)
+    return [(tip[0] + t * math.cos(base + s * a), tip[1] + t * math.sin(base + s * a)) for s in (1, -1)]
+
+
+class _Marker:
+    """Draws marks on an RGBA copy of the photo, every size scaled to the photo so they read on a phone."""
+
+    def __init__(self, base):
+        from PIL import ImageDraw
+
+        self.base, self.draw = base, ImageDraw.Draw(base)
+        self.W, self.H = base.size
+        self.long = max(self.W, self.H)
+        self.lw = max(3.0, self.long * 0.0085)  # the line (about 3 px across a phone screen)
+        self.edge = max(1.5, self.lw * 0.3)  # its contrasting edge, each side
+        self.gap = max(self.lw * 0.8, self.long * 0.006)  # clear space between a ring or box and the thing
+        self.fs = max(14, round(self.long * 0.034))  # words on a plate (about 13 px across a phone screen)
+        self.pins = 0
+
+    def px(self, p):
+        return float(p[0]) * self.W, float(p[1]) * self.H
+
+    def _poly(self, d, at, k, pts, colour, grow=0.0):
+        d.polygon([at(*p) for p in pts], fill=colour)
+        if grow > 0:
+            d.line([at(*p) for p in pts + [pts[0]]], fill=colour, width=max(1, round(2 * grow * k)), joint="curve")
+
+    def _dot(self, d, at, k, c, r, colour):
+        a, b = at(c[0] - r, c[1] - r), at(c[0] + r, c[1] + r)
+        d.ellipse([a, b], fill=colour)
+
+    # --- words on a plate ---
+    def plate_size(self, text):
+        fs = self.fs
+        while True:
+            font = _mark_font(fs)
+            stroke = max(1, round(fs * 0.018))
+            w = font.getlength(text) + 2 * stroke + fs  # half the size each side
+            ascent, descent = font.getmetrics()
+            h = ascent + descent + fs * 0.5
+            if w <= self.W - 2 * self.lw or fs <= 10:
+                return font, stroke, w, h, fs
+            fs = max(10, int(fs * (self.W - 2 * self.lw) / w))
+
+    def plate(self, spots, text, ink):
+        """The words on a plate of the mark's colour, at the first of spots (each a function of the plate's width and
+        height giving its top left) that keeps it inside the picture, else the first moved inside. Returns its box."""
+        font, stroke, w, h, fs = self.plate_size(text)
+        m = self.edge + 1
+        inside = lambda x, y: m <= x and x + w <= self.W - m and m <= y and y + h <= self.H - m
+        x, y = spots[0](w, h)
+        for spot in spots:
+            sx, sy = spot(w, h)
+            if inside(sx, sy):
+                x, y = sx, sy
+                break
+        x = min(max(x, m), max(m, self.W - m - w))
+        y = min(max(y, m), max(m, self.H - m - h))
+        colour, edge, words = ink
+        r = h * 0.28
+
+        def paint(d, at, k):
+            d.rounded_rectangle([at(x - self.edge * 0.6, y - self.edge * 0.6), at(x + w + self.edge * 0.6, y + h + self.edge * 0.6)], radius=(r + self.edge * 0.6) * k, fill=edge)
+            d.rounded_rectangle([at(x, y), at(x + w, y + h)], radius=r * k, fill=colour)
+
+        _soft(self.base, (x - self.edge, y - self.edge, x + w + self.edge, y + h + self.edge), paint)
+        self.draw.text((x + fs * 0.5 + stroke, y + h / 2), text, font=font, fill=words, anchor="lm", stroke_width=stroke, stroke_fill=words)
+        return (x - self.edge, y - self.edge, x + w + self.edge, y + h + self.edge)
+
+    # --- the shapes; each returns the box of what it drew ---
+    def circle(self, m, ink):
+        cx, cy = self.px(m["at"])
+        inner = max(float(m["size"]) * self.W / 2 + self.gap, self.long * 0.022)
+        mid, outer = inner + self.edge + self.lw / 2, inner + 2 * self.edge + self.lw
+        colour, edge, _ = ink
+
+        def paint(d, at, k):
+            for c, wd in ((edge, self.lw + 2 * self.edge), (colour, self.lw)):
+                rr = mid + wd / 2
+                d.ellipse([at(cx - rr, cy - rr), at(cx + rr, cy + rr)], outline=c, width=max(1, round(wd * k)))
+
+        _soft(self.base, (cx - outer, cy - outer, cx + outer, cy + outer), paint)
+        shape = (cx - outer, cy - outer, cx + outer, cy + outer)
+        p = self.gap
+        spots = [lambda w, h: (cx + outer + p, cy - h / 2), lambda w, h: (cx - outer - p - w, cy - h / 2),
+                 lambda w, h: (cx - w / 2, cy - outer - p - h), lambda w, h: (cx - w / 2, cy + outer + p)]
+        return shape, spots
+
+    def box(self, m, ink):
+        (x0, y0), (x1, y1) = self.px(m["box"][:2]), self.px(m["box"][2:])
+        outer = self.gap + 2 * self.edge + self.lw
+        r0 = self.lw * 1.5
+        colour, edge, _ = ink
+
+        def paint(d, at, k):
+            # (a rectangle's line is drawn inward from its box: the edge's inner side, and so the thing, stays clear by gap)
+            for c, wd, g, r in ((edge, self.lw + 2 * self.edge, outer, r0), (colour, self.lw, outer - self.edge, r0 - self.edge)):
+                d.rounded_rectangle([at(x0 - g, y0 - g), at(x1 + g, y1 + g)], radius=r * k, outline=c, width=max(1, round(wd * k)))
+
+        _soft(self.base, (x0 - outer, y0 - outer, x1 + outer, y1 + outer), paint)
+        shape = (x0 - outer, y0 - outer, x1 + outer, y1 + outer)
+        p = self.gap
+        spots = [lambda w, h: (x0 - outer, y0 - outer - p - h), lambda w, h: (x0 - outer, y1 + outer + p),
+                 lambda w, h: (x1 + outer + p, y0 - outer), lambda w, h: (x0 - outer - p - w, y0 - outer)]
+        return shape, spots
+
+    def arrow(self, m, ink):
+        tx, ty = self.px(m["from"])
+        px_, py_ = self.px(m["to"])
+        dx, dy = px_ - tx, py_ - ty
+        length = math.hypot(dx, dy)
+        if length < 1e-6:
+            raise ValueError("an arrow needs a tail and a tip apart")
+        ux, uy = dx / length, dy / length
+        head, half = self.lw * 4.2, self.lw * 2.4
+        if length < head * 2.4:  # too short to read: the tail goes back
+            tx, ty = px_ - ux * head * 2.4, py_ - uy * head * 2.4
+        bx, by = px_ - ux * head, py_ - uy * head
+        nx, ny = -uy, ux
+        tri = [(px_, py_), (bx + nx * half, by + ny * half), (bx - nx * half, by - ny * half)]
+        sx, sy = px_ - ux * head * 0.7, py_ - uy * head * 0.7
+        colour, edge, _ = ink
+
+        def paint(d, at, k):
+            for c, grow in ((edge, self.edge), (colour, 0.0)):
+                d.line([at(tx, ty), at(sx, sy)], fill=c, width=max(1, round((self.lw + 2 * grow) * k)))
+                self._dot(d, at, k, (tx, ty), self.lw / 2 + grow, c)
+                self._poly(d, at, k, tri, c, grow)
+
+        xs, ys = [tx, sx] + [p[0] for p in tri], [ty, sy] + [p[1] for p in tri]
+        pad = self.lw + 2 * self.edge
+        shape = (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
+        _soft(self.base, shape, paint)
+        p = self.gap + self.lw
+
+        def beyond_tail(w, h):
+            reach = p + abs(ux) * w / 2 + abs(uy) * h / 2
+            return tx - ux * reach - w / 2, ty - uy * reach - h / 2
+
+        spots = [beyond_tail, lambda w, h: (tx + p, ty + p), lambda w, h: (tx - p - w, ty + p)]
+        return shape, spots
+
+    def pin(self, m, ink):
+        self.pins += 1
+        number = str(int(m.get("n") or self.pins))
+        x, y = self.px(m["at"])
+        r = max(self.fs * 0.8, self.lw * 2.2)
+        reach, clear = r * 2.3, self.gap * 1.5  # the point stops just short of the spot, so a small thing stays in view
+        tip, centre = (x, y - clear), (x, y - clear - reach)
+        if centre[1] - r - 2 * self.edge < 0:  # no room above: the head hangs below the spot
+            tip, centre = (x, y + clear), (x, y + clear + reach)
+        sides = _tangents(tip, centre, r)
+        colour, edge, words = ink
+
+        def paint(d, at, k):
+            for c, grow in ((edge, self.edge), (colour, 0.0)):
+                self._dot(d, at, k, centre, r + grow, c)
+                self._poly(d, at, k, [tip] + sides, c, grow)
+
+        pad = 2 * self.edge + 2
+        shape = (min(tip[0], centre[0] - r) - pad, min(tip[1], centre[1] - r) - pad, max(tip[0], centre[0] + r) + pad, max(tip[1], centre[1] + r) + pad)
+        _soft(self.base, shape, paint)
+        nfs = max(10, round(r * (1.15 if len(number) == 1 else 0.9)))
+        stroke = max(1, round(nfs * 0.03))
+        self.draw.text(centre, number, font=_mark_font(nfs), fill=words, anchor="mm", stroke_width=stroke, stroke_fill=words)
+        p = self.gap
+        spots = [lambda w, h: (centre[0] + r + self.edge + p, centre[1] - h / 2), lambda w, h: (centre[0] - r - self.edge - p - w, centre[1] - h / 2)]
+        return shape, spots
+
+    def mark(self, m):
+        ink = MARK_INK.get(m.get("colour") or "red", MARK_INK["red"])
+        shape = m.get("shape")
+        if shape == "label":
+            x, y = self.px(m["at"])
+            return self.plate([lambda w, h: (x - w / 2, y - h / 2)], str(m.get("label") or ""), ink)
+        drawn, spots = {"circle": self.circle, "box": self.box, "arrow": self.arrow, "pin": self.pin}[shape](m, ink)
+        label = str(m.get("label") or "")
+        if not label:
+            return drawn
+        words = self.plate(spots, label, ink)
+        return (min(drawn[0], words[0]), min(drawn[1], words[1]), max(drawn[2], words[2]), max(drawn[3], words[3]))
+
+
+def _ruler_step(span):
+    for step in (0.1, 0.05, 0.02, 0.01):
+        if span / step >= 4:
+            return step
+    return 0.01
+
+
+def _ruled(content, region, W, H, longest, least=0):
+    """The bot's copy: content (the part of the photo in region, in photo pixels) at most `longest` px on its long side
+    with its margins (or brought up to `least` px), with light rulers in the margins numbered in fractions of the
+    WHOLE photo, so a better position can be read straight off it. Nothing is drawn over the photo itself."""
+    from PIL import Image, ImageDraw
+
+    m = RULER_MARGIN
+    big = max(content.width, content.height)
+    target = min(longest - 2 * m, max(big, least))  # never past longest; a small part brought up to least
+    k = target / big
+    if abs(k - 1) > 1e-3:
+        content = content.resize((max(1, round(content.width * k)), max(1, round(content.height * k))), Image.Resampling.LANCZOS)
+    cw, ch = content.size
+    out = Image.new("RGB", (cw + 2 * m, ch + 2 * m), RULER_BACK)
+    out.paste(content, (m, m))
+    d = ImageDraw.Draw(out)
+    font = _mark_font(14)
+    d.rectangle([m - 1, m - 1, m + cw, m + ch], outline=(150, 156, 166))
+    fx0, fy0, fx1, fy1 = region[0] / W, region[1] / H, region[2] / W, region[3] / H
+
+    def name(v, step):
+        if abs(v) < 1e-9:
+            return "0"
+        if abs(v - 1) < 1e-9:
+            return "1"
+        return f"{v:.1f}" if step >= 0.1 - 1e-9 else f"{v:.2f}"
+
+    for across in (True, False):
+        f0, f1, length = (fx0, fx1, cw) if across else (fy0, fy1, ch)
+        if f1 - f0 <= 0:
+            continue
+        step = _ruler_step(f1 - f0)
+        half = step / 2
+        i = math.ceil(f0 / half - 1e-9)
+        while i * half <= f1 + 1e-9:
+            v = i * half
+            p = m + (v - f0) / (f1 - f0) * length
+            major = i % 2 == 0
+            t = 9 if major else 5
+            if across:
+                d.line([(p, m - 1 - t), (p, m - 1)], fill=RULER_INK, width=1)
+                d.line([(p, m + ch), (p, m + ch + t)], fill=RULER_INK, width=1)
+                if major:
+                    d.text((p, m - 13), name(v, step), font=font, fill=RULER_INK, anchor="md")
+                    d.text((p, m + ch + 13), name(v, step), font=font, fill=RULER_INK, anchor="ma")
+            else:
+                d.line([(m - 1 - t, p), (m - 1, p)], fill=RULER_INK, width=1)
+                d.line([(m + cw, p), (m + cw + t, p)], fill=RULER_INK, width=1)
+                if major:
+                    d.text((m - 12, p), name(v, step), font=font, fill=RULER_INK, anchor="rm")
+                    d.text((m + cw + 12, p), name(v, step), font=font, fill=RULER_INK, anchor="lm")
+            i += 1
+    return out
+
+
+def _mark_groups(extents, W, H):
+    """Marks close together share a close-up. Each group: its region of the photo (pixels) and its marks (from 0)."""
+    long, short = max(W, H), min(W, H)
+    pad = max(0.05 * long, 24)
+    least = min(short, max(0.28 * short, 320))
+    groups = []
+    for i, e in enumerate(extents):
+        e = [max(0, e[0]), max(0, e[1]), min(W, e[2]), min(H, e[3])]
+        for g in groups:
+            u = [min(g[0][0], e[0]), min(g[0][1], e[1]), max(g[0][2], e[2]), max(g[0][3], e[3])]
+            if u[2] - u[0] + 2 * pad <= 0.3 * W + least and u[3] - u[1] + 2 * pad <= 0.3 * H + least:
+                g[0] = u
+                g[1].append(i)
+                break
+        else:
+            groups.append([e, [i]])
+    out = []
+    for e, members in groups:
+        x0, y0, x1, y1 = e[0] - pad, e[1] - pad, e[2] + pad, e[3] + pad
+        side = max(x1 - x0, y1 - y0, least)
+        w, h = min(W, max(x1 - x0, side * 0.75, least)), min(H, max(y1 - y0, side * 0.75, least))
+        cx, cy = (e[0] + e[2]) / 2, (e[1] + e[3]) / 2
+        x0 = min(max(0, cx - w / 2), W - w)
+        y0 = min(max(0, cy - h / 2), H - h)
+        out.append(((round(x0), round(y0), round(x0 + w), round(y0 + h)), members))
+    return out
+
+
+def _save_jpeg(im, out, max_bytes=None, quality=88):
+    """Saved as JPEG with no EXIF; made smaller, a step at a time, only if it would be over max_bytes."""
+    from PIL import Image
+
+    while True:
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=quality, optimize=True)
+        if not max_bytes or buf.tell() <= max_bytes or max(im.size) < 640:
+            break
+        im = im.resize((max(1, round(im.width * 0.85)), max(1, round(im.height * 0.85))), Image.Resampling.LANCZOS)
+    with open(out, "wb") as f:
+        f.write(buf.getvalue())
+    return im.size
+
+
+def mark_photo(req):
+    """A photo (upright, from its EXIF turn) with req["marks"] drawn on it, saved as JPEG with no EXIF at req["out"].
+    longest: the whole picture's long side at most (none: the photo's own size). rulers: the bot's copy, with rulers
+    in its margins. closeups: up to three paths for close-ups at full sharpness round the marks (rulers too), marks
+    close together sharing one. Returns the picture's size, the photo's upright size, each close-up's region (fractions)
+    and marks, and the marks left without one. Each mark: shape (circle at + size, box, arrow from + to, pin at, label
+    at), label words, colour; pins carry their number n."""
+    from PIL import Image
+
+    im = _open_image(req["src"]).convert("RGB")
+    W, H = im.size
+    base = im.convert("RGBA")
+    marker = _Marker(base)
+    extents = [marker.mark(m) for m in req["marks"]]
+    marked = base.convert("RGB")
+    longest = req.get("longest")
+    if req.get("rulers"):
+        whole = _ruled(marked, (0, 0, W, H), W, H, int(longest or 1568))
+    elif longest and max(W, H) > int(longest):
+        k = int(longest) / max(W, H)
+        whole = marked.resize((max(1, round(W * k)), max(1, round(H * k))), Image.Resampling.LANCZOS)
+    else:
+        whole = marked
+    w, h = _save_jpeg(whole, req["out"], req.get("max_bytes"), int(req.get("quality") or 88))
+    reply = {"w": w, "h": h, "photo": [W, H], "closeups": [], "without": []}
+    outs = list(req.get("closeups") or [])[:3]
+    if outs:
+        groups = _mark_groups(extents, W, H)
+        for out, (region, members) in zip(outs, groups):
+            pic = _ruled(marked.crop(region), region, W, H, 1024, least=768)
+            pic.save(out, format="JPEG", quality=88)
+            reply["closeups"].append({"out": out, "box": [region[0] / W, region[1] / H, region[2] / W, region[3] / H], "marks": members, "w": pic.width, "h": pic.height})
+        reply["without"] = sorted(i for _, members in groups[len(outs):] for i in members)
+    return reply
+
+
 def serve():
     """Long-lived worker for the gateway: one JSON request per line on stdin, one JSON reply per line on stdout.
     {"id", "op": "render", "pdf", "page", "box", "out", "width"} -> {"id", "ok": true, "w", "h", "dpi"}
@@ -997,6 +1372,8 @@ def serve():
                 reply = {"id": rid, "ok": True, **image_for_screen(req["src"], req["out"], int(req["width"]))}
             elif req.get("op") == "image_crop":
                 reply = {"id": rid, "ok": True, **image_crop(req["src"], req["out"], req["box"])}
+            elif req.get("op") == "mark_photo":
+                reply = {"id": rid, "ok": True, **mark_photo(req)}
             elif req.get("op") == "size":
                 r = open_doc(req["pdf"])[int(req["page"])].rect
                 reply = {"id": rid, "ok": True, "w": r.width, "h": r.height}

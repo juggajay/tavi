@@ -180,6 +180,22 @@ export async function handleHq(req: IncomingMessage, res: ServerResponse, url: U
       res.end(method === "HEAD" ? undefined : picture.bytes);
       return true;
     }
+    // His own photos with his messages, by file id: small for the conversation, large to look at, only to a page of his
+    // own apps (the checks at the top, as for the pictures of his PC above), and only a photo or sketch he sent himself
+    // and did not take back. The cross on a waiting photo takes it back: it is kept, but never goes to a bot.
+    const photo = /^\/photos\/(doc_[a-f0-9]{16})\/(small\.jpg|large\.jpg|withdraw)$/.exec(route);
+    if (photo && (photo[2] === "withdraw" ? method === "POST" : method === "GET" || method === "HEAD")) {
+      const library = await import("../files/library.js");
+      if (photo[2] === "withdraw") { if (library.withdrawPhoto(photo[1])) send(res, 200, { ok: true }); else send(res, 404, { error: "That photo is not kept any more." }); return true; }
+      const d = library.ownPicture(photo[1]);
+      if (!d) { send(res, 404, { error: "That photo is not kept any more." }); return true; }
+      const { fileImage } = await import("../brain/fileTools.js");
+      const bytes = await readFile(await fileImage(d, photo[2] === "small.jpg" ? 384 : 2048));
+      // (a photo's file never changes under its id, so the phone keeps it rather than fetching it on every redraw)
+      res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": bytes.length, "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin", "Content-Security-Policy": "default-src 'none'" });
+      res.end(method === "HEAD" ? undefined : bytes);
+      return true;
+    }
     if (!hq) { send(res, 503, { error: "The team could not start. The safety switch is still available." }); return true; }
     // Access to his PC (pc/routes.ts): opened from either app with his PIN, which goes straight to the safety switch.
     if (route === "/pc-access" || route.startsWith("/pc-access/")) {

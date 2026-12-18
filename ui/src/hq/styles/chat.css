@@ -57,6 +57,12 @@
 .bubble.is-agent { background: linear-gradient(180deg, #FFFFFF29 0%, #FFFFFF00 100%), var(--color-bubble-agent); color: var(--color-ink); }
 .bubble.is-user { background: linear-gradient(180deg, #FFFFFF0F 0%, #FFFFFF00 100%), var(--bot-bubble, var(--color-bubble-user)); color: #FFFFFF; }
 .bubble__plain { white-space: pre-wrap; }
+/* his photos with his message, small; a click shows one large beside the conversation */
+.bubble__photos { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin: 2px 0 8px; }
+.bubble__photos:last-child { margin-bottom: 2px; }
+.bubble__photo { display: block; width: 88px; height: 88px; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: #FFFFFF26; cursor: zoom-in; }
+.bubble__photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.bubble__photo:focus-visible { outline: 2px solid #FFFFFF; outline-offset: 2px; }
 /* Grouped bubble "tail" corners (README: bottom-left on first, top-left on last). Mirrored for user bubbles. */
 .bubble.is-agent.is-first { border-bottom-left-radius: 6px; }
 .bubble.is-agent.is-mid { border-top-left-radius: 6px; border-bottom-left-radius: 6px; }

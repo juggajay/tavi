@@ -34,8 +34,9 @@ export type TurnDeps = {
   beginBotTurn(botId: string, t: { job_id: string | null; origin: Origin | null; test: boolean; background: boolean; unasked?: boolean; question?: boolean; given_items?: string[]; note?: (line: string) => void }): unknown;
   endBotTurn(botId: string): void;
   noteBuiltinTool(botId: string, toolName: string): void;
-  /** The owner's newly sent photos, as pictures to pass on with his message (see turns/pictures.ts). */
-  sentPictures?(bot: string, conversation: string, room: number): Promise<{ ids: string[]; images: string[]; words: string }>;
+  /** The owner's newly sent photos, as pictures to pass on with his message (see turns/pictures.ts). photos: those of
+   *  them he sent from his apps, which his message then shows. */
+  sentPictures?(bot: string, conversation: string, room: number): Promise<{ ids: string[]; images: string[]; words: string; photos?: string[] }>;
   picturesGiven?(conversation: string, ids: string[]): void;
   now?: () => Date;
   stopWork?(bot: string): void;
@@ -52,8 +53,11 @@ export type BotQuestion = {
   signal?: AbortSignal; started(id: string): void; progress(used: number): void;
 };
 export type Ask = {
+  /** His words; empty for a message of photos alone (photos then says which). */
   text: string;
   images?: string[];
+  /** The file ids of his own photos that went with his words: kept with his message, so the apps show them. */
+  photos?: string[];
   via: "typed" | "voice" | "siri" | "routine" | "bot";
   origin: Origin | null;
   test?: boolean;
@@ -87,6 +91,10 @@ type Lane = { queue: Job[]; active?: Active; live: Live; draining: boolean };
  *  result still reaches the bot. */
 type Approval = { job: Job; row: Row | null; settled: boolean; title?: string };
 const providerName = (p: EngineChoice["provider"]) => p === "anthropic" ? "Claude" : p === "openrouter" ? "OpenRouter" : "OpenAI";
+/** "[a photo]", "[3 photos]": his photos in a line of the recent conversation, or his whole message when it had no words. */
+const photoWords = (photos?: string[]) => photos?.length ? `[${photos.length === 1 ? "a photo" : `${photos.length} photos`}]` : "";
+/** His words as the bot and the records read them: a message of photos alone is said to be one. */
+const askWords = (a: Pick<Ask, "text" | "photos">) => a.text || (a.photos?.length ? `${photoWords(a.photos)} (no words)` : "");
 const switched = (text: string) => /\b(switch(?:ed|ing)?|carrying on with|fall(?:ing)? back|using .* instead|changed? (?:engine|model|provider))\b/i.test(text);
 function label(name: string) {
   if (name === "engine_approval") return "Waiting for your OK";
@@ -310,7 +318,7 @@ export class TurnQueues extends EventEmitter<Events> {
     db.exec("SAVEPOINT enqueue_turn");
     let message: Row | undefined;
     try {
-      if (ask.question === undefined) message = appendRow(bot.id, bot.generation, { kind: "message", from: ask.from ?? (ask.via === "routine" ? "system" : "owner"), ...(ask.who ? { who: ask.who } : {}), text: ask.text, via: ask.via, ...(ask.images ? { images: ask.images } : {}) }, { ...job.rows, now: this.now() });
+      if (ask.question === undefined) message = appendRow(bot.id, bot.generation, { kind: "message", from: ask.from ?? (ask.via === "routine" ? "system" : "owner"), ...(ask.who ? { who: ask.who } : {}), text: ask.text, via: ask.via, ...(ask.images ? { images: ask.images } : {}), ...(ask.photos?.length ? { photos: ask.photos } : {}) }, { ...job.rows, now: this.now() });
       job.contextSeq = message?.seq ?? rowsOf(bot.id, bot.generation, job.rows).at(-1)?.seq ?? 0;
       this.save(job, "queued");
       db.exec("RELEASE enqueue_turn");
@@ -397,6 +405,14 @@ export class TurnQueues extends EventEmitter<Events> {
     this.emit("row", next);
     return next;
   }
+  /** His own message (the turn's opening line) gains the photos that went with it: their ids only, at most eight. */
+  private showPhotos(job: Job, ids: string[]) {
+    if (!job.contextSeq) return;
+    const [row] = rowsOf(job.bot.id, job.bot.generation, { ...job.rows, afterSeq: job.contextSeq - 1, limit: 1 });
+    if (row?.seq !== job.contextSeq || row.body.kind !== "message" || row.body.from !== "owner") return;
+    const photos = [...new Set([...(row.body.photos ?? []), ...ids])].slice(0, 8);
+    if (photos.length > (row.body.photos?.length ?? 0)) this.rewrite(job, row, { ...row.body, photos });
+  }
   private result(job: Job, ok: boolean, text: string, failed?: FailReason): TurnResult {
     const full = job.ask.via === "voice" || job.ask.via === "siri" ? stripOpening(cleanSpoken(text), job.ask.text) : text;
     // A call hears the whole answer. Only Siri's is shortened.
@@ -414,10 +430,10 @@ export class TurnQueues extends EventEmitter<Events> {
     const messages = a.test ? [] : this.conversationMessages(job.bot);
     const recent = a.question !== undefined ? messages.slice(-17) : messages.filter(r => r.seq !== job.contextSeq).slice(-16);
     return [
-      `Context:\n${buildContext(a.text, a.onScreen, { background: a.background || a.via === "routine", bot: job.bot.id, given_items: a.given_items })}`,
+      `Context:\n${buildContext(askWords(a), a.onScreen, { background: a.background || a.via === "routine", bot: job.bot.id, given_items: a.given_items })}`,
       `You are ${job.bot.name}, one of the owner's team of bots. Your role: ${job.bot.role}.`,
       how,
-      `Recent conversation:\n${recent.map((r) => r.body.kind === "message" ? `${r.body.who ?? r.body.from}: ${r.body.text}` : "").join("\n")}`,
+      `Recent conversation:\n${recent.map((r) => r.body.kind === "message" ? `${r.body.who ?? r.body.from}: ${[r.body.text, photoWords(r.body.photos)].filter(Boolean).join(" ")}` : "").join("\n")}`,
       `Current work:\n${(this.live(job.bot.id).work ?? []).map((w) => `${w.title}: ${w.state}; ${w.doing ?? "waiting to start"}; ${w.steps} steps`).join("\n") || "Nothing running."}`,
       ...(a.via === "voice" || a.via === "siri" ? [SPOKEN_AFTER_HANDOVER] : []),
       ...(asWritten(a) ? [AS_WRITTEN] : []),
@@ -448,7 +464,7 @@ export class TurnQueues extends EventEmitter<Events> {
       this.wallNotices.set(wallKey, level);
     }
     const keepLog = !ask.test || ask.question === undefined;
-    if (keepLog) logConversation(ask.from === "system" || ask.via === "routine" ? "system" : "user", channel, ask.text, job.id);
+    if (keepLog) logConversation(ask.from === "system" || ask.via === "routine" ? "system" : "user", channel, askWords(ask), job.id);
     const finish = (result: TurnResult) => { if (keepLog) logConversation("assistant", channel, result.spoken, job.id); return result; };
     if (level === "paused" || level === "killed") {
       const text = level === "paused" ? "The safety switch is on (paused). Your message is kept, but I can't work on it until you switch it back." : "The safety switch is on (killed). Your message is kept, but I can't work on it until you switch it back.";
@@ -546,7 +562,9 @@ export class TurnQueues extends EventEmitter<Events> {
       const sent = ownWords && level === "open" && bot.engine === "hermes" && !active.abort.signal.aborted
         ? await this.deps.sentPictures?.(bot.id, conversation, 4 - (ask.images?.length ?? 0)).catch(() => undefined) : undefined;
       const images = sent?.images.length ? [...(ask.images ?? []), ...sent.images] : ask.images;
-      if (!active.abort.signal.aborted) await engine.run(bot, { text: ask.text, images, instructions: sent?.images.length ? `${instructions}\n\n${sent.words}` : instructions, conversation, choice: turnChoice(bot, { own, deeper }), ...(own ? { own: true } : {}), ...(deeper ? { deeper: true } : {}), ...(ask.via === "voice" && !ask.background && (!ask.from || ask.from === "owner") ? { call: true } : {}) }, event, active.abort.signal);
+      // His photos that travel with this message (his spoken words too) are shown with it in his conversation.
+      if (sent?.photos?.length) this.showPhotos(job, sent.photos);
+      if (!active.abort.signal.aborted) await engine.run(bot, { text: askWords(ask), images, instructions: sent?.images.length ? `${instructions}\n\n${sent.words}` : instructions, conversation, choice: turnChoice(bot, { own, deeper }), ...(own ? { own: true } : {}), ...(deeper ? { deeper: true } : {}), ...(ask.via === "voice" && !ask.background && (!ask.from || ask.from === "owner") ? { call: true } : {}) }, event, active.abort.signal);
       if (sent?.ids.length && (terminal as { type?: string } | undefined)?.type === "done") this.deps.picturesGiven?.(conversation, sent.ids);
       if (active.abort.signal.aborted) terminal = { type: "failed", reason: "stopped", message: "" };
       terminal ??= { type: "failed", reason: "engine_down", message: "" };

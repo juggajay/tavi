@@ -14,7 +14,7 @@ import { createCallbar } from "../shared/callbar";
 import { createPicks } from "./picks";
 import { esc } from "../shared/items/describe";
 import { PHONE_HTML } from "./markup";
-import { createShots } from "./photos";
+import type { Shots } from "./photos";
 import { Trail } from "../shared/trail";
 import { editedEmail, pagesOf, renderDraft, renderItem, type PageRec, type RenderCtx } from "./render";
 import { createPins, pinPages, placeOf } from "./pins";
@@ -1098,7 +1098,7 @@ function onBrain(m: ServerBrain & { fast?: boolean }) {
   } else if (m.phase === "done") {
     picks.end(m.request_id ?? m.job_id);
     voice.brainDone();
-    shots.clearSent(); // the answer came: the photo thumbnails have done their job
+    shots?.clearSent(); // the answer came: the photos that went with it have done their job
     if (padIsOpen && m.spoken && !teamActive()) padHears?.(m.spoken);
     if (m.source === "typed") void speak(m.spoken ?? "", { aloud: true });
     else if (!voice.on) void speak(m.spoken ?? "");
@@ -1126,7 +1126,7 @@ function openTyper() {
   if (app.classList.contains("offline")) return;
   typer.classList.add("open");
   app.classList.add("typing"); // the pins row steps aside for the typing field and photos (13.2)
-  setTimeout(() => typeIn.focus({ preventScroll: true }), 60);
+  typeIn.focus({ preventScroll: true }); // in the tap itself, so the phone brings its keyboard up
 }
 function closeTyper() {
   typer.classList.remove("open");
@@ -1140,8 +1140,10 @@ $("kbdStage").addEventListener("click", openWords);
 $("kbdStrip").addEventListener("click", openWords);
 $("typeClose").addEventListener("click", closeTyper);
 
-/* ---------- photos (Stage 8.4): the camera button at the end of the type field ---------- */
-const shots = createShots($("shots"), { say: (t) => line(t), onOpen: ({ file, url: src, w, h }) => { if (file) void openSketchPad({ over: { file, src, w, h } }); } });
+/* ---------- photos (Stage 8.4): the camera button at the end of the type field; the photos wait in the box ---------- */
+// (loaded just after the app starts, not with it: the phone's first load stays small)
+let shots: Shots | undefined;
+const shotsReady = import("./photos").then(m => shots = m.createShots($("shots"), { say: (t) => line(t), onOpen: ({ file, url: src, w, h }) => { if (file) void openSketchPad({ over: { file, src, w, h } }); } }));
 const camIn = $<HTMLInputElement>("camIn");
 $("camBtn").addEventListener("click", () => camIn.click());
 /* ---------- the sketch pad (Stage 8.5): asked for, or a sent photo tapped; loaded only when first opened ---------- */
@@ -1211,8 +1213,9 @@ addEventListener("tavi:ask-bot", (e) => {
   teamSend(gw, { type: "typed", text: d.text, request_id: `r-${Date.now().toString(36)}`, ...(bot ? { bot } : {}), files: d.files, by_app: true });
 });
 camIn.addEventListener("change", () => {
-  if (camIn.files?.length) void shots.add(camIn.files);
+  const files = [...camIn.files ?? []];
   camIn.value = "";
+  if (files.length) void shotsReady.then(s => s.add(files));
 });
 /** Typed words on their way: from the typing field, or from the conversation when the team is on. Photos waiting go with them. */
 async function sendTyped(v: string, request_id: string = crypto.randomUUID()): Promise<TypedResult> {
@@ -1220,16 +1223,18 @@ async function sendTyped(v: string, request_id: string = crypto.randomUUID()): P
   if (v.trim().length > TYPED_MAX) return { sent: false, error: TYPED_TOO_LONG };
   ++token;
   const tapChange = askedTapToTalk(v);
-  if (tapChange !== null && !shots.count) {
+  if (tapChange !== null && !shots?.count) {
     if (!await saveSettings({ "ui.tap_to_talk": tapChange })) return { sent: false, error: "Couldn't save that setting. Try again." };
     line(`Tap to talk is ${tapChange ? "on" : "off"}.`);
     return { sent: false };
   }
-  if (!teamActive()) setSub(esc(`“${v}”`), "you");
+  if (!teamActive()) setSub(v ? esc(`“${v}”`) : "Photo sent.", "you");
   anim.set("thinking");
-  const files = shots.count ? await shots.forMessage() : []; // the words go with the photos, as one message
+  const files = shots?.count ? await shots.forMessage() : []; // the words go with the photos, as one message
+  // (photos alone, and none of them reached the PC: nothing goes; the photo in the box says to tap it to try again)
+  if (!v && !files.length) { anim.set("idle"); return { sent: false, error: "Couldn't send the photo. Tap it to try again." }; }
   if (!teamSend(gw, { type: "typed", text: v, request_id, ...(bot ? { bot } : {}), ...(files.length ? { files } : {}) })) {
-    shots.release(files);
+    shots?.release(files);
     anim.set("idle");
     return { sent: false, error: "Five messages are waiting for the PC. Wait for them to go, then send this draft again." };
   }
@@ -1241,7 +1246,7 @@ typer.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (typeSubmitting) return;
   const v = typeIn.value.trim();
-  if (!v) return; // photos on their own start nothing: they wait for him to say or type what he wants
+  if (!v && !shots?.ready) return; // photos can go on their own, with no words
   typeSubmitting = true;
   let result: TypedResult;
   try { result = await sendTyped(v); }
@@ -1376,7 +1381,7 @@ if (reopen !== undefined) void reopenAfterUpdate(reopen);
 /* ---------- messages from the gateway ---------- */
 gw.on("*", (m: ServerMessage) => {
   if (teamActive() && ["background", "notice", "notices", "brain", "heard"].includes(m.type)) {
-    if (m.type === "brain" && m.phase !== "thinking") { voice.brainDone(); shots.clearSent(); }
+    if (m.type === "brain" && m.phase !== "thinking") { voice.brainDone(); shots?.clearSent(); }
     return;
   }
   switch (m.type) {
@@ -1462,7 +1467,7 @@ function greeting() {
 
 setTimeout(() => anim.attention(1), 500);
 void pins.loadKept(); // the row at once, from what's kept on the phone; the gateway's list follows when it connects
-startTeam(gw, anim, voice, (item, at) => openSet([item].flat(), at), approvals, text => { stopLocal(); line(text, "", true); if (padIsOpen) padHears?.(text); }, text => { void speak(text, { aloud: true, owned: true }); if (padIsOpen) padHears?.(text); }, sendTyped, { pick: () => camIn.click(), count: () => shots.count }, { get: () => settings, save: async patch => (await saveSettings(patch)) === true });
+startTeam(gw, anim, voice, (item, at) => openSet([item].flat(), at), approvals, text => { stopLocal(); line(text, "", true); if (padIsOpen) padHears?.(text); }, text => { void speak(text, { aloud: true, owned: true }); if (padIsOpen) padHears?.(text); }, sendTyped, { pick: () => camIn.click(), get: () => shots }, { get: () => settings, save: async patch => (await saveSettings(patch)) === true });
 
 /* dev only: a handle for tests */
 if (import.meta.env.DEV || new URLSearchParams(location.search).has("test")) {

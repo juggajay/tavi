@@ -169,6 +169,25 @@ export const imageForScreen = (src: string, out: string, width: number) => ask<{
 /** Part of a photo (box in 0..1 fractions of the upright photo) at full sharpness, as JPEG without EXIF. */
 export const imageCrop = (src: string, out: string, box: number[]) => ask<{ w: number; h: number }>({ op: "image_crop", src, out, box });
 
+export type MarkColour = "red" | "yellow" | "blue" | "green" | "white" | "black";
+type Point = [number, number];
+/** One mark, in fractions of the upright photo from its top left; pins carry their number n. */
+export type DrawMark = { shape: "circle" | "box" | "arrow" | "pin" | "label"; at?: Point; size?: number; box?: [number, number, number, number]; from?: Point; to?: Point; label?: string; colour: MarkColour; n?: number };
+export type MarkRequest = {
+  src: string; out: string; marks: DrawMark[];
+  /** The whole picture's long side at most; left out, the photo's own size. */
+  longest?: number;
+  /** The bot's copy: light rulers in its margins, numbered in fractions of the whole photo. */
+  rulers?: boolean;
+  /** Up to three paths for close-ups round the marks (with rulers). */
+  closeups?: string[];
+  /** Made smaller only if it would be over this. */
+  max_bytes?: number;
+};
+export type MarkResult = { w: number; h: number; photo: Point; closeups: { out: string; box: number[]; marks: number[]; w: number; h: number }[]; without: number[] };
+/** A photo with marks drawn on it, as JPEG without EXIF (drawings/engine.py mark_photo). The photo itself is only read. */
+export const drawMarks = (req: MarkRequest) => ask<MarkResult>({ op: "mark_photo", ...req }, 60_000);
+
 /** A page's size in points as displayed (rotation applied). page counts from 0. */
 export const pageSize = (pdf: string, page: number) => ask<{ w: number; h: number }>({ op: "size", pdf, page });
 
