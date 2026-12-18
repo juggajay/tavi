@@ -14,6 +14,7 @@ import { modelViewOptions } from "./options";
 // Pictures for the assistant wait for both. A model without those fields never fetches anything or loads that chunk.
 import "./viewer.css";
 import * as THREE from "three";
+import { giveCopy, usingShareSheet } from "../save";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { buildModel, type BuiltModel } from "../../../../src/shared/model3d/build";
@@ -1297,18 +1298,14 @@ export class Viewer3D {
     b.type = "button";
     b.className = "m3-offer";
     const file = new File([blob], name, { type: blob.type });
-    const canShare = !!navigator.canShare?.({ files: [file] });
+    // (the phone: its share sheet, never a download, which has no way back in the installed app: shared/save.ts)
+    const canShare = usingShareSheet() && !!navigator.canShare?.({ files: [file] });
     b.textContent = canShare ? `Saved. Tap to share ${name}` : `Saved. Save a copy of ${name}`;
     b.onclick = async () => {
+      const done = await giveCopy(file);
+      if (done === "again") { b.textContent = `Tap again to share ${name}`; return; }
+      if (done !== "shared" && done !== "cancelled" && done !== "saved") { b.textContent = done; setTimeout(() => b.remove(), 6000); return; }
       b.remove();
-      if (canShare) await navigator.share({ files: [file] }).catch(() => undefined);
-      else {
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = name;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
-      }
     };
     this.stage.appendChild(b);
     setTimeout(() => b.remove(), 12_000);

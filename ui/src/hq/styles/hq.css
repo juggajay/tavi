@@ -127,6 +127,10 @@ legend { font-size:13px; }
 .item-viewer-host { flex:1; min-height:150px; position:relative; }
 .viewer-canvas { height:100%; width:100%; position:relative; }
 .item-content { flex:1; overflow:auto; padding:22px; }
+/* a page a bot built and put in Tavi (put_in_tavi): its frame fills the pane under Tavi's own header, white like a browser's */
+.item-built { flex:1; min-height:150px; position:relative; }
+.item-built .built-frame { position:absolute; inset:0; display:block; width:100%; height:100%; border:0; background:#fff; color-scheme:light; }
+.item-built .built-missing { padding:22px; color:var(--ink-2); }
 .item-content > p { line-height:1.7; }
 .item-viewer footer { padding:12px; border-top:1px solid var(--line); font-size:12px; }
 .item-viewer:fullscreen { width:100%; height:100%; }

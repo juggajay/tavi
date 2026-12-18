@@ -24,7 +24,7 @@ export async function handHealthFile(turn: TurnInfo, name: string, data: string 
   publishItem(item, turn);
 }
 const handOver = (turn: TurnInfo, file: ReturnType<typeof exportFile>, format: Format) =>
-  handHealthFile(turn, file.name, file.text, FORMAT_NAMES[format], `${FORMAT_NAMES[format]}: ${file.count} ${file.what}. Open or save a copy below.`);
+  handHealthFile(turn, file.name, file.text, FORMAT_NAMES[format], `${FORMAT_NAMES[format]}: ${file.count} ${file.what}. Save a copy below.`);
 
 const LIMITS = `${GENERAL} ${DAY_LIMITS}`;
 const HOW = "The estimated one-rep max is Epley's, from sets of 12 reps or fewer, the best set of each session; warm-ups never count; a bodyweight exercise is followed by its most reps in a set. The trend word compares the best of the last 8 weeks with the best of the 8 weeks before (within 2.5% is level). Hard sets: each work set counts 1 for each main muscle group of its exercise and a half for each other group.";
@@ -96,7 +96,7 @@ export function progressTools(ctx: TurnCtx) {
       if (!ctx.turn.persist) return { saved: false, message: "Nothing was made on this test turn." };
       const made = healthExport({ from: a.from, to: a.to });
       const holds = `${made.counts.facts} daily figures, ${made.counts.checks} checks (${made.counts.photos} skin photos), ${made.counts.workouts} workouts, ${made.counts.food} food entries`;
-      await handHealthFile(ctx.turn, made.name, made.data, "Your Health data", `${holds}, in open formats, with a README. Open or save a copy below.`);
+      await handHealthFile(ctx.turn, made.name, made.data, "Your Health data", `${holds}, in open formats, with a README. Save a copy below.`);
       return { saved: true, file: made.name, holds, message: `${made.name} is made, with ${holds}. It is on a card in the conversation to open or save a copy, and kept among the files Tavi made.` };
     })),
   ], ["read_progress"]);

@@ -1,5 +1,6 @@
 import "./newsletter.css";
 import type { Item } from "../../../../src/shared/protocol";
+import { copyOnTap } from "../save";
 
 type Newsletter = Extract<Item, { kind: "newsletter" }>;
 /** Only the gateway's own newsletter file addresses ever become links. */
@@ -37,6 +38,7 @@ export function newsletterView(host: HTMLElement, item: Newsletter, o: { preview
     const page = add("a", `nl-card__btn${p.pdf ? "" : " nl-card__btn--main"}`, undefined, actions) as HTMLAnchorElement;
     page.href = p.page.href; page.download = p.page.name;
     add("span", "", "Web page", page); add("small", "", size(p.page.bytes), page);
+    copyOnTap(page, p.page.href, p.page.name, { type: "text/html" }); // the phone: its share sheet, not a download
   }
   if (p.pdf_problem) add("p", "nl-card__problem", p.pdf_problem).setAttribute("role", "note");
   add("p", "nl-card__hint", p.pdf ? "PDF opens to read, print or share. Web page saves one file that opens in any browser." : "Web page saves one file that opens in any browser.");

@@ -369,7 +369,14 @@ export type ShopDrawingPayload = {
   open_at?: number;
 };
 
-export type ItemKind = "engine_approval" | "code_ask" | "layout" | "connections" | "file_setup" | "answer" | "watches" | "ways" | "logins" | "home" | "body" | "page" | "newsletter" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing";
+/**
+ * A page or small tool a bot built and put in Tavi (put_in_tavi, 18 December 2026), opened inside the apps from
+ * /built/<built_id>/<entry> (src/hq/built). rev: which copy is current (a new one reloads an open view); from: where
+ * it lives on the bot's computer.
+ */
+export type BuiltPayload = { built_id: string; rev: number; entry: string; files: number; bytes: number; from: string };
+
+export type ItemKind = "engine_approval" | "code_ask" | "layout" | "connections" | "file_setup" | "answer" | "watches" | "ways" | "logins" | "home" | "body" | "page" | "newsletter" | "sheet" | "list" | "table" | "draft" | "note" | "image" | "legacy" | "doc" | "reference" | "sketch" | "model" | "shopdrawing" | "built";
 type ItemOf<K extends ItemKind, P> = {
   id: string;
   kind: K;
@@ -408,7 +415,8 @@ export type Item =
   | ItemOf<"reference", ReferencePayload>
   | ItemOf<"sketch", SketchPayload>
   | ItemOf<"model", ModelPayload>
-  | ItemOf<"shopdrawing", ShopDrawingPayload>;
+  | ItemOf<"shopdrawing", ShopDrawingPayload>
+  | ItemOf<"built", BuiltPayload>;
 
 /** Something to show. open: put it up now (only on the client whose turn made it); otherwise just list it. */
 /** replaces: the id of a model it takes the place of (Stage 9.3): a screen showing that one swaps it in, keeping the view. */

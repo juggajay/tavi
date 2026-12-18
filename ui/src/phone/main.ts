@@ -25,6 +25,8 @@ import type { ViewState, Zoomable } from "../shared/sheet-viewer/viewer";
 import type { ModelView } from "../shared/items/model";
 import type { CamState } from "../shared/model3d-viewer/viewer";
 import type { Approval, CamPlace, Item, Pin, ServerBrain, ServerMessage, Settings, SurfaceCommand } from "../../../src/shared/protocol";
+// copies of files go to the phone's share sheet here, never a download (shared/save.ts, which loads when one is wanted)
+document.documentElement.dataset.copies = "share";
 
 document.body.innerHTML = PHONE_HTML;
 // Light or dark as last chosen, at once (the PC's settings decide when they arrive), so the app doesn't flash.
@@ -44,6 +46,7 @@ const app = $("app"),
 const capText = $("capText"),
   shareBtn = $("shareBtn") as HTMLButtonElement,
   fscShare = $("fscShare") as HTMLButtonElement,
+  capClose = $("capClose") as HTMLButtonElement,
   shareMenu = $("shareMenu"),
   pos = $("pos"),
   subS = $("sub"),
@@ -209,9 +212,14 @@ function updateCap() {
   } else if (it.kind === "sketch" || it.kind === "model") capText.innerHTML = `<b>${esc(it.title)}</b><span class="m">${it.kind === "model" ? "3D model" : "Sketch"}</span>`;
   else if (it.kind === "reference" || it.kind === "image") capText.innerHTML = `<b>${esc(it.title)}</b><span class="m">${esc(it.source)}</span>`;
   else capText.innerHTML = `<b>${esc(it.title)}</b>`;
+  // a page a bot built takes every touch on it (put_in_tavi): Close is in the caption, and it is never full screen
+  const built = it.kind === "built";
+  capClose.hidden = !built;
+  $("fsBtn").hidden = built;
   // a reference page names its book, table and page underneath; a picture where it came from ("Your PC, 8:10 am")
   capText.classList.toggle("two", it.kind === "reference" || it.kind === "image");
-  cap.classList.toggle("bare", it.kind !== "sheet" && it.kind !== "reference" && it.kind !== "sketch" && it.kind !== "model" && it.kind !== "shopdrawing" && it.kind !== "image");
+  cap.classList.toggle("bare", it.kind !== "sheet" && it.kind !== "reference" && it.kind !== "sketch" && it.kind !== "model" && it.kind !== "shopdrawing" && it.kind !== "image" && !built);
+  cap.classList.toggle("built", built);
   shareBtn.hidden = fscShare.hidden = it.kind !== "shopdrawing"; // the caption's, and full screen's controls' (13.1)
   if (it.kind !== "shopdrawing") closeShare();
   cap.classList.toggle("pinned", it.pinned);
@@ -299,6 +307,7 @@ track.addEventListener("pointercancel", letGo, { capture: true });
 // In full screen (13.1) the same menu opens from the Share button in the tap-to-show controls, under them, and keeps
 // the controls up until it's closed.
 let shareFiles: Record<"pdf" | "dxf", Promise<File | null>> | null = null;
+let shareKit: Promise<typeof import("../shared/save")> | null = null;
 function closeShare() {
   const was = !shareMenu.hidden;
   shareMenu.hidden = true;
@@ -317,6 +326,7 @@ function toggleShare(e: Event) {
   if (!it || it.kind !== "shopdrawing") return;
   if (!shareMenu.hidden) return closeShare();
   shareFiles = { pdf: fetchFile(it.payload.pdf, "application/pdf"), dxf: fetchFile(it.payload.dxf, "application/dxf") };
+  shareKit ??= import("../shared/save"); // with the files, so both are ready by the tap
   shareMenu.hidden = false;
   (e.currentTarget as HTMLElement).setAttribute("aria-expanded", "true");
   if (app.classList.contains("fs-ctl")) showControls(); // held up while the menu is open
@@ -325,27 +335,17 @@ shareBtn.addEventListener("click", toggleShare);
 fscShare.addEventListener("click", toggleShare);
 shareMenu.addEventListener("click", async (e) => {
   const b = (e.target as Element).closest<HTMLElement>("[data-share]");
-  if (!b || !shareFiles) return;
+  if (!b || !shareFiles || !shareKit) return;
   const kind = b.dataset.share as "pdf" | "dxf";
   closeShare();
-  const file = await shareFiles[kind];
+  const [file, kit] = await Promise.all([shareFiles[kind], shareKit.catch(() => null)]);
+  if (!kit) return line("Connect once to share this.");
   if (!file) return line("I couldn't get that file just now.");
-  // only ever on the owner's tap: the system share sheet (Mail, Messages, Files, AirDrop), or a download where there's none
-  if (navigator.canShare?.({ files: [file] })) {
-    try {
-      await navigator.share({ files: [file], title: file.name });
-      return;
-    } catch (err) {
-      if ((err as Error).name === "AbortError") return; // they closed the share sheet
-    }
-  }
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(file);
-  a.download = file.name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 30_000);
+  // only ever on the owner's tap: the system share sheet (Mail, Messages, Files, AirDrop); never a download in the
+  // installed app, which has no way back from one (shared/save.ts)
+  const done = await kit.giveCopy(file);
+  if (done === "again") return line("Tap Share again to send it.");
+  if (done !== "shared" && done !== "cancelled" && done !== "saved") line(done);
 });
 document.addEventListener("pointerdown", (e) => {
   if (!shareMenu.hidden && !(e.target as Element).closest("#shareMenu,#shareBtn,#fscShare")) closeShare();
@@ -396,6 +396,7 @@ const ctx: RenderCtx = {
   onModelState: () => reportScreen(),
   missing: () => (offline() ? "This page isn't kept on the phone, and there's no reception." : undefined),
   onUnknown: () => void updater.unknownKind(), // something only a newer build can show (13.4)
+  say: (words) => line(words),
   make: teamMake(gw), // Make… beside a model
 };
 /** No reception (or the computer can't be reached): pins still open from what's kept on the phone (13.2). */
@@ -411,7 +412,7 @@ function openSet(items: Item[], idx = 0, opts: { push?: boolean; view?: ViewStat
   savePinPlace();
   if (state.open && opts.push !== false && state.set.length) state.history.push({ set: state.set, idx: state.idx, view: snapshotView(), pin: state.pinId });
   state.pinId = opts.pin ?? pinOfSet(items)?.id ?? null; // a pinned set opened any way remembers where he leaves it
-  state.pages.forEach((p) => p.viewer?.destroy());
+  state.pages.forEach((p) => (p.close?.(), p.viewer?.destroy()));
   track.innerHTML = "";
   state.set = items;
   state.idx = idx;
@@ -472,7 +473,7 @@ function closePull(how: "voice" | "swipe" = "voice") {
   const done = () => {
     if (state.open) return;
     syncFull();
-    state.pages.forEach((p) => p.viewer?.destroy());
+    state.pages.forEach((p) => (p.close?.(), p.viewer?.destroy()));
     state.pages = [];
     track.innerHTML = "";
     state.set = [];
@@ -692,7 +693,8 @@ function attachPageGestures(page: HTMLElement, scroller: HTMLElement) {
    page itself is untouched: the viewers keep their zoom and place when the space they have changes. */
 const sidewaysQ = matchMedia("(orientation: landscape) and (max-height: 500px)"); // a phone on its side, not a wide window
 const fs = { user: false, optOut: false }; // asked for upright; turned off while sideways (until it's turned upright)
-const isFull = () => state.open && (fs.user || (sidewaysQ.matches && !fs.optOut));
+// (never a page a bot built: it takes every tap, so the controls could not be brought back over it)
+const isFull = () => state.open && cur()?.kind !== "built" && (fs.user || (sidewaysQ.matches && !fs.optOut));
 function syncFull() {
   const on = isFull();
   if (app.classList.contains("fs") === on) return;
@@ -713,6 +715,12 @@ sidewaysQ.addEventListener("change", () => {
   syncFull();
 });
 $("fsBtn").addEventListener("click", toggleFull);
+capClose.addEventListener("click", () => {
+  if (goBack()) return;
+  closePull("voice");
+  setSub("", "");
+  anim.set(voiceAnim());
+});
 $("fscExit").addEventListener("click", toggleFull);
 $("fscClose").addEventListener("click", () => closePull("voice"));
 $("fscPin").addEventListener("click", () => {
@@ -830,15 +838,19 @@ function onItem(item: Item, open: boolean, replaces?: string) {
   if (at >= 0) {
     const old = state.pages[at];
     const rec = (state.pages[at] = renderItem((state.set[at] = item), false, ctx, (old.viewer as ModelView).camera()));
+    old.close?.();
     old.viewer?.destroy();
     old.page.replaceWith(rec.page);
     updateCap();
     return reportScreen();
   }
   if (!open) return syncMoments();
+  // a page a bot built, put in again while it is the one up: its new copy loads in place (no second page behind it)
+  if (item.kind === "built" && cur()?.id === item.id) return onItemUpdate(item.id, item);
   // more results from the turn already up: another page to swipe to
   // (a shop drawing opens as its own set even after a model in the same turn: "reissue it" should show the drawing)
-  if (state.open && item.job_id && item.job_id === lastTurnJob && item.kind !== "shopdrawing" && state.set.some((i) => i.job_id === item.job_id) && !state.set.some((i) => i.id === item.id)) return addPage(item);
+  // (a page a bot built opens on its own, and nothing is added beside one: it takes the swipe for itself)
+  if (state.open && item.job_id && item.job_id === lastTurnJob && item.kind !== "shopdrawing" && item.kind !== "built" && !state.set.some((i) => i.kind === "built") && state.set.some((i) => i.job_id === item.job_id) && !state.set.some((i) => i.id === item.id)) return addPage(item);
   lastTurnJob = item.job_id;
   // a shop drawing opens at the sheet a view he just asked for went on (19.3)
   openSet([item], item.kind === "shopdrawing" && item.payload.open_at ? Math.min(item.payload.open_at, item.payload.sheets.length) - 1 : 0);
@@ -850,6 +862,7 @@ function onItemUpdate(id: string, patch: Partial<Item>) {
   state.set[i] = next;
   const rec = state.pages[i];
   rec.item = next;
+  rec.update?.(next); // a built page put in again: its new copy loads
   if (next.kind === "draft") {
     if (!rec.page.classList.contains("sentcover")) renderDraft(rec, ctx);
   } else if ((next.kind === "sheet" || next.kind === "reference") && rec.viewer && patch.payload) {

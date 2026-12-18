@@ -43,7 +43,7 @@ export const GROUP_SUMMARY: Readonly<Record<string, string>> = Object.freeze({
   memory: "your notebook: remembering, his profile, commitments, routines, notification rules, history",
   drawings: "drawing sets he has loaded: sheets, search, read, view, schedules, a plan he taps through for each item's details (saved as a PDF), bringing a drawing in, copying a drawing's original to your computer",
   actions: "doing things: actions needing his tap, website jobs in the browser, longer work and its progress",
-  show: "showing things on his screen: answers, lists, tables, notes, pages, newsletters, the sketch pad, pins, a photo marked where something is; a file you made on your computer, a screenshot of your computer",
+  show: "showing things on his screen: answers, lists, tables, notes, pages, newsletters, the sketch pad, pins, a photo marked where something is; a file you made on your computer, a page or tool you built there put in Tavi to open, a screenshot of your computer",
   files: "his files: list, search, read, view; Word files, spreadsheets, typing up recordings",
   reference: "his reference books and makers' guides: find, read, show; design rules, editions",
   calc: "calculators: arithmetic, roof geometry, set-out, stairs, quantities, movement, shelves",

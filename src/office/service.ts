@@ -63,7 +63,7 @@ export async function makeOfficeFile(turn: TurnInfo, kind: "spreadsheet" | "word
     return { name, out };
   });
   const doc = await registerMadeFile(out, { kind: "office", format: ext, made_by_bot: turn.bot ?? null });
-  const item = createItem(turn, { kind: "doc", title: name, source: "A file made by Tavi", payload: { file_id: doc.id, name, part_label: ext === "xlsx" ? "Workbook" : "Word file", text: `Your ${ext === "xlsx" ? "workbook" : "Word file"} is ready. Open or save a copy below.`, more: false } });
+  const item = createItem(turn, { kind: "doc", title: name, source: "A file made by Tavi", payload: { file_id: doc.id, name, part_label: ext === "xlsx" ? "Workbook" : "Word file", text: `Your ${ext === "xlsx" ? "workbook" : "Word file"} is ready. Save a copy below.`, more: false } });
   db.prepare("UPDATE docs SET meta_json=json_set(meta_json, '$.item', ?) WHERE id=?").run(item.id, doc.id);
   publishItem(item, turn);
   return { file: doc.id, name, item: item.id, download: `/api/v2/everything/${doc.id}/file` };

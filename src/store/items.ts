@@ -138,6 +138,14 @@ const PAYLOADS: Record<ItemKind, z.ZodType> = {
   sketch: SKETCH,
   model: MODEL,
   shopdrawing: SHOPDRAWING,
+  built: z.object({
+    built_id: z.string().regex(/^bld_[a-f0-9]{16}$/),
+    rev: z.number().int().min(1),
+    entry: z.string().min(1).max(300),
+    files: z.number().int().min(1),
+    bytes: z.number().int().min(0),
+    from: z.string().max(300),
+  }),
   reference: z.object({
     book_id: z.string().regex(/^ref_[a-f0-9]{12}$/),
     page: z.number().int().min(1),
@@ -310,7 +318,7 @@ export function findItems(query = "", limit = 5): Item[] {
     .map((x) => x.i);
 }
 
-/** Keep models, sketches, every pinned item and the newest 500 ordinary answers. */
+/** Keep models, sketches, things built and put in Tavi, every pinned item and the newest 500 ordinary answers. */
 function trim() {
-  db.prepare(`DELETE FROM items WHERE pinned_at IS NULL AND kind NOT IN ('model', 'sketch') AND id NOT IN (SELECT id FROM items WHERE pinned_at IS NULL AND kind NOT IN ('model', 'sketch') ORDER BY shown_at DESC LIMIT ${KEEP})`).run();
+  db.prepare(`DELETE FROM items WHERE pinned_at IS NULL AND kind NOT IN ('model', 'sketch', 'built') AND id NOT IN (SELECT id FROM items WHERE pinned_at IS NULL AND kind NOT IN ('model', 'sketch', 'built') ORDER BY shown_at DESC LIMIT ${KEEP})`).run();
 }

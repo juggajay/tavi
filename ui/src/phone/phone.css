@@ -155,7 +155,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .prices .dt .m{font-family:var(--f-mono);font-size:13px;color:var(--ink-2)}
 .prices .warn{color:var(--warn);font-weight:500}
 .best{display:inline-block;margin-top:8px;padding:3px 9px;border-radius:999px;background:var(--ok-soft);color:var(--ok);font-size:12.5px;font-weight:600}
-a.file-get{margin-top:22px;padding:0 22px;text-decoration:none;width:fit-content}
+.file-get{margin-top:22px;padding:0 22px;text-decoration:none;width:fit-content}
 .foot{margin:16px 0 0;font-size:13.5px;color:var(--ink-3);line-height:1.5}
 
 .day{position:relative;margin:6px 0 20px}
@@ -390,3 +390,14 @@ tr.owner-pick>:first-child{box-shadow:inset 4px 0 #348bc5}
 .cap-btn::after,.fsc-btn::after,.pin-x::after{content:"";position:absolute;inset:-5px}
 .fsc-grp .fsc-btn::after{inset:-3px}
 .pin-x::after{inset:-10px}
+/* a page a bot built and put in Tavi (put_in_tavi): as much of the screen as the caption and the talk strip leave, its
+   own white behind it like a browser's; Close at the caption's start, since the page itself takes every touch */
+.cap-btn[hidden]{display:none}
+.cap.built{padding-top:calc(var(--sat) + 8px)}
+.cap.built .grab{display:none}
+.cap-btn.cap-close{margin:-6px 0 -6px -10px;color:var(--ink-2)}
+.cap-btn.cap-close svg{width:20px;height:20px}
+.page.built-page{background:var(--bg)}
+.built-frame{position:absolute;inset:0;display:block;width:100%;height:100%;border:0;background:#fff;color-scheme:light}
+.built-missing{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;color:var(--ink-2);font-size:15px}
+.doc-picture{display:block;max-width:100%;height:auto;margin:6px 0 18px;border-radius:12px;box-shadow:0 0 0 1px var(--line)}

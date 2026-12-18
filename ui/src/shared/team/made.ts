@@ -31,12 +31,14 @@ const page = svg('<path d="M6 3.5h8l4 4V20a.5.5 0 0 1-.5.5h-11A.5.5 0 0 1 6 20z"
 const model = svg('<path d="M12 3.5 19.5 7.5v9L12 20.5 4.5 16.5v-9z"/><path d="M4.5 7.5 12 11.5l7.5-4M12 11.5v9"/>');
 const answer = svg('<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 10h7M8.5 14h7"/>');
 const picture = svg('<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 4 3.5 2.5-2 4.5 3.5"/>');
+const built = svg('<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 8.5h17M6.5 6.5h.01M9 6.5h.01M9 12.5l-2.5 2.5L9 17.5M15 12.5l2.5 2.5-2.5 2.5"/>');
 const pin = '<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M10.6 1.6 14.4 5.4 12.9 6.1 10.7 8.3 10.9 11.4 9.8 12.5 7 9.7 3.2 13.5 2.5 12.8 6.3 9 3.5 6.2 4.6 5.1 7.7 5.3 9.9 3.1z"/></svg>';
 /** A small sign of what kind of thing it is, and its word for a screen reader. */
 const SIGNS: Partial<Record<Item["kind"], [string, string]>> = {
   page: ["Page", page], newsletter: ["Newsletter", page], note: ["Note", page], doc: ["File", page], legacy: ["Card", page],
   sketch: ["Sketch", ICONS.plan], sheet: ["Drawing", ICONS.plan], shopdrawing: ["Drawings", ICONS.plan], layout: ["Layout", ICONS.plan], reference: ["Book page", ICONS.plan],
   model: ["Model", model], list: ["List", ICONS.list], table: ["Table", ICONS.table], answer: ["Answer", answer], image: ["Picture", picture],
+  built: ["Built page", built],
 };
 
 /** "Today", "Yesterday", then "Mon 1 Dec" (with the year when it isn't this one). */
@@ -93,8 +95,12 @@ export function createMade(h: Hooks) {
 
   function go(at: number, find: string) {
     back = { find, scroll: body.scrollTop };
-    const from = Math.max(0, Math.min(at - NEAR, shown.length - (NEAR * 2 + 1))), set = shown.slice(from, from + NEAR * 2 + 1);
-    const index = set.slice(0, at - from).reduce((n, item) => n + pagesIn(item), 0);
+    // A page a bot built opens on its own: it takes every touch, so there is no swiping on from it; and none is put
+    // beside other things (each would start running as the set opens).
+    if (shown[at].kind === "built") { h.close(); h.open([shown[at]], 0); return; }
+    const near = shown.filter((item, i) => i === at || item.kind !== "built"), here = near.indexOf(shown[at]);
+    const from = Math.max(0, Math.min(here - NEAR, near.length - (NEAR * 2 + 1))), set = near.slice(from, from + NEAR * 2 + 1);
+    const index = set.slice(0, here - from).reduce((n, item) => n + pagesIn(item), 0);
     h.close(); h.open(set, index);
   }
 

@@ -112,6 +112,7 @@ Results on screen, searchable pages, saved pages, newsletters, pins and setup gu
 | `make_newsletter` | [src/brain/newsletterTools.ts](../src/brain/newsletterTools.ts) |
 | `mark_photo` | [src/brain/markPhoto.ts](../src/brain/markPhoto.ts) |
 | `send_file_to_owner` | [src/hq/toolbox/ownComputer.ts](../src/hq/toolbox/ownComputer.ts) |
+| `put_in_tavi` | [src/hq/toolbox/ownComputer.ts](../src/hq/toolbox/ownComputer.ts) |
 | `send_screenshot` | [src/hq/toolbox/ownComputer.ts](../src/hq/toolbox/ownComputer.ts) |
 | `open_own_page` | [src/hq/toolbox/ownComputer.ts](../src/hq/toolbox/ownComputer.ts) |
 

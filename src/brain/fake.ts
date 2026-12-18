@@ -114,7 +114,7 @@ export const SCRIPT: FakeRow[] = [
       if (!turn.persist) return { spoken: "(test) I'd take that away to work on, but test turns don't start jobs." };
       const what = match[1];
       const understood = `You want a ${what} you'd be proud of, made properly, not just something that fits the words.`;
-      const r = await actionTool(turn, "start_work", { title: `${what[0].toUpperCase()}${what.slice(1)}`, understood, how_long: "about a minute" });
+      const r = await actionTool(turn, "start_work", { title: `${what[0].toUpperCase()}${what.slice(1)}`, understood, how_long: "about a minute", guessing: [] });
       if (r.error) return { spoken: String(r.error) };
       return { spoken: `${understood} I'm on it; give me about a minute, and talk to me about anything meanwhile.` };
     },

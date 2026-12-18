@@ -114,14 +114,26 @@ export const actionTools = (ctx: TurnCtx) =>
         "piece, a set of drawings, research across several places, weighing options on something that matters), so they " +
         "aren't left waiting in silence. It carries on from this conversation, with everything you know and all your tools, " +
         "while they talk to you about anything else; the result comes back to them (and to you) when it's done. Call it as " +
-        "your first step, then answer with only what you understood, that you're on it, and roughly how long.",
+        "your first step once you know what they want to end up with, then answer with only what you understood, that you're " +
+        "on it, and roughly how long. guessing: what they haven't said that would change what they get; while it has anything, " +
+        "nothing starts and you ask them those first.",
       {
         title: z.string().max(80).describe("A short name, e.g. 'Splice for the Bellbird St deck post'"),
         understood: z.string().max(1500).describe("What you take them to want to end up with, in a sentence or two of your own, so they can correct you at once"),
         how_long: z.string().max(40).describe("Your honest guess, e.g. 'about five minutes'"),
+        guessing: z.array(z.string().max(200)).max(10).describe("What they haven't said that would change what they get (who it's for, what it must do, how it should work or look), each a few words. Empty when the ask is clear, it is a small change to something you made, or they told you to use your judgement (then say what you assumed in understood)."),
       },
-      async ({ title, understood, how_long }) => {
+      async ({ title, understood, how_long, guessing }) => {
         if (ctx.background) return json({ error: "This turn already runs in the background (a piece of work, a routine, or a question from one), so no separate work was started: do it here." });
+        // Getting to what he wants before making it (18 December 2026): a bot took a vague ask away and built on a guess.
+        // Only his own request is held for his answers; a bot's or the system's request carries on, its guesses noted.
+        const open = (guessing ?? []).map((g) => g.trim()).filter(Boolean);
+        if (open.length && ownersOwnRequest(ctx)) return json({
+          error: `Nothing was started: what they get depends on things they haven't said (${open.join("; ")}). Ask them those now, together, ` +
+            "each with the answers you'd guess so they can just pick (on a call, only the one or two that matter most), and wait. " +
+            "Then call start_work again with their answers in understood and guessing empty.",
+        });
+        if (open.length) understood = `${understood} (Assumed, since no one could be asked: ${open.join("; ")}.)`;
         // The work is his own request only when this turn is (another bot's message or the system can start work too).
         const id = startTask({ title, brief: `${title}. ${understood}`, origin: ctx.turn.origin, understood, howLong: how_long, fromTurn: ctx.turn.job_id, open: true, ownerAsked: ownersOwnRequest(ctx), ...(deeperTurn(ctx.turn.job_id) ? { thinkHarder: true } : {}) });
         return json({

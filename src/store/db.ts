@@ -717,6 +717,30 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX pc_access_log_access ON pc_access_log(access, id);
   `,
+  // 40: things a bot built and put in Tavi to open there (src/hq/built, 18 December 2026), and each one's saved values
+  // (what the page keeps in localStorage, kept by Tavi for it).
+  `
+  CREATE TABLE built (
+    id TEXT PRIMARY KEY,                -- bld_<16 hex>: its address, /built/<id>/
+    bot TEXT NOT NULL,
+    source TEXT NOT NULL,               -- where it lives on the bot's computer: projects/score-tracker
+    title TEXT NOT NULL,
+    item TEXT,                          -- its card
+    entry TEXT NOT NULL,                -- the page it opens at: index.html
+    rev INTEGER NOT NULL,               -- which copy is current (DATA_DIR/built/<id>/r<rev>)
+    files INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (bot, source)
+  );
+  CREATE TABLE built_state (
+    built TEXT PRIMARY KEY REFERENCES built(id),
+    json TEXT NOT NULL,                 -- {"key": "value"}: strings only
+    bytes INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  `,
 ];
 
 function migrate() {

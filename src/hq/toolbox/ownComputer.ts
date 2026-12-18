@@ -13,6 +13,11 @@
 // open_own_page (18 December 2026) opens a page that lives on the bot's own computer (a server it started there, or a
 // file under ~/projects) in its own browser, in front, which the engine's browser tool refuses for any loopback address
 // (screens/own-page.ts says why, and what counts as its own). A picture of its screen comes back for its own checking.
+//
+// put_in_tavi (18 December 2026) puts a page or small tool a bot built under ~/projects into Tavi, to open and use inside
+// his apps, where before it could only send him a ZIP (on his iPhone, a system file screen with no way back). The folder
+// comes the same one-time way as a file, as a tar stream from the bot's own terminal; Tavi reads it itself and keeps
+// only plain files of a page's kinds (hq/built/store.ts), and serves them with none of its own authority (route.ts).
 import { constants, existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
@@ -21,7 +26,7 @@ import { z } from "zod";
 import { testSafe, type TurnCtx } from "../../brain/turn.js";
 import { db } from "../../store/db.js";
 import { audit } from "../../store/log.js";
-import { createItem, publishItem } from "../../store/items.js";
+import { createItem, getItem, publishItem, touchItem, updateItem } from "../../store/items.js";
 import { deliverDue, queueNotification } from "../../proactive/notify.js";
 import { formatLocal } from "../../time.js";
 import { MODELS_DIR, registerMadeFile } from "../../files/library.js";
@@ -32,6 +37,8 @@ import { getBot } from "../bots.js";
 import { offerBringIn } from "./bringIn.js";
 import { botTurn, ownersOwnRequest } from "./turns.js";
 import { browserPort, openOnOwnBrowser, ownPage, OWN_PAGE_WORDS } from "../screens/own-page.js";
+import { readTar } from "../built/tar.js";
+import { BUILT_LIMITS, chooseFiles, keepBuilt, kindOf, leftOutWords, scanWarnings, setBuiltItem, warningWords } from "../built/store.js";
 
 /** Where the files bots send him are kept: in Tavi's made-things folder, beside the Word files it makes. */
 export const SENT_DIR = path.join(MODELS_DIR, "From computers");
@@ -83,6 +90,33 @@ export function homePath(asked: string, user: string | null): { rel: string; ext
   const ext = path.posix.extname(rel).slice(1).toLowerCase();
   if (!KINDS[ext]) return `Only a ${KIND_LIST} file can be sent this way, by its ending. Save it as one of those and send that.`;
   return { rel, ext };
+}
+
+/** What put_in_tavi takes: a folder under ~/projects, or one page there, and how the sending line names it. */
+export type BuiltSource = { dir: string; page: string | null; source: string };
+/**
+ * A folder or page under the bot's own ~/projects (open_own_page's own checks), or why not. source: where it lives,
+ * from its home ("projects/score-tracker"), which with the bot is what makes it the same thing when put in again.
+ */
+export function builtSource(asked: string, user: string): BuiltSource | string {
+  const s = asked.trim().replace(/\/+$/, "");
+  const server = "put_in_tavi takes a folder or a page under ~/projects, not a server's address. Give its folder, for example ~/projects/score-tracker.";
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && !/^file:/i.test(s))
+    return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/i.test(s) ? server : "put_in_tavi takes a folder or a page under ~/projects, not a web address. Give its folder, for example ~/projects/score-tracker.";
+  const page = ownPage(s, user);
+  if (page === OWN_PAGE_WORDS.notProjects) return "That is not under ~/projects. Keep what you build in ~/projects/<name> and put that folder in, for example ~/projects/score-tracker.";
+  if (typeof page === "string") return page;
+  if (page.kind !== "file") return server;
+  let parts: string[];
+  try { parts = new URL(page.url).pathname.split("/").filter(Boolean).map(decodeURIComponent).slice(3); } catch { return OWN_PAGE_WORDS.notProjects; }
+  // (the line holds it in double quotes: nothing those could not hold)
+  if (parts.some((p) => /[\u0000-\u001f\u007f\u0022\u0060$\\!]/.test(p))) return "That path has characters the sending line cannot hold (quotes, $, backticks, backslashes or !). Rename the folder with plain letters and numbers and try again.";
+  if (parts.some((p) => p.startsWith("."))) return "That is in a hidden folder, or is a hidden file (a name starting with a dot). Keep what you build in ~/projects/<name> under plain names.";
+  const last = parts.at(-1)!;
+  if (/\.html?$/i.test(last)) return { dir: ["projects", ...parts.slice(0, -1)].join("/"), page: last, source: ["projects", ...parts].join("/") };
+  // (a page's other file, such as its script or a picture, is not something to open)
+  if (kindOf(last)) return "That is one of a page's files, not the page. Give the page's folder, for example ~/projects/score-tracker, or the page itself (an .html file).";
+  return { dir: ["projects", ...parts].join("/"), page: null, source: ["projects", ...parts].join("/") };
 }
 
 /** A text file must be text: no zero bytes, and good UTF-8 throughout. */
@@ -143,7 +177,7 @@ export function ownComputerTools(ctx: TurnCtx) {
               await copyFile(got.part, out, constants.COPYFILE_EXCL);
               const doc = await registerMadeFile(out, { kind: "from-computer", format: where.ext === "jpeg" ? "jpg" : where.ext, made_by_bot: bot.id, from: `~/${where.rel}` });
               const item = createItem(ctx.turn, { kind: "doc", title, source: `${bot.name}'s computer`,
-                payload: { file_id: doc.id, name, part_label: kind.label, text: `${bot.name} made this on its own computer. Open or save a copy below.`, more: false } });
+                payload: { file_id: doc.id, name, part_label: kind.label, text: `${bot.name} made this on its own computer. Save a copy below.`, more: false } });
               db.prepare("UPDATE docs SET meta_json=json_set(meta_json, '$.item', ?) WHERE id=?").run(item.id, doc.id);
               publishItem(item, ctx.turn);
               audit("system", "computer.file_to_owner", ref, { bot: bot.id, item: item.id, file: doc.id, as: name, from: `~/${where.rel}`, size: got.size, kind: where.ext });
@@ -165,6 +199,77 @@ export function ownComputerTools(ctx: TurnCtx) {
             run_once: `curl --fail-with-body --silent --show-error --max-time 300 --data-binary @"$HOME/${where.rel}" "${address}"`,
             how: "Run it once in your own terminal, in this request, and read its answer. The address works once, for 10 minutes. Up to 100 MB. " +
               "When it says received, the file is on his screen and kept in Made: tell him in a sentence.",
+          });
+        } catch (err) {
+          if (err instanceof Refused) return reply({ error: err.message }, true);
+          throw err;
+        }
+      }),
+    tool("put_in_tavi",
+      "Put a page or small tool you built on YOUR OWN computer into Tavi, so he opens and uses it inside his apps, on his phone " +
+        "and PC, and can keep talking to you while it is open. path: its folder under ~/projects, with index.html at the top " +
+        "(~/projects/score-tracker), or one page (~/projects/score-tracker/index.html); title: a few words he sees. It gives you a " +
+        "one-time line to run in your own terminal, in this request, within 10 minutes; its answer says what was kept, what was " +
+        "left out and anything that will not work in Tavi. Putting the same folder in again replaces it where he has it open and " +
+        "keeps what the page saved. A page in Tavi has no internet, saves only with localStorage and shows no alert, confirm or " +
+        "prompt boxes. Send a ZIP with send_file_to_owner only when he asks for the files themselves.",
+      {
+        path: z.string().trim().min(1).max(500).describe("Its folder, ~/projects/score-tracker, or one page, ~/projects/score-tracker/index.html"),
+        title: z.string().trim().min(1).max(120).describe("A few words he sees with it"),
+      },
+      async (a) => {
+        try {
+          const nothing = "Nothing was put in Tavi.";
+          const bot = ownRequest(ctx, nothing, "nothing was put in Tavi. In his own request it puts a page you built into Tavi for him.");
+          if (botTurn(bot.id, "chat") !== ctx) throw new Refused(409, `Your computer is busy with a running job, so nothing can be sent from it here. Put it in from that job, or once it has finished. ${nothing}`);
+          if (!bot.box.user) throw new Refused(503, `Your computer is not up just now. ${nothing}`);
+          const where = builtSource(a.path, bot.box.user);
+          if (typeof where === "string") throw new Refused(400, `${where} ${nothing}`);
+          const title = a.title.replace(/\s+/g, " ").slice(0, 120);
+          const source = `${bot.name}'s computer`;
+          const ref = `${bot.id}:${ctx.turn.job_id ?? ""}`;
+          const tooBig = `That is over ${BUILT_LIMITS.send / (1024 * 1024)} MB, so nothing was kept. Put in only what the page needs (if it has a build step, its built folder, such as dist; large videos stay out), then call put_in_tavi again.`;
+          const address = offerBringIn(bot.id, ctx, {
+            limit: BUILT_LIMITS.send, tooBig,
+            async take(got: Received, still: () => boolean) {
+              if (!got.size) throw new Refused(400, "Nothing arrived. Check the folder is there (ls ~/projects) and call put_in_tavi again for a new line.");
+              const chosen = chooseFiles(readTar(await readFile(got.part), { files: BUILT_LIMITS.files }), where.page);
+              const warnings = scanWarnings(chosen.files);
+              if (!still()) throw new Refused(409, "The request that asked for it ended while it was arriving, so nothing was kept.");
+              const { row, created } = await keepBuilt({ bot: bot.id, source: where.source, title, chosen });
+              // its card: the same one each time it is put in again, brought back up with the new copy (an open page reloads)
+              const payload = { built_id: row.id, rev: row.rev, entry: row.entry, files: row.files, bytes: row.bytes, from: `~/${where.source}` };
+              const before = row.item ? getItem(row.item) : null;
+              let item = before?.kind === "built" && updateItem(before.id, { title, source, payload }) ? touchItem(before.id) : null;
+              if (!item) {
+                item = createItem(ctx.turn, { kind: "built", title, source, payload });
+                setBuiltItem(row.id, item.id);
+              }
+              publishItem(item, ctx.turn);
+              audit("system", "computer.put_in_tavi", ref, { bot: bot.id, built: row.id, rev: row.rev, item: item.id, from: `~/${where.source}`, files: row.files, bytes: row.bytes, left_out: chosen.skipped.length, warnings: warnings.length });
+              if (!ctx.background && !ctx.turn.background) {
+                try {
+                  queueNotification({ title: `${bot.name} put "${title}" in Tavi`, spoken: `"${title}" is ready in Tavi from ${bot.name}. It's on your screen and in Made.`, priority: "normal", source: `built:${row.id}:r${row.rev}` });
+                  void deliverDue(new Date()).catch(() => undefined);
+                } catch { /* the card is on his screen either way */ }
+              }
+              const said = `Put "${title}" in Tavi (${row.files} ${row.files === 1 ? "file" : "files"}, ${sizeWords(row.bytes)}, opening at ${row.entry}). ` +
+                (created ? "It is on his screen now and kept in Made." : "It replaced the copy he had, which reloads where he has it open, and what the page saved is kept.");
+              return said + leftOutWords(chosen.skipped) + (warnings.length ? warningWords(warnings) : " Tell him in a sentence; do not send it again.");
+            },
+          }, ref);
+          audit("system", "computer.put_in_tavi_ready", ref, { bot: bot.id, from: `~/${where.source}` });
+          const tar = where.page
+            ? `tar -C "$HOME/${where.dir}" -cf - "${where.page}"`
+            : `tar -C "$HOME/${where.dir}" --exclude=.git --exclude=node_modules -cf - .`;
+          return reply({
+            status: "ready_to_send",
+            from: `~/${where.source}`,
+            shown_as: title,
+            run_once: `${tar} | curl --fail-with-body --silent --show-error --max-time 300 -H "Content-Type: application/x-tar" --data-binary @- "${address}"`,
+            how: "Run it once in your own terminal, in this request, and read its answer: what was kept, what was left out (hidden files, links, " +
+              "other kinds) and anything that will not work in Tavi. The address works once, for 10 minutes. Up to 20 MB, 300 files and 10 MB a file. " +
+              "When it says it was put in Tavi, it is on his screen and kept in Made.",
           });
         } catch (err) {
           if (err instanceof Refused) return reply({ error: err.message }, true);
@@ -229,5 +334,5 @@ export function ownComputerTools(ctx: TurnCtx) {
           throw err;
         }
       }),
-  ], ["send_file_to_owner", "send_screenshot", "open_own_page"]);
+  ], ["send_file_to_owner", "put_in_tavi", "send_screenshot", "open_own_page"]);
 }

@@ -265,6 +265,9 @@ export function describeItem(item: Item): string {
       return `list "${item.title}" (${item.payload.rows.length} rows)${item.source ? `, from ${item.source}` : ""} [item ${item.id}]`;
     case "table":
       return `table "${item.title}" (${item.payload.rows.length} rows)${item.source ? `, from ${item.source}` : ""} [item ${item.id}]`;
+    // a page a bot built, open and running in his app (put_in_tavi): where its files are, so a change is made there
+    case "built":
+      return `"${item.title}", a page built on ${item.source || "a bot's computer"} and put in Tavi, open and in use in his app (its files: ${item.payload.from}; to change it, change them there and put it in again with put_in_tavi, which reloads it where it is open) [item ${item.id}]`;
     default:
       return `${item.kind} "${item.title}"${item.source ? ` (${item.source})` : ""} [item ${item.id}]`;
   }

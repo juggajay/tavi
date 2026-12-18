@@ -13,7 +13,7 @@ import { GROUP_GUIDES, SIZE_STANDING } from "../../src/hq/engines/guides.js";
 fakeAccountProtection();
 // Pin the general instructions after the wording cleanup; tool and permission coverage is checked below.
 const hash = () => createHash("sha256").update(buildSystemPrompt("Test soul.", "Test user.", "Pebble")).digest("hex");
-const before = "98ef576e7bc8a453cccbc0072533724d6e1e592dbb89e066266b325b27fa085d"; // the rules said as reasons (the trim) and a card is in front of him only when the tool says so (both 18 December 2026), after the marking-a-photo rules, the cabinet and cabinet-run rule line and harness audit B2
+const before = "2622188a98613785531bfc8612376af9fc24aaca7efb7d0c5e849144d77329d3"; // the rules said as reasons (the trim), a card is in front of him only when the tool says so, and knowing what he wants before making it (all 18 December 2026), after the marking-a-photo rules, the cabinet and cabinet-run rule line and harness audit B2
 assert.equal(hash(), before);
 const bot = createBot({ id: "first", name: "First", role: "Check the work", soul: "Owner's extra words." });
 createBot({ id: "second", name: "Second", role: "A second opinion" });

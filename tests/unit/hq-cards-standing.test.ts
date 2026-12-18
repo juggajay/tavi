@@ -48,6 +48,6 @@ assert.ok(full.includes(readUser().trim()));
 assert.ok(small.length < full.length * 0.6);
 saveCard(bot.id, { ...card, privateInfo: "about-card" }, "owner", "Share the approved card.");
 assert.ok(standingFor(bot).includes("Approved shared detail"));
-// pins the general instructions with the marking-a-photo rules, then the rules said as reasons (the trim) and the rule that a card is in front of him only when the tool says so (both 18 December 2026)
-assert.equal(createHash("sha256").update(buildSystemPrompt("Test soul.", "Test user.", "Pebble")).digest("hex"), "98ef576e7bc8a453cccbc0072533724d6e1e592dbb89e066266b325b27fa085d");
+// pins the general instructions with the marking-a-photo rules, then the rules said as reasons (the trim), the rule that a card is in front of him only when the tool says so, and knowing what he wants before making it (all 18 December 2026)
+assert.equal(createHash("sha256").update(buildSystemPrompt("Test soul.", "Test user.", "Pebble")).digest("hex"), "2622188a98613785531bfc8612376af9fc24aaca7efb7d0c5e849144d77329d3");
 console.log(`standing words: specialist ${small.length} characters; lead ${full.length}; ${Math.round(small.length / full.length * 100)} percent`);

@@ -238,7 +238,7 @@ export const fileTools = (ctx: TurnCtx) =>
           const kept = JSON.parse(f.meta_json ?? "{}").item;
           const item = typeof kept === "string" ? getItem(kept) : null;
           if (item) { publishItem(item, turn); return json({ showing: f.name, file: f.id }); }
-          const fresh = createItem(turn, { kind: "doc", title: f.name, source: "A file made by Tavi", payload: { file_id: f.id, name: f.name, part_label: "Made Office file", text: "Your file is ready. Open or save a copy below.", more: false } });
+          const fresh = createItem(turn, { kind: "doc", title: f.name, source: "A file made by Tavi", payload: { file_id: f.id, name: f.name, part_label: "Made Office file", text: "Your file is ready. Save a copy below.", more: false } });
           publishItem(fresh, turn); return json({ showing: f.name, file: f.id });
         }
         if (f.type === "made") return err(madeMessage(f, turn));

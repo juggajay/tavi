@@ -103,6 +103,7 @@ export const TOOL_LABELS: Record<string, string> = {
   bring_in_drawing: "Bringing a drawing in",
   send_drawing_to_computer: "Copying a drawing to its own computer",
   send_file_to_owner: "Sending you a file from its computer",
+  put_in_tavi: "Putting it in Tavi for you",
   send_screenshot: "Sending you a picture of its computer",
   open_own_page: "Opening the page on its computer",
   show_again: "Bringing it back up",

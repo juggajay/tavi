@@ -9,7 +9,8 @@ import { NEWER_NEEDED } from "../shared/update";
 import { pickWords, type PickChange } from "./picks";
 import type { Approval, DraftPayload, Item, SheetPayload, ClientMessage } from "../../../src/shared/protocol";
 
-export type PageRec = { item: Item; page: HTMLElement; viewer: Zoomable | null };
+/** close: what a page must do as it goes (a built page saves what it is keeping); update: an item_update for it. */
+export type PageRec = { item: Item; page: HTMLElement; viewer: Zoomable | null; close?: () => void; update?: (item: Item) => void };
 
 export type RenderCtx = {
   onPick?: PickChange;
@@ -29,6 +30,8 @@ export type RenderCtx = {
   /** A kind of item this build can't show (13.4): a newer build has probably gone live. */
   onUnknown?: () => void;
   draw?: import("../shared/pad-sheet").SheetPadOpen;
+  /** A short line for him (a copy that couldn't be had or shared). */
+  say?: (words: string) => void;
   /** Make… beside a model: how this phone sends the request (team-link.ts teamMake). */
   make?: import("../shared/model3d-viewer/make-menu").MakeHost;
 };
@@ -248,8 +251,29 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
       break;
     }
     case "doc": {
+      // A file: its words here, a picture shown as it is, and a copy by the phone's share sheet (Save to Files, Mail,
+      // AirDrop), never a download, which in the installed app opens a file screen with no way back (18 December 2026).
       const p = item.payload;
-      scrollPage(page, `<h2 class="ph">${esc(p.name)}</h2><p class="ps">${esc(p.part_label)}</p><div class="doc-text">${esc(p.text)}</div>${/^doc_[a-f0-9]{16}$/.test(p.file_id) ? `<p><a class="btn-send file-get" href="/api/files/${p.file_id}/download" download>Open or save a copy</a></p>` : ""}${p.more ? '<p class="foot">There\'s more in this file. Ask for the next part, or open it on the desktop.</p>' : ""}`, ctx);
+      const own = /^doc_[a-f0-9]{16}$/.test(p.file_id), url = `/api/files/${p.file_id}/download`;
+      const picture = own && /\.(png|jpe?g)$/i.test(p.name);
+      const sc = scrollPage(page, `<h2 class="ph">${esc(p.name)}</h2><p class="ps">${esc(p.part_label)}</p>${picture ? `<img class="doc-picture" src="${url}" alt="${esc(item.title)}">` : `<div class="doc-text">${esc(p.text)}</div>`}${own ? `<p><button class="btn-send file-get" type="button"><span>Share or save a copy</span></button></p>` : ""}${p.more ? '<p class="foot">There\'s more in this file. Ask for the next part, or open it on the desktop.</p>' : ""}`, ctx);
+      const get = sc.querySelector<HTMLButtonElement>(".file-get");
+      // (the share helper loads with the card, long before a tap can come)
+      if (get) void import("../shared/save").then((m) => m.copyOnTap(get, url, p.name, { say: ctx.say }), () => undefined);
+      break;
+    }
+    case "built": {
+      // a page a bot built (put_in_tavi): the whole page is its frame; it takes every touch on it, so the caption's
+      // Close button and a drag on the caption are the way back
+      page.classList.add("built-page");
+      const offline = ctx.missing?.() ? "This page opens from the PC, and there's no reception. It'll open once you're back in range." : undefined;
+      // (its frame and the bridge for what it saves load when one is opened, not with the app)
+      let built: import("../shared/items/built").BuiltFrame | null = null, closed = false, latest = item;
+      rec.close = () => { closed = true; built?.close(); };
+      rec.update = (next) => { if (next.kind !== "built") return; latest = next; built?.update(next); };
+      void import("../shared/items/built").then((m) => { if (!closed) built = m.builtFrame(page, latest, { missing: offline }); }, () => {
+        if (!closed) page.append(Object.assign(document.createElement("p"), { className: "built-missing", textContent: "Connect once to open this page." }));
+      });
       break;
     }
     case "draft":

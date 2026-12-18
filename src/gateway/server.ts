@@ -947,6 +947,9 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://local");
     // Nothing at all for an address this gateway is not served at (DNS rebinding: hosts.ts).
     if (!(await servedAt(req, servedPort()))) return send(res, 403, { error: hostRefused(servedPort()) });
+    // The team's and the PC app's answers are never shown inside a frame (nothing of Tavi's frames them; a page a bot
+    // built is kept off them by the apps' own frame rule too: static.ts pageHeaders).
+    if (url.pathname.startsWith("/api/hq/") || url.pathname.startsWith("/api/v2/")) res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
     // Tavi's own browser must never use this gateway (its Setup page could change its own access).
     if (isAgentRequest(req.headers)) {
       audit("system", "browser.gateway_refused", null, { path: url.pathname });
@@ -961,6 +964,8 @@ const server = createServer(async (req, res) => {
     if (await fileDownload(req, res, url.pathname)) return;
     if (process.env.LH_V3 === "1") {
       if (url.pathname.startsWith("/api/hq/") && !sameOrigin(req)) return send(res, 403, { error: "This page cannot use the bot team." });
+      // a page a bot built and put in Tavi, sandboxed, and the values it saves (hq/built/route.ts)
+      if ((url.pathname.startsWith("/built/") || url.pathname.startsWith("/api/hq/built/")) && await (await import("../hq/built/route.js")).builtRoute(req, res, url)) return;
       if (req.method !== "GET" && req.method !== "HEAD") hq?.seen();
       if (await (await import("../hq/proactive.js")).routineRoute(req, res, url, isLocal(req))) return;
       if (url.pathname === "/api/hq/rooms/ask" && req.method === "POST" && "askBots" in table) {

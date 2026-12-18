@@ -47,6 +47,9 @@ export function pageHeaders(host: string | undefined, legacy = false): Record<st
         "worker-src 'self'",
         "manifest-src 'self'",
       ];
+  // Frames: only a page a bot built and put in Tavi (/built/, sandboxed by its own headers) and a newsletter's own
+  // preview (/api/items/). A built page that tries to send its frame anywhere else, outside or into Tavi, is stopped.
+  if (!legacy) csp.push(host && /^[\w.:[\]-]+$/.test(host) ? `frame-src ${["built", "api/items"].flatMap((p) => [`http://${host}/${p}/`, `https://${host}/${p}/`]).join(" ")}` : "frame-src 'self'");
   csp.push("object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'self'");
   return { "Content-Security-Policy": csp.join("; "), "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
 }
