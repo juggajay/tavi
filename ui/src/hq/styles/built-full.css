@@ -1,0 +1,35 @@
+/* A page a bot built, full screen on the PC (ItemViewer.tsx, 19 December 2026). The viewer fills the window under the
+   safety, access and needs-you bands (they keep pushing in as before); the sidebar steps out. The bot's face floats over
+   the page. A click on it brings this viewer's header (leave full screen, close) over the page's top, and the
+   conversation's own call bar and message box over its bottom: the same elements, raised over the viewer by the
+   stylesheet with the rest of the conversation hidden, so a call in progress carries on through it all. */
+html.built-full .hq-window .app > .item-viewer{position:absolute;inset:0;z-index:60;width:auto;min-width:0;border-left:0;animation:none}
+html.built-full .hq-window .app > .sidebar{display:none}
+html.built-full .item-viewer > header{position:absolute;z-index:5;left:12px;right:12px;top:12px;border:1px solid var(--line);border-radius:14px;background:var(--raised);box-shadow:var(--shadow-popover);visibility:hidden}
+html.built-talk .item-viewer > header{visibility:visible}
+html.built-full .item-viewer .item-built{flex:1;min-height:0}
+.item-viewer.is-face-dragging .built-frame{pointer-events:none}
+html.built-full .chat{z-index:61;background:transparent;pointer-events:none}
+html.built-full .chat > *{visibility:hidden}
+html.built-talk .chat > :is(.voice-call-bar,.composer-area){visibility:visible;pointer-events:auto}
+html.built-talk .chat > .voice-call-bar{box-shadow:var(--shadow-popover)}
+
+/* the face: about 48 px, round, the bot's own picture in it */
+.built-face{position:absolute;z-index:4;left:0;top:0;width:48px;height:48px;display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:var(--raised);color:var(--ink-2);box-shadow:0 0 0 1px var(--line),0 8px 22px -8px rgba(0,0,0,.35);cursor:grab;touch-action:none}
+.built-face.is-dragging{cursor:grabbing}
+.built-face.is-settling{transition:transform .3s cubic-bezier(.2,.8,.2,1)}
+.built-face:focus-visible{outline:2px solid var(--ring,var(--accent));outline-offset:3px}
+.built-face[aria-expanded="true"]{box-shadow:0 0 0 2px var(--ink-3),0 8px 22px -8px rgba(0,0,0,.35)}
+.built-face > .bot-avatar-state{pointer-events:none}
+/* on a call: a green ring; speaking: it breathes */
+.built-face:not([data-call="off"]){box-shadow:0 0 0 2px var(--ok,#2f8f5b),0 8px 22px -8px rgba(0,0,0,.35)}
+.built-face::after{content:"";position:absolute;inset:-4px;border-radius:50%;border:2px solid var(--accent);opacity:0;pointer-events:none}
+.built-face[data-call="speaking"]::after{animation:built-face-speak 1.4s ease-out infinite}
+@keyframes built-face-speak{0%{opacity:.7;transform:scale(.92)}100%{opacity:0;transform:scale(1.25)}}
+@media (prefers-reduced-motion:reduce){.built-face.is-settling{transition:none}.built-face[data-call="speaking"]::after{animation:none;opacity:.6}}
+/* a reply he hasn't read: a dot, and its first line beside the face for a few seconds */
+.built-face__dot{display:none;position:absolute;right:0;top:0;width:12px;height:12px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--raised)}
+.built-face[data-unread="true"] .built-face__dot{display:block}
+.built-face__said{position:absolute;top:50%;right:calc(100% + 10px);width:max-content;max-width:min(420px,60vw);padding:9px 14px;border-radius:14px;background:var(--raised);box-shadow:0 0 0 1px var(--line),var(--shadow-popover);color:var(--ink);font:500 13.5px/1.3 var(--f-ui,system-ui);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transform:translateY(-50%);visibility:hidden;opacity:0;pointer-events:none;transition:opacity .2s}
+.built-face[data-side="l"] .built-face__said{right:auto;left:calc(100% + 10px)}
+.built-face__said.is-on{visibility:visible;opacity:1}

@@ -5,7 +5,7 @@ import { pageView, updatePageView } from "../../shared/items/page";
 import { homeView } from "../../shared/items/home-load";
 import { checksView } from "../../shared/items/body-load";
 import { loginsView } from "../../shared/items/logins-load";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPicks, pickWords, type PickChange } from "../../phone/picks";
 import type { Item, ScreenPick, SheetPayload } from "../../../../src/shared/protocol";
 import { SheetViewer, type Zoomable } from "../../shared/sheet-viewer/viewer";
@@ -15,6 +15,8 @@ import type { Viewer3D } from "../../shared/model3d-viewer/viewer";
 import { keep, keptFor, keptOf } from "../space/lineage";
 import { pictureViewer, refViewer } from "../../shared/items/describe";
 import { builtFrame, type BuiltFrame } from "../../shared/items/built";
+import { floatingFace, type FloatingFace } from "../../shared/items/built-face";
+import { BotAvatarFor } from "../avatar/BotAvatarFor";
 import { fixtureMode, drawingUrl, fixtureItems } from "../dev/fixtures";
 import { set, sendSocket, reportError, useStore, openHealth } from "../store";
 import { oldRequest } from "../lib/api";
@@ -22,8 +24,10 @@ import { desktopMake } from "../lib/make";
 import { safeLink } from "./Markdown";
 import { ApprovalCard } from "./cards/Cards";
 import { Icon } from "./Icon";
+import { callWord } from "../../shared/callbar";
 import "../../shared/sheet-viewer/viewer.css";
 import "../picks.css";
+import "../styles/built-full.css";
 type Preview = Parameters<import("../../desktop/files").FilesNav["preview"]>[0];
 // The project space's tools load the first time it is opened (desktop only; the phone never loads them). If they
 // can't (usually a window still on screens from before an update), say what fixes it and ask the app to check.
@@ -207,19 +211,65 @@ export function ItemViewer({ item, preview }: { item: Item | null; preview?: Pre
   };
   const zoomable = !!item && (["sheet", "reference", "shopdrawing", "sketch", "model"].includes(item.kind) || (item.kind === "image" && safePicture(item.payload.src)));
   const close = () => { set({ viewer: null }); document.dispatchEvent(new CustomEvent("lh-preview-closed")); };
+  // A page a bot built, full screen (19 December 2026): Tavi's own layout, the viewer filling the window, and the whole
+  // app in the browser's full screen (not the pane alone, which would cover the conversation and the call). The bot's
+  // face floats over the page; a click on it brings the conversation's own message box and call bar up over the page's
+  // bottom, and this header (leave full screen, close) over its top. They are the same ones, moved by the stylesheet
+  // (built-full.css): mounting the message box again would end a call, which lives in it.
+  const built = item?.kind === "built" ? item : null;
+  const [full, setFull] = useState(false), [talk, setTalk] = useState(false);
+  const fullNow = useRef(false), leftAt = useRef(0), asked = useRef(false);
+  fullNow.current = full;
+  const enterFull = () => {
+    setFull(true); setTalk(false);
+    // (refused, or not offered here: the layout still fills the window, and Esc or the face's header leads out)
+    asked.current = true;
+    void document.documentElement.requestFullscreen?.().catch(() => undefined);
+  };
+  const leaveFull = () => {
+    fullNow.current = false; setFull(false); setTalk(false);
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+  };
+  const leave = useRef(leaveFull);
+  leave.current = leaveFull;
+  // another item in the viewer (or none): out of full screen, so it is never left on without its face
+  useEffect(() => { if (fullNow.current) leave.current(); }, [item?.id]);
+  // (before the face is placed: it measures the viewer as full screen lays it out)
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle("built-full", full);
+    root.classList.toggle("built-talk", full && talk);
+  }, [full, talk]);
+  useEffect(() => {
+    // the browser's own way out (Esc, its menu): Tavi's layout follows, so it is never left half in full screen
+    const change = () => { if (!document.fullscreenElement && fullNow.current) { leftAt.current = Date.now(); leave.current(); } };
+    document.addEventListener("fullscreenchange", change);
+    return () => {
+      document.removeEventListener("fullscreenchange", change);
+      document.documentElement.classList.remove("built-full", "built-talk");
+      if (asked.current && document.fullscreenElement === document.documentElement) void document.exitFullscreen().catch(() => undefined);
+    };
+  }, []);
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     const fallback = document.querySelector<HTMLElement>(".more-trigger");
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape" && !spaceOn.current && !document.querySelector(".modal-root, .safety-popover, .team-menu")) { e.preventDefault(); if (picks.current?.value) picks.current.clear(); else close(); } };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // Esc in full screen leaves it (and the Esc the browser used to leave its own full screen does only that)
+      if (fullNow.current) { e.preventDefault(); leave.current(); return; }
+      if (Date.now() - leftAt.current < 400) return;
+      if (!spaceOn.current && !document.querySelector(".modal-root, .safety-popover, .team-menu")) { e.preventDefault(); if (picks.current?.value) picks.current.clear(); else close(); }
+    };
     document.addEventListener("keydown", key);
     return () => { document.removeEventListener("keydown", key); (before?.isConnected ? before : fallback)?.focus(); };
   }, []);
-  return <aside ref={pane} className="item-viewer" aria-label={inSpace ? `Project space: ${item?.title}` : "Item viewer"} aria-busy={inSpace && !model3d && !modelError ? true : undefined}><header><span><b title={item?.title ?? preview?.entry.name}>{item?.title ?? preview?.entry.name ?? "File"}</b><small title={item?.source ?? preview?.entry.kind}>{item?.source ?? preview?.entry.kind}</small></span><div className="button-row">{zoomable && <><button className="icon-btn" aria-label="Zoom out" onClick={() => viewer.current?.zoomBy(1 / 1.6)}><Icon name="zoom_out" /></button><button className="link-btn" aria-label="Whole sheet" onClick={() => viewer.current?.zoomOut()}>{zoom}%</button><button className="icon-btn" aria-label="Zoom in" onClick={() => viewer.current?.zoomBy(1.6)}><Icon name="zoom_in" /></button></>}<button className="icon-btn" aria-label="Full screen" onClick={() => void pane.current?.requestFullscreen().catch(() => reportError(new Error("Full screen isn't available here.")))}><Icon name="full" /></button><button className="icon-btn" aria-label="Close viewer" onClick={close}><Icon name="close" /></button></div></header>
+  return <aside ref={pane} className="item-viewer" aria-label={inSpace ? `Project space: ${item?.title}` : "Item viewer"} aria-busy={inSpace && !model3d && !modelError ? true : undefined}><header><span><b title={item?.title ?? preview?.entry.name}>{item?.title ?? preview?.entry.name ?? "File"}</b><small title={item?.source ?? preview?.entry.kind}>{item?.source ?? preview?.entry.kind}</small></span><div className="button-row">{zoomable && <><button className="icon-btn" aria-label="Zoom out" onClick={() => viewer.current?.zoomBy(1 / 1.6)}><Icon name="zoom_out" /></button><button className="link-btn" aria-label="Whole sheet" onClick={() => viewer.current?.zoomOut()}>{zoom}%</button><button className="icon-btn" aria-label="Zoom in" onClick={() => viewer.current?.zoomBy(1.6)}><Icon name="zoom_in" /></button></>}{built ? <button className="icon-btn" aria-label={full ? "Leave full screen" : "Full screen"} onClick={() => (full ? leaveFull() : enterFull())}><Icon name={full ? "exit_full" : "full"} /></button> : <button className="icon-btn" aria-label="Full screen" onClick={() => void pane.current?.requestFullscreen().catch(() => reportError(new Error("Full screen isn't available here.")))}><Icon name="full" /></button>}<button className="icon-btn" aria-label="Close viewer" onClick={close}><Icon name="close" /></button></div></header>
     {zoomable ? <div ref={host} className="item-viewer-host sv-host" /> : item?.kind === "built" ? <BuiltContent key={item.payload.built_id} item={item} /> : <div className="item-content">{item ? <ItemContent item={item} onPick={picks.current.choose} /> : preview?.plain && <><h2>{preview.plain.badge}</h2><p>{preview.plain.what}</p><ul>{preview.plain.lines.map(line => <li key={line}>{line}</li>)}</ul></>}</div>}
     {item?.kind === "sheet" && !!item.payload.taps?.length && <TapPlanFiles item={item} />}
     {item?.kind === "shopdrawing" && <footer className="button-row"><button className="btn btn--secondary btn--sm" disabled={sheet <= 1} aria-label="Previous sheet" onClick={() => changeSheet(sheet - 1)}>Previous</button><span>Sheet {sheet} of {item.payload.sheets.length}</span><button className="btn btn--secondary btn--sm" disabled={sheet >= item.payload.sheets.length} aria-label="Next sheet" onClick={() => changeSheet(sheet + 1)}>Next</button>{[ [item.payload.pdf, "PDF"], [item.payload.dxf, "DXF"] ].map(([href, label]) => <a key={label} href={safeLink(href)} download>{label}</a>)}</footer>}
     {preview?.pages && preview.turn && <footer className="button-row"><button className="btn btn--secondary btn--sm" disabled={preview.pages.n <= 1} onClick={() => preview.turn?.({ n: preview.pages!.n - 2 })}>Previous {preview.pages.unit}</button><span>{preview.pages.n} of {preview.pages.total}</span><button className="btn btn--secondary btn--sm" disabled={preview.pages.n >= preview.pages.total} onClick={() => preview.turn?.({ n: preview.pages!.n })}>Next {preview.pages.unit}</button></footer>}
     {preview?.actions && <MountedElement element={preview.actions} />}
+    {built && full && <BuiltFace id={built.payload.built_id} talk={talk} pane={pane} onTap={() => setTalk(t => !t)} />}
     {inSpace && item?.kind === "model" && (modelError ? <div className="space-veil is-error" role="alert"><span>{modelError}</span><button className="space-btn" onClick={() => set({ space: false, spaceChip: null })}>Back to Tavi</button></div> : <Suspense fallback={<div className="space-veil" role="status"><span>Loading the model</span></div>}><Space item={item} viewer={model3d} state={modelState} onPick={pickModel} /></Suspense>)}
   </aside>;
 }
@@ -234,6 +284,49 @@ function BuiltContent({ item }: { item: Extract<Item, { kind: "built" }> }) {
   }, [item.payload.built_id]);
   useEffect(() => { shown.current?.update(item); }, [item]);
   return <div ref={host} className="item-built" />;
+}
+/** The bot's face over a page a bot built, full screen: a click brings the message box and call bar up, or puts them
+ *  away; a drag moves it (shared/items/built-face.ts). With them away it still says what is going on: a call (its state),
+ *  and a reply he hasn't read (a dot, and its first line beside the face for a few seconds). */
+function BuiltFace({ id, talk, pane, onTap }: { id: string; talk: boolean; pane: RefObject<HTMLElement | null>; onTap: () => void }) {
+  const bot = useStore(s => s.bots.find(b => b.id === s.selected) ?? null), call = useStore(s => s.call);
+  const rows = useStore(s => (s.selected ? s.transcripts[s.selected]?.rows : undefined));
+  const face = useRef<HTMLButtonElement>(null), floating = useRef<FloatingFace | null>(null), tap = useRef(onTap), up = useRef(talk);
+  tap.current = onTap;
+  up.current = talk;
+  useEffect(() => {
+    const el = face.current, room = pane.current;
+    if (!el || !room) return;
+    const f = floating.current = floatingFace({
+      face: el, room, safe: () => room.getBoundingClientRect(), id: () => id, onTap: () => tap.current(),
+      // clear of the message box and call bar while they are up
+      above: () => {
+        if (!up.current) return null;
+        const tops = [...document.querySelectorAll<HTMLElement>(".chat > .voice-call-bar, .chat > .composer-area")].map(x => x.getBoundingClientRect()).filter(r => r.height).map(r => r.top);
+        return tops.length ? Math.min(...tops) : null;
+      },
+      holding: on => room.classList.toggle("is-face-dragging", on),
+    });
+    return () => { f.destroy(); floating.current = null; };
+  }, [id]);
+  useEffect(() => { floating.current?.place(); }, [talk, call]);
+  // the newest answer when full screen began is read; any newer one is not, until full screen is left
+  const newest = useMemo(() => [...(rows ?? [])].reverse().find(r => r.body.kind === "message" && r.body.from === "bot" && !r.body.streaming), [rows]);
+  const key = newest ? `${newest.generation}:${newest.seq}` : "";
+  const seen = useRef(key);
+  const [unread, setUnread] = useState(false), [said, setSaid] = useState("");
+  useEffect(() => {
+    if (!key || key === seen.current || newest?.body.kind !== "message") return;
+    seen.current = key;
+    setUnread(true);
+    setSaid(newest.body.text.trim().split(/\n+/)[0]?.trim() ?? "");
+    const t = setTimeout(() => setSaid(""), 4500);
+    return () => clearTimeout(t);
+  }, [key]);
+  const name = bot?.name ?? "Tavi";
+  return <button ref={face} type="button" className="built-face" aria-label={`${name}${call ? `, on a call: ${callWord(call.state)}` : ""}${unread ? ", new reply" : ""}`} aria-expanded={talk} data-call={call ? call.state.toLowerCase() : "off"} data-unread={unread}>
+    {bot ? <BotAvatarFor bot={bot} size={34} /> : <Icon name="users" size={20} />}<i className="built-face__dot" aria-hidden="true" /><span className={"built-face__said" + (said ? " is-on" : "")} aria-live="polite">{said}</span>
+  </button>;
 }
 /** A plan to tap through, saved to send (its PDF, and the same as one web page): made the first time either is asked for. */
 function TapPlanFiles({ item }: { item: Extract<Item, { kind: "sheet" }> }) {

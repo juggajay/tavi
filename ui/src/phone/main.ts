@@ -82,7 +82,8 @@ function onStatus(s: string) {
 /* ---------- Pebble ---------- */
 const anim = new Animator();
 anim.mount($("charStage"), () => state.open); // under the pull-up: nothing to see, so nothing to draw (12.0)
-anim.mount($("charStrip"), () => app.classList.contains("fs")); // off the screen in full screen (13.1)
+anim.mount($("charStrip"), () => app.classList.contains("fs") && !app.classList.contains("fs-talk")); // off the screen in full screen (13.1)
+anim.mount($("charFace"), () => !app.classList.contains("fs-built")); // the face over a page a bot built, in full screen
 anim.onState = (s) => {
   app.dataset.state = s;
 };
@@ -212,10 +213,12 @@ function updateCap() {
   } else if (it.kind === "sketch" || it.kind === "model") capText.innerHTML = `<b>${esc(it.title)}</b><span class="m">${it.kind === "model" ? "3D model" : "Sketch"}</span>`;
   else if (it.kind === "reference" || it.kind === "image") capText.innerHTML = `<b>${esc(it.title)}</b><span class="m">${esc(it.source)}</span>`;
   else capText.innerHTML = `<b>${esc(it.title)}</b>`;
-  // a page a bot built takes every touch on it (put_in_tavi): Close is in the caption, and it is never full screen
+  // a page a bot built takes every touch on it (put_in_tavi): Close is in the caption; full screen once the face that
+  // leads back out of it is there (built-full.ts, loaded as the page opens)
   const built = it.kind === "built";
   capClose.hidden = !built;
-  $("fsBtn").hidden = built;
+  $("fsBtn").hidden = built && !onFull;
+  if (built) loadFull();
   // a reference page names its book, table and page underneath; a picture where it came from ("Your PC, 8:10 am")
   capText.classList.toggle("two", it.kind === "reference" || it.kind === "image");
   cap.classList.toggle("bare", it.kind !== "sheet" && it.kind !== "reference" && it.kind !== "sketch" && it.kind !== "model" && it.kind !== "shopdrawing" && it.kind !== "image" && !built);
@@ -693,10 +696,21 @@ function attachPageGestures(page: HTMLElement, scroller: HTMLElement) {
    page itself is untouched: the viewers keep their zoom and place when the space they have changes. */
 const sidewaysQ = matchMedia("(orientation: landscape) and (max-height: 500px)"); // a phone on its side, not a wide window
 const fs = { user: false, optOut: false }; // asked for upright; turned off while sideways (until it's turned upright)
-// (never a page a bot built: it takes every tap, so the controls could not be brought back over it)
-const isFull = () => state.open && cur()?.kind !== "built" && (fs.user || (sidewaysQ.matches && !fs.optOut));
+// A page a bot built takes every tap, so the controls could not be brought back over it: the bot's face is the way back
+// to Tavi there (built-full.ts), and it is full screen only once the face has loaded.
+const isFull = () => state.open && (cur()?.kind !== "built" || !!onFull) && (fs.user || (sidewaysQ.matches && !fs.optOut));
+let onFull: (() => void) | undefined, fullLoad: Promise<void> | undefined;
+function loadFull() {
+  fullLoad ??= import("./built-full").then((m) => {
+    onFull = m.builtFull(() => { const it = cur(); return it?.kind === "built" ? it.payload.built_id : null; });
+    if (cur()?.kind === "built") updateCap();
+    syncFull();
+  }, () => void (fullLoad = undefined));
+}
 function syncFull() {
   const on = isFull();
+  app.classList.toggle("fs-built", on && cur()?.kind === "built");
+  onFull?.();
   if (app.classList.contains("fs") === on) return;
   app.classList.toggle("fs", on);
   if (!on) hideControls();
