@@ -5,12 +5,12 @@ import { fileURLToPath } from "node:url";
 import type { SafetyLevel } from "./contract.js";
 import { SseDecoder } from "./engines/sse.js";
 import { loginList, type LoginInput } from "../logins/shape.js";
-import { ENGINE_PORT_MS } from "../guard/runner.js";
+import { STARTUP_CLIENT_MS } from "../guard/startup.js";
 
 export type GuardProcess = { kind: string; state: string; pid: number | null; startedAt: string | null; restarts: number };
 export type GuardState = {
   level: SafetyLevel; since: string; until: string | null; cameFrom: SafetyLevel | null; reason: string; by: string;
-  pinSet: boolean; pinLockedUntil: string | null; space: string; ready: boolean;
+  pinSet: boolean; pinLockedUntil: string | null; space: string; initialized: boolean; ready: boolean;
   probe: { ok: boolean; at: string | null; failed: string[] };
   bots: { user: string; procs: GuardProcess[] }[]; ownerUbuntuRunning: boolean;
 };
@@ -116,9 +116,10 @@ export class GuardClient {
   state() { return this.call<GuardState>("GET", "/state"); }
   setLevel(request: { level: SafetyLevel; reason: string; by: string; minutes?: number; pin?: string }) { return this.call<void>("POST", "/level", request); }
   setPin(pin: string, old?: string) { return this.call<void>("POST", "/pin", { pin, old }); }
-  // The lock-down check can take two minutes, and the checks between screens first wait while the team's engine takes
-  // its port (guard.ts engineLaunch). Ordinary requests still have their short wait.
-  startSpace() { return this.call<void>("POST", "/space/start", {}, 125000 + ENGINE_PORT_MS); }
+  // The whole start is bounded by the guard itself (startup.ts): queued work, the prerequisites, the wait while the
+  // team's engine takes its port (guard.ts engineLaunch) and the full lock-down check. This waits a little longer than
+  // that, so the guard's own answer arrives. Ordinary requests still have their short wait.
+  startSpace() { return this.call<void>("POST", "/space/start", {}, STARTUP_CLIENT_MS); }
   stopSpace() { return this.call<void>("POST", "/space/stop", {}); }
   // Set-up steps run commands inside the Linux space; making a new bot's settings folder alone took longer than the
   // short wait on the first real try, and a timed-out step makes the app treat the whole team as walled off.
@@ -149,7 +150,7 @@ export class GuardClient {
   removeBotProfile(id: string) { return this.call<void>("DELETE", `/bots/${piece(id)}/profile`, undefined, 35000); }
   writeBotFile(user: string, name: GuardFile, content: string) { return this.call<void>("PUT", `/bots/${piece(user)}/file/${piece(name)}`, { content }, SETUP_MS); }
   readBotFile(user: string, name: Exclude<GuardFile, ".env">) { return this.call<{ content: string }>("GET", `/bots/${piece(user)}/file/${piece(name)}`); }
-  startProcess(user: string, kind = "gateway") { return this.call<GuardProcess>("POST", `/bots/${piece(user)}/procs/${piece(kind)}/start`, {}, 125000 + ENGINE_PORT_MS); }
+  startProcess(user: string, kind = "gateway") { return this.call<GuardProcess>("POST", `/bots/${piece(user)}/procs/${piece(kind)}/start`, {}, STARTUP_CLIENT_MS); }
   stopProcess(user: string, kind = "gateway") { return this.call<void>("POST", `/bots/${piece(user)}/procs/${piece(kind)}/stop`, {}, SETUP_MS); }
   processLog(user: string, kind = "gateway", lines = 200) { return this.call<{ lines: string[] }>("GET", `/bots/${piece(user)}/procs/${piece(kind)}/log?lines=${lines}`); }
   signIn(provider: SignInProvider) { return this.call<{ session: string }>("POST", `/subscriptions/${piece(provider)}/sign-in`, {}); }

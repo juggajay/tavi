@@ -22,6 +22,9 @@ const kinds: Record<string, { script: string; stop: string }> = {
   browser: { script: scripts.browser, stop: scripts.stopBrowser },
 };
 const backoff = [2000, 5000, 15000, 60000];
+class StartupCancelled extends GuardError {
+  constructor() { super(409, "The start was cancelled before its checks finished. Try again when the safety switch is ready."); }
+}
 
 /** The time the check between bots' screens may take. It stays inside the 120 seconds the app waits for the guard. */
 const SCREEN_CHECK_MS = 100_000;
@@ -121,16 +124,18 @@ export class Guard extends EventEmitter {
   private persist() { this.store.save("state.json", this.saved); }
   private announce(event: string, detail: unknown) { this.emit("change", { event, detail }); }
   async init() {
-    // A missing state file never grants permission to keep old processes running.
-    if (this.saved.level === "open" && !existsSync(path.join(this.store.dir, "state.json"))) {
-      const stopped = await this.step("stop the Linux space on first start", () => this.terminate());
-      if (!stopped && this.saved.level === "open") {
-        this.saved = { ...this.saved, level: "walled", reason: "Could not confirm the Linux space was stopped on first start. The bots are walled off." };
+    // This guard has no trusted process map yet. A saved open level cannot authorize
+    // surviving children from the previous guard; contain them before reopening anything.
+    if (this.saved.level === "open" || this.saved.level === "paused") {
+      const stopped = await this.step("stop the Linux space before initialization", () => this.terminate());
+      if (!stopped && (this.saved.level === "open" || this.saved.level === "paused")) {
+        this.saved = { ...this.saved, level: "walled", until: null, cameFrom: null, reason: "Could not confirm the Linux space was stopped during startup. The bots are walled off." };
         this.version++;
       }
     }
     await this.enforce(this.saved.level, this.version);
     this.persist(); this.initialized = true; this.armUntil(); this.armTick();
+    this.announce("initialized", { initialized: true });
     return this;
   }
   private armTick() { this.cancelTick = this.clock.later(() => { void this.tick().catch(() => {}).finally(() => { if (!this.closing) this.armTick(); }); }, 1000); }
@@ -152,6 +157,10 @@ export class Guard extends EventEmitter {
   }
   assertOpen(version = this.version) {
     if (!this.initialized || this.closing || this.stopping || this.saved.level !== "open" || version !== this.version) throw new GuardError(409, "The guard must be ready and its safety switch open before starting the Linux space or doing work in it.");
+  }
+  private assertStartup(signal?: AbortSignal, version = this.version) {
+    this.assertOpen(version);
+    if (signal?.aborted) throw new StartupCancelled();
   }
   private async command(user: string, script: string, args: string[] = [], stdin?: string, timeoutMs?: number) {
     const result = await this.runner.run(user, script, { args, stdin, timeoutMs });
@@ -251,7 +260,9 @@ export class Guard extends EventEmitter {
     this.ready = false;
     try { await this.runner.terminate(); }
     catch (error) { this.announce("space", { space: await this.runner.spaceState().catch(() => "missing"), ready: false }); throw error; }
-    this.announce("space", { space: "stopped", ready: false });
+    const space = await this.runner.spaceState();
+    if (space === "running") throw new GuardError(503, "Could not confirm that the Linux space stopped.");
+    this.announce("space", { space, ready: false });
   }
   async withdrawSignIns() { await this.command("root", scripts.withdraw); }
   async freeze(on: boolean) {
@@ -265,26 +276,33 @@ export class Guard extends EventEmitter {
   async stopSpace() {
     this.version++; this.stopping = true;
     try {
-      await this.step("stop the bots", () => this.stopAll());
-      await this.step("shut down the Linux space", () => this.terminate());
+      const stopped = await this.step("stop the bots", () => this.stopAll());
+      const terminated = await this.step("shut down the Linux space", () => this.terminate());
+      if (!stopped || !terminated) throw new GuardError(503, "Could not confirm that the bots stopped. Check the safety switch on this PC.");
     } finally { this.stopping = false; this.armUntil(); }
   }
-  async startSpace() { this.assertOpen(); return this.probe(); }
+  async startSpace(signal?: AbortSignal) { this.assertStartup(signal); return this.probe(signal); }
   /** True when a stop, a shutdown or a change of level arrived after `version` was read. A check that was cut off
    *  this way has not failed, and must not wall the bots: stopping Tavi during a check used to do exactly that, and
    *  only the owner can reopen the switch. The next start runs every check again before any bot runs. */
   private cutOff(version: number) { return this.closing || this.stopping || version !== this.version; }
-  async probe() {
-    this.assertOpen(); this.ready = false;
+  async probe(signal?: AbortSignal) {
+    this.assertStartup(signal); this.ready = false;
     const began = this.version;
+    const prerequisite = async (script: string, args: string[] = []) => {
+      this.assertStartup(signal, began);
+      await this.checked("root", script, args);
+      this.assertStartup(signal, began);
+    };
     try {
-      await this.checked("root", scripts.boot);
-      await this.checked("root", scripts.route, ["open"]);
-      await this.checked("root", scripts.makeTeam);
-      await this.checked("root", scripts.make, ["bot-probe"]);
+      await prerequisite(scripts.boot);
+      await prerequisite(scripts.route, ["open"]);
+      await prerequisite(scripts.makeTeam);
+      await prerequisite(scripts.make, ["bot-probe"]);
       if (this.fenceManaged) await this.applyFence();
+      this.assertStartup(signal, began);
     } catch (error) {
-      if (this.saved.level !== "open" || this.cutOff(began)) throw error;
+      if (this.saved.level !== "open" || this.cutOff(began) || error instanceof StartupCancelled) throw error;
       // Which step failed, and whether it ran out of time, after the sentence it has always led with (9 December 2026:
       // finding the step took timing them from the audit log). Fixed words only, never a command's output.
       const step = stepWords(error), why = `${START_FAILED} ${step}`;
@@ -303,6 +321,9 @@ export class Guard extends EventEmitter {
       ok = r.code === 0 && lines.some((line) => /^ok\s/.test(line)) && !lines.some((line) => /^FAIL\b/.test(line));
     } catch { ok = false; lines = ["The lock-down check could not run."]; }
     this.assertOpen(version);
+    // Cancellation cannot hide an actual failed check. A cancelled successful check
+    // grants no readiness; a failed one still walls the space exactly as before.
+    if (ok) this.assertStartup(signal, version);
     const ranOut = `It ran out of time (${LOCKDOWN_MS / 1000} s).`;
     this.probeResult = { ok, at: this.iso(), failed: ok ? [] : [...(late ? [`The lock-down check ran out of time (${LOCKDOWN_MS / 1000} s).`] : []), ...lines.filter((line) => !/^ok\s|^info\s/.test(line))] };
     if (!ok && !this.probeResult.failed.length) this.probeResult.failed = ["The lock-down check did not pass."];
@@ -389,7 +410,6 @@ export class Guard extends EventEmitter {
       input = JSON.stringify({ ...parsed.data, origin });
     }
     if (action === "rm" && (typeof value !== "string" || !HANDLE.test(value))) throw new GuardError(400, "Choose a saved login to remove.");
-    const version = this.version;
     let list;
     try {
       const result = await this.loginCommand(scripts.logins, [id, action, ...(action === "rm" ? [value as string] : [])], input);
@@ -397,7 +417,8 @@ export class Guard extends EventEmitter {
       list = loginList(JSON.parse(result.out));
     } catch { throw new GuardError(503, "The saved login store could not finish. Start the bot once and try again."); }
     if (action === "add") {
-      this.assertOpen(version);
+      // The runner has confirmed the write. A later pause cannot undo that write,
+      // and must not turn a saved login into a refusal. New saves still check above.
       this.audit("login-saved", "owner", `${id}: a login was saved for ${origin}`);
     } else if (action === "rm") this.audit("login-removed", "owner", `${id}: a login was removed`);
     return list;
@@ -432,10 +453,10 @@ export class Guard extends EventEmitter {
     const port = typeof user === "string" ? this.ports.get(user) : undefined;
     return { applied: !!port && this.fencedUsers.has(port.user) && this.saved.level === "open", ports: port ?? null };
   }
-  async setPorts(user: unknown, value: unknown) {
+  async setPorts(user: unknown, value: unknown, signal?: AbortSignal) {
     const port = screenPorts(user, value);
     const work = this.fenceQueue.then(async () => {
-      this.assertOpen();
+      this.assertStartup(signal);
       const began = this.version;
       const previous = this.ports.get(port.user);
       if (previous && JSON.stringify(previous) !== JSON.stringify(port)) throw new GuardError(409, "A bot's screen numbers stay fixed.");
@@ -445,10 +466,11 @@ export class Guard extends EventEmitter {
       this.store.save("screen-ports.json", [...this.ports.values()]);
       try {
         await this.checked("root", scripts.make, [port.user]);
-        await this.probe();
+        this.assertStartup(signal, began);
+        await this.probe(signal);
       } catch (error) {
         this.fencedUsers.clear();
-        if (this.saved.level === "open" && this.cutOff(began)) throw new GuardError(409, "The checks between bots were stopped before they finished.");
+        if (this.saved.level === "open" && (this.cutOff(began) || error instanceof StartupCancelled)) throw new GuardError(409, "The checks between bots were stopped before they finished.");
         // (A failed start check has already walled the bots, with its own step named; this names a step before it.)
         if (this.saved.level === "open") await this.changeLevel({ level: "walled", by: "guard", reason: `The checks between bots failed. ${stepWords(error)}` }, "local");
         throw new GuardError(409, "The checks between bots failed. The bots are walled off.");
@@ -459,7 +481,7 @@ export class Guard extends EventEmitter {
   }
   /** Walled or killed: the Linux space has been shut down, and nothing may start in it until the owner opens the switch. */
   private shut() { return this.initialized && !this.closing && (this.saved.level === "walled" || this.saved.level === "killed"); }
-  async dropPorts(user: unknown) {
+  async dropPorts(user: unknown, signal?: AbortSignal) {
     if (typeof user !== "string" || !/^bot-[a-z0-9][a-z0-9-]{0,24}$/.test(user)) throw new GuardError(400, "Choose a bot's computer.");
     const work = this.fenceQueue.then(async () => {
       // Taking a screen off the list only ever takes access away, so it is allowed while walled or killed, as a change
@@ -475,15 +497,16 @@ export class Guard extends EventEmitter {
         this.audit("ports-dropped", "guard", `${user}: its screen was taken off the list while the switch is ${this.saved.level}. Every check runs when it is opened.`);
         return;
       }
-      this.assertOpen();
+      this.assertStartup(signal);
       const began = this.version;
       if (!this.ports.has(user)) return;
       await this.stopProcess(user, "screen");
+      this.assertStartup(signal, began);
       this.fencedUsers.delete(user); this.ports.delete(user);
       this.store.save("screen-ports.json", [...this.ports.values()]);
-      try { await this.probe(); }
-      catch {
-        if (this.saved.level === "open" && this.cutOff(began)) throw new GuardError(409, "The checks between bots were stopped before they finished.");
+      try { await this.probe(signal); }
+      catch (error) {
+        if (this.saved.level === "open" && (this.cutOff(began) || error instanceof StartupCancelled)) throw new GuardError(409, "The checks between bots were stopped before they finished.");
         if (this.saved.level === "open") await this.changeLevel({ level: "walled", reason: "The checks between bots failed.", by: "guard" }, "local");
         throw new GuardError(409, "The checks between bots failed. The bots are walled off.");
       }
@@ -586,8 +609,8 @@ export class Guard extends EventEmitter {
     else if (typeof user !== "string" || !this.ports.has(user)) throw new GuardError(400, "Set up this bot's screen numbers first.");
     return `${user}-${kind}`;
   }
-  async startProcess(user: unknown, kind: unknown) {
-    const key = this.processKey(user, kind); this.assertOpen();
+  async startProcess(user: unknown, kind: unknown, signal?: AbortSignal) {
+    const key = this.processKey(user, kind); this.assertStartup(signal);
     // Two parts of the app can ask for the same start at once (the engine's own set-up, and the restart that
     // re-asks for every computer). The second used to be refused, and that refusal abandoned the engine's restart.
     // It now waits for the first and shares its answer: one start, one set of checks.
@@ -595,17 +618,17 @@ export class Guard extends EventEmitter {
     if (underWay) return underWay as ReturnType<Guard["startOnce"]>;
     const previous = this.processes.get(key);
     if (previous?.wanted) return this.procView(previous);
-    const work = this.startOnce(user, kind, key, previous);
+    const work = this.startOnce(user, kind, key, previous, signal);
     this.starting.set(key, work);
     try { return await work; } finally { if (this.starting.get(key) === work) this.starting.delete(key); }
   }
-  private async startOnce(user: unknown, kind: unknown, key: string, previous: Proc | undefined) {
+  private async startOnce(user: unknown, kind: unknown, key: string, previous: Proc | undefined, signal?: AbortSignal) {
     const version = this.version;
     const processVersion = this.processVersions.get(key) ?? 0;
     try {
       // Recheck every start: WSL may have been stopped and restarted outside the guard.
-      await this.probe(); this.assertOpen(version);
-      if (kind !== "gateway") { await this.fenceSettled(); this.assertOpen(version); }
+      await this.probe(signal); this.assertStartup(signal, version);
+      if (kind !== "gateway") { await this.fenceSettled(); this.assertStartup(signal, version); }
       if (kind === "browser" && !this.processes.get(`${user}-screen`)?.handle) throw new GuardError(409, "Start the screen before its browser.");
       const stillWanted = () => { if ((this.processVersions.get(key) ?? 0) !== processVersion) throw new GuardError(409, "That process was stopped while it was starting."); };
       stillWanted();
@@ -798,7 +821,7 @@ export class Guard extends EventEmitter {
     const space = await this.runner.spaceState().catch(() => "missing" as const);
     if (space !== "running") this.ready = false;
     return { ...this.saved, pinSet: !!this.store.pin || this.store.pinBroken, pinLockedUntil: this.store.lockedUntil ? new Date(this.store.lockedUntil).toISOString() : null,
-      space, ready: this.ready, probe: this.probeResult, bots: [...this.bots].map((user) => ({ user, procs: [...this.processes.values()].filter((proc) => proc.user === user).map((proc) => this.procView(proc)) })),
+      space, initialized: this.initialized, ready: this.ready, probe: this.probeResult, bots: [...this.bots].map((user) => ({ user, procs: [...this.processes.values()].filter((proc) => proc.user === user).map((proc) => this.procView(proc)) })),
       ownerUbuntuRunning: await this.runner.ownerUbuntuRunning?.().catch(() => false) ?? false };
   }
   private async evidence() {

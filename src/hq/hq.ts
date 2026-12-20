@@ -485,6 +485,9 @@ export class Hq extends EventEmitter {
     this.offGuard = this.guard.events((event) => {
       if (event.event === "proc") this.computers.process(event.data);
       this.computers.refresh(this.members());
+      if (event.event === "initialized" && this.booted && this.guard.level() === "open") {
+        for (const bot of this.members()) void this.ensure(bot);
+      }
       if (event.event === "level") {
         const level = this.guard.level();
         base.levelChanged(level);
@@ -706,6 +709,12 @@ export class Hq extends EventEmitter {
     if (this.spaceReady) return this.spaceReady;
     const waiting = (async () => {
       let state = await this.guard.state();
+      const initializedBy = Date.now() + 90_000;
+      while (state.initialized === false && !this.closed && !this.stopped && state.level === "open") {
+        if (Date.now() >= initializedBy) throw new Error("The safety switch did not finish starting.");
+        await new Promise(resolve => setTimeout(resolve, 100));
+        state = await this.guard.state();
+      }
       if (state.level !== "open" || this.closed || this.stopped) throw new Error("The safety switch is on.");
       if (!state.ready) await this.guard.startSpace();
       const end = Date.now() + 90_000;

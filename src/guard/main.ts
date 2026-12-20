@@ -5,6 +5,7 @@ import path from "node:path";
 import { Guard, type Level } from "./guard.js";
 import { createGuardServer } from "./http.js";
 import { createRunner } from "./runner.js";
+import { STARTUP_CLIENT_MS } from "./startup.js";
 
 function ask(prompt: string): Promise<string> {
   if (!process.stdin.isTTY || typeof process.stdin.setRawMode !== "function") throw new Error("Set the PIN in a terminal on this PC, where typing can be hidden.");
@@ -32,7 +33,7 @@ export function callGuard(secret: string, method: string, route: string, body?: 
         if ((res.statusCode ?? 500) >= 400) reject(new Error((value as { error?: string }).error ?? "The guard refused the request.")); else resolve(value);
       });
     });
-    req.setTimeout(180000, () => req.destroy(new Error("The guard did not answer in time.")));
+    req.setTimeout(route === "/probe" || route === "/space/start" ? STARTUP_CLIENT_MS : 180000, () => req.destroy(new Error("The guard did not answer in time.")));
     req.on("error", reject); req.end(body === undefined ? undefined : JSON.stringify(body));
   });
 }

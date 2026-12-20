@@ -98,7 +98,10 @@ export async function supervise(options = {}) {
   const note = reason => { log(`${new Date().toISOString()} ${reason}\n`); writeFileSync(statusFile, JSON.stringify({ name: "Tavi", reason, at: new Date().toISOString() })); };
   const launch = options.launch || ((name) => spawn(process.execPath, ["--import", "tsx", `src/${name === "guard" ? "guard/main" : "gateway/server"}.ts`],
     { cwd: root, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }));
-  const ready = options.ready || (() => guardCall(folder, "/state"));
+  const ready = options.ready || (async () => {
+    const state = await guardCall(folder, "/state");
+    if (state.initialized !== true) throw new Error("The safety switch is still starting.");
+  });
   const stopSpace = options.stopSpace || (() => guardCall(folder, "/space/stop", "POST", 15000));
   const stopChild = options.stopChild || endChild;
   const guardDelay = options.guardDelay ?? 60000, stable = options.stable ?? 60000, poll = options.poll ?? 250;
@@ -106,12 +109,18 @@ export async function supervise(options = {}) {
   const pause = ms => new Promise(resolve => { const timer = setTimeout(resolve, ms); wake = () => { clearTimeout(timer); resolve(); }; });
   const stop = () => stopPromise ??= (async () => {
     stopping = true; wake?.();
+    let stopFailed = false;
     await stopChild(server);
     if (guard && guard.exitCode === null && guard.signalCode === null) {
-      try { await stopSpace(); } catch { note("Could not confirm that the bots stopped. On this PC run npm run guard -- kill."); }
+      try { await stopSpace(); } catch { stopFailed = true; note("Could not confirm that the bots stopped. On this PC run npm run guard -- kill."); }
     }
     await stopChild(guard);
     if (control) await new Promise(resolve => { control.close(resolve); });
+    if (stopFailed) {
+      const record = JSON.parse(readFileSync(runFile, "utf8"));
+      writeFileSync(runFile, JSON.stringify({ ...record, stopFailed: true }), { mode: 0o600 });
+      throw new Error("Could not confirm that the bots stopped. Check the safety switch on this PC.");
+    }
     rmSync(runFile, { force: true });
   })();
   const token = randomBytes(24).toString("hex");
@@ -124,7 +133,7 @@ export async function supervise(options = {}) {
       if (input.length > 256) return socket.destroy();
       if (input.includes("\n")) {
         if (input.trim() !== token) return socket.destroy();
-        socket.end("Stopping Tavi.\n"); void stop();
+        socket.end("Stopping Tavi.\n"); void stop().catch(() => {});
       }
     });
   });
@@ -140,9 +149,9 @@ export async function supervise(options = {}) {
     await new Promise(resolve => control.close(resolve));
     throw new Error('A keeper record is already present. Use status and stop, or check for an interrupted start before trying again.');
   }
-  const signal = () => void stop();
+  const signal = () => void stop().catch(() => {});
   for (const name of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"]) process.on(name, signal);
-  const message = msg => { if (msg === "stop") void stop(); };
+  const message = msg => { if (msg === "stop") void stop().catch(() => {}); };
   process.on("message", message);
   const start = name => {
     const child = launch(name), logOutput = rotatingLog(path.join(logs, name + ".log"), options.logLimit);
@@ -159,7 +168,7 @@ export async function supervise(options = {}) {
     while (!stopping) {
       const guardStarted = Date.now(); guard = start("guard");
       let answered = false;
-      const deadline = Date.now() + (options.readyTimeout ?? 30000);
+      const deadline = Date.now() + (options.readyTimeout ?? 10 * 60000);
       while (!stopping && alive(guard) && Date.now() < deadline) {
         try { await ready(); answered = true; break; } catch {}
         await pause(poll);
@@ -193,6 +202,7 @@ export async function stopSupervisor(folder) {
   const file = path.join(folder, "tavi-run.json");
   if (!existsSync(file)) return false;
   const info = JSON.parse(readFileSync(file, "utf8"));
+  if (info.stopFailed === true) throw new Error("Could not confirm that the bots stopped. On this PC run npm run guard -- kill.");
   try { await new Promise((resolve, reject) => {
     const socket = net.createConnection(info.address);
     socket.setTimeout(3000, () => socket.destroy(new Error("Tavi did not accept the stop request.")));

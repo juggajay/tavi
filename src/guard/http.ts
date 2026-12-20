@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { Guard } from "./guard.js";
 import { GuardError } from "./runner.js";
 import { same } from "./store.js";
+import { STARTUP_MS } from "./startup.js";
 
 function requestRoute(req: IncomingMessage) {
   const method = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(req.method ?? "") ? req.method : "Other method";
@@ -56,6 +57,15 @@ function stream(res: ServerResponse) {
   res.on("close", () => clearInterval(timer));
   return send;
 }
+async function startup<T>(res: ServerResponse, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const cancel = () => { if (!res.writableFinished) controller.abort(); };
+  res.once("close", cancel);
+  if (res.destroyed) controller.abort();
+  const timer = setTimeout(() => controller.abort(), STARTUP_MS); timer.unref();
+  try { return await run(controller.signal); }
+  finally { clearTimeout(timer); res.off("close", cancel); }
+}
 export function createGuardServer(guard: Guard) {
   const server = createServer(async (req, res) => {
     let who: "local" | "relay" | undefined;
@@ -87,10 +97,10 @@ export function createGuardServer(guard: Guard) {
         if (who !== "local") throw new GuardError(403, "Only this PC can change the PIN.");
         const data = await body(req); await guard.setPin(data.pin, data.old, who); json(res, 200, { ok: true }); return;
       }
-      if (method === "POST" && url.pathname === "/space/start") { await body(req); json(res, 200, await guard.startSpace()); return; }
+      if (method === "POST" && url.pathname === "/space/start") { await body(req); json(res, 200, await startup(res, signal => guard.startSpace(signal))); return; }
       if (method === "POST" && url.pathname === "/space/stop") { await body(req); await guard.stopSpace(); json(res, 200, { ok: true }); return; }
       // The CLI's probe uses this small extra route; it does the same check as space/start.
-      if (method === "POST" && url.pathname === "/probe") { await body(req); json(res, 200, await guard.probe()); return; }
+      if (method === "POST" && url.pathname === "/probe") { await body(req); json(res, 200, await startup(res, signal => guard.probe(signal))); return; }
       if (method === "POST" && url.pathname === "/team") { await body(req); json(res, 200, await guard.makeTeam()); return; }
       if (method === "POST" && url.pathname === "/bots") { const data = await body(req); json(res, 200, await guard.makeBot(data.id)); return; }
       if (method === "POST" && url.pathname === "/seen") { await body(req); guard.markSeen(); json(res, 200, { ok: true }); return; }
@@ -114,9 +124,9 @@ export function createGuardServer(guard: Guard) {
         await guard.removeBotProfile(parts[1]); json(res, 200, { ok: true }); return;
       }
       if (parts[0] === "bots" && parts.length === 3 && parts[2] === "ports") {
-        if (method === "PUT") { json(res, 200, await guard.setPorts(parts[1], await body(req))); return; }
+        if (method === "PUT") { const data = await body(req); json(res, 200, await startup(res, signal => guard.setPorts(parts[1], data, signal))); return; }
         if (method === "GET") { json(res, 200, guard.fenceState(parts[1])); return; }
-        if (method === "DELETE") { await body(req); await guard.dropPorts(parts[1]); json(res, 200, { ok: true }); return; }
+        if (method === "DELETE") { await body(req); await startup(res, signal => guard.dropPorts(parts[1], signal)); json(res, 200, { ok: true }); return; }
       }
       if (method === "PUT" && parts[0] === "bots" && parts.length === 3 && parts[2] === "screen") {
         await guard.prepareScreen(parts[1], await body(req)); json(res, 200, { ok: true }); return;
@@ -142,7 +152,7 @@ export function createGuardServer(guard: Guard) {
         if (method === "PUT") { const data = await body(req); await guard.writeBotFile(parts[1], parts[3], data.content); json(res, 200, { ok: true }); return; }
       }
       if (parts[0] === "bots" && parts[2] === "procs" && parts.length === 5) {
-        if (method === "POST" && parts[4] === "start") { await body(req); json(res, 200, await guard.startProcess(parts[1], parts[3])); return; }
+        if (method === "POST" && parts[4] === "start") { await body(req); json(res, 200, await startup(res, signal => guard.startProcess(parts[1], parts[3], signal))); return; }
         if (method === "POST" && parts[4] === "stop") { await body(req); await guard.stopProcess(parts[1], parts[3]); json(res, 200, { ok: true }); return; }
         if (method === "GET" && parts[4] === "log") { json(res, 200, { lines: guard.logs(parts[1], parts[3], count(url)) }); return; }
       }
