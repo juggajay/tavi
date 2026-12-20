@@ -403,3 +403,6 @@ tr.owner-pick>:first-child{box-shadow:inset 4px 0 #348bc5}
 .doc-picture{display:block;max-width:100%;height:auto;margin:6px 0 18px;border-radius:12px;box-shadow:0 0 0 1px var(--line)}
 /* a page a bot built, full screen: the bot's face over it (built-full.css, loaded with the page, says the rest) */
 .bf-face{display:none}
+/* his voice on a call (20 December 2026, shared/mic-meter.css): the bars, centred just under her face, in the floor of
+   her own box so nothing below moves when a call starts or ends */
+.char-btn .mic-meter{--bar-h:clamp(18px,2.9cqh,24px);position:absolute;z-index:2;left:50%;bottom:4.5%;translate:-50% 50%}

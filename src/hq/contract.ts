@@ -89,6 +89,10 @@ export type TurnInput = {
    *  row it came from, and the row of this turn's own message. An engine that keeps the conversation gives a session only
    *  the lines it has not seen (engines/turn-words.ts). */
   recent?: { block: string; rows: { seq: number; line: string }[]; own?: number };
+  /** The Context in `instructions` (turns/index.ts), its block exactly as written there ("Context:\n" and its lines). An
+   *  engine that keeps the conversation gives a session only the sections that changed since it was last given them in
+   *  full (engines/turn-words.ts). */
+  context?: string;
   /** Conversation key. Same key = the engine remembers the earlier turns. */
   conversation: string;
   choice: EngineChoice;

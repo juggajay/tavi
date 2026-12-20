@@ -350,18 +350,29 @@ type Ask = {
   speak?: { say: (sentence: string) => boolean; stepped: () => void };
   /** The file ids of his photos that went with his typed words, kept with his message so the apps show them. */
   photos?: string[];
+  /** The Context at the head of the request, as written there (after "Context:\n"): the team leaves it out (teamDetails). */
+  context?: string;
 };
 
 /**
  * The request as the team reads it ("Details supplied with this request", hq.ts). A bot's turn already has the recent
  * conversation and, for words read aloud, the rule for them (turns/index.ts), so the request's copies go: its recent
  * conversation is only a heading with a placeholder that the single brain fills in (brain.ts RECENT), and the team never
- * did, so the bot read the bare placeholder. Everything else in it stays as it was.
+ * did, so the bot read the bare placeholder.
+ * Since 20 December its Context and the quote of his words go too. The bot's turn has its own Context, made for that bot
+ * (turns/index.ts), and his words are the turn's message: each message carried both twice, and the engine keeps every
+ * message (engines/turn-words.ts). The copy here was made for no bot, so it also listed every bot's work as "yours" and
+ * every bot's folders and pictures; the lead now sees the others' work in its own Context (brain/tasks.ts
+ * teamWorkLines). A quote is kept when it is not his words as given (a missing transcript). Everything else stays.
  */
-function teamDetails(request: string, aloud: boolean) {
+function teamDetails(request: string, aloud: boolean, context?: string, said?: string) {
   let out = request.replace(`\n\nRecent conversation:\n${RECENT}`, "");
   if (aloud) out = out.replace(`\n\n${SPOKEN_AFTER_HANDOVER}`, "");
-  return out;
+  if (context !== undefined && out.startsWith(`Context:\n${context}`)) out = out.slice(`Context:\n${context}`.length);
+  if (said) for (const quote of [`The user typed: "${said}"`, `The user said (by voice, transcribed, may contain errors): "${said}"`, `They said: ${JSON.stringify(said)}`]) {
+    if (out.endsWith(quote)) { out = out.slice(0, -quote.length); break; }
+  }
+  return out.trim();
 }
 
 /** v2 clients get the turn's ids and origin on every brain event; v1 clients get the event exactly as before. */
@@ -407,7 +418,7 @@ async function askBrain(ask: Ask): Promise<BrainResult | undefined> {
         if (!hq) throw new Error("The bot team is not available.");
         const via = voice ? "voice" : "client" in a.origin && a.origin.id.startsWith("shortcut:") ? "siri" : "typed";
         const result = await hq.answer(said, { bot: a.bot ?? (voice ? callBot : undefined), via,
-          origin: a.origin, test, request: teamDetails(request, via !== "typed"), signal: ac.signal, onProgress, onSpoken: ask.onSpoken, ...(a.byApp ? { byApp: true } : {}), ...(a.voiceSaid ? { voiceSaid: a.voiceSaid } : {}), ...(a.speak ? { speak: a.speak } : {}), ...(a.photos?.length ? { photos: a.photos } : {}) });
+          origin: a.origin, test, request: teamDetails(request, via !== "typed", a.context, said), signal: ac.signal, onProgress, onSpoken: ask.onSpoken, ...(a.byApp ? { byApp: true } : {}), ...(a.voiceSaid ? { voiceSaid: a.voiceSaid } : {}), ...(a.speak ? { speak: a.speak } : {}), ...(a.photos?.length ? { photos: a.photos } : {}) });
         res = { spoken: result.spoken, ms: Date.now() - t0, ...(result.quiet ? { quiet: true } : {}), ...(a.voiceSaid && !result.ok ? { failed: true } : {}) };
       } else res = await think(request, { onProgress, said, test, turn, voice, onSpoken: ask.onSpoken, signal: ac.signal, recent: (skip) => recentConversation(16, 6, skip, jobId) });
       // where the conversation's record stood at this answer: a piece of work started in this turn begins from here (21.3)
@@ -594,9 +605,10 @@ const shortcutTurns: ShortcutTurn = {
     if (!m.test) remember(`User (by Siri): ${said}`);
     // its own origin: what it shows is kept and sent to the apps, but pops up on no screen
     const origin: Origin = { client: "phone", id: `shortcut:${m.device}` };
-    const request = shortcutRequest(m, buildContext(said), RECENT);
+    const context = buildContext(said);
+    const request = shortcutRequest(m, context, RECENT);
     db.prepare("UPDATE jobs SET request = ? WHERE id = ?").run(request, jobId);
-    const done = askBrain({ request, said, source: "typed", test: m.test, origin, jobId, ...(m.bot ? { bot: m.bot } : {}) }).then((r) => {
+    const done = askBrain({ request, said, context, source: "typed", test: m.test, origin, jobId, ...(m.bot ? { bot: m.bot } : {}) }).then((r) => {
       if (r && !m.test) remember(`Assistant (backend result): ${r.spoken}`);
       return r ? { spoken: r.spoken } : undefined;
     });
@@ -648,8 +660,9 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, carrie
   // Telling voices apart (src/voices/voices.ts), only once asked on this call: who said each part of the line, or not sure.
   const who = !switched && words?.length && voices.on() ? await voices.label(words).catch(() => null) : null;
   const said = who?.said ?? utterance;
+  const context = buildContext(utterance, ownerId ? describeScreen(ownerId) : undefined);
   const request = [
-    `Context:\n${buildContext(utterance, ownerId ? describeScreen(ownerId) : undefined)}`,
+    `Context:\n${context}`,
     ...(recentPadWords() ? [recentPadWords()] : []),
     `Recent conversation:\n${RECENT}`,
     SPOKEN_AFTER_HANDOVER,
@@ -680,6 +693,7 @@ async function answerHandOver({ delegationId, utterance, jobId, corrects, carrie
   const res = await askBrain({
     request,
     said,
+    context,
     source: "voice",
     origin: voiceOrigin(),
     jobId,
@@ -1788,10 +1802,11 @@ wss.on("connection", (ws) => {
         // Photos with no words: what to do with them, in one line.
         const one = sentWith.length === 1;
         const asked = text ? `The user typed: "${text}"` : `He sent ${one ? "this photo" : "these photos"} with no words. In one short sentence, say what you take ${one ? "it" : "them"} to be and ask what he wants, or simply do it if the conversation already makes that plain.`;
-        const request = `Context:\n${buildContext(said, me.v === 2 ? describeScreen(me.id) : undefined)}\n\nRecent conversation:\n${RECENT}${withPhotos}\n\n${asked}`;
+        const context = buildContext(said, me.v === 2 ? describeScreen(me.id) : undefined);
+        const request = `Context:\n${context}\n\nRecent conversation:\n${RECENT}${withPhotos}\n\n${asked}`;
         db.prepare("UPDATE jobs SET request = ? WHERE id = ?").run(request, typedJob);
         // (his message keeps its photos as references, so the apps show them with it: rows.ts, never the pictures)
-        const answer = askBrain({ request, said: text, source: "typed", test, origin, requestId, jobId: typedJob, bot: picked?.id ?? (typeof msg.bot === "string" ? msg.bot : undefined),
+        const answer = askBrain({ request, said: text, context, source: "typed", test, origin, requestId, jobId: typedJob, bot: picked?.id ?? (typeof msg.bot === "string" ? msg.bot : undefined),
           ...(sentWith.length ? { photos: sentWith.map((d) => d!.id) } : {}),
           ...((msg as { by_app?: unknown }).by_app === true ? { byApp: true } : {}) });
         if (me.v === 2) ws.send(JSON.stringify({ type: "typed_delivery", request_id: requestId, status: "accepted" }));

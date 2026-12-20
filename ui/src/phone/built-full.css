@@ -1,10 +1,13 @@
-/* A page a bot built, full screen on the phone (built-full.ts, 19 December 2026). Loaded with it. The frame fills the
+/* A page a bot built, full screen on the phone (built-full.ts, 19 December 2026; it opens so by itself since 20 December).
+   Loaded with it. The frame fills the
    screen inside the safe areas, Tavi's own ground behind it; the bot's face floats above it in Tavi's page; a tap on the
    face brings the talk strip (and on a call the call bar) up over the bottom of the page, with leave full screen and
    close. Nothing here changes the frame's size when the strip or a call comes or goes, so the page never jumps. */
 .app.fs-built .page.built-page .built-frame{left:var(--sal);top:var(--sat);width:calc(100% - var(--sal) - var(--sar));height:calc(100% - var(--sat) - var(--sab))}
 .app.bf-drag .built-frame{pointer-events:none}
 .bf-safe{position:absolute;left:var(--sal);top:var(--sat);right:var(--sar);bottom:var(--sab);visibility:hidden;pointer-events:none}
+/* opened straight into full screen (main.ts syncFull): the caption and strip are simply not there, no slide */
+.app.fs-now .cap,.app.fs-now .strip{transition:none}
 /* the other kinds' tap-for-controls and the line at the top: the face does both jobs here */
 .app.fs-built .fsc,.app.fs-built .fs-sign{display:none!important}
 
@@ -45,3 +48,11 @@ body.call-open #app.fs-built .strip{bottom:var(--call-room);padding-bottom:8px}
 .team-on.fs-built:not(.fs-talk):not(.team-stopped) .team-top .team-shield{visibility:hidden}
 /* over a page of any colour it needs a ground of its own, as the face has */
 .team-on.fs-built .team-top .team-shield{border-radius:50%;background:color-mix(in srgb,var(--raised) 90%,transparent);box-shadow:0 0 0 1px var(--line-2),0 8px 22px -8px var(--shadow)}
+
+/* his voice (20 December 2026, mic-meter.ts): while she can hear him, a soft glow in the bot's colour hugs the face and
+   swells with his voice; faint while he is quiet, none when muted. Outside the face, never over the page more. */
+body[data-mic=live] .bf-face[data-voice]:not([data-voice="off"]):not([data-voice=""]){box-shadow:0 0 0 2px var(--ok),0 0 calc(7px + var(--mic) * 14px) calc(var(--mic) * 5px) color-mix(in srgb,var(--pebble-2) 55%,transparent),0 8px 22px -8px var(--shadow);transition:box-shadow .14s cubic-bezier(.3,.7,.4,1)}
+/* the glow is the listening sign here: the small face's own pulsing ring steps aside, so there are never three rings */
+body[data-mic=live] .bf-face .char-host.mini::before{display:none}
+body[data-mic=live] .bf-face.is-settling{transition:transform .3s var(--ease),box-shadow .14s cubic-bezier(.3,.7,.4,1)}
+@media (prefers-reduced-motion:reduce){body[data-mic=live] .bf-face[data-voice]:not([data-voice="off"]):not([data-voice=""]){box-shadow:0 0 0 2px var(--ok),0 0 8px 1px color-mix(in srgb,var(--pebble-2) 60%,transparent),0 8px 22px -8px var(--shadow);transition:none}}

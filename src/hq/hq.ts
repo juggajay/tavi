@@ -173,6 +173,21 @@ export function saidPart(text: string): string {
 type WorkRun = { bot: string; computer: boolean; spec: TaskSpec; controller: AbortController; test: boolean; messages: string[]; total: number; done: Promise<void>; started: boolean; doing: string | null; since: string; steps: number };
 type BotTurn = Parameters<typeof beginBotTurn>[1] & { given_items?: string[]; question?: boolean };
 type ManagedTurn = { job?: string; signal?: AbortSignal; brief?: string; background?: boolean; bot?: string; text?: string; title?: string; test?: boolean; firstSeq?: number; given_items?: string[]; event?: (e: EngineEvent) => void };
+/**
+ * The request's details as the bot is given them. The line that names his photos ("Sent with this message: photo doc_…
+ * (look with view_file).") goes when every one of them is attached to this very message as a picture, named there
+ * (turns/pictures.ts: "Attached to this message as a picture: [doc_…] a photo …"); a line that names a sketch carries its
+ * sizes in words and stays. Nothing left: no details at all.
+ */
+export function detailsFor(details: string | undefined, instructions: string): string {
+  if (!details) return "";
+  const at = instructions.lastIndexOf("Attached to this message as ");
+  const attached = at >= 0 ? instructions.slice(at) : "";
+  const out = details.replace(/(^|\n\n)Sent with this message: photos? ([^;\n]+?) \(look with view_file\)\.(?=\n\n|$)/, (line, _gap: string, ids: string) =>
+    attached && ids.split(", ").every((id) => attached.includes(`[${id}]`)) ? "" : line);
+  return out.trim();
+}
+
 export class Hq extends EventEmitter {
   readonly guard: GuardClient;
   readonly hermes: HermesEngine;
@@ -369,12 +384,13 @@ export class Hq extends EventEmitter {
             const record = turnRecorder({ bot: b.id, choice: input.choice, test: !!pending?.test, ref: managed?.job ?? job ?? null,
               lane: pending?.question ? "question" : managed?.brief ? "hand-over" : managed?.background || pending?.background ? "routine" : "chat" });
             let ran = false;
+            const given = detailsFor(details, input.instructions);
             await this.withBot(b.id, together, () => { ran = true; return engine.run(b, { ...input,
               ...(managed?.background ? { conversation: `lh-${b.id}-routine-${managed.job}`, instructions: input.instructions + "\nThis is separate scheduled work. Return the requested decision." } :
                 managed?.brief ? { conversation: `lh-${b.id}-brief-${managed.job}`, instructions: "This is a separate job from another bot. Use only this brief and your job card.\n" + managed.brief } :
                 // (longer work is said once, in the standing words: engines/standing.ts START_WORK; until 18 December the
                 // brain's own rule was added here on every conversation turn as well)
-                { instructions: input.instructions + (details ? `\n\nDetails supplied with this request:\n${details}` : "") }),
+                { instructions: input.instructions + (given ? `\n\nDetails supplied with this request:\n${given}` : "") }),
             }, (event) => { record.event(event); managed?.event?.(event); on(event); }, together); },
               managed?.job && !managed.background ? { ...this.pendingTurns.get(b.id)!, job_id: managed.job, given_items: managed.given_items } : undefined, lane);
             if (ran) record.end(together);

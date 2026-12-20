@@ -1,0 +1,29 @@
+/* His voice on a call (mic-meter.ts): five soft bars in the bot's colour. A place with a call on says how they stand
+   with data-mic on itself or around them: "live" (she can hear him: short faint pills while he is quiet, rising with
+   his voice) or "rest" (muted, tap to talk closed, reconnecting: grey dots). With no call, or still connecting, they
+   are not there. Each bar is a body and two round ends: the body is stretched and the ends moved apart, by transforms
+   only, so a bar is a true pill at every height. Each bar follows a little slower or quicker than the next, so the row
+   ripples with a word instead of jumping as one block. */
+.mic-meter{--bar-w:4px;--bar-h:24px;--bar-gap:5px;--mic:0;display:inline-flex;align-items:center;gap:var(--bar-gap);height:var(--bar-h);color:var(--mic-colour,var(--pebble-2,#E96324));pointer-events:none;opacity:0;visibility:hidden;transition:opacity .35s ease,visibility 0s linear .35s}
+.mic-meter i{--s:0;position:relative;flex:none;width:var(--bar-w);height:var(--bar-h)}
+.mic-meter b,.mic-meter i::before,.mic-meter i::after{position:absolute;left:0;width:var(--bar-w);background:currentColor;transition:transform var(--t,.12s) cubic-bezier(.3,.7,.4,1)}
+.mic-meter b{top:calc(var(--bar-w) / 2);bottom:calc(var(--bar-w) / 2);transform:scaleY(var(--s))}
+.mic-meter i::before,.mic-meter i::after{content:"";top:calc(50% - var(--bar-w) / 2);height:var(--bar-w);border-radius:50%}
+.mic-meter i::before{transform:translateY(calc(var(--s) * (var(--bar-h) - var(--bar-w)) / -2))}
+.mic-meter i::after{transform:translateY(calc(var(--s) * (var(--bar-h) - var(--bar-w)) / 2))}
+/* how far each bar reaches: at rest (--r), and with his voice (--k); and how quickly it follows (--t) */
+.mic-meter i:nth-child(1){--r:.1;--k:.42;--t:.15s}
+.mic-meter i:nth-child(2){--r:.16;--k:.7;--t:.1s}
+.mic-meter i:nth-child(3){--r:.2;--k:.8;--t:.08s}
+.mic-meter i:nth-child(4){--r:.14;--k:.6;--t:.12s}
+.mic-meter i:nth-child(5){--r:.08;--k:.36;--t:.17s}
+[data-mic=live] .mic-meter,.mic-meter[data-mic=live],[data-mic=rest] .mic-meter,.mic-meter[data-mic=rest]{visibility:visible;transition:opacity .35s ease,visibility 0s}
+[data-mic=live] .mic-meter,.mic-meter[data-mic=live]{opacity:calc(.45 + var(--mic) * .55)}
+[data-mic=live] .mic-meter i,.mic-meter[data-mic=live] i{--s:calc(var(--r) + var(--mic) * var(--k))}
+[data-mic=rest] .mic-meter,.mic-meter[data-mic=rest]{opacity:.6;color:var(--ink-3)}
+/* Reduced motion: a still mark. Listening: a small fixed wave in the bot's colour. Resting: the grey dots. */
+@media (prefers-reduced-motion:reduce){
+  .mic-meter,.mic-meter b,.mic-meter i::before,.mic-meter i::after{transition:none!important}
+  [data-mic=live] .mic-meter,.mic-meter[data-mic=live]{opacity:.85}
+  [data-mic=live] .mic-meter i,.mic-meter[data-mic=live] i{--s:calc(var(--r) * 2.2)}
+}

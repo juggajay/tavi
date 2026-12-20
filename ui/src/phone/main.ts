@@ -11,6 +11,7 @@ import * as Palette from "../shared/palette";
 import { createGateway } from "../shared/gateway";
 import { createVoice, speakLocal, stopLocal, askedTapToTalk, type VoiceState } from "../shared/voice";
 import { createCallbar } from "../shared/callbar";
+import { METER, micHost, showMic } from "../shared/mic-meter";
 import { createPicks } from "./picks";
 import { esc } from "../shared/items/describe";
 import { PHONE_HTML } from "./markup";
@@ -214,11 +215,11 @@ function updateCap() {
   else if (it.kind === "reference" || it.kind === "image") capText.innerHTML = `<b>${esc(it.title)}</b><span class="m">${esc(it.source)}</span>`;
   else capText.innerHTML = `<b>${esc(it.title)}</b>`;
   // a page a bot built takes every touch on it (put_in_tavi): Close is in the caption; full screen once the face that
-  // leads back out of it is there (built-full.ts, loaded as the page opens)
+  // leads back out of it is there (built-full.ts, loaded as the page opens, or before when one has been opened here)
   const built = it.kind === "built";
   capClose.hidden = !built;
-  $("fsBtn").hidden = built && !onFull;
   if (built) loadFull();
+  $("fsBtn").hidden = built && !onFull;
   // a reference page names its book, table and page underneath; a picture where it came from ("Your PC, 8:10 am")
   capText.classList.toggle("two", it.kind === "reference" || it.kind === "image");
   cap.classList.toggle("bare", it.kind !== "sheet" && it.kind !== "reference" && it.kind !== "sketch" && it.kind !== "model" && it.kind !== "shopdrawing" && it.kind !== "image" && !built);
@@ -420,6 +421,7 @@ function openSet(items: Item[], idx = 0, opts: { push?: boolean; view?: ViewStat
   state.set = items;
   state.idx = idx;
   const wasOpen = state.open;
+  if (opts.push !== false) fs.left = null; // put up afresh: a page a bot built is full screen again ("go back" keeps his choice)
   state.pages = items.map((it, i) => renderItem(it, !opts.still, ctx, i === idx ? (opts.camera ?? undefined) : undefined));
   state.pages.forEach((p) => track.appendChild(p.page));
   swipe = null;
@@ -428,6 +430,9 @@ function openSet(items: Item[], idx = 0, opts: { push?: boolean; view?: ViewStat
   updateCap();
   syncMoments();
   if (!wasOpen) {
+    // a built page just closed is still going (its full screen stays until it is out of view): this opening starts
+    // afresh, with the face's strip away
+    if (app.classList.contains("fs-built")) app.classList.remove("fs", "fs-built"), onFull?.();
     originFromCharacter(opts.from);
     pull.classList.remove("drop");
     pull.style.transform = "";
@@ -437,7 +442,7 @@ function openSet(items: Item[], idx = 0, opts: { push?: boolean; view?: ViewStat
     pull.setAttribute("aria-hidden", "false");
     app.classList.add("pulled");
   }
-  syncFull();
+  syncFull(true);
   if (opts.view && state.pages[idx].viewer) state.pages[idx].viewer!.setView(opts.view);
   reportScreen();
 }
@@ -460,6 +465,7 @@ function gotoPage(i: number) {
   state.idx = i;
   placeTrack();
   updateCap();
+  syncFull(); // a page a bot built beside other kinds: full screen is each one's own
   reportScreen();
 }
 function closePull(how: "voice" | "swipe" = "voice") {
@@ -470,6 +476,7 @@ function closePull(how: "voice" | "swipe" = "voice") {
   state.open = false;
   state.history = [];
   fs.user = fs.optOut = false;
+  fs.left = null;
   hideControls(); // full screen itself stays until it's gone from view, so the page doesn't change size as it goes
   app.classList.remove("pulled");
   pull.setAttribute("aria-hidden", "true");
@@ -548,6 +555,7 @@ function delegate(phase: string, axis: "x" | "y", dx: number, dy: number, v: { x
       if (i !== state.idx) {
         state.idx = i;
         updateCap();
+        syncFull();
         reportScreen();
       }
       settle(from, phase === "end" ? v.x : 0);
@@ -695,30 +703,59 @@ function attachPageGestures(page: HTMLElement, scroller: HTMLElement) {
    Pebble's strip, the caption and every button go; one tap on the page brings the controls back for three seconds. The
    page itself is untouched: the viewers keep their zoom and place when the space they have changes. */
 const sidewaysQ = matchMedia("(orientation: landscape) and (max-height: 500px)"); // a phone on its side, not a wide window
-const fs = { user: false, optOut: false }; // asked for upright; turned off while sideways (until it's turned upright)
-// A page a bot built takes every tap, so the controls could not be brought back over it: the bot's face is the way back
-// to Tavi there (built-full.ts), and it is full screen only once the face has loaded.
-const isFull = () => state.open && (cur()?.kind !== "built" || !!onFull) && (fs.user || (sidewaysQ.matches && !fs.optOut));
-let onFull: (() => void) | undefined, fullLoad: Promise<void> | undefined;
+// user: asked for upright; optOut: turned off while sideways (until it's turned upright); left: the page a bot built he
+// took out of full screen, for as long as it stays up
+const fs = { user: false, optOut: false, left: null as string | null };
+// A page a bot built opens full screen by itself (20 December 2026), upright or sideways, every time it is put up, until
+// he leaves it. It takes every tap, so the controls could not be brought back over it: the bot's face is the way back to
+// Tavi there (built-full.ts), and it is full screen only once the face has loaded. Other kinds as before.
+const isFull = () => {
+  const it = cur();
+  if (!it) return false;
+  if (it.kind === "built") return !!onFull && fs.left !== it.id;
+  return fs.user || (sidewaysQ.matches && !fs.optOut);
+};
+let onFull: (() => void) | undefined, fullKit: typeof import("./built-full") | undefined, fullLoad: Promise<void> | undefined;
+const fullId = () => { const it = cur(); return it?.kind === "built" ? it.payload.built_id : null; };
+const SEEN = "tavi-built-seen";
+/** The chunk, fetched once: as a built page opens, or earlier while the phone is idle (below). */
+const fetchFull = () => (fullLoad ??= import("./built-full").then((m) => void (fullKit = m), () => void (fullLoad = undefined)));
 function loadFull() {
-  fullLoad ??= import("./built-full").then((m) => {
-    onFull = m.builtFull(() => { const it = cur(); return it?.kind === "built" ? it.payload.built_id : null; });
+  if (onFull) return;
+  try { localStorage.setItem(SEEN, "1"); } catch { /* a private window */ }
+  // fetched already: wired at once, so the page opens straight into full screen with no normal view first
+  if (fullKit) return void (onFull = fullKit.builtFull(fullId));
+  void fetchFull().then(() => {
+    if (onFull || !fullKit) return;
+    onFull = fullKit.builtFull(fullId);
     if (cur()?.kind === "built") updateCap();
     syncFull();
-  }, () => void (fullLoad = undefined));
+  });
 }
-function syncFull() {
+// A built page has been opened on this phone before: fetch the chunk once the app is idle, so the next one needs no wait.
+try { if (localStorage.getItem(SEEN)) "requestIdleCallback" in window ? requestIdleCallback(() => void fetchFull(), { timeout: 4000 }) : setTimeout(fetchFull, 1500); } catch { /* a private window */ }
+/** now: as the page goes up, so a built page's full screen is simply there (the caption and strip don't slide away). */
+function syncFull(now = false) {
   const on = isFull();
   app.classList.toggle("fs-built", on && cur()?.kind === "built");
   onFull?.();
   if (app.classList.contains("fs") === on) return;
+  if (now && on && cur()?.kind === "built") {
+    app.classList.add("fs-now");
+    requestAnimationFrame(() => requestAnimationFrame(() => app.classList.remove("fs-now")));
+  }
   app.classList.toggle("fs", on);
   if (!on) hideControls();
   else if (anim.state === "speaking" || anim.state === "thinking") signUpdate(); // only what's being said now, nothing stale
   else $("fsSign").classList.remove("on");
 }
 function toggleFull() {
-  if (isFull()) (fs.user = false), (fs.optOut = sidewaysQ.matches);
+  const it = cur();
+  // a built page: out stays out while it is up (and takes the other kinds' choice with it); in again by the button
+  if (it?.kind === "built") {
+    if (isFull()) (fs.left = it.id), (fs.user = false), (fs.optOut = sidewaysQ.matches);
+    else (fs.left = null), sidewaysQ.matches && (fs.optOut = false);
+  } else if (isFull()) (fs.user = false), (fs.optOut = sidewaysQ.matches);
   else if (sidewaysQ.matches) fs.optOut = false;
   else fs.user = true;
   syncFull();
@@ -726,6 +763,7 @@ function toggleFull() {
 sidewaysQ.addEventListener("change", () => {
   fs.user = false; // turned upright: the normal view; turned sideways: full screen again
   fs.optOut = false;
+  fs.left = null; // a built page: full screen again either way
   syncFull();
 });
 $("fsBtn").addEventListener("click", toggleFull);
@@ -858,9 +896,15 @@ function onItem(item: Item, open: boolean, replaces?: string) {
     updateCap();
     return reportScreen();
   }
+  if (item.kind === "built") void fetchFull(); // one is coming: its full screen ready for when it opens
   if (!open) return syncMoments();
-  // a page a bot built, put in again while it is the one up: its new copy loads in place (no second page behind it)
-  if (item.kind === "built" && cur()?.id === item.id) return onItemUpdate(item.id, item);
+  // a page a bot built, put in again while it is the one up: its new copy loads in place (no second page behind it),
+  // and it is full screen again, as whenever a bot puts it up
+  if (item.kind === "built" && cur()?.id === item.id) {
+    fs.left = null;
+    onItemUpdate(item.id, item);
+    return syncFull();
+  }
   // more results from the turn already up: another page to swipe to
   // (a shop drawing opens as its own set even after a model in the same turn: "reissue it" should show the drawing)
   // (a page a bot built opens on its own, and nothing is added beside one: it takes the swipe for itself)
@@ -1014,6 +1058,10 @@ const voiceAnim = () => table?.pebbleState() ?? (voiceState === "listening" ? "l
 const voice = createVoice(gw.id, {
   onState: (s) => {
     voiceState = s;
+    // his voice by her face (mic-meter.ts): shown once she can hear him, resting while she can't, gone with no call
+    const mic = s === "off" || s === "connecting" ? "" : s === "muted" || s === "tap" || s === "reconnecting" ? "rest" : "live";
+    if (mic) document.body.dataset.mic = mic;
+    else delete document.body.dataset.mic;
     callbar?.render();
     anim.set(voiceAnim());
     if (s === "connecting" && !teamActive()) hint("Connecting…");
@@ -1023,6 +1071,7 @@ const voice = createVoice(gw.id, {
   onHeard: (t) => (teamVoice("heard", t), table?.ownerHeard(t), t && !teamActive() && setSub(esc(`“${t}”`), "you")),
   onSaid: (t) => t && (++token, setSub(esc(t))),
   onLevel: (l) => (teamVoice("level", l), table?.liveLevel(l) ? undefined : (anim.level = l)),
+  onMicLevel: showMic,
   onEnded: (msg) => {
     teamVoice("end", "");
     anim.set("idle");
@@ -1031,6 +1080,9 @@ const voice = createVoice(gw.id, {
   onControl: message => gw.send(message),
 });
 callbar = createCallbar(voice, { on: teamActive, open: () => void teamChat() });
+// his voice: bars under the big face; a glow by the call bar's face and by the face over a built page
+$("charBtn").insertAdjacentHTML("beforeend", METER);
+for (const el of [$("charBtn").lastElementChild, document.querySelector('.callbar [data-call="face"]'), $("bfFace")]) micHost(el as HTMLElement);
 /* "Open <name>" from a Shortcut (14.3): opened with ?talk=1, start listening, or one big "Tap to talk" */
 const testing = import.meta.env.DEV || new URLSearchParams(location.search).has("test");
 let talkFlag = takeTalkFlag();

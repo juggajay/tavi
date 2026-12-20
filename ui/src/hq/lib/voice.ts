@@ -11,6 +11,10 @@
 // Stage 18.1: while a round table is on, the call's own voice is muted here (muteVoice); the table's lines are played by
 // the app. The voice service has no way to switch its voice off from the server, and its guide says required silence is
 // for the app's own playback to enforce.
+// 20 December 2026: a rising chime when the call can hear him (its data channel open, not just the answer to the
+// offer), and again when it comes back from reconnecting; a falling one whenever a call that had come online ends. His
+// own microphone has an analyser of its own (never connected to the speakers), handed out as onMicLevel, 0 to 1. The
+// chimes (call-sounds.ts) are fetched as a call starts, not with the app.
 
 import type { ClientCallControl } from "../../../../src/shared/protocol.js";
 
@@ -20,6 +24,8 @@ type Handlers = {
   onHeard: (text: string) => void;
   onSaid: (text: string) => void;
   onLevel?: (level: number) => void;
+  /** His voice, 0 to 1, as the call hears it: 0 whenever the call can't (muted, tap to talk closed, reconnecting, none). */
+  onMicLevel?: (level: number) => void;
   onEnded: (message?: string) => void;
   onControl?: (message: ClientCallControl) => void;
 };
@@ -56,6 +62,14 @@ export function createVoice(clientId: string, h: Handlers, bot?: string) {
   let audioCtx: AudioContext | null = null,
     analyser: AnalyserNode | null = null,
     buf: Float32Array<ArrayBuffer> | null = null;
+  let micSource: MediaStreamAudioSourceNode | null = null,
+    micAnalyser: AnalyserNode | null = null,
+    micBuf: Float32Array<ArrayBuffer> | null = null;
+  /** This call came online (the online chime's moment), so its end has a chime too; and when the last chime is done. */
+  let online = false,
+    chimeUntil = 0,
+    chimed: Promise<void> = Promise.resolve();
+  let sounds: Promise<{ chime: (ctx: BaseAudioContext, kind: "online" | "ended") => number } | null> | null = null;
   let lastVoice = 0,
     lastActivity = 0,
     state: VoiceState = "off";
@@ -118,12 +132,36 @@ export function createVoice(clientId: string, h: Handlers, bot?: string) {
       console.warn("analyser unavailable", e);
     }
   }
-  function readLevel() {
-    if (!analyser || !buf) return 0;
-    analyser.getFloatTimeDomainData(buf);
+  function readLevel(a = analyser, b = buf) {
+    if (!a || !b) return 0;
+    a.getFloatTimeDomainData(b);
     let sum = 0;
-    for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
-    return Math.sqrt(sum / buf.length);
+    for (let i = 0; i < b.length; i++) sum += b[i] * b[i];
+    return Math.sqrt(sum / b.length);
+  }
+  /** His microphone, measured on its own: never connected to the speakers. */
+  function hookMic(stream: MediaStream) {
+    try {
+      micSource?.disconnect();
+      micSource = audioCtx!.createMediaStreamSource(stream);
+      micAnalyser = audioCtx!.createAnalyser();
+      micAnalyser.fftSize = 1024;
+      micBuf = new Float32Array(micAnalyser.fftSize);
+      micSource.connect(micAnalyser);
+    } catch {
+      micSource = micAnalyser = null;
+    }
+  }
+  /** His voice as 0 to 1: -50 dB (a quiet room) is nothing, -20 dB (speaking to the phone) is all. */
+  function micLevel() {
+    const hearing = live === "on" && state !== "reconnecting" && (tapMode ? inputOpen : !muted);
+    const rms = hearing ? readLevel(micAnalyser, micBuf) : 0;
+    return rms > 0 ? Math.min(1, Math.max(0, (20 * Math.log10(rms) + 50) / 30)) : 0;
+  }
+  function sound(kind: "online" | "ended") {
+    const ctx = audioCtx;
+    if (!soundOn || !ctx || !sounds) return;
+    chimed = sounds.then(m => { if (m) chimeUntil = Math.max(chimeUntil, m.chime(ctx, kind)); });
   }
   function waitIce(conn: RTCPeerConnection) {
     if (conn.iceGatheringState === "complete") return Promise.resolve();
@@ -157,24 +195,6 @@ export function createVoice(clientId: string, h: Handlers, bot?: string) {
       });
     });
   }
-  /** Two soft rising notes: the call is up and listening, so there is no need to say "hello" to find out. */
-  function readyTone() {
-    if (!soundOn || !audioCtx) return;
-    try {
-      const t = audioCtx.currentTime,
-        osc = audioCtx.createOscillator(),
-        gain = audioCtx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(660, t);
-      osc.frequency.setValueAtTime(880, t + 0.09);
-      gain.gain.setValueAtTime(0.0001, t);
-      gain.gain.exponentialRampToValueAtTime(0.06, t + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
-      osc.connect(gain).connect(audioCtx.destination);
-      osc.start(t);
-      osc.stop(t + 0.22);
-    } catch {}
-  }
 
   async function start(options: { firstTurn?: boolean } = {}) {
     if (live !== "off") return;
@@ -196,10 +216,12 @@ export function createVoice(clientId: string, h: Handlers, bot?: string) {
       const micRequest = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       audioCtx = audioCtx || new AudioContext();
       audioCtx.resume().catch(() => {});
+      sounds ??= import("../../shared/call-sounds.js").catch(() => null);
       const stream = await micRequest;
       if (attempt !== generation) { stream.getTracks().forEach(track => track.stop()); return; }
       mic = stream;
       applyMic();
+      hookMic(stream);
       const micMs = Math.round(performance.now() - began);
       pc = new RTCPeerConnection();
       pc.addEventListener("track", (e) => {
@@ -226,6 +248,8 @@ export function createVoice(clientId: string, h: Handlers, bot?: string) {
         } else if (pc.connectionState === "connected" && state === "reconnecting") {
           clearTimeout(reconnectTimer);
           set(playback ? "speaking" : brainBusy && !stopped ? "thinking" : resting());
+          // back: it can hear him again (not over a round table's lines, which play through this same sound)
+          if (online && !voiceOff) sound("online");
         }
       });
       const offer = await pc.createOffer();
@@ -239,7 +263,8 @@ export function createVoice(clientId: string, h: Handlers, bot?: string) {
       if (attempt !== generation || !pc) return;
       session = typeof data.session?.id === "string" ? data.session.id : "";
       await pc.setRemoteDescription({ type: "answer", sdp: data.transport.sdp });
-      await linkUp(pc, dc);
+      const channel = dc;
+      await linkUp(pc, channel);
       if (attempt !== generation || !pc) return;
       live = "on";
       muted = false;
@@ -250,7 +275,12 @@ export function createVoice(clientId: string, h: Handlers, bot?: string) {
       if (tapMode && inputOpen) { clearEmpty(); emptyTimer = setTimeout(() => closeInput(), 8000); }
       document.dispatchEvent(new Event("call-input"));
       set(resting());
-      readyTone();
+      // The chime says "I can hear you now": the call's data channel is open, so the link that carries his voice is up
+      // (it opens over the same secure link as the sound). Not when the server's answer came back, which is a second or
+      // two earlier; and if the four-second wait above ran out first, the chime waits for the channel to open.
+      const hearing = () => { if (attempt !== generation || online) return; online = true; sound("online"); };
+      if (channel.readyState === "open") hearing();
+      else channel.addEventListener("open", hearing);
       try {
         wake = await (navigator as Navigator & { wakeLock?: { request(t: "screen"): Promise<{ release: () => Promise<void> }> } }).wakeLock?.request("screen") ?? null;
       } catch {}
@@ -278,7 +308,14 @@ export function createVoice(clientId: string, h: Handlers, bot?: string) {
     remoteAudio.srcObject = null;
     pc = dc = mic = null;
     analyser = null;
+    try { micSource?.disconnect(); } catch {}
+    micSource = micAnalyser = null;
     h.onLevel?.(0);
+    h.onMicLevel?.(0);
+    // a call that had come online ends, whatever ended it: the falling chime (a round table, if one was on, is hushed
+    // as the call ends just below, so the two never play over each other)
+    if (online) sound("ended");
+    online = false;
     // (naming its own call: if another start has already replaced it, the call now live is left alone)
     if (live !== "off") fetch("/api/session/close", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(session ? { session } : {}) }).catch(() => {});
     live = "off";
@@ -339,6 +376,7 @@ export function createVoice(clientId: string, h: Handlers, bot?: string) {
   // Speaking detection, mouth level and idle hang-up
   const levelTimer = setInterval(() => {
     if (live !== "on") return;
+    h.onMicLevel?.(micLevel());
     if (state === "reconnecting") { h.onLevel?.(0); return; }
     const lvl = voiceOff || stopped ? 0 : readLevel();
     h.onLevel?.(lvl);
@@ -437,7 +475,13 @@ export function createVoice(clientId: string, h: Handlers, bot?: string) {
       clearInterval(levelTimer);
       document.removeEventListener("visibilitychange", visibleAgain);
       document.removeEventListener("call-playback", externalPlayback);
-      void audioCtx?.close();
+      // (the sound is kept until the ending chime has played)
+      const ctx = audioCtx;
+      void chimed.then(() => {
+        const left = ctx ? chimeUntil - ctx.currentTime : 0;
+        if (left > 0) setTimeout(() => void ctx?.close(), left * 1000 + 50);
+        else void ctx?.close();
+      });
     },
     /** The brain finished (or failed) a turn the voice handed it. */
     brainDone() {

@@ -195,12 +195,19 @@ type WorkRow = { id: string; source: string; status: string; progress: string | 
 const parse = <T>(s: string | null): T => (s ? (JSON.parse(s) as T) : ({} as T));
 const minsAgo = (iso: string, now: number) => Math.max(0, Math.round((now - Date.parse(iso)) / 60_000));
 
-/** Lines for the Context: work running now, and work finished in the last three hours (its result and notes). */
-export function workLines(now = Date.now(), bot?: string): string[] {
+function workRows(now: number) {
   const live = db.prepare("SELECT id, source, status, progress, summary, result, created_at, updated_at FROM jobs WHERE kind = 'task' AND status IN ('running','queued') ORDER BY created_at").all() as WorkRow[];
   const done = db
     .prepare("SELECT id, source, status, progress, summary, result, created_at, updated_at FROM jobs WHERE kind = 'task' AND status IN ('done','failed','cancelled') AND updated_at >= ? ORDER BY updated_at DESC LIMIT 3")
     .all(new Date(now - 3 * 3600_000).toISOString()) as WorkRow[];
+  return { live, done };
+}
+const doneHow = (j: WorkRow, r: { limit?: string }) => j.status === "done" ? (r.limit ? "stopped at its limit" : "done") : j.status === "cancelled" ? "stopped" : "failed";
+const found = (r: { spoken?: string; notes?: string }) => `${(r.spoken ?? "").slice(0, 500)}${r.notes ? ` Facts: ${r.notes.slice(0, 1200)}` : ""}`;
+
+/** Lines for the Context: work running now, and work finished in the last three hours (its result and notes). */
+export function workLines(now = Date.now(), bot?: string): string[] {
+  const { live, done } = workRows(now);
   const out: string[] = [];
   // In the bot team each bot is told only about its own work (see jobBot).
   if (bot !== undefined) { for (const list of [live, done]) for (let i = list.length - 1; i >= 0; i--) if (jobBot(list[i].id) !== bot) list.splice(i, 1); }
@@ -215,8 +222,34 @@ export function workLines(now = Date.now(), bot?: string): string[] {
     out.push("Work finished lately (what it found is yours now; carry on from it):");
     for (const j of done) {
       const r = parse<{ spoken?: string; notes?: string; limit?: string }>(j.result);
-      const how = j.status === "done" ? (r.limit ? "stopped at its limit" : "done") : j.status === "cancelled" ? "stopped" : "failed";
-      out.push(`- [${j.id}] ${j.source} (${how}, ${minsAgo(j.updated_at, now)} min ago): ${(r.spoken ?? "").slice(0, 500)}${r.notes ? ` Facts: ${r.notes.slice(0, 1200)}` : ""}`);
+      out.push(`- [${j.id}] ${j.source} (${doneHow(j, r)}, ${minsAgo(j.updated_at, now)} min ago): ${found(r)}`);
+    }
+  }
+  return out;
+}
+
+/**
+ * For the lead bot (the bot team, v3): the other bots' work, running and finished lately, each with the bot doing it.
+ * The lead can see and present all the team's work and says whose it is (engines/standing.ts). Until 20 December it saw
+ * that only in the gateway's second copy of the Context, made for no bot and so listing every bot's work as "yours";
+ * that copy is no longer sent, and a specialist no longer sees other bots' work at all. name: a bot's name, or nothing for
+ * one no longer on the team (its work is left out).
+ */
+export function teamWorkLines(now: number, lead: string, name: (bot: string) => string | undefined): string[] {
+  const { live, done } = workRows(now);
+  const whose = (j: WorkRow) => { const bot = jobBot(j.id); return bot && bot !== lead ? name(bot) : undefined; };
+  const out: string[] = [];
+  const running = live.flatMap((j) => { const who = whose(j); return who ? [{ j, who }] : []; });
+  if (running.length) {
+    out.push("Other bots' work in progress (theirs, not yours: you can tell him how it is going and whose it is; only the bot doing it can add to it, hurry it or stop it):");
+    for (const { j, who } of running) out.push(`- [${j.id}] ${who}: ${j.source}: ${j.status === "queued" ? "waiting its turn" : `started ${minsAgo(j.created_at, now)} min ago; now: ${j.progress ?? "getting started"}`}`);
+  }
+  const ended = done.flatMap((j) => { const who = whose(j); return who ? [{ j, who }] : []; });
+  if (ended.length) {
+    out.push("Other bots' work finished lately (theirs: say whose when you pass it on):");
+    for (const { j, who } of ended) {
+      const r = parse<{ spoken?: string; notes?: string; limit?: string }>(j.result);
+      out.push(`- [${j.id}] ${who}: ${j.source} (${doneHow(j, r)}, ${minsAgo(j.updated_at, now)} min ago): ${found(r)}`);
     }
   }
   return out;

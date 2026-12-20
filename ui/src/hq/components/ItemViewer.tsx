@@ -5,7 +5,7 @@ import { pageView, updatePageView } from "../../shared/items/page";
 import { homeView } from "../../shared/items/home-load";
 import { checksView } from "../../shared/items/body-load";
 import { loginsView } from "../../shared/items/logins-load";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPicks, pickWords, type PickChange } from "../../phone/picks";
 import type { Item, ScreenPick, SheetPayload } from "../../../../src/shared/protocol";
 import { SheetViewer, type Zoomable } from "../../shared/sheet-viewer/viewer";
@@ -17,6 +17,8 @@ import { pictureViewer, refViewer } from "../../shared/items/describe";
 import { builtFrame, type BuiltFrame } from "../../shared/items/built";
 import { floatingFace, type FloatingFace } from "../../shared/items/built-face";
 import { BotAvatarFor } from "../avatar/BotAvatarFor";
+import { micHost } from "../../shared/mic-meter";
+import { botColour, micState } from "../lib/mic";
 import { fixtureMode, drawingUrl, fixtureItems } from "../dev/fixtures";
 import { set, sendSocket, reportError, useStore, openHealth } from "../store";
 import { oldRequest } from "../lib/api";
@@ -310,6 +312,8 @@ function BuiltFace({ id, talk, pane, onTap }: { id: string; talk: boolean; pane:
     return () => { f.destroy(); floating.current = null; };
   }, [id]);
   useEffect(() => { floating.current?.place(); }, [talk, call]);
+  // his voice: a soft glow around the face while she can hear him (shared/mic-meter.ts, built-full.css)
+  useEffect(() => (call && face.current ? micHost(face.current) : undefined), [!!call]);
   // the newest answer when full screen began is read; any newer one is not, until full screen is left
   const newest = useMemo(() => [...(rows ?? [])].reverse().find(r => r.body.kind === "message" && r.body.from === "bot" && !r.body.streaming), [rows]);
   const key = newest ? `${newest.generation}:${newest.seq}` : "";
@@ -324,7 +328,7 @@ function BuiltFace({ id, talk, pane, onTap }: { id: string; talk: boolean; pane:
     return () => clearTimeout(t);
   }, [key]);
   const name = bot?.name ?? "Tavi";
-  return <button ref={face} type="button" className="built-face" aria-label={`${name}${call ? `, on a call: ${callWord(call.state)}` : ""}${unread ? ", new reply" : ""}`} aria-expanded={talk} data-call={call ? call.state.toLowerCase() : "off"} data-unread={unread}>
+  return <button ref={face} type="button" className="built-face" aria-label={`${name}${call ? `, on a call: ${callWord(call.state)}` : ""}${unread ? ", new reply" : ""}`} aria-expanded={talk} data-call={call ? call.state.toLowerCase() : "off"} data-mic={micState(call?.state)} data-unread={unread} style={bot ? { "--mic-colour": botColour(bot) } as CSSProperties : undefined}>
     {bot ? <BotAvatarFor bot={bot} size={34} /> : <Icon name="users" size={20} />}<i className="built-face__dot" aria-hidden="true" /><span className={"built-face__said" + (said ? " is-on" : "")} aria-live="polite">{said}</span>
   </button>;
 }

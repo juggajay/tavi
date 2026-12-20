@@ -26,3 +26,9 @@ body.call-open .team-panel.team-full{max-height:none}
 body.call-open:has(.pad){--call-room:calc(60px + env(safe-area-inset-bottom,0px))}
 body:has(.pad) .callbar{min-height:60px;padding-top:6px;padding-bottom:calc(6px + env(safe-area-inset-bottom,0px))}
 body:has(.pad) .callbar[data-state=speaking] [data-call=stop]{min-height:46px}
+/* his voice (20 December 2026, mic-meter.ts): a soft glow in the bot's colour behind the call bar's face, swelling with
+   his voice. Only while her big face is out of sight (a page pulled up, a sheet over it): there the bars under it show. */
+.callbar [data-call=face]{position:relative}
+.callbar [data-call=face]::before{content:"";position:absolute;z-index:-1;left:50%;top:52%;width:52px;height:52px;margin:-26px 0 0 -26px;border-radius:50%;background:radial-gradient(closest-side,color-mix(in srgb,var(--pebble-2) 62%,transparent) 30%,color-mix(in srgb,var(--pebble-2) 30%,transparent) 62%,transparent);opacity:0;transform:scale(.6);transition:transform .14s cubic-bezier(.3,.7,.4,1),opacity .25s ease;pointer-events:none}
+body[data-mic=live]:has(#app.pulled:not(.fs-built),#app.team-sheet) .callbar [data-call=face]::before{opacity:calc(.2 + var(--mic) * .8);transform:scale(calc(.7 + var(--mic) * .45))}
+@media (prefers-reduced-motion:reduce){.callbar [data-call=face]::before{transition:none}body[data-mic=live]:has(#app.pulled:not(.fs-built),#app.team-sheet) .callbar [data-call=face]::before{opacity:.45;transform:scale(.86)}}

@@ -13,7 +13,7 @@ import { folderSummaries, getDoc, recentPictures, type DocRow } from "../files/l
 import { listPaired, spokenName } from "../remote/computers.js";
 import { foldersOf, isConnected } from "../remote/hub.js";
 import { brainLine } from "../brainlink/boot.js";
-import { workLines } from "./tasks.js";
+import { teamWorkLines, workLines } from "./tasks.js";
 import { getItem, recentItems } from "../store/items.js";
 import { madeFileBot, makerLine, makerName, mayUseFile, mayUseItem } from "../hq/ownership.js";
 import { newTurn, type TurnInfo } from "./turn.js";
@@ -76,7 +76,7 @@ export function picturesLines(now = Date.now(), turn?: TurnInfo): string[] {
 /** onScreen: what the asking v2 app shows right now (gateway/surface.ts; null = nothing up), so "that one" makes sense.
  * Left out (undefined) when the asker can't report it: the original phone page, routines. */
 /** background: a routine or follow-up check with nobody listening (no held writes, no getting-to-know-you notes). */
-export function buildContext(request = "", onScreen?: string | null, opts: { background?: boolean; bot?: string; given_items?: string[] } = {}): string {
+export function buildContext(request = "", onScreen?: string | null, opts: { background?: boolean; bot?: string; given_items?: string[]; team?: (bot: string) => string | undefined } = {}): string {
   const turn = newTurn({ bot: opts.bot, given_items: opts.given_items });
   if (opts.bot && onScreen) {
     const id = /\bitem (itm_[a-z0-9]+)\]/.exec(onScreen)?.[1];
@@ -113,6 +113,8 @@ export function buildContext(request = "", onScreen?: string | null, opts: { bac
   if (!opts.background) {
     try {
       lines.push(...workLines(Date.now(), opts.bot));
+      // (the lead also sees the other bots' work, with whose it is: tasks.ts teamWorkLines)
+      if (opts.bot && opts.team) lines.push(...teamWorkLines(Date.now(), opts.bot, opts.team));
     } catch {}
   }
   // What makes it "just know": things related to this request, found without being asked, and what happened lately.

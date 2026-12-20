@@ -7,7 +7,7 @@ import { BOT_ID, ENGINE_SILENCE_MS, PORTS, type Bot, type Engine, type EngineCho
 import { EngineParser } from "./parser.js";
 import { SessionParser } from "./session-parser.js";
 import { Sessions, sessionMarks } from "./sessions.js";
-import { forSession, forgetSession, noteSeen, turnInput } from "./turn-words.js";
+import { callCounter, forSession, forgetSession, noteSeen, noteUnfinished, turnInput, type TurnCount } from "./turn-words.js";
 import { guideSession } from "./guides.js";
 import { defersTools, toolsListing } from "../toolbox/core.js";
 import { dropJobAllows, engineQuestion, ENGINE_WAIT_SECONDS } from "./approvals.js";
@@ -65,13 +65,16 @@ type Ready = Awaited<ReturnType<Engine["ready"]>>;
  */
 const PLUGINS_OFF = ["plugins:", '  disabled: ["hermes-mobile-app-connector", "google", "qqbot", "weixin"]', "  auto_update_check_hours: 0", "  auto_apply: false"];
 const FETCH_OFF = ["security:", "  allow_lazy_installs: false", "telemetry:", "  shared_metrics:", "    enabled: false", "model_catalog:", "  enabled: false"];
-/** One compression block. prepare_ahead and codex_responses_native false, as in 0.23.5 (1.0.3: true and "auto": a summary
- *  written ahead in the background, and OpenAI's own shortening on the ChatGPT route instead of the engine's summary).
+/** One compression block. prepare_ahead true, the engine's own default since 1.0.3: near the trigger the next summary is
+ *  written in the background, so a turn that reaches the trigger takes the finished summary instead of stopping a minute
+ *  or two to write one (20 December 2026: on a call, each new thing he said stopped the summary and the next turn began
+ *  it again, so the bot never answered). codex_responses_native false, as in 0.23.5 (1.0.3: "auto", OpenAI's own
+ *  shortening on the ChatGPT route instead of the engine's summary).
  *  threshold_tokens only when engine.summarise_at_tokens is set: the engine summarises a long conversation at the lower of
  *  its own share of the model's window and this. */
 function compressionLines(): string[] {
   const at = getSettings()["engine.summarise_at_tokens"];
-  return ["compression:", "  prepare_ahead: false", "  codex_responses_native: false", ...(at === null ? [] : [`  threshold_tokens: ${at}`])];
+  return ["compression:", "  prepare_ahead: true", "  codex_responses_native: false", ...(at === null ? [] : [`  threshold_tokens: ${at}`])];
 }
 /** The card-number check's place in each computer bot's engine settings. Only calls that can type into or send from the
  *  bot's browser or terminal; never the login vault (it fills saved logins by handle, with no number in the call). */
@@ -625,6 +628,8 @@ export class HermesEngine implements Engine {
     const receiveQuestion = (value: Parameters<typeof engineQuestion>[3]) => engineQuestion(bot, work ? "work" : "chat", run!, value, () => this.allowed() && !signal.aborted,
       choice => this.answerQuestion(base, headers, run!, value.id, choice), on, text => this.steerRun(base, headers, run!, text));
     let stopping: Promise<unknown> | undefined;
+    // A turn the session was sent that did not finish is allowed for in its next turn's count (turn-words.ts).
+    let sentTo: { session: string; words: ReturnType<typeof forSession>; size: number } | undefined, calls = callCounter(), finished = false;
     const stop = () => {
       if (run) stopping ??= fetch(base + `/v1/runs/${encodeURIComponent(run)}/stop`, { method: "POST", redirect: "error", headers, signal: AbortSignal.timeout(this.options.requestTimeoutMs ?? 10000) }).then(r => r.body?.cancel()).catch(() => {});
     };
@@ -657,17 +662,19 @@ export class HermesEngine implements Engine {
       turn: while (true) {
         let response: Response | undefined;
         // The instructions are the standing words alone, the same on every turn; the turn's own words go ahead of its
-        // message, with the recent conversation cut to what this session has not seen (turn-words.ts).
+        // message, with the recent conversation cut to what this session has not seen and the Context to the sections
+        // that changed since it was given them (turn-words.ts).
         let words: ReturnType<typeof forSession> | undefined;
         for (let attempt = 0, tries = 1; attempt < 2; attempt++) {
-          words = forSession(record.session, input.instructions, input.recent);
+          words = forSession(record.session, input.instructions, input.recent, { context: input.context, message: input.text, pictures: input.images?.length ?? 0 });
           guideSession(bot.id, work ? "work" : "chat", record.session);
+          const ahead = turnLines(bot) + words.words + sessions.carry(record);
           response = await call(`/api/sessions/${encodeURIComponent(record.session)}/chat/stream`, "POST", {
             model: input.choice.model, provider: input.choice.provider, model_options: { reasoning_effort: input.choice.effort || "medium" },
-            input: turnInput(turnLines(bot) + words.words + sessions.carry(record), input.text, input.images),
+            input: turnInput(ahead, input.text, input.images),
             instructions: hermesStanding(bot, true),
           }, true);
-          if (response.ok) break;
+          if (response.ok) { sentTo = { session: record.session, words, size: ahead.length + input.text.length }; break; }
           const message = await response.text();
           // the engine is finishing other work: the same turn again, shortly, a few times
           if (drainingAnswer(response.status, message) && tries < DRAIN_TRIES) {
@@ -682,11 +689,13 @@ export class HermesEngine implements Engine {
           return failure(message + hint, response.status, this.clock());
         }
         if (!response?.ok || !response.body) return engineDown();
+        const first = record.carried === 0;
         record.carried = 1; sessions.save(record);
         reader = response.body.getReader();
         const parser = new SessionParser(record.session, input.choice, this.clock());
         // (anything passed on or asked: a refusal after it is this turn's own, and the turn is never sent again)
-        let shown = false, answer: string | undefined;
+        let shown = false, answer: string | undefined, count: Omit<TurnCount, "calls"> | undefined;
+        calls = callCounter();
         while (true) {
           const { value, done } = await reader.read();
           // (the engine put the words in a queue behind a turn still winding down: it is not down, and saying so helps nobody)
@@ -722,12 +731,17 @@ export class HermesEngine implements Engine {
               record = await create();
               audit("system", "engine.lost_turn", refused ?? null, { bot: bot.id, lane: work ? "work" : "chat", from, to: record.session, cancelled });
               continue turn;
-            } else { shown = true; if (event.type === "done") answer = event.text; on(event); }
+            } else {
+              shown = true; calls.event(event);
+              if (event.type === "done") answer = event.text;
+              if (event.type === "usage") count = { input: event.input, output: event.output, ...(event.cached !== undefined ? { cached: event.cached } : {}) };
+              on(event);
+            }
           }
           if (parser.terminal) {
             // (a conversation the engine moved on to a continuation is assumed to know nothing: its next turn has it all)
             if (parser.session !== record.session) { forgetSession(record.session); record.session = parser.session; sessions.save(record); }
-            else if (answer !== undefined && words) noteSeen(record.session, words.recent, words.sent, answer);
+            else if (answer !== undefined && words) { noteSeen(record.session, words, answer, count && { ...count, calls: calls.calls, first }); finished = true; }
             if (parser.odd.length) audit("system", "engine.unexpected", run ?? null, { bot: bot.id, seen: parser.odd });
             return;
           }
@@ -739,6 +753,7 @@ export class HermesEngine implements Engine {
       return engineDown();
     } finally {
       timer.close(); signal.removeEventListener("abort", abort); off?.(); clearLiveRun(bot.id, steering);
+      if (sentTo && !finished) noteUnfinished(sentTo.session, sentTo.words, sentTo.size, calls.calls);
       if (!this.allowed()) await question?.safety();
       question?.close(signal.aborted || !this.allowed() ? "The turn was stopped." : "The turn has ended.");
       if (controller.signal.aborted) stop();

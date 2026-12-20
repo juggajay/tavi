@@ -33,3 +33,8 @@ html.built-talk .chat > .voice-call-bar{box-shadow:var(--shadow-popover)}
 .built-face__said{position:absolute;top:50%;right:calc(100% + 10px);width:max-content;max-width:min(420px,60vw);padding:9px 14px;border-radius:14px;background:var(--raised);box-shadow:0 0 0 1px var(--line),var(--shadow-popover);color:var(--ink);font:500 13.5px/1.3 var(--f-ui,system-ui);text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transform:translateY(-50%);visibility:hidden;opacity:0;pointer-events:none;transition:opacity .2s}
 .built-face[data-side="l"] .built-face__said{right:auto;left:calc(100% + 10px)}
 .built-face__said.is-on{visibility:visible;opacity:1}
+/* his voice (20 December 2026, shared/mic-meter.ts): while she can hear him, a soft glow in her colour hugs the face and
+   swells with his voice; faint while he is quiet, none when muted */
+.built-face[data-mic=live]{box-shadow:0 0 0 2px var(--ok,#2f8f5b),0 0 calc(7px + var(--mic) * 14px) calc(var(--mic) * 5px) color-mix(in srgb,var(--mic-colour,var(--accent)) 55%,transparent),0 8px 22px -8px rgba(0,0,0,.35);transition:box-shadow .14s cubic-bezier(.3,.7,.4,1)}
+.built-face[data-mic=live].is-settling{transition:transform .3s cubic-bezier(.2,.8,.2,1),box-shadow .14s cubic-bezier(.3,.7,.4,1)}
+@media (prefers-reduced-motion:reduce){.built-face[data-mic=live]{box-shadow:0 0 0 2px var(--ok,#2f8f5b),0 0 8px 1px color-mix(in srgb,var(--mic-colour,var(--accent)) 60%,transparent),0 8px 22px -8px rgba(0,0,0,.35);transition:none}}

@@ -1,4 +1,6 @@
-// A page a bot built, full screen on the phone (19 December 2026). Loaded when such a page opens, never with the app.
+// A page a bot built, full screen on the phone (19 December 2026). Loaded when such a page opens, never with the app
+// (fetched while the phone is idle once one has been opened on it). Since 20 December such a page opens full screen by
+// itself (main.ts isFull).
 //
 // The page takes every touch on it, so in full screen the one way to Tavi is Tavi's own: the bot's face (#bfFace, in
 // the app's markup so the moving bot is drawn there too), above the frame in Tavi's page. A tap brings up the talk strip
@@ -42,6 +44,10 @@ export function builtFull(builtId: () => string | null) {
   };
   strip.append(button("bf-leave", "Leave full screen", $("fscExit")), button("bf-close", "Close", $("capClose")));
 
+  // A touch on the face is taken as it ends (built-face.ts). The click a touch makes after that would land on whatever
+  // has come up under the finger by then: the strip's call button or Close, with the face low at a side. So a touch on
+  // the face makes no click (the keyboard's still does).
+  face.addEventListener("touchend", (e) => e.cancelable && e.preventDefault(), { passive: false });
   const talking = () => app.classList.contains("fs-talk");
   const f = floatingFace({
     face,

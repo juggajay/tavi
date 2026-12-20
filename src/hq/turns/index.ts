@@ -5,6 +5,7 @@ import type { Bot, Engine, EngineChoice, EngineEvent, FailReason, Live, Row, Row
 import type { Origin } from "../../shared/protocol.js";
 import { appendRow, dropRow, rewriteRow, rowsOf, type DroppedRow, type RowOptions } from "../rows.js";
 import { buildContext } from "../../brain/context.js";
+import { getBot } from "../bots.js";
 import { progressLabel } from "../../brain/brain.js";
 import { AsWritten, cleanSpoken, stripOpening, shortenSpoken } from "../../brain/spoken.js";
 import { SPOKEN_AFTER_HANDOVER } from "../../brain/rules.js";
@@ -431,9 +432,10 @@ export class TurnQueues extends EventEmitter<Events> {
     return { ok, text, spoken, ...(failed ? { failed } : {}) };
   }
   private instructions(job: Job) { return this.turnWords(job).text; }
-  /** The turn's own words, and the recent conversation in them line by line with the rows they came from (an engine that
-   *  keeps the conversation gives a session only the lines it has not seen: engines/turn-words.ts). */
-  private turnWords(job: Job): { text: string; recent: NonNullable<TurnInput["recent"]> } {
+  /** The turn's own words, with the recent conversation in them line by line with the rows they came from, and the
+   *  Context block as written in them (an engine that keeps the conversation gives a session only the lines it has not
+   *  seen and the Context sections that changed: engines/turn-words.ts). */
+  private turnWords(job: Job): { text: string; recent: NonNullable<TurnInput["recent"]>; context: string } {
     const a = job.ask;
     const how = a.background || a.via === "routine" ? "This is a routine with nobody listening."
       : a.from === "system" ? "This is a system update about this bot's work."
@@ -444,8 +446,11 @@ export class TurnQueues extends EventEmitter<Events> {
     const recent = a.question !== undefined ? messages.slice(-17) : messages.filter(r => r.seq !== job.contextSeq).slice(-16);
     const rows = recent.map((r) => ({ seq: r.seq, line: r.body.kind === "message" ? `${r.body.who ?? r.body.from}: ${[r.body.text, photoWords(r.body.photos)].filter(Boolean).join(" ")}` : "" }));
     const block = `Recent conversation:\n${rows.map((r) => r.line).join("\n")}`;
+    // (the lead sees the other bots' work too, each with its bot: brain/tasks.ts teamWorkLines)
+    const team = job.bot.lead ? (id: string) => getBot(id)?.name : undefined;
+    const context = `Context:\n${buildContext(askWords(a), a.onScreen, { background: a.background || a.via === "routine", bot: job.bot.id, given_items: a.given_items, team })}`;
     const text = [
-      `Context:\n${buildContext(askWords(a), a.onScreen, { background: a.background || a.via === "routine", bot: job.bot.id, given_items: a.given_items })}`,
+      context,
       `You are ${job.bot.name}, one of the owner's team of bots. Your role: ${job.bot.role}.`,
       how,
       block,
@@ -456,7 +461,7 @@ export class TurnQueues extends EventEmitter<Events> {
       ...(a.question !== undefined ? [a.question] : []),
     ].join("\n\n");
     // (his own message is this turn's input: with a question, the line that asks is in the recent words instead)
-    return { text, recent: { block, rows, ...(a.question === undefined && job.contextSeq ? { own: job.contextSeq } : {}) } };
+    return { text, context, recent: { block, rows, ...(a.question === undefined && job.contextSeq ? { own: job.contextSeq } : {}) } };
   }
   quietInstructions(bot: Bot, text: string) {
     return this.instructions({ id: "quiet", bot, hops: 0, rows: { test: true }, ask: {
@@ -560,7 +565,7 @@ export class TurnQueues extends EventEmitter<Events> {
       }
     };
     try {
-      const { text: instructions, recent } = this.turnWords(job);
+      const { text: instructions, recent, context } = this.turnWords(job);
       const engine = level === "walled" ? this.deps.chatOnlyEngine() : this.deps.engineFor(bot);
       noteRequester(job.id, (!ask.from || ask.from === "owner") && ["typed", "voice", "siri"].includes(ask.via), !!ask.byApp);
       // His own line in his conversation with the bot (typed, spoken or Siri; not a routine, a quiet look, a question
@@ -581,7 +586,7 @@ export class TurnQueues extends EventEmitter<Events> {
       const images = sent?.images.length ? [...(ask.images ?? []), ...sent.images] : ask.images;
       // His photos that travel with this message (his spoken words too) are shown with it in his conversation.
       if (sent?.photos?.length) this.showPhotos(job, sent.photos);
-      if (!active.abort.signal.aborted) await engine.run(bot, { text: askWords(ask), images, instructions: sent?.images.length ? `${instructions}\n\n${sent.words}` : instructions, recent, conversation, choice: turnChoice(bot, { own, deeper }), ...(own ? { own: true } : {}), ...(deeper ? { deeper: true } : {}), ...(ask.via === "voice" && !ask.background && (!ask.from || ask.from === "owner") ? { call: true } : {}) }, event, active.abort.signal);
+      if (!active.abort.signal.aborted) await engine.run(bot, { text: askWords(ask), images, instructions: sent?.images.length ? `${instructions}\n\n${sent.words}` : instructions, recent, context, conversation, choice: turnChoice(bot, { own, deeper }), ...(own ? { own: true } : {}), ...(deeper ? { deeper: true } : {}), ...(ask.via === "voice" && !ask.background && (!ask.from || ask.from === "owner") ? { call: true } : {}) }, event, active.abort.signal);
       if (sent?.ids.length && (terminal as { type?: string } | undefined)?.type === "done") this.deps.picturesGiven?.(conversation, sent.ids);
       if (active.abort.signal.aborted) terminal = { type: "failed", reason: "stopped", message: "" };
       terminal ??= { type: "failed", reason: "engine_down", message: "" };

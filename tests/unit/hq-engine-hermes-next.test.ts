@@ -27,7 +27,7 @@ import { checkBox } from "../../scripts/setup/box.mjs";
 fakeAccountProtection();
 const ENGINE_OWN = 'plugins:\n  disabled: ["hermes-mobile-app-connector", "google", "qqbot", "weixin"]\n  auto_update_check_hours: 0\n  auto_apply: false\n' +
   "security:\n  allow_lazy_installs: false\ntelemetry:\n  shared_metrics:\n    enabled: false\nmodel_catalog:\n  enabled: false\n";
-const COMPRESSION = "compression:\n  prepare_ahead: false\n  codex_responses_native: false\n";
+const COMPRESSION = "compression:\n  prepare_ahead: true\n  codex_responses_native: false\n";
 const bot = createBot({ id: "pip", name: "Pip", fallbacks: [DEFAULT_CHOICES.openai] });
 const servers = { calc: { url: "http://172.22.160.1:3090/mcp/pip/calc", headers: { Authorization: "Bearer made-up" }, timeout: 600, connect_timeout: 30 } };
 const withComputer: Bot = { ...bot, computer: true, box: { user: "bot-pip", display: 1, vncPort: 5911, cdpPort: 9211 } };

@@ -5,7 +5,8 @@
 // second time. A typical typed turn and a typical call turn, after a made-up conversation of eight exchanges and one
 // piece of work running: each block once, and the sizes printed for the notes. No real call or model.
 // What a step's instructions came to here, before the fixed standing words the engine adds: a typed turn 5,249
-// characters before, 3,684 after; a call turn 7,692 before, 5,811 after (11 December 2026).
+// characters before, 3,684 after; a call turn 7,692 before, 5,811 after (11 December 2026). Since 20 December a call turn
+// no longer carries the request's own Context and the quote of his words (gateway/server.ts teamDetails).
 import "../isolate.js";
 import assert from "node:assert/strict";
 import { mock } from "node:test";
@@ -82,7 +83,10 @@ try {
     assert.ok(!text.includes(RECENT), `${name}: never a bare placeholder`);
   }
   assert.equal(count(call, SPOKEN_AFTER_HANDOVER), 1, "call: the rule for answers read aloud once");
-  assert.ok(call.includes(`The user said (by voice, transcribed, may contain errors): "Did Mara say four is okay"`), "call: what he said is still there");
+  // (since 20 December the request's Context and the quote of his words are not given again: his words are the message)
+  for (const [name, text] of [["typed", typed], ["call", call]] as const) assert.equal(count(text, "Context:\nNow: "), 1, `${name}: the Context once`);
+  assert.ok(!call.includes("The user said (by voice"), "call: no quote of his words in the details");
+  assert.equal(inputs.at(-1)!.text, "Did Mara say four is okay", "call: what he said is the message");
   console.log("hq-context-once: the recent conversation, the current work and the spoken-answer rule go once a step");
   failed = false;
 } catch (error) {

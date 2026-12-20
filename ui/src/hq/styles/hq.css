@@ -59,6 +59,9 @@ textarea { width:100%; min-height:90px; resize:vertical; border:1px solid var(--
 .composer__cta:disabled { opacity:.4; }
 .voice-call-bar { margin:0 16px 10px; padding:10px 14px; border:1px solid var(--line); border-radius:14px; background:var(--raised); display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .voice-call-bar .btn { margin-left:auto; }
+/* her face, and his voice beside it (20 December 2026, shared/mic-meter.css): the bars, small, in her colour */
+.voice-call-bar__face { display:inline-flex; flex:none; }
+.voice-call-bar .mic-meter { --bar-w:3px; --bar-h:18px; --bar-gap:3px; flex:none; margin-left:-3px; }
 .safety-anchor { position:relative; }
 .safety-button { height:34px; border:1px solid var(--line); }
 .safety-popover { position:absolute; right:0; top:42px; width:360px; max-height:calc(100dvh - 66px); overflow-y:auto; padding:14px; display:flex; flex-direction:column; gap:10px; border:1px solid var(--line); background:var(--raised); border-radius:18px; box-shadow:var(--shadow-popover); }
