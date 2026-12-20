@@ -50,12 +50,28 @@ Run `node --version`, `npm --version` and `python3 --version`, and build with wh
 Install no system programs; a library a project needs goes inside its own folder (`python3 -m venv .venv`, or
 `npm install`).
 
-## 5. Brief your helper
+## 5. Decide the look
+
+A page that works but looks like a default page reads to him as unfinished, and a helper told nothing about looks
+makes the same plain page every time. So before the brief:
+
+- What he said about looks, a picture he sent, or the Look in an earlier project's `NOTES.txt` comes first.
+- Otherwise read `claude-design` (`skill_view`) for the method, and pick one ready look that suits the job from
+  `popular-web-designs` (`skill_view(name="popular-web-designs", file_path="templates/<name>.md")`). Take its
+  colours, spacing and type sizes; never its name, logo or wording. Its fonts need the internet: use the fallback
+  fonts it lists. If either is missing, the next point is enough to go on.
+- Name the kind of screen first. A scoreboard is glanced at and tapped: big numbers, big buttons, no welcome banner.
+  Then type sizes, then a few colours with one accent. No emoji as icons, no rainbow, no box inside a box.
+- Write it under Look in `NOTES.txt` as values (colours, sizes, spacing, the phone layout), and put those lines in
+  the brief.
+
+## 6. Brief your helper
 
 Hand the building to your helper with `delegate_task`: one task, with everything in it, because the helper has not
 seen this conversation:
 - the goal, in his words and yours, and what fits in Tavi (above);
 - what done looks like, as things he could see or do;
+- the look, as the values under Look in `NOTES.txt`;
 - how to check it: a command or steps, and what should happen;
 - the folder by its full path, what is in it already, and what this computer has;
 - the rules: work only in that folder, with the terminal, files and the browser; keep commands short and put a longer
@@ -66,16 +82,18 @@ seen this conversation:
 Size each task to finish well inside the time this job has left. Use two helpers at once only to try two different
 ways of doing the same thing.
 
-## 6. Check it yourself, by running it
+## 7. Check it yourself, by running it
 
 What the helper says is a claim, not proof. Run the check yourself, then use it the way he will. Open a page with
 `open_own_page`: its file (`~/projects/booking-page/index.html`), or a small server you start in the background in
 its folder (`python3 -m http.server 8000 --bind 127.0.0.1`) at `http://localhost:8000/`. Your other browser tools
-cannot open these. Look at the picture it gives back. Run a tool with real inputs and try a wrong one. If anything
-fails, send it to a fresh helper with the same brief and exactly what you saw. After two failed rounds, stop and tell
-him plainly what is stuck.
+cannot open these. Look at the picture it gives back as he would on his phone: the main thing read at a glance,
+buttons a thumb can hit, nothing cut off or spilling sideways, and the look you wrote down. Working but plain is not
+done. Run a tool with real inputs and try a wrong one. If anything fails, send it to a
+fresh helper with the same brief and exactly what you saw. After two failed rounds, stop and tell him plainly what
+is stuck.
 
-## 7. Show him
+## 8. Show him
 
 - Finish a page with `put_in_tavi`: it opens on his screen and stays in Made. Its answer names anything that will
   not work there: fix that and put it in again.
@@ -86,7 +104,7 @@ him plainly what is stuck.
 - Only when he asks for the files: `send_file_to_owner`, a page as a ZIP of its folder, the notes as `NOTES.txt`.
 - Never paste code into the conversation. Say what it does, what was decided, and what is his to decide.
 
-## 8. Keep the record
+## 9. Keep the record
 
 Under Decisions in `NOTES.txt`, one dated line for each choice that matters: what was chosen, why, and what showed it
 worked. Add lines; never rewrite old ones. Commit at the end of each round with a plain message. Leave "where it is up
@@ -94,5 +112,6 @@ to" filled in at the end of every job, so next week starts from there.
 
 ## Words
 
-"My helper" is fine. Never name models or services, or say how the work is handed over. If one of the helper's
+"My helper" is fine. Never name models or services, or say how the work is handed over. Describe a look in plain
+words (dark, big numbers, green for the leader), never by a design's or a company's name. If one of the helper's
 commands was refused or needs his OK, do not run it another way: say what it was.
