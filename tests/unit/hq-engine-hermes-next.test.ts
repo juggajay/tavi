@@ -8,7 +8,7 @@
 //   carries compression.threshold_tokens inside that one block; unset, it is left out; out of range is refused.
 // - The engine's 503 "gateway_draining" (it is finishing other work) is tried again a few times, shortly, on both
 //   routes, before the usual plain failure; any other 503 is the engine down at once, as before.
-// - The pinned version, v1.0.3 at its commit, lives in one place (box/install-hermes.sh): the app and setup read it from
+// - The pinned version, v1.0.7 at its commit, lives in one place (box/install-hermes.sh): the app and setup read it from
 //   there. The gateway and the installer's runs carry HERMES_DISABLE_LAZY_INSTALLS=1.
 import "../isolate.js";
 import assert from "node:assert/strict";
@@ -26,7 +26,7 @@ import { checkBox } from "../../scripts/setup/box.mjs";
 
 fakeAccountProtection();
 const ENGINE_OWN = 'plugins:\n  disabled: ["hermes-mobile-app-connector", "google", "qqbot", "weixin"]\n  auto_update_check_hours: 0\n  auto_apply: false\n' +
-  "security:\n  allow_lazy_installs: false\ntelemetry:\n  shared_metrics:\n    enabled: false\nmodel_catalog:\n  enabled: false\n";
+  "security:\n  allow_lazy_installs: false\n  require_https_downloads: true\ntelemetry:\n  shared_metrics:\n    enabled: false\nmodel_catalog:\n  enabled: false\ndisplay:\n  prompt_suggestions: false\n";
 const COMPRESSION = "compression:\n  prepare_ahead: true\n  codex_responses_native: false\n";
 const bot = createBot({ id: "pip", name: "Pip", fallbacks: [DEFAULT_CHOICES.openai] });
 const servers = { calc: { url: "http://172.22.160.1:3090/mcp/pip/calc", headers: { Authorization: "Bearer made-up" }, timeout: 600, connect_timeout: 30 } };
@@ -52,7 +52,7 @@ const once = (text: string, part: string) => text.split(part).length === 2;
     assert.ok(once(text, "compression:") && !text.includes("threshold_tokens"), `${name}: no threshold while unset`);
     const seen = names(text);
     assert.deepEqual(seen.filter((n, i) => seen.indexOf(n) !== i), [], `${name}: no setting name twice`);
-    for (const top of ["plugins", "security", "telemetry", "model_catalog", "compression"]) assert.ok(seen.includes(top), `${name}: ${top}`);
+    for (const top of ["plugins", "security", "telemetry", "model_catalog", "display", "compression"]) assert.ok(seen.includes(top), `${name}: ${top}`);
   }
   assert.equal(teamConfigYaml(), "platform_toolsets:\n  api_server: []\nauth:\n  adopt_external_logins: false\nupdates:\n  check: false\ncurator:\n  enabled: false\n" + ENGINE_OWN + COMPRESSION,
     "the root's file: as it was, with the engine's own fetching switched off and the two summary settings");
@@ -143,7 +143,7 @@ for (const route of ["sessions", "responses"] as const) {
 {
   const pin = hermesPin();
   const installer = readFileSync(new URL("../../box/install-hermes.sh", import.meta.url), "utf8");
-  assert.deepEqual(pin, { tag: "v1.0.3", commit: "0d1146454c1f98757ec420f14ab480c29dc8367e", version: "1.0.3" }, "Hermes 1.0.3");
+  assert.deepEqual(pin, { tag: "v1.0.7", commit: "364f6582025d4c9c85690e1030924699f175b02d", version: "1.0.7" }, "Hermes 1.0.7");
   // nothing fetched by name-less installs while installing, nor by the gateway; the browser and screen driver by name
   assert.ok(installer.includes("env HOME=/opt/hermes HERMES_HOME=/opt/hermes HERMES_DISABLE_LAZY_INSTALLS=1 bash /opt/hermes/install.sh"), "the installer's run");
   assert.ok(installer.includes("HERMES_DISABLE_LAZY_INSTALLS=1 /opt/hermes/.local/bin/hermes pm install chromium cua-driver\n"), "the by-name install");

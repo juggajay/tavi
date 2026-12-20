@@ -51,20 +51,27 @@ type Ready = Awaited<ReturnType<Engine["ready"]>>;
 
 /**
  * Lines every settings file the app writes for the engine carries (the team's root, each bot, each work twin), so the
- * engine (Hermes 1.0.3) never installs, updates or fetches anything from its makers by itself. Every key is in 0.23.5 too.
+ * engine (Hermes 1.0.7) never installs, updates or fetches anything from its makers by itself.
  * plugins.disabled: the four plugins 1.0.3 installs into every home by itself at each start (plugin-catalog `default:`;
  *   hermes-mobile-app-connector alone is 16 phone tools and hooks on every turn); the installer leaves a home alone when
  *   this list names it (left_core_migration/homes.py). auto_update_check_hours 0: no gateway check for plugin updates
- *   (plugins_cadence.py; 24 otherwise); auto_apply false is the default, said.
+ *   (plugins_cadence.py; 24 otherwise), and with no check nothing is applied; auto_apply false, said by name because
+ *   from 1.0.4 the engine's own default is true (updates found by the check are put in and loaded into the running
+ *   engine unattended).
  * security.allow_lazy_installs false: no library fetched for a missing feature, no default plugins, no live plugin list
  *   (pm/install.py lazy_installs_allowed, default_plugins.py fetch_policy). The gateway has HERMES_DISABLE_LAZY_INSTALLS
  *   too (box/run-gateway.sh); this covers the engine's own commands run without it. `hermes pm install` still works.
+ * security.require_https_downloads true (1.0.7): a package the engine is told to install is never fetched over plain
+ *   http, even where an npm registry setting names one (pm/downloader.py); every file is checked against its pinned hash
+ *   either way.
  * telemetry.shared_metrics.enabled false: no usage figures (the default, said).
- * model_catalog.enabled false: no fetch of the makers' model lists every 20 minutes; they feed only the OpenRouter and Nous
+ * display.prompt_suggestions false (new in 1.0.7, on by default): one more model request after a turn to guess the next
+ *   thing he might type. Only the engine's own apps ask for it today (agent/prompt_suggestion.py); off so that stays so.
+ * model_catalog.enabled false: no fetch of the makers' model lists; they feed only the OpenRouter and Nous
  *   pickers. Sign-ins, model names, effort and context sizes don't read it (hermes_cli/model_catalog.py, model_switch.py).
  */
 const PLUGINS_OFF = ["plugins:", '  disabled: ["hermes-mobile-app-connector", "google", "qqbot", "weixin"]', "  auto_update_check_hours: 0", "  auto_apply: false"];
-const FETCH_OFF = ["security:", "  allow_lazy_installs: false", "telemetry:", "  shared_metrics:", "    enabled: false", "model_catalog:", "  enabled: false"];
+const FETCH_OFF = ["security:", "  allow_lazy_installs: false", "  require_https_downloads: true", "telemetry:", "  shared_metrics:", "    enabled: false", "model_catalog:", "  enabled: false", "display:", "  prompt_suggestions: false"];
 /** One compression block. prepare_ahead true, the engine's own default since 1.0.3: near the trigger the next summary is
  *  written in the background, so a turn that reaches the trigger takes the finished summary instead of stopping a minute
  *  or two to write one (20 December 2026: on a call, each new thing he said stopped the summary and the next turn began

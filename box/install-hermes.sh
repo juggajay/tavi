@@ -10,8 +10,8 @@
 # not change it; each bot keeps its own settings, sign-ins and memory in its own home.
 set -euo pipefail
 
-PIN_TAG="v1.0.3"
-PIN_COMMIT="0d1146454c1f98757ec420f14ab480c29dc8367e"
+PIN_TAG="v1.0.7"
+PIN_COMMIT="364f6582025d4c9c85690e1030924699f175b02d"
 INSTALLER="${1:?path to Hermes install.sh}"
 export DEBIAN_FRONTEND=noninteractive
 
@@ -45,5 +45,8 @@ runuser -u hermes -- env HOME=/opt/hermes HERMES_HOME=/opt/hermes HERMES_DISABLE
 chmod -R go+rX /opt/hermes
 chmod -R go-w /opt/hermes
 chmod 755 /opt/hermes
+# The installer's own log is the one thing kept from the bots: from 1.0.7 it is made owner-only because it can hold
+# details of this computer (scripts/install.sh), and the lines above would open it again.
+[ -d /opt/hermes/logs ] && chmod -R go-rwx /opt/hermes/logs
 echo "$PIN_TAG $PIN_COMMIT" > /opt/lh/hermes-version
 echo "hermes installed at $PIN_TAG"
