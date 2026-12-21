@@ -4,7 +4,7 @@
 // long-press sheet. Framework-free on purpose: one screen of gestures and animation, and a small bundle.
 import "../shared/base.css";
 import "./phone.css";
-import { startTeam, teamSend, teamBusy, teamPreviewApproval, teamVoice, teamActive, teamMore, teamBot, teamBotName, teamChat, teamMake } from "./team-link";
+import { startTeam, teamSend, teamBusy, teamPreviewApproval, teamVoice, teamActive, teamMore, teamBot, teamBotName, teamChat, teamMake, teamOpenAt } from "./team-link";
 import { TYPED_MAX, TYPED_TOO_LONG, type TypedResult } from "../../../src/shared/typed";
 import { Animator } from "../shared/pebble/pebble";
 import * as Palette from "../shared/palette";
@@ -1547,6 +1547,11 @@ function greeting() {
 setTimeout(() => anim.attention(1), 500);
 void pins.loadKept(); // the row at once, from what's kept on the phone; the gateway's list follows when it connects
 startTeam(gw, anim, voice, (item, at) => openSet([item].flat(), at), approvals, text => { stopLocal(); line(text, "", true); if (padIsOpen) padHears?.(text); }, text => { void speak(text, { aloud: true, owned: true }); if (padIsOpen) padHears?.(text); }, sendTyped, { pick: () => camIn.click(), get: () => shots }, { get: () => settings, save: async patch => (await saveSettings(patch)) === true });
+// A tapped alert opens on what it is about (web/sw.js): "#at=<conversation>.<line>" in the address when the app was
+// closed or the phone itself opened it, or the worker's message when it was already open.
+const openPlace = (hash: string) => { const m = /^#at=(\d{1,9})\.(\d{1,9})$/.exec(hash); if (!m) return; history.replaceState(null, "", location.pathname + location.search); teamOpenAt(+m[1], +m[2]); };
+openPlace(location.hash); addEventListener("hashchange", () => openPlace(location.hash));
+navigator.serviceWorker?.addEventListener("message", e => { if (e.data?.type === "tavi-open" && typeof e.data.url === "string") openPlace(new URL(e.data.url, location.href).hash); });
 
 /* dev only: a handle for tests */
 if (import.meta.env.DEV || new URLSearchParams(location.search).has("test")) {

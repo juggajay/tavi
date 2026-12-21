@@ -11,6 +11,10 @@ import path from "node:path";
 import { lockConfig, settingsProblems, type Network } from "./config.js";
 
 export type SyncDevice = { id: string; name: string; addresses?: string[] };
+/** One change the program saw in a folder (its disk feed, GET /rest/events/disk): LocalChangeDetected when this PC
+ *  changed it, RemoteChangeDetected when a change from another PC has been put in place here. id: its number in this run
+ *  of the program (one more each time; a jump means some were lost); modifiedBy: the short id of the PC that changed it. */
+export type DiskEvent = { id: number; type: "LocalChangeDetected" | "RemoteChangeDetected" | string; time?: string; data: { folder: string; path: string; action: string; type: string; modifiedBy?: string } };
 export type SyncFolder = { id: string; label: string; path: string; kept: string; devices: SyncDevice[] };
 export interface SyncManager {
   /** Starts it (once: a second call while it runs does nothing). Throws SyncMissing or SyncFault. */
@@ -27,6 +31,12 @@ export interface SyncManager {
   scan(folder: string, sub?: string): Promise<void>;
   /** The devices it is connected to right now. */
   connected(): Promise<Set<string>>;
+  /** This run of the program (its start time), or null when it is not running: its event ids start again each run. */
+  readonly run: string | null;
+  /** The changes it has seen since an event id, in this run (asked without waiting). */
+  diskEvents(since: number): Promise<{ run: string; events: DiskEvent[] }>;
+  /** Whether a folder has had its first look in this run and is not busy (scanned and nothing being fetched). */
+  folderSettled(folder: string): Promise<boolean>;
 }
 /** The program is not on this PC. */
 export class SyncMissing extends Error {}
@@ -49,6 +59,8 @@ export const freePort = () => new Promise<number>((resolve, reject) => {
   s.listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => resolve(p)); });
 });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** A time as the program writes it (nanoseconds and a zone), in milliseconds. */
+export const when = (t: string) => Date.parse(t.replace(/(\.\d{3})\d+/, "$1"));
 /** Ends a process and everything it started (the program runs a second process of its own). */
 export function killTree(pid: number): Promise<void> {
   return new Promise((resolve) => {
@@ -76,7 +88,7 @@ export type SyncOptions = {
 export function syncManager(o: SyncOptions): SyncManager {
   const log = o.log ?? ((line: string) => console.warn(`[spaces] ${line}`));
   const retries = o.retries ?? [2_000, 10_000, 30_000];
-  let child: ChildProcess | null = null, gui = 0, me = "", wanted = false, running = false, problem: string | null = null;
+  let child: ChildProcess | null = null, gui = 0, me = "", wanted = false, running = false, problem: string | null = null, run: string | null = null;
   let starting: Promise<void> | null = null, tries = 0, upSince = 0, restartTimer: NodeJS.Timeout | undefined;
   const config = () => path.join(o.homeDir, "config.xml");
   const selfFile = () => path.join(o.homeDir, "tavi-device.txt");
@@ -111,7 +123,8 @@ export function syncManager(o: SyncOptions): SyncManager {
     let up = false;
     for (let i = 0; i < 120 && !up && child === mine; i++) { up = (await status(o.apiKey())) === 200; if (!up) await sleep(250); }
     if (!up) { await halt(); throw new SyncFault("The sync program did not start."); }
-    me = (await api<{ myID: string }>("GET", "/rest/system/status")).myID;
+    const up1 = await api<{ myID: string; startTime?: string }>("GET", "/rest/system/status");
+    me = up1.myID;
     writeFileSync(selfFile(), me);
     // The settings, read back from the running program and checked.
     const cfg = await api<{ devices: { deviceID: string; name: string }[]; defaults: { folder: { path: unknown } } }>("GET", "/rest/config");
@@ -123,7 +136,7 @@ export function syncManager(o: SyncOptions): SyncManager {
       noKey: await status(null),
     }, { guiPort: gui, name: o.name(), network: o.network });
     if (problems.length) { await halt(); throw new SyncFault(`The sync program was stopped: its settings did not check (${problems.join("; ")}).`); }
-    running = true; problem = null; upSince = Date.now();
+    running = true; problem = null; upSince = Date.now(); run = up1.startTime ?? new Date().toISOString();
   }
 
   /** A copy of the program this home started earlier and never stopped (Tavi ended without its stop) would hold the
@@ -154,7 +167,7 @@ export function syncManager(o: SyncOptions): SyncManager {
 
   async function died() {
     if (!running || !wanted) return;
-    running = false;
+    running = false; run = null;
     if (Date.now() - upSince > 10 * 60_000) tries = 0; // it had been up a good while: a fresh set of tries
     again();
   }
@@ -184,7 +197,7 @@ export function syncManager(o: SyncOptions): SyncManager {
       return starting;
     },
     async stop() {
-      wanted = false; running = false;
+      wanted = false; running = false; run = null;
       clearTimeout(restartTimer);
       await starting?.catch(() => undefined);
       await halt();
@@ -222,6 +235,23 @@ export function syncManager(o: SyncOptions): SyncManager {
       if (!running) return new Set();
       const c = await api<{ connections: Record<string, { connected: boolean }> }>("GET", "/rest/system/connections");
       return new Set(Object.entries(c.connections ?? {}).filter(([, v]) => v.connected).map(([k]) => k));
+    },
+    get run() { return running ? run : null; },
+    async diskEvents(since) {
+      const at = run;
+      if (!running || !at) throw new Error("The sync program is not running.");
+      const events = await api<DiskEvent[]>("GET", `/rest/events/disk?since=${Math.max(0, Math.floor(since))}&timeout=0`);
+      return { run: at, events: Array.isArray(events) ? events : [] };
+    },
+    async folderSettled(folder) {
+      if (!running || !run) return false;
+      const s = await api<{ state?: string; stateChanged?: string }>("GET", `/rest/db/status?folder=${encodeURIComponent(folder)}`);
+      // idle, and idle since after this run began (before its first look a folder can read idle for a moment)...
+      if (s.state !== "idle" || (s.stateChanged && when(s.stateChanged) < when(run) - 1000)) return false;
+      // ...and a whole look at it finished in this run, by the folder's own record of its last one
+      const stats = await api<Record<string, { lastScan?: string }>>("GET", "/rest/stats/folder");
+      const last = stats?.[folder]?.lastScan;
+      return !!last && when(last) >= when(run) - 1000;
     },
   };
   return manager;

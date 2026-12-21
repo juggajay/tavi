@@ -40,7 +40,8 @@ function ensure() {
       PRIMARY KEY (space, sender, n)    -- the first message taken with each sender's running number
     );
   `);
-  made = true;
+  // (made inside a step that is then undone, they are gone again: only kept as made once that cannot happen)
+  if (!db.isTransaction) made = true;
 }
 const hasTable = () => made || !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'spaces'").get();
 

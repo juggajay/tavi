@@ -77,6 +77,17 @@ async function networkFirst(name, req) {
   }
 }
 
+// An alert (21 December 2026): the gateway sends Declarative Web Push's form (web_push 8030, its notification inside,
+// "mutable" so this worker still gets it) and the fields this worker has always read; either is shown the same way.
+// Where a tap goes is a place in this app only (proactive/place.ts: "/#at=<conversation>.<line>"), never elsewhere.
+const placeOf = (url) => {
+  try {
+    const u = new URL(url || "/", self.location.origin);
+    return u.origin === self.location.origin ? u.pathname + u.search + u.hash : "/";
+  } catch {
+    return "/";
+  }
+};
 self.addEventListener("push", (e) => {
   let d = {};
   try {
@@ -84,24 +95,33 @@ self.addEventListener("push", (e) => {
   } catch {
     d = { title: "Tavi", body: e.data ? e.data.text() : "" };
   }
+  const n = d && d.web_push === 8030 && d.notification && typeof d.notification === "object" ? d.notification : d || {};
   e.waitUntil(
-    self.registration.showNotification(d.title || "Tavi", {
-      body: d.body || "",
+    self.registration.showNotification(n.title || d.title || "Tavi", {
+      body: n.body || d.body || "",
       icon: "/icons/icon-192.png",
       badge: "/icons/icon-192.png",
-      tag: d.tag || undefined,
-      data: { url: d.url || "/" },
+      tag: n.tag || d.tag || undefined,
+      data: { url: placeOf(n.navigate || d.url) },
     }),
   );
 });
 
+// A tap: the app, open on what the alert is about. Open already: it comes to the front and is told where (the phone app
+// listens: ui/src/phone/main.ts). Closed: it opens at that place.
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
+  const url = placeOf(e.notification.data && e.notification.data.url);
   e.waitUntil(
     (async () => {
       const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      for (const w of wins) if ("focus" in w) return w.focus();
-      return self.clients.openWindow((e.notification.data && e.notification.data.url) || "/");
+      for (const w of wins) {
+        if (!("focus" in w)) continue;
+        const shown = await w.focus().catch(() => w);
+        if (url !== "/") (shown || w).postMessage({ type: "tavi-open", url });
+        return shown;
+      }
+      return self.clients.openWindow(url);
     })(),
   );
 });

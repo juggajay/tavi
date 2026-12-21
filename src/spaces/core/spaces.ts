@@ -31,6 +31,9 @@ export type SpaceRecord = {
 };
 export type InviteRecord = { id: string; space: string; code_hash: string; made_at: string; expires_at: string; used_at: string | null; used_by: string | null; posted_at: string | null; looked_at: string | null; for_name: string | null };
 export type SentRecord = { id: string; space: string; n: number; key: string; to: string[]; words: string; made_at: string; reply_to: string | null; urgent: boolean };
+/** What a notice is about, for the person's own record of what happened (src/spaces/record.ts in a Tavi): someone
+ *  joined or left, he was let in or taken out, it was closed; anything else is a plain notice. */
+export type Happened = { kind: "joined" | "left" | "in" | "removed" | "closed" | "notice"; person?: string };
 /** What an open invite keeps in the secrets while it is open: the mailbox topic, the sealing key, the sealed offer. */
 export type InviteSecret = { topic: string; key: string; offer: string };
 
@@ -72,8 +75,8 @@ export type SpacesOptions = {
   root: string;
   now?: () => Date;
   log?: (line: string) => void;
-  /** A plain notice to the person, once for each thing (the caller makes it a line and a notice, or prints it). */
-  told?: (space: SpaceRecord, words: string) => void;
+  /** A plain notice to the person, once for each thing (the caller makes it a line and a notice, or prints it), and what it is about. */
+  told?: (space: SpaceRecord, words: string, what?: Happened) => void;
   /** Where the other PCs can be reached, when known (the guest on one PC: the other program's loopback address). */
   addresses?: string[];
   /** How long leaving waits for its note to go out before the folder stops being shared (milliseconds). */
@@ -111,11 +114,11 @@ export class Spaces {
   /** Starts the sync program (throws its own plain words when it is missing) and gives its device id. */
   async ensureSync(): Promise<string> { await this.sync.start(); return this.sync.deviceId(); }
 
-  private told(r: SpaceRecord, key: string, words: string) {
+  private told(r: SpaceRecord, key: string, words: string, what?: Happened) {
     if (r.told.includes(key)) return;
     r.told.push(key);
     this.store.saveSpace(r);
-    this.o.told?.(r, words);
+    this.o.told?.(r, words, what);
   }
   private folderFor(name: string): string {
     const base = folderNameFor(name);
@@ -236,7 +239,7 @@ export class Spaces {
       this.store.saveSpace(r);
     });
     saveMembersFile(r.path, doc);
-    this.o.told?.(r, `${person.name} has joined the shared workspace ${r.name}.`);
+    this.o.told?.(r, `${person.name} has joined the shared workspace ${r.name}.`, { kind: "joined", person: person.name });
     return person;
   }
 
@@ -309,19 +312,19 @@ export class Spaces {
           r.members = this.nextMembers(r, (people) => people.map((p) => p.id === who.id ? { ...p, removed_at: this.now().toISOString(), last_n: last } : p));
           this.store.saveSpace(r);
           saveMembersFile(r.path, r.members);
-          this.o.told?.(r, `${who.name} has left the shared workspace ${r.name}.`);
+          this.o.told?.(r, `${who.name} has left the shared workspace ${r.name}.`, { kind: "left", person: who.name });
           changed = true;
         }
         continue;
       }
       if (!r.members) continue;
       const mine = r.members.people.find((p) => p.id === me.id);
-      if (r.members.closed) { await this.stopSharing(r, "closed"); this.told(r, "closed", `${r.creator_name} closed the shared workspace ${r.name}. His copy of its files stays at ${r.path}; nothing new will arrive.`); changed = true; }
-      else if (r.state === "on" && (!mine || mine.removed_at)) { await this.stopSharing(r, "removed"); this.told(r, "removed", `${r.creator_name} took him out of the shared workspace ${r.name}. His copy of its files stays at ${r.path}; nothing new will arrive.`); changed = true; }
+      if (r.members.closed) { await this.stopSharing(r, "closed"); this.told(r, "closed", `${r.creator_name} closed the shared workspace ${r.name}. His copy of its files stays at ${r.path}; nothing new will arrive.`, { kind: "closed", person: r.creator_name }); changed = true; }
+      else if (r.state === "on" && (!mine || mine.removed_at)) { await this.stopSharing(r, "removed"); this.told(r, "removed", `${r.creator_name} took him out of the shared workspace ${r.name}. His copy of its files stays at ${r.path}; nothing new will arrive.`, { kind: "removed", person: "him" }); changed = true; }
       else if (r.state === "joining" && mine && !mine.removed_at) {
         r.state = "on"; this.store.saveSpace(r); changed = true;
         const others = current(r.members).filter((p) => p.id !== me.id).map((p) => p.name);
-        this.told(r, "joined", `He is now in the shared workspace ${r.name}${others.length ? `, with ${others.join(", ")}` : ""}. Its files are in ${r.path}.`);
+        this.told(r, "joined", `He is now in the shared workspace ${r.name}${others.length ? `, with ${others.join(", ")}` : ""}. Its files are in ${r.path}.`, { kind: "in" });
       }
     }
     if (changed) await this.applySync();

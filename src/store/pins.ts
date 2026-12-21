@@ -7,7 +7,7 @@
 // sheet he left it on beside the zoom and place (view_json's sheet).
 import { db, newId, nowIso } from "./db.js";
 import { bus } from "../events.js";
-import { getItem, setPinnedFlag } from "./items.js";
+import { getItem, onceOnly, setPinnedFlag } from "./items.js";
 import { nextLocalMidnight } from "../time.js";
 import { getSetting, setSetting } from "./proactive.js";
 import type { CamPlace, Item, Pin, ViewPlace } from "../shared/protocol.js";
@@ -87,6 +87,7 @@ export function listPins(now = new Date()): Pin[] {
 }
 
 export const getPin = (id: string) => listPins().find((p) => p.id === id) ?? null;
+export const ONCE_ONLY = "An invite isn't pinned: its code works once, for 24 hours. Ask for a new invite when it's needed.";
 
 export type PinRequest = { item_ids: string[]; idx?: number; for_today?: boolean; replace?: string } & Place;
 export type PinResult = { pin: Pin; already: boolean } | { full: true; pins: Pin[] } | { error: string };
@@ -101,6 +102,8 @@ export function addPin(req: PinRequest, now = new Date()): PinResult {
   const ids = [...new Set(given)].slice(0, 20);
   const items = ids.map((id) => getItem(id)).filter((i): i is Item => !!i);
   if (!items.length) return { error: "That isn't something I've shown, so it can't be pinned." };
+  // A shared workspace's invite holds a code that works once, for 24 hours: it is never kept on the phone's home screen.
+  if (items.some(onceOnly)) return { error: ONCE_ONLY };
   // idx counts the pages as given: the page it's on is found by its id, so a repeated or missing page doesn't move it
   const anchor = given[Math.min(given.length - 1, Math.max(0, req.idx ?? 0))];
   const at = items.find((i) => i.id === anchor) ?? items[Math.min(items.length - 1, Math.max(0, req.idx ?? 0))] ?? items[0];

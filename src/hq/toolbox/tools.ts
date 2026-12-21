@@ -80,6 +80,20 @@ export function toolsFor(ctx: TurnCtx, server: string): ToolboxTool[] {
   return tools;
 }
 
+/** A tool that came into being during this turn: the turn's own list was made when the turn began, and some tools exist
+ *  only once something is true (the lead's other shared workspace tools, once he is in a workspace). So "make a
+ *  workspace and invite Ben" in one request found the invite tool listed and then refused as not there (first real use,
+ *  21 December 2026). A fresh list is made and only the tool asked for is taken from it and kept; every tool the turn
+ *  already had stays the very one it was, with whatever it has counted so far. */
+export function lateTool(ctx: TurnCtx, server: string, name: string): ToolboxTool | undefined {
+  if (!Object.hasOwn(factories, server)) return undefined;
+  const mine = toolsFor(ctx, server);
+  if (mine.some((t) => t.name === name)) return undefined;
+  const found = factories[server as ServerName](ctx).find((t) => t.name === name);
+  if (found) mine.push(found);
+  return found;
+}
+
 // Listing tools does not need a live request. These handlers are never called.
 const listingCtx = newTurnCtx();
 listingCtx.test = true;

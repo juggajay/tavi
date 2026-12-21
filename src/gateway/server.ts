@@ -79,6 +79,7 @@ import { onScheduler, startScheduler, startWatchScheduler } from "../proactive/s
 import { startUpdateChecks } from "../updates/check.js";
 import { addChannel, deliverDue, listWaiting, markSeen, queueNotification, setBundlePush } from "../proactive/notify.js";
 import { pushDeviceCount, pushToAll, saveSubscription, setPushSubject, vapidPublicKey } from "../proactive/push.js";
+import { noticePlace } from "../proactive/place.js";
 import { runRoutine } from "../proactive/scheduler.js";
 import { bus } from "../events.js";
 import { cropPath, DRAWINGS_DIR, listProjects, listSheets, startDrawingWatcher } from "../drawings/library.js";
@@ -1878,7 +1879,9 @@ server.listen(PORT, HOST, () => {
     // The phone's buzz. On a call where the notice is said out loud, the buzz is held: it used to land at the very moment
     // the voice began the notice, and the phone's own alert sound over the call cut the voice off (21 December 2026). So
     // there the voice says it, and the phone buzzes only if it could not be said (no quiet moment, or the call ended).
-    const buzz = async () => { if (push) await pushToAll(notice.title, notice.spoken, { urgent: notice.priority === "urgent", tag: notice.id }); };
+    // A tap on the alert opens on what it is about: a colleague's message or a shared workspace's line opens the lead's
+    // conversation at that line (proactive/place.ts); anything else opens the app as before.
+    const buzz = async () => { if (push) await pushToAll(notice.title, notice.spoken, { urgent: notice.priority === "urgent", tag: notice.id, url: noticePlace(notice.source) }); };
     const saidOrBuzz = async (said: boolean) => {
       if (said) { markSeen([notice.id]); if (push) audit("system", "notification.said_on_call", notice.id, { buzz: "held" }); }
       else await buzz().catch(() => undefined);

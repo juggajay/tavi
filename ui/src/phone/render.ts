@@ -256,7 +256,10 @@ export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camer
     }
     case "note": {
       const p = item.payload;
-      scrollPage(page, `<h2 class="ph">${esc(item.title)}</h2>${rowsHtml(p.rows)}${p.text ? `<p class="note-text">${esc(p.text)}</p>` : ""}${item.source ? `<p class="src">${esc(item.source)}</p>` : ""}`, ctx);
+      // one send button on an invite (src/spaces/tools.ts): the share sheet with its ready message, else a copy of it
+      const sc = scrollPage(page, `<h2 class="ph">${esc(item.title)}</h2>${rowsHtml(p.rows)}${p.text ? `<p class="note-text">${esc(p.text)}</p>` : ""}${p.share ? `<p><button class="btn-send note-share" type="button"><span>${"share" in navigator ? "Send the invite" : "Copy the invite message"}</span></button></p>` : ""}${item.source ? `<p class="src">${esc(item.source)}</p>` : ""}`, ctx);
+      const send = sc.querySelector<HTMLButtonElement>(".note-share");
+      if (send && p.share) void import("../shared/save").then((m) => m.sendOnTap(send, p.share!.text, { title: item.title, say: ctx.say }), () => undefined);
       break;
     }
     case "image": {

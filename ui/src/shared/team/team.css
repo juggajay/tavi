@@ -172,6 +172,7 @@ body.call-open .team-home{display:none}
 .team-body details.team-entry{background:transparent;padding:0;color:var(--ink-3);border-bottom:1px solid var(--line);border-radius:0}
 .team-body details.team-entry>summary{display:flex;gap:8px;min-width:0;list-style:none}
 .team-entry summary::marker{content:""}
+.team-body .team-at{outline:2px solid var(--accent);outline-offset:3px;border-radius:10px}
 .team-entry summary::-webkit-details-marker{display:none}
 .team-entry summary::before{content:"›";flex:none;transition:transform .2s}
 .team-entry[open] summary::before{transform:rotate(90deg)}

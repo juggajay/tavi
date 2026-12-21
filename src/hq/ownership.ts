@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { TurnCtx, TurnInfo } from "../brain/turn.js";
 import type { Item } from "../shared/protocol.js";
 import { db } from "../store/db.js";
-import { getItem } from "../store/items.js";
+import { getItem, onceOnly } from "../store/items.js";
 import { jobBot } from "../brain/tasks.js";
 import { getBot } from "./bots.js";
 import { clientById } from "../gateway/clients.js";
@@ -31,9 +31,12 @@ export function screenItem(turn: Pick<TurnInfo, "origin">): string | null {
   return id ? clientById(id)?.screen?.item_id ?? null : null;
 }
 export function mayUseItem(turn: TurnInfo, item: Item): boolean {
+  // (an invite's page holds a code that works once: it is his and the lead's, never given to another bot)
+  if (onceOnly(item) && !isLead(turn)) return false;
   return isLead(turn) || itemBot(item) === turn.bot || !!turn.given_items?.includes(item.id);
 }
 export function mayLookItem(turn: TurnInfo, item: Item): boolean {
+  if (onceOnly(item) && !isLead(turn)) return false;
   return mayUseItem(turn, item) || screenItem(turn) === item.id;
 }
 export function makerLine(turn: Pick<TurnInfo, "bot">, item: Item): string {

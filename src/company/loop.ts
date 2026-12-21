@@ -22,6 +22,9 @@ export type CompanyLoopDeps = {
   log?: (line: string) => void;
   /** A shared workspace this loop reads (src/spaces), not the company line: its id (kept with each message here) and name. */
   line?: { id: string; name: string };
+  /** Called inside the arrival's own step (src/spaces/record.ts, a workspace's record of what happened): if it throws,
+   *  the message is not taken and is tried again. Not given for the company line. */
+  recorded?: (m: LineMessage, row: Row) => void;
 };
 
 /** How a colleague is named on their message in his conversation, and so in the bot's recent conversation. */
@@ -64,6 +67,7 @@ export function createCompanyLoop(deps: CompanyLoopDeps) {
       const notice = queueNotification({ title: `Message from ${m.from_name}${where}`, spoken: `${m.from_name} sent you a message${space ? ` in ${space.name}` : ""}: ${m.words}`, priority: m.urgent ? "urgent" : "normal", source: `${source}:${m.id}` });
       db.prepare("INSERT INTO company_inbox (id, sender, sender_name, words, made_at, reply_to, urgent, bot, generation, seq, notification, arrived_at, line) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(m.id, m.from, m.from_name, m.words, m.made_at, m.reply_to, m.urgent ? 1 : 0, row.bot, row.generation, row.seq, notice, nowIso(), line);
+      deps.recorded?.(m, row);
       audit("system", "company.arrived", m.id, { from: m.from, urgent: m.urgent, ...(line ? { line } : {}) });
       db.exec("RELEASE company_arrive");
       return true;

@@ -53,6 +53,34 @@ export async function giveCopy(file: File): Promise<"shared" | "cancelled" | "sa
 }
 
 /**
+ * A button that sends words he chose to send (a shared workspace's invite: 21 December 2026): the phone's share sheet
+ * with the message ready, where there is one; elsewhere (the PC) or where the phone will not share, a copy of the
+ * message, said in the button for a moment.
+ */
+export function sendOnTap(el: HTMLElement, text: string, o: { title?: string; say?: (words: string) => void } = {}) {
+  const words = el.querySelector("span") ?? el;
+  const label = words.textContent ?? "";
+  const show = (said: string) => { words.textContent = said; setTimeout(() => { words.textContent = label; }, 1800); };
+  el.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    void (async () => {
+      // (asked inside the tap: the sheet opens only from his touch)
+      if (navigator.share && (!navigator.canShare || navigator.canShare({ text }))) {
+        try { await navigator.share({ text, ...(o.title ? { title: o.title } : {}) }); return; }
+        catch (err) {
+          const name = (err as Error).name;
+          if (name === "AbortError") return; // he closed the sheet
+          if (name === "NotAllowedError") { words.textContent = "Tap again to send"; return; }
+        }
+      }
+      try { await navigator.clipboard.writeText(text); show("Copied"); }
+      catch { o.say?.("I couldn't copy that here. Tap the code to copy it on its own."); }
+    })();
+  });
+}
+
+/**
  * A button or link that gives a copy of url. On the phone its tap fetches the file and opens the share sheet; on the
  * PC it is left alone (a link's own download). say: where words for him go.
  */

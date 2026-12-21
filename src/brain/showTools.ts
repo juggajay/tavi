@@ -122,8 +122,8 @@ export function showTable(turn: TurnInfo, a: { title: string; columns: string[];
   return { item, cut: cutCols || cutRows ? `Cut to ${Math.min(12, a.columns.length)} columns and ${Math.min(200, a.rows.length)} rows.` : undefined };
 }
 
-export function showNote(turn: TurnInfo, a: { title: string; rows?: { label: string; value: string }[]; text?: string; source?: string }) {
-  const item = createItem(turn, { kind: "note", title: a.title, source: a.source ?? "", payload: { rows: a.rows ?? [], text: a.text } });
+export function showNote(turn: TurnInfo, a: { title: string; rows?: { label: string; value: string }[]; text?: string; source?: string; share?: { text: string } }) {
+  const item = createItem(turn, { kind: "note", title: a.title, source: a.source ?? "", payload: { rows: a.rows ?? [], text: a.text, ...(a.share ? { share: a.share } : {}) } });
   publishItem(item, turn);
   return { item };
 }
@@ -436,7 +436,8 @@ export const showTools = (ctx: TurnCtx) =>
       "show_note",
       "Put a short note on the owner's screen: label/value rows and/or a few lines of text, for exact figures worth seeing.",
       { title: z.string(), rows: z.array(z.object({ label: z.string(), value: z.string() })).optional(), text: z.string().optional(), source: z.string().optional() },
-      async (a) => json({ shown: showNote(ctx.turn, a).item.title }),
+      // (named fields only: a bot's note never carries a send button, which only Tavi's own tools give a page)
+      async (a) => json({ shown: showNote(ctx.turn, { title: a.title, rows: a.rows, text: a.text, source: a.source }).item.title }),
     ),
     tool(
       "show_sketch",

@@ -131,7 +131,18 @@ export const fileTools = (ctx: TurnCtx) =>
       "List files in the user's folders (newest first): by folder, job, kind (docx, xlsx, text, eml, image, pdf) or part of the name.",
       { folder: z.string().optional(), job: z.string().optional(), kind: z.string().optional(), name_contains: z.string().optional(), limit: z.number().int().min(1).max(100).optional() },
       async ({ folder, job, kind, name_contains, limit }) => {
-        const rows = db
+        // PDFs are kept with the drawings (their pages are read as sheets), not with the other files, and were never
+        // listed here: a PDF a colleague put in a shared folder was there on the PC and "not in the folder" to the bot
+        // (first real use of a shared workspace, 21 December 2026). They are listed now, with how to open one.
+        const wantsPdf = !kind || kind.trim().toLowerCase() === "pdf";
+        const pdfs = !wantsPdf ? [] : (db.prepare(
+          `SELECT hash, name, project, mtime, status, page_count AS pages FROM drawing_files WHERE type = 'pdf' ${folder ? "AND folder_id = ?" : ""} ${job ? "AND project = ?" : ""} ${name_contains ? "AND name LIKE ?" : ""}
+           ORDER BY mtime DESC LIMIT ?`,
+        ).all(...[...(folder ? [folder] : []), ...(job ? [job] : []), ...(name_contains ? [`%${name_contains}%`] : []), limit ?? 40]) as { hash: string; name: string; project: string; mtime: number | null; status: string; pages: number }[])
+          .map((p) => ({ at: p.mtime ?? 0, row: { file: p.hash, name: p.name, kind: "PDF", job: p.project, changed: p.mtime ? new Date(p.mtime).toISOString().slice(0, 10) : undefined, pages: p.pages || undefined,
+            open: p.status === "ready" ? `A PDF is read and shown with the drawings tools, by its job: list_sheets or search_drawings with project "${p.project}", then read_sheet or show_drawing.` : p.status === "failed" ? "This PDF could not be read." : "Still being read: try again in a minute." } }));
+        const onlyPdf = !!kind && wantsPdf;
+        const rows = onlyPdf ? [] : db
           .prepare(
             `SELECT id, name, type, project, size, mtime, skipped_reason FROM docs WHERE 1=1 ${folder ? "AND folder_id = ?" : ""} ${job ? "AND project = ?" : ""} ${kind && kind !== "pdf" ? "AND type = ?" : ""} ${name_contains ? "AND name LIKE ?" : ""}
              ORDER BY mtime DESC LIMIT ?`,
@@ -139,7 +150,8 @@ export const fileTools = (ctx: TurnCtx) =>
           .all(...[...(folder ? [folder] : []), ...(job ? [job] : []), ...(kind && kind !== "pdf" ? [kind] : []), ...(name_contains ? [`%${name_contains}%`] : []), ctx.bot ? -1 : limit ?? 40]) as { id: string; name: string; type: string; project: string; mtime: number; skipped_reason: string | null }[];
         const visible = rows.filter((r) => mayUseFile(ctx.turn, getDoc(r.id)!)).slice(0, limit ?? 40);
         for (const r of visible) fileAccess(ctx.turn, getDoc(r.id)!, true);
-        return json(visible.map((r) => ({ file: r.id, name: r.name, kind: kindName(r.type, ctx.turn), job: r.project, changed: new Date(r.mtime).toISOString().slice(0, 10), unreadable: r.skipped_reason ?? undefined })));
+        const listed = [...visible.map((r) => ({ at: r.mtime, row: { file: r.id, name: r.name, kind: kindName(r.type, ctx.turn), job: r.project, changed: new Date(r.mtime).toISOString().slice(0, 10), unreadable: r.skipped_reason ?? undefined } as Record<string, unknown> })), ...pdfs];
+        return json(listed.sort((a, b) => b.at - a.at).slice(0, limit ?? 40).map((x) => x.row));
       },
     ),
     tool(

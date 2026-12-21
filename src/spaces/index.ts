@@ -12,12 +12,15 @@ import { deliverDue, queueNotification } from "../proactive/notify.js";
 import { setPoster } from "../company/index.js";
 import { createCompanyLoop, type CompanyLoop } from "../company/loop.js";
 import { ntfyMailbox, type Mailbox } from "./core/mailbox.js";
-import { Spaces, type SpaceRecord } from "./core/spaces.js";
+import { Spaces, type Happened, type SpaceRecord } from "./core/spaces.js";
 import { syncManager, type SyncManager } from "./sync/manager.js";
 import { SYNC_EXE_SHA256, syncExePath } from "./sync/install.js";
 import { spaceClient } from "./client.js";
 import { setSpaceLines } from "./lines.js";
 import { dbStore, sweepInviteSecrets, syncKey } from "./store.js";
+import { record, setLine } from "./record.js";
+import { createFileWatch, type FileWatch } from "./watch.js";
+import { listFolderRows, scanFolderAgain } from "../files/library.js";
 
 export const LOOK_EVERY_MS = 4000;
 /** Where workspace folders go: "Tavi shared" in his own user folder, where he can open them in Explorer. Never inside
@@ -31,7 +34,9 @@ let installed: Installed | undefined;
 export const spacesService = () => installed ?? null;
 
 export type SpacesDeps = { lead(): Bot | undefined; post(bot: string, body: RowBody): Row | null; deliver?: () => Promise<void> };
-export type SpacesTest = { sync?: SyncManager; mailbox?: Mailbox; root?: string; everyMs?: number; settleMs?: number; now?: () => Date };
+export type SpacesTest = { sync?: SyncManager; mailbox?: Mailbox; root?: string; everyMs?: number; settleMs?: number; now?: () => Date;
+  /** The file watch's clock and waits (watch.ts): quiet before a few files are said, the most it waits, the settle cap. */
+  files?: { now?: () => number; quietMs?: number; mostMs?: number; settleCapMs?: number } };
 
 export function installSpaces(deps: SpacesDeps, test: SpacesTest = {}) {
   const root = test.root ?? spacesRoot();
@@ -39,11 +44,14 @@ export function installSpaces(deps: SpacesDeps, test: SpacesTest = {}) {
   const store = dbStore();
   const deliver = deps.deliver ?? (() => deliverDue());
   const log = (line: string) => console.warn(`[spaces] ${line}`);
-  // A plain line in his conversation and a notice, once for each thing that happened (joined, left, removed, closed, ignored).
-  const tell = (r: SpaceRecord | null, words: string) => {
+  // A plain line in his conversation and a notice, once for each thing that happened (joined, left, removed, closed,
+  // ignored), kept in his record of the workspace (record.ts) with the line it was said as, so the notice opens there.
+  const tell = (r: SpaceRecord | null, words: string, what?: Happened) => {
     const lead = deps.lead();
-    if (lead) deps.post(lead.id, { kind: "message", from: "system", who: r ? `Shared workspace · ${r.name}` : "Shared workspaces", text: words, via: "bot" });
-    queueNotification({ title: r ? r.name : "Shared workspaces", spoken: words, priority: "normal", source: r ? `space:${r.id}:notice` : "spaces:notice" });
+    const n = r ? record(r.id, what?.kind ?? "notice", { words, ...(what?.person ? { person: what.person } : {}) }) : null;
+    const row = lead ? deps.post(lead.id, { kind: "message", from: "system", who: r ? `Shared workspace · ${r.name}` : "Shared workspaces", text: words, via: "bot" }) : null;
+    if (n !== null && row) setLine(n, { bot: row.bot, generation: row.generation, seq: row.seq });
+    queueNotification({ title: r ? r.name : "Shared workspaces", spoken: words, priority: "normal", source: r ? `space:${r.id}:event:${n}` : "spaces:notice" });
     audit("system", "spaces.told", r?.id ?? null, { words });
     void deliver().catch(() => undefined);
   };
@@ -51,14 +59,24 @@ export function installSpaces(deps: SpacesDeps, test: SpacesTest = {}) {
     exe: syncExePath(), exeSha256: SYNC_EXE_SHA256, homeDir: path.join(DATA_DIR, "spaces", "sync"), network: { kind: "internet" }, log,
     name: () => store.identity()?.name ?? "Tavi", apiKey: syncKey, onGiveUp: (words) => tell(null, words),
   });
-  const spaces = new Spaces({ store, sync, mailbox: test.mailbox ?? ntfyMailbox(), root, log, told: (r, words) => tell(r, words), settleMs: test.settleMs, now: test.now });
+  const spaces = new Spaces({ store, sync, mailbox: test.mailbox ?? ntfyMailbox(), root, log, told: (r, words, what) => tell(r, words, what), settleMs: test.settleMs, now: test.now });
+  // Files other people's PCs change in his workspace folders: said to him, and his file library looks at once.
+  const look = (folder: string) => {
+    const f = listFolderRows().find((x) => x.path.toLowerCase() === folder.toLowerCase());
+    if (f) void scanFolderAgain(f.id).catch((error: unknown) => log(`The workspace folder could not be read: ${error instanceof Error ? error.message : String(error)}`));
+  };
+  const files: FileWatch = createFileWatch({ spaces, sync, lead: () => closed ? undefined : deps.lead(), post: deps.post, deliver, look, log, ...test.files });
   sweepInviteSecrets((id) => store.invites().some((i) => i.id === id && !i.used_at && Date.parse(i.expires_at) > Date.now()));
 
   const loops = new Map<string, CompanyLoop>();
   let timer: NodeJS.Timeout | undefined, closed = false, looking: Promise<void> | null = null;
   const tidyLoops = () => {
     const active = spaces.active();
-    for (const r of active) if (!loops.has(r.id)) loops.set(r.id, createCompanyLoop({ client: spaceClient(spaces, r.id), lead: () => closed ? undefined : deps.lead(), post: deps.post, deliver, line: { id: r.id, name: r.name }, log: (line) => log(`${r.name}: ${line}`) }));
+    for (const r of active) if (!loops.has(r.id)) loops.set(r.id, createCompanyLoop({
+      client: spaceClient(spaces, r.id), lead: () => closed ? undefined : deps.lead(), post: deps.post, deliver, line: { id: r.id, name: r.name }, log: (line) => log(`${r.name}: ${line}`),
+      // each message that arrives, in his record of the workspace, in the same step
+      recorded: (m, row) => { record(r.id, "message_in", { id: m.id, from: m.from_name, words: m.words, made_at: m.made_at, ...(m.urgent ? { urgent: true } : {}) }, { bot: row.bot, generation: row.generation, seq: row.seq }); },
+    }));
     for (const id of [...loops.keys()]) if (!active.some((r) => r.id === id)) loops.delete(id);
   };
   async function once() {
@@ -67,6 +85,7 @@ export function installSpaces(deps: SpacesDeps, test: SpacesTest = {}) {
     }
     tidyLoops();
     for (const loop of loops.values()) await loop.tick();
+    await files.tick();
     if (!spaces.on) await sleep();
   }
   /** One look at every workspace (never throws). Asked for while a look is under way, it is one more look straight after, so it sees what changed meanwhile. */
@@ -99,6 +118,7 @@ export function installSpaces(deps: SpacesDeps, test: SpacesTest = {}) {
   return {
     get on() { return spaces.on; },
     spaces,
+    files,
     tick,
     /** Stops the looks and the sync program; waits for a look under way. */
     close: async () => {
@@ -106,6 +126,7 @@ export function installSpaces(deps: SpacesDeps, test: SpacesTest = {}) {
       clearInterval(timer); timer = undefined;
       await looking?.catch(() => undefined);
       for (const loop of loops.values()) await loop.idle();
+      await files.idle();
       loops.clear();
       await sync.stop().catch(() => undefined);
       if (installed === mine) { installed = undefined; setSpaceLines(undefined); setPoster(undefined); }

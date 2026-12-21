@@ -2,7 +2,7 @@ import { PAGE_EXAMPLE } from "../../shared/pages/shape.js";
 import { audit } from "../../store/log.js";
 import { noteOutsideRead } from "../../brain/turn.js";
 import { noteSourceCall } from "../../brain/sourceLedger.js";
-import { argumentSchema, toolsFor, type ToolboxTool } from "./tools.js";
+import { argumentSchema, lateTool, toolsFor, type ToolboxTool } from "./tools.js";
 import { botTurn } from "./turns.js";
 import type { TurnLane } from "./lanes.js";
 
@@ -45,7 +45,7 @@ export async function runTool(botId: string, server: string, name: string, args:
     const before = level();
     if (before !== "open") return (result = switchedOff(before));
     if (!ctx) return (result = refused(NO_TURN));
-    const tool = toolsFor(ctx, server).find((t) => t.name === name);
+    const tool = toolsFor(ctx, server).find((t) => t.name === name) ?? lateTool(ctx, server, name);
     if (!tool) return (result = refused("That tool is not available here, so nothing was done."));
     const parsed = argumentSchema(tool.inputSchema).safeParse(args === undefined ? {} : args);
     if (!parsed.success) {

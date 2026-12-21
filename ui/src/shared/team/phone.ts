@@ -680,7 +680,7 @@ export function createTeamPhone(h: Hooks) {
       body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top - anchor.offset;
       break;
     }
-    measure();
+    measure(); markPlace();
     body.querySelectorAll<HTMLButtonElement>("[data-ref]").forEach(b => b.onclick = () => void openCard(b.dataset.ref!, b.dataset.card!));
     body.querySelectorAll<HTMLButtonElement>("[data-photo]").forEach(b => b.onclick = () => openPhoto(b));
     body.querySelectorAll<HTMLButtonElement>("[data-switch]").forEach(b => b.onclick = () => safetyPanel());
@@ -695,6 +695,40 @@ export function createTeamPhone(h: Hooks) {
         answered.add(approval.id); needs.sent(approval.id);
       }
     });
+  }
+  /** A tapped alert's place (web/sw.js, proactive/place.ts): the lead's conversation with that line in view, marked a
+   *  moment (a folded line opened). A line that is not there (a fresh conversation since, or cleared) just opens the
+   *  conversation. Asked before the team's state is here, it waits for it. */
+  let placeWanted: [number, number] | undefined, marked: { row: string; until: number } | undefined;
+  /** The line a tapped alert opened on: kept open and marked for a moment, through the redraws that follow. */
+  function markPlace() {
+    if (!marked || Date.now() > marked.until) { marked = undefined; return; }
+    const el = body.querySelector<HTMLElement>(`[data-row="${marked.row}"]`);
+    if (el instanceof HTMLDetailsElement) el.open = true;
+    el?.classList.add("team-at");
+  }
+  async function openAt(generation: number, seq: number) {
+    const lead = bots.find(b => b.lead) ?? bots[0];
+    if (!lead) { placeWanted = [generation, seq]; return; }
+    placeWanted = undefined;
+    if (selected !== lead.id) choose(lead.id);
+    if (mode !== "conversation") conversation();
+    if (generation !== lead.generation) return;
+    try {
+      const result = fixture ? { rows: fixture.rows.filter(r => r.bot === lead.id) } : await request(`${path(lead.id)}/rows?generation=${generation}&after=0`);
+      if (selected !== lead.id || mode !== "conversation") return;
+      (result.rows as Row[]).filter(r => r.generation === generation).forEach(merge); historyLoaded = true;
+    } catch { return; }
+    const list = rows.get(lead.id) ?? [];
+    const at = list.findIndex(r => r.generation === generation && r.seq === seq);
+    if (at < 0) return;
+    visibleRows = Math.max(visibleRows, list.length - at + 3); following = false;
+    renderRows(true);
+    const key = `${generation}:${seq}`, el = body.querySelector<HTMLElement>(`[data-row="${key}"]`);
+    if (!el) return;
+    marked = { row: key, until: Date.now() + 2500 }; markPlace();
+    el.scrollIntoView({ block: "center" });
+    setTimeout(() => { if (marked?.row === key) marked = undefined; body.querySelector(`[data-row="${key}"]`)?.classList.remove("team-at"); }, 2600);
   }
   function findLastIndex(list: Row[], test: (r: Row) => boolean) { for (let i = list.length - 1; i >= 0; i--) if (test(list[i])) return i; return -1; }
   /** The bot has started its reply to the message at this place in the conversation. */
@@ -1031,9 +1065,10 @@ export function createTeamPhone(h: Hooks) {
     more: morePanel,
     /** Open the conversation from outside the team's own controls (the call bar, the strip under a page). */
     chat: openChat,
+    openAt,
     safety: acceptSafety,
     previewApproval(button: HTMLButtonElement) { if (!fixture) return false; button.disabled = true; button.textContent = "Preview: approved";  h.approvals.delete(fixture.approval.id); for (const list of rows.values()) for (const row of list) if (row.body.kind === "card" && row.body.ref === fixture.approval.id) row.body.state = "approved"; return true; },
-    state(s: State) { if (!s.on) return; bots = s.bots; lives = s.live; guard = s.guard; newer = s.update?.available === true; acceptSafety(s.safety); if (s.access !== undefined) access.accept(s.access); if (s.needs !== undefined) needs.accept(s.needs); app.classList.add("team-on"); choose(selected || bots.find(b => b.lead)?.id || bots[0]?.id || ""); if (!joined) { joined = true; hello(); peek(); } },
+    state(s: State) { if (!s.on) return; bots = s.bots; lives = s.live; guard = s.guard; newer = s.update?.available === true; acceptSafety(s.safety); if (s.access !== undefined) access.accept(s.access); if (s.needs !== undefined) needs.accept(s.needs); app.classList.add("team-on"); choose(selected || bots.find(b => b.lead)?.id || bots[0]?.id || ""); if (!joined) { joined = true; hello(); peek(); } if (placeWanted) void openAt(...placeWanted); },
     async preview() {
       fixture = await import("./fixtures"); h.approvals.set(fixture.approval.id, fixture.approval);
       fixture.rows.forEach(merge);

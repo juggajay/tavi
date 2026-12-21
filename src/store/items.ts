@@ -131,7 +131,7 @@ const PAYLOADS: Record<ItemKind, z.ZodType> = {
     status: z.enum(["pending", "sent", "done", "declined", "expired", "failed"]),
     outcome_message: z.string().optional(),
   }),
-  note: z.object({ rows: z.array(row).max(60), text: z.string().max(4000).optional() }),
+  note: z.object({ rows: z.array(row).max(60), text: z.string().max(4000).optional(), share: z.object({ text: z.string().min(1).max(4000) }).optional() }),
   image: z.object({ src: imageSrc, w: z.number().positive(), h: z.number().positive(), alt: z.string().max(300) }),
   legacy: z.object({ images: z.array(z.object({ src: z.string(), caption: z.string().optional(), source: z.string().optional() })), rows: z.array(row) }),
   doc: z.object({ file_id: z.string(), name: z.string(), part_label: z.string(), text: z.string().max(200_000), more: z.boolean() }),
@@ -246,6 +246,10 @@ function keepTestItem(item: Item) {
   while (testItems.size > 50) testItems.delete(testItems.keys().next().value!);
 }
 
+/** A page with a send button (a shared workspace's invite, src/spaces/tools.ts): its code works once, for 24 hours, so
+ *  the page is his and the lead's only. It is never pinned (store/pins.ts) and no other bot is given or shown it
+ *  (hq/ownership.ts). */
+export const onceOnly = (it: Item) => it.kind === "note" && !!it.payload.share;
 export function getItem(id: string): Item | null {
   const r = db.prepare("SELECT * FROM items WHERE id = ?").get(id) as DbRow | undefined;
   return r ? fromRow(r) : (testItems.get(id) ?? null);

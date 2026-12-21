@@ -216,7 +216,9 @@ export type DraftPayload = {
   status: DraftStatus;
   outcome_message?: string;
 };
-export type NotePayload = { rows: Row[]; text?: string };
+/** share: a ready message the page's one button sends (the phone's share sheet; elsewhere a copy). Only Tavi's own tools
+ *  set it (a shared workspace's invite, src/spaces/tools.ts), never a bot's show_note. */
+export type NotePayload = { rows: Row[]; text?: string; share?: { text: string } };
 export type ImagePayload = { src: string; w: number; h: number; alt: string };
 export type LegacyPayload = { images: { src: string; caption?: string; source?: string }[]; rows: Row[] };
 export type DocPayload = { file_id: string; name: string; part_label: string; text: string; more: boolean };

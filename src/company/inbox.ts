@@ -4,6 +4,7 @@
 // as a numbered database change (the pattern of src/brainlink/store.ts): a Tavi with no company never has it.
 import { db } from "../store/db.js";
 import { COLLEAGUE_WORDS } from "./config.js";
+import { FILE_NAMES_WORDS, fileLinesAt } from "../spaces/record.js";
 
 export type InboxRow = { id: string; sender: string; sender_name: string; words: string; made_at: string; reply_to: string | null; urgent: number; bot: string; generation: number; seq: number; notification: string | null; arrived_at: string; delivered_told: number; seen_told: number; line: string | null };
 
@@ -42,13 +43,16 @@ export const inboxRow = (id: string) => { ensureInbox(); return db.prepare("SELE
  * The outside-words mark for a turn (brain/turn.ts ctx.external), or null. A colleague's message is another person's
  * words: a turn given one it has not answered since (one among these recent conversation lines, after this bot's last
  * answer among them) has read outside words, exactly as a turn that read a web page or an email has, and gets no more
- * than those rules give (memory/scope.ts, profile writes held for his OK, the finds and settings tools).
+ * than those rules give (memory/scope.ts, profile writes held for his OK, the finds and settings tools). So is a line
+ * naming files another person's PC put in a shared workspace (src/spaces/watch.ts): the names are that person's words.
  */
 export function colleagueWordsIn(bot: string, generation: number, seqs: readonly number[]): string | null {
-  if (!seqs.length || !hasInbox()) return null;
+  if (!seqs.length) return null;
   const low = Math.min(...seqs), high = Math.max(...seqs);
-  const posted = (db.prepare("SELECT seq FROM company_inbox WHERE bot = ? AND generation = ? AND seq BETWEEN ? AND ?").all(bot, generation, low, high) as { seq: number }[]).map((r) => r.seq).filter((s) => seqs.includes(s));
-  if (!posted.length) return null;
+  const posted = hasInbox() ? (db.prepare("SELECT seq FROM company_inbox WHERE bot = ? AND generation = ? AND seq BETWEEN ? AND ?").all(bot, generation, low, high) as { seq: number }[]).map((r) => r.seq).filter((s) => seqs.includes(s)) : [];
+  const files = fileLinesAt(bot, generation, low, high).filter((s) => seqs.includes(s));
+  if (!posted.length && !files.length) return null;
   const answered = Number((db.prepare("SELECT MAX(seq) n FROM bot_rows WHERE bot = ? AND generation = ? AND seq BETWEEN ? AND ? AND kind = 'message' AND json_extract(body_json, '$.from') = 'bot'").get(bot, generation, low, high) as { n: number | null }).n ?? 0);
-  return posted.some((s) => s > answered && seqs.includes(s)) ? COLLEAGUE_WORDS : null;
+  if (posted.some((s) => s > answered)) return COLLEAGUE_WORDS;
+  return files.some((s) => s > answered) ? FILE_NAMES_WORDS : null;
 }

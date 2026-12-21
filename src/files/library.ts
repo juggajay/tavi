@@ -223,6 +223,13 @@ export function scanFolder(id: string): Promise<void> {
   return job;
 }
 
+/** A look at a folder that sees what is there now: after a read already under way (which may have begun before the
+ *  newest files came), one more (shared workspaces, src/spaces/watch.ts: a file from another PC can be opened at once). */
+export function scanFolderAgain(id: string): Promise<void> {
+  const running = scanning.get(id);
+  return running ? running.catch(() => undefined).then(() => scanFolder(id)) : scanFolder(id);
+}
+
 async function scanOnce(id: string) {
   const f = getFolder(id);
   if (!f || !f.enabled) return;

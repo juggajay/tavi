@@ -6,7 +6,9 @@ import type { Item, Approval, Settings } from "../../../src/shared/protocol";
 import type { TeamPhone } from "../shared/team/phone";
 import type { TypedResult } from "../../../src/shared/typed";
 
-let team: TeamPhone | undefined;
+let team: TeamPhone | undefined, placed: [number, number] | undefined;
+/** A tapped alert's place (main.ts): the lead's conversation at that line, once the team is here. */
+export const teamOpenAt = (generation: number, seq: number) => { if (team) void team.openAt(generation, seq); else placed = [generation, seq]; };
 export const teamActive = () => !!team?.selected;
 export const teamBot = () => team?.selected;
 /** The chosen bot's name, for a button that names it (the sketch pad's Show). */
@@ -29,5 +31,5 @@ export const teamMake = (gateway: Gateway): import("../shared/model3d-viewer/mak
   send: async (text, bot) => { teamSend(gateway, { type: "typed", text, request_id: `r-${Date.now().toString(36)}`, bot, by_app: true }); team?.follow(bot); },
 });
 export function startTeam(gateway: Gateway, animator: Animator, voice: Voice, open: (item: Item | Item[], at?: number) => void, approvals: Map<string, Approval>, line: (text: string) => void, say: (text: string) => void, typed: (text: string, requestId: string) => Promise<TypedResult>, photos: { pick: () => void; get: () => import("./photos").Shots | undefined }, settings: { get: () => Settings; save: (patch: Settings) => Promise<boolean> }) {
-  void import("./team-start").then(m => m.start({ gateway, animator, voice, open, approvals, line, say, typed, photos, settings }, value => team = value));
+  void import("./team-start").then(m => m.start({ gateway, animator, voice, open, approvals, line, say, typed, photos, settings }, value => { team = value; if (placed) { void value.openAt(...placed); placed = undefined; } }));
 }

@@ -18,6 +18,14 @@ import { builtFrame, type BuiltFrame } from "../../shared/items/built";
 import { floatingFace, type FloatingFace } from "../../shared/items/built-face";
 import { BotAvatarFor } from "../avatar/BotAvatarFor";
 import { micHost } from "../../shared/mic-meter";
+
+/** A page's one send button (a shared workspace's invite): on the PC there is no share sheet, so it copies the ready
+ *  message, and says so a moment. */
+function CopyMessage({ text }: { text: string }) {
+  const [done, setDone] = useState<"" | "Copied" | "Couldn't copy: select the code instead">("");
+  const copy = () => void navigator.clipboard.writeText(text).then(() => "Copied" as const, () => "Couldn't copy: select the code instead" as const).then(said => { setDone(said); setTimeout(() => setDone(""), 2000); });
+  return <p><button className="btn btn--secondary note-share" type="button" onClick={copy}>{done || "Copy the invite message"}</button></p>;
+}
 import { botColour, micState } from "../lib/mic";
 import { fixtureMode, drawingUrl, fixtureItems } from "../dev/fixtures";
 import { set, sendSocket, reportError, useStore, openHealth } from "../store";
@@ -383,7 +391,7 @@ function ItemContent({ item, onPick }: { item: Item; onPick: PickChange }) {
     case "newsletter": return <NewsletterContent item={item} />;
     case "list": return <><p>{item.payload.sub}</p><ul className="item-list">{item.payload.rows.map(row => <li key={row.id}>{row.target ? <button onClick={() => { if (fixtureMode) { const found = fixtureItems.find(candidate => row.target?.type === "item" && candidate.id === row.target.item_id); if (found) set({ viewer: found }); } else void oldRequest<{ item: Item }>(`/api/items/${encodeURIComponent(item.id)}/rows/${encodeURIComponent(row.id)}/open`, { method: "POST" }).then(result => set({ viewer: result.item })).catch(reportError); }}>{row.cells.join(" · ")} <Icon name="chev_right" /></button> : row.url ? <a href={safeLink(row.url)} target="_blank" rel="noopener noreferrer">{row.cells.join(" · ")}</a> : row.cells.join(" · ")}</li>)}</ul></>;
     case "table": return <TableContent key={item.id} item={item} onPick={onPick} />;
-    case "note": return <><dl>{item.payload.rows.map((row, i) => <div key={i}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl><p className="preserve-lines">{item.payload.text}</p></>;
+    case "note": return <><dl>{item.payload.rows.map((row, i) => <div key={i}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl><p className="preserve-lines">{item.payload.text}</p>{item.payload.share && <CopyMessage text={item.payload.share.text} />}</>;
     case "legacy": return <>{item.payload.images.map((image, i) => <SafeImage key={i} src={image.src} alt={image.caption ?? item.title} />)}<dl>{item.payload.rows.map((row, i) => <div key={i}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}</dl></>;
     case "image": return <SafeImage src={item.payload.src} alt={item.payload.alt} />;
     case "doc": return <><p className="quiet">{item.payload.part_label}</p><div className="preserve-lines">{item.payload.text}</div>{/^doc_[a-f0-9]{16}$/.test(item.payload.file_id) && <p><a className="btn btn--secondary" href={`/api/files/${item.payload.file_id}/download`} download>Open or save a copy</a></p>}{item.payload.more && <p className="quiet">There's more in this file. Ask for the next part.</p>}</>;
