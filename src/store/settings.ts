@@ -38,6 +38,10 @@ const DEFS = {
     def: null,
     raw: false,
   },
+  /** Once a night, when the team is quiet, each bot's main conversation moves to a fresh engine session, carried over the
+   *  earlier conversation (hq/engines/fresh-night.ts). His history and screen are unchanged. Off: a bot keeps one engine
+   *  session for as long as nothing else starts a new one, as before. Read each night. PC only. */
+  "engine.fresh_each_night": { schema: z.boolean(), def: true, raw: false },
   /** Which tools a bot with many is shown up front (hq/toolbox/core.ts): "core", its most used ones with find_tools and
    *  use_tool for the rest; "all", every tool, as before 11 December 2026 (the way back without a rebuild). Read once
    *  when Tavi starts, so it takes effect from the next start; conversations then begin afresh. PC only. */
@@ -226,6 +230,7 @@ export function updateSettings(patch: Record<string, unknown>, by: By, homeAppro
   for (const [k, v] of Object.entries(patch)) {
     if (k === "engine.route" && by !== "local" && by !== "desktop") throw new SettingsError("The engine route can only be changed on the PC.");
     if (k === "engine.summarise_at_tokens" && by !== "local" && by !== "desktop") throw new SettingsError("When the engine summarises a long conversation can only be changed on the PC.");
+    if (k === "engine.fresh_each_night" && by !== "local" && by !== "desktop") throw new SettingsError("Whether the bots start each day on a fresh engine session can only be changed on the PC.");
     if (k === "tools.listing" && by !== "local" && by !== "desktop") throw new SettingsError("Which tools the bots are shown up front can only be changed on the PC.");
     if (!(k in DEFS)) throw new SettingsError(`Unknown setting: ${k}`);
     if ((k.startsWith("travel.") || k.startsWith("recordings.") || k.startsWith("dictation.") || k.startsWith("x.")) && by !== "local" && by !== "desktop") throw new SettingsError("Change file and travel settings yourself on the PC.");

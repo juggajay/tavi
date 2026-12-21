@@ -675,7 +675,11 @@ export class HermesEngine implements Engine {
         for (let attempt = 0, tries = 1; attempt < 2; attempt++) {
           words = forSession(record.session, input.instructions, input.recent, { context: input.context, message: input.text, pictures: input.images?.length ?? 0 });
           guideSession(bot.id, work ? "work" : "chat", record.session);
-          const ahead = turnLines(bot) + words.words + sessions.carry(record);
+          // A session's first turn in his main conversation: the earlier conversation, older than the recent conversation
+          // these words give, goes just ahead of it, so each line is given once and in order (sessions.ts carry).
+          const given = words.recent && words.words.includes(words.recent.block) ? words.recent : undefined;
+          const carried = sessions.carry(record, given);
+          const ahead = turnLines(bot) + (carried && given ? words.words.replace(given.block, () => `${carried.trimStart()}\n\n${given.block}`) : words.words + carried);
           response = await call(`/api/sessions/${encodeURIComponent(record.session)}/chat/stream`, "POST", {
             model: input.choice.model, provider: input.choice.provider, model_options: { reasoning_effort: input.choice.effort || "medium" },
             input: turnInput(ahead, input.text, input.images),

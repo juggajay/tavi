@@ -82,15 +82,22 @@ async function tick() {
 
 /**
  * Once a night (from 2am): the memory keeper reads the rest of the day, then the brain starts a fresh conversation.
- * Each day begins small and focused, with "yesterday in brief" and everything that matters already saved.
+ * Each day begins small and focused, with "yesterday in brief" and everything that matters already saved. With the bot
+ * team (v3), each bot's main conversation then moves to a fresh engine session once the team is quiet, looked at again on
+ * each tick until 5am (hq/engines/fresh-night.ts). The keeper failing never stops that. keeper: tests pass their own.
  */
-async function nightlyFreshStart(now: Date) {
+export async function nightlyFreshStart(now: Date, keeper: (reason: string) => Promise<unknown> = runKeeper) {
   const { h: hour, ymd: day } = partsIn(now);
-  if (hour < 2 || hour >= 5 || getSetting("fresh_start_day") === day) return;
-  setSetting("fresh_start_day", day);
-  await runKeeper("nightly");
-  if (process.env.LH_V3 !== "1") { resetConversation(); warmUp(); }
-  audit("system", "brain.fresh_start", null, { day });
+  if (hour < 2 || hour >= 5) return;
+  if (getSetting("fresh_start_day") !== day) {
+    setSetting("fresh_start_day", day);
+    try { await keeper("nightly"); }
+    catch (err) { console.warn("[keeper] nightly:", err instanceof Error ? err.message : err); }
+    if (process.env.LH_V3 !== "1") { resetConversation(); warmUp(); }
+    audit("system", "brain.fresh_start", null, { day });
+  }
+  // (loaded only with the team on, as hq.ts is)
+  if (process.env.LH_V3 === "1") (await import("../hq/engines/fresh-night.js")).freshNight(day, now);
 }
 
 let guideCheck: Promise<unknown> | null = null;

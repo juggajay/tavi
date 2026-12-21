@@ -258,6 +258,9 @@ export class TurnQueues extends EventEmitter<Events> {
     if (live.state !== "waiting_for_owner") return;
     this.update(botId, lane.active ? { state: "working", waitingSince: null } : { state: lane.queue.length ? "queued" : "idle", doing: null, waitingSince: null });
   }
+  /** A turn of this bot's is in hand (from the moment the queue takes it to the moment it lets go), whatever its state
+   *  reads: a turn stopped at a command question reads "waiting_for_owner" and is still running. */
+  inHand(bot: string): boolean { return !!this.lanes.get(bot)?.active; }
   liveAll(): Live[] { return [...this.lanes.keys()].map((id) => this.live(id)); }
   usage(bot: string) { return usageOf(bot, this.now()); }
   /**

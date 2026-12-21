@@ -19,6 +19,7 @@ import { hermesPin } from "./engines/pin.js";
 import { endJobAllow } from "./engines/approvals.js";
 import { expiredNotice, onExpired, onExpiryChange, onSignInChange, serviceName, signInSentence, withExpiry } from "./engines/signins.js";
 import { helperWatch } from "./engines/helper.js";
+import { setFreshNightTeam } from "./engines/fresh-night.js";
 import { setTaskSwitch } from "../broker/broker.js";
 import { ownersOwnRequest } from "./toolbox/turns.js";
 import type { TurnCtx } from "../brain/turn.js";
@@ -229,6 +230,7 @@ export class Hq extends EventEmitter {
   private get signinChecksOn() { return this.options.signInChecks ?? (process.env.LH_V3 === "1" && devAllows("SCHEDULER")); }
   private offLogins: () => void;
   private offProactive?: () => void;
+  private offFreshNight?: () => void;
   private offFinds?: () => Promise<void>;
   private offWatches?: () => Promise<void>;
   private offWeb?: () => void;
@@ -587,6 +589,8 @@ export class Hq extends EventEmitter {
     });
     if (process.env.LH_V3 === "1") {
       this.offProactive = setProactiveRunner(teamProactive(this));
+      // Each night, a fresh engine session for each bot's main conversation once the team is quiet (engines/fresh-night.ts).
+      this.offFreshNight = setFreshNightTeam({ quiet: () => this.teamQuiet(true), bots: () => this.members().filter((b) => b.engine === "hermes") });
       this.offWeb = installWebLevel(() => this.closed || this.stopped ? "killed" : this.guard.level());
       this.offFinds = wireFinds(this, () => this.closed || this.stopped ? "killed" : this.guard.level());
       this.offWatches = wireWatches(this, this.options.chat);
@@ -732,10 +736,16 @@ export class Hq extends EventEmitter {
     return waiting;
   }
   /** Nothing going on that the engine may not get in the way of: no call, no bot thinking, working, queued or with work,
-   *  nothing starting, the engine settled and the switch open. The quiet sign-in check and the helper watch both wait for it. */
-  private teamQuiet(): boolean {
+   *  nothing starting, the engine settled and the switch open. The quiet sign-in check and the helper watch both wait for it.
+   *  tapOk: a bot only waiting for his tap on a card (its turn over, nothing queued, no work) counts as quiet too; the
+   *  nightly fresh start (engines/fresh-night.ts) leaves that bot for the next night and goes on with the others. */
+  private teamQuiet(tapOk = false): boolean {
     return !this.closed && !this.stopped && this.guard.level() === "open" && !voiceOn() && !this.starting.size && !this.pendingTurns.size
-      && this.hermes.settled() && this.members().every((b) => { const live = this.turns.live(b.id); return live.state === "idle" && !live.queued && !live.work?.length; });
+      && this.hermes.settled() && this.members().every((b) => {
+        const live = this.turns.live(b.id);
+        // (a turn stopped at a command question also reads "waiting_for_owner": never quiet while a turn is in hand)
+        return (live.state === "idle" || tapOk && live.state === "waiting_for_owner") && !live.queued && !live.work?.length && !this.turns.inHand(b.id);
+      });
   }
   ensure(bot: Bot) {
     // Older settings forms save first. Keep the job's arrangement until its work has ended.
@@ -1379,7 +1389,7 @@ export class Hq extends EventEmitter {
     this.offModels();
     this.offExpired(); this.signinCheck.close(); this.offSignIns(); this.helpers.close();
     this.offLogins();
-    this.closed = true; this.offGuard(); this.offTeam?.(); this.offProactive?.(); this.offBringIn?.(); setTaskSwitch(null);
+    this.closed = true; this.offGuard(); this.offTeam?.(); this.offProactive?.(); this.offFreshNight?.(); this.offBringIn?.(); setTaskSwitch(null);
     this.pc?.close(); this.pc = undefined; this.offNeeds?.();
     await connectionsService().close();
     await this.emergencyStop();

@@ -266,6 +266,13 @@ export function noteUnfinished(session: string, given: SessionWords, size: numbe
 /** Nothing is assumed about this session any more. */
 export function forgetSession(session: string) { known.delete(session); }
 
+/** Tokens: how big this session's prompt had grown by the end of its last finished turn, its answer included (an upper
+ *  bound, from its count); undefined when not known (no count yet, or the app has restarted since). For the record only. */
+export function promptSize(session: string): number | undefined {
+  const upper = known.get(session)?.upper;
+  return upper === undefined ? undefined : Math.round(upper);
+}
+
 /** How many model calls a turn made, estimated as turns/record.ts does: each batch of tool calls (calls that start
  *  together, or one straight after another with nothing between) is one, and the answer one more. */
 export function callCounter(now: () => number = Date.now) {
