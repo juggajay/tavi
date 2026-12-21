@@ -40,9 +40,30 @@ import { isBlank, isNum, tableLead, tableStacks } from "./tableFit";
 const loadPage = () => import("../shared/items/page");
 const reduce = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** A tap on a row's value copies it (an invite code, an address, a number), and says so in its place for a moment.
+ *  Where the phone will not copy by itself, the value is selected so its own Copy is one more tap. A tap that ends
+ *  a selection he made by holding is left alone. */
+async function copyValue(dd: HTMLElement) {
+  const text = (dd.dataset.copy ?? "").trim();
+  if (!text) return;
+  let copied = false;
+  try { await navigator.clipboard.writeText(text); copied = true; } catch { /* selected instead, below */ }
+  if (!copied) {
+    const range = document.createRange(); range.selectNodeContents(dd);
+    const sel = getSelection(); sel?.removeAllRanges(); sel?.addRange(range);
+    return;
+  }
+  dd.classList.add("copied");
+  setTimeout(() => dd.classList.remove("copied"), 1500);
+}
+
 function scrollPage(page: HTMLElement, html: string, ctx: RenderCtx) {
   page.innerHTML = `<div class="scroll">${html}</div>`;
   const sc = page.firstElementChild as HTMLElement;
+  sc.addEventListener("click", (e) => {
+    const dd = (e.target as HTMLElement | null)?.closest?.<HTMLElement>("dd[data-copy]");
+    if (dd && !String(getSelection() ?? "")) void copyValue(dd);
+  });
   ctx.attachGestures(page, sc);
   return sc;
 }
@@ -54,7 +75,7 @@ export const pagesOf = (it: Item): Item[] => {
 };
 
 const rowsHtml = (rows: { label: string; value: string }[]) =>
-  rows.length ? `<dl class="fields">${rows.map((r) => `<dt>${esc(r.label)}</dt><dd>${esc(r.value)}</dd>`).join("")}</dl>` : "";
+  rows.length ? `<dl class="fields">${rows.map((r) => `<dt>${esc(r.label)}</dt><dd data-copy="${esc(r.value)}">${esc(r.value)}</dd>`).join("")}</dl>` : "";
 
 export function renderItem(item: Item, animateIn: boolean, ctx: RenderCtx, camera?: CamState): PageRec {
   const page = document.createElement("div");

@@ -131,6 +131,11 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:poin
 .fields{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0;margin:0 0 16px;font-size:15.5px}
 .fields dt{color:var(--ink-3);padding:11px 16px 11px 0;border-top:1px solid var(--line)}
 .fields dd{margin:0;padding:11px 0;border-top:1px solid var(--line);min-width:0}
+/* Words he may want to take elsewhere can be held and copied (the iPhone needs the -webkit- form), and a row's value
+   is copied by a tap (render.ts copyValue): he could not get an invite code out of a page (21 December 2026). */
+.ph,.note-text,.msg,.fields dd{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
+.fields dd[data-copy]{position:relative;overflow-wrap:anywhere;touch-action:manipulation}
+.fields dd.copied::after{content:"Copied";position:absolute;right:0;top:9px;padding:2px 9px;border-radius:9px;background:var(--ink);color:var(--bg);font-size:13px;line-height:1.4}
 .fields dd small{display:block;font-size:13.5px;color:var(--ink-3);overflow-wrap:anywhere}
 .body{font-size:17px;line-height:1.52;white-space:pre-wrap;outline:none;border-radius:8px;margin:0 -6px;padding:4px 6px;transition:background-color .2s}
 .body:focus{background:var(--sunk)}
