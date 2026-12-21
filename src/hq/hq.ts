@@ -62,6 +62,7 @@ import { installLogins } from "../logins/service.js";
 import { twinName, twinSecret, separateWork, workLane, conversationLane, laneKey, type TurnLane } from "./toolbox/lanes.js";
 import { wireFinds, voiceOn } from "./finds/wiring.js";
 import { installCompany } from "../company/index.js";
+import { installSpaces } from "../spaces/index.js";
 import { signInCheck } from "./engines/signin-check.js";
 import { devAllows } from "../dev.js";
 import { installWebLevel } from "../web/index.js";
@@ -236,6 +237,8 @@ export class Hq extends EventEmitter {
   private offWatches?: () => Promise<void>;
   /** The company line's loop (src/company): only when this Tavi is on one. */
   private offCompany?: () => Promise<void>;
+  /** Shared workspaces (src/spaces): the sync program and the looks run only while he is in one. */
+  private offSpaces?: () => Promise<void>;
   private offWeb?: () => void;
   private offBringIn?: () => void;
   private pc?: ReturnType<typeof installPc>;
@@ -601,6 +604,12 @@ export class Hq extends EventEmitter {
       // nothing at all, unless the company.line setting names the line and this person.
       const company = installCompany({ lead: () => this.closed || this.stopped ? undefined : leadBot(), post: (bot, body) => this.closed ? null : this.turns.post(bot, body) });
       if (company.on) this.offCompany = company.close;
+      // Shared workspaces with people who have their own Tavi (src/spaces). With none, nothing runs and nothing is reached;
+      // making or joining one starts the sync program, which stops with Tavi.
+      try {
+        const spaces = installSpaces({ lead: () => this.closed || this.stopped ? undefined : leadBot(), post: (bot, body) => this.closed ? null : this.turns.post(bot, body) });
+        this.offSpaces = spaces.close;
+      } catch (error) { console.warn(`[spaces] Shared workspaces could not start: ${error instanceof Error ? error.message : String(error)}`); }
     }
     return this;
   }
@@ -1382,6 +1391,7 @@ export class Hq extends EventEmitter {
     await this.offFinds?.();
     await this.offWatches?.();
     await this.offCompany?.();
+    await this.offSpaces?.();
     this.screens?.close();
     for (const stop of this.engineStops) stop.abort();
     try { this.turns.stopAll(); } catch { /* The toolbox still closes if the turn queue has broken. */ }

@@ -20,28 +20,38 @@ export type CompanyLoopDeps = {
   /** Gets queued notices out to his apps (proactive/notify.ts deliverDue). */
   deliver(): Promise<void>;
   log?: (line: string) => void;
+  /** A shared workspace this loop reads (src/spaces), not the company line: its id (kept with each message here) and name. */
+  line?: { id: string; name: string };
 };
 
 /** How a colleague is named on their message in his conversation, and so in the bot's recent conversation. */
 export const colleagueName = (name: string) => `${name} (colleague)`;
 const FOLDER_KEY = "company:folder-linked";
-const linkedBefore = () => (db.prepare("SELECT value FROM settings WHERE key = ?").get(FOLDER_KEY) as { value: string } | undefined)?.value;
-const keepLinked = (value: string) => db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(FOLDER_KEY, value);
+const linkedBefore = (key: string) => (db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined)?.value;
+const keepLinked = (key: string, value: string) => db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
 const FOLDER_EVERY_MS = 5 * 60_000;
 
 export function createCompanyLoop(deps: CompanyLoopDeps) {
-  const log = deps.log ?? ((line: string) => console.warn(`[company] ${line}`));
+  const space = deps.line;
+  const log = deps.log ?? ((line: string) => console.warn(space ? `[spaces] ${space.name}: ${line}` : `[company] ${line}`));
+  // The company line's words and marks, or a shared workspace's: its name with each message, its own folder and label.
+  const who = (name: string) => space ? `${name} · ${space.name} (colleague)` : colleagueName(name);
+  const where = space ? ` (${space.name})` : "";
+  const source = space ? `space:${space.id}` : "company";
+  const folderKey = space ? `space:${space.id}:folder-linked` : FOLDER_KEY;
+  const line = space?.id ?? null;
   let down = false, problem = "", folderAt = -Infinity, running: Promise<void> | null = null;
   ensureInbox();
 
   // Said once for each new problem, not every few seconds.
   const wentDown = (error: unknown) => {
     const words = error instanceof LineDown ? "The company line is not answering. Trying again every few seconds."
+      : space ? `The shared workspace could not be read: ${error instanceof Error ? error.message : String(error)}`
       : `The company line refused this Tavi: ${error instanceof Error ? error.message : String(error)}`;
     if (words !== problem) log(words);
     problem = words; down = true;
   };
-  const cameBack = () => { if (problem) log("The company line is answering again."); problem = ""; down = false; };
+  const cameBack = () => { if (problem) log(space ? "It can be read again." : "The company line is answering again."); problem = ""; down = false; };
 
   /** One message into his conversation, in one step with its record here: all of it or none. */
   function arrive(lead: Bot, m: LineMessage): boolean {
@@ -49,12 +59,12 @@ export function createCompanyLoop(deps: CompanyLoopDeps) {
     if (typeof m.words !== "string" || !/^msg_[a-f0-9]{16}$/.test(m.id)) return false;
     db.exec("SAVEPOINT company_arrive");
     try {
-      const row = deps.post(lead.id, { kind: "message", from: "other-bot", who: colleagueName(m.from_name), text: m.words, via: "bot" });
+      const row = deps.post(lead.id, { kind: "message", from: "other-bot", who: who(m.from_name), text: m.words, via: "bot" });
       if (!row) throw new Error("The lead's conversation could not be found.");
-      const notice = queueNotification({ title: `Message from ${m.from_name}`, spoken: `${m.from_name} sent you a message: ${m.words}`, priority: m.urgent ? "urgent" : "normal", source: `company:${m.id}` });
-      db.prepare("INSERT INTO company_inbox (id, sender, sender_name, words, made_at, reply_to, urgent, bot, generation, seq, notification, arrived_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(m.id, m.from, m.from_name, m.words, m.made_at, m.reply_to, m.urgent ? 1 : 0, row.bot, row.generation, row.seq, notice, nowIso());
-      audit("system", "company.arrived", m.id, { from: m.from, urgent: m.urgent });
+      const notice = queueNotification({ title: `Message from ${m.from_name}${where}`, spoken: `${m.from_name} sent you a message${space ? ` in ${space.name}` : ""}: ${m.words}`, priority: m.urgent ? "urgent" : "normal", source: `${source}:${m.id}` });
+      db.prepare("INSERT INTO company_inbox (id, sender, sender_name, words, made_at, reply_to, urgent, bot, generation, seq, notification, arrived_at, line) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(m.id, m.from, m.from_name, m.words, m.made_at, m.reply_to, m.urgent ? 1 : 0, row.bot, row.generation, row.seq, notice, nowIso(), line);
+      audit("system", "company.arrived", m.id, { from: m.from, urgent: m.urgent, ...(line ? { line } : {}) });
       db.exec("RELEASE company_arrive");
       return true;
     } catch (error) {
@@ -66,7 +76,7 @@ export function createCompanyLoop(deps: CompanyLoopDeps) {
 
   /** Tells the line about every arrival it has not heard of yet. */
   async function tellDelivered() {
-    const rows = db.prepare("SELECT id FROM company_inbox WHERE delivered_told = 0 ORDER BY arrived_at LIMIT 100").all() as Pick<InboxRow, "id">[];
+    const rows = db.prepare("SELECT id FROM company_inbox WHERE delivered_told = 0 AND line IS ? ORDER BY arrived_at LIMIT 100").all(line) as Pick<InboxRow, "id">[];
     if (!rows.length) return;
     await deps.client.delivered(rows.map((r) => r.id));
     const mark = db.prepare("UPDATE company_inbox SET delivered_told = 1 WHERE id = ?");
@@ -74,24 +84,24 @@ export function createCompanyLoop(deps: CompanyLoopDeps) {
   }
   /** Tells the line which messages' notices have gone out to his apps. */
   async function tellSeen() {
-    const rows = db.prepare("SELECT c.id FROM company_inbox c JOIN notifications n ON n.id = c.notification WHERE c.seen_told = 0 AND n.delivered_at IS NOT NULL ORDER BY c.arrived_at LIMIT 100").all() as Pick<InboxRow, "id">[];
+    const rows = db.prepare("SELECT c.id FROM company_inbox c JOIN notifications n ON n.id = c.notification WHERE c.seen_told = 0 AND c.line IS ? AND n.delivered_at IS NOT NULL ORDER BY c.arrived_at LIMIT 100").all(line) as Pick<InboxRow, "id">[];
     if (!rows.length) return;
     await deps.client.seen(rows.map((r) => r.id));
     const mark = db.prepare("UPDATE company_inbox SET seen_told = 1 WHERE id = ?");
     for (const r of rows) mark.run(r.id);
   }
-  /** The company's shared folder, linked once as a read-only linked folder of his files (files/library.ts). */
+  /** The company's shared folder (or a shared workspace's), linked once as a read-only linked folder of his files (files/library.ts). */
   async function linkFolder() {
     if (Date.now() - folderAt < FOLDER_EVERY_MS) return;
     folderAt = Date.now();
     const shared = await deps.client.folder();
-    if (!shared || linkedBefore() === shared) return;
+    if (!shared || linkedBefore(folderKey) === shared) return;
     const { real, problem } = folderProblem(shared);
     const already = real && listFolderRows().some((f) => f.path.toLowerCase() === real.toLowerCase());
     if (problem && !already && !/^That overlaps a folder I already read/.test(problem)) { log(`The company's shared folder could not be linked yet: ${problem}`); return; }
-    if (!problem) addFolder(shared, "Company files");
-    keepLinked(shared);
-    audit("system", "company.folder_linked", null, { linked: !problem });
+    if (!problem) addFolder(shared, space ? space.name : "Company files");
+    keepLinked(folderKey, shared);
+    audit("system", "company.folder_linked", null, { linked: !problem, ...(line ? { line } : {}) });
   }
 
   async function once() {

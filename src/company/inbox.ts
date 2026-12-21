@@ -5,7 +5,7 @@
 import { db } from "../store/db.js";
 import { COLLEAGUE_WORDS } from "./config.js";
 
-export type InboxRow = { id: string; sender: string; sender_name: string; words: string; made_at: string; reply_to: string | null; urgent: number; bot: string; generation: number; seq: number; notification: string | null; arrived_at: string; delivered_told: number; seen_told: number };
+export type InboxRow = { id: string; sender: string; sender_name: string; words: string; made_at: string; reply_to: string | null; urgent: number; bot: string; generation: number; seq: number; notification: string | null; arrived_at: string; delivered_told: number; seen_told: number; line: string | null };
 
 let made = false;
 export function ensureInbox() {
@@ -25,10 +25,13 @@ export function ensureInbox() {
       notification TEXT,                  -- the notice queued for it
       arrived_at TEXT NOT NULL,
       delivered_told INTEGER NOT NULL DEFAULT 0,  -- the line has been told it arrived
-      seen_told INTEGER NOT NULL DEFAULT 0        -- the line has been told his apps were told
+      seen_told INTEGER NOT NULL DEFAULT 0,       -- the line has been told his apps were told
+      line TEXT                           -- the shared workspace it came through (src/spaces); null: the company line
     );
     CREATE INDEX IF NOT EXISTS company_inbox_line ON company_inbox(bot, generation, seq);
   `);
+  // (a table made before shared workspaces gets the column it lacks; its rows are all the company line's)
+  if (!(db.prepare("PRAGMA table_info(company_inbox)").all() as { name: string }[]).some((c) => c.name === "line")) db.exec("ALTER TABLE company_inbox ADD COLUMN line TEXT");
   made = true;
 }
 const hasInbox = () => made || !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'company_inbox'").get();

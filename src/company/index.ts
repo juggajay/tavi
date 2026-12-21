@@ -13,11 +13,15 @@ import { startHub } from "./hub/server.js";
 export const LOOK_EVERY_MS = 4000;
 type Installed = { client: LineClient; post: (bot: string, body: RowBody) => Row | null; loop: CompanyLoop };
 let installed: Installed | undefined;
+/** The turn layer's post, given by the shared workspaces (src/spaces) when they are installed and the company line is not. */
+let poster: ((bot: string, body: RowBody) => Row | null) | undefined;
+export const setPoster = (post: typeof poster) => { poster = post; };
 
 /** A line in a bot's conversation that starts no turn: through the installed loop's turn layer (so the apps hear of it
  *  at once), or straight into the conversation when none is installed. */
 export function postLine(bot: string, body: RowBody): Row | null {
   if (installed) return installed.post(bot, body);
+  if (poster) return poster(bot, body);
   const b = getBot(bot);
   return b ? appendRow(b.id, b.generation, body) : null;
 }

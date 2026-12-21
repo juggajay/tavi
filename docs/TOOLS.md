@@ -298,6 +298,8 @@ Job cards, trials, bounded hand-overs, questions, engine settings, optional find
 | `onboarding_material` | [src/hq/onboarding/tools.ts](../src/hq/onboarding/tools.ts) |
 | `onboarding_summary` | [src/hq/onboarding/tools.ts](../src/hq/onboarding/tools.ts) |
 | `onboarding_proposal` | [src/hq/onboarding/tools.ts](../src/hq/onboarding/tools.ts) |
+| `create_workspace` | [src/spaces/tools.ts](../src/spaces/tools.ts) |
+| `join_workspace` | [src/spaces/tools.ts](../src/spaces/tools.ts) |
 | `look_now` | [src/hq/finds/tools.ts](../src/hq/finds/tools.ts) |
 | `finds_settings` | [src/hq/finds/tools.ts](../src/hq/finds/tools.ts) |
 | `find_reaction` | [src/hq/finds/tools.ts](../src/hq/finds/tools.ts) |
