@@ -61,6 +61,7 @@ import { ownerControl, forgetPasses } from "./holds/passes.js";
 import { installLogins } from "../logins/service.js";
 import { twinName, twinSecret, separateWork, workLane, conversationLane, laneKey, type TurnLane } from "./toolbox/lanes.js";
 import { wireFinds, voiceOn } from "./finds/wiring.js";
+import { installCompany } from "../company/index.js";
 import { signInCheck } from "./engines/signin-check.js";
 import { devAllows } from "../dev.js";
 import { installWebLevel } from "../web/index.js";
@@ -233,6 +234,8 @@ export class Hq extends EventEmitter {
   private offFreshNight?: () => void;
   private offFinds?: () => Promise<void>;
   private offWatches?: () => Promise<void>;
+  /** The company line's loop (src/company): only when this Tavi is on one. */
+  private offCompany?: () => Promise<void>;
   private offWeb?: () => void;
   private offBringIn?: () => void;
   private pc?: ReturnType<typeof installPc>;
@@ -594,6 +597,10 @@ export class Hq extends EventEmitter {
       this.offWeb = installWebLevel(() => this.closed || this.stopped ? "killed" : this.guard.level());
       this.offFinds = wireFinds(this, () => this.closed || this.stopped ? "killed" : this.guard.level());
       this.offWatches = wireWatches(this, this.options.chat);
+      // Colleagues' messages on the company line, into the lead's conversation word for word (src/company). Off, and so
+      // nothing at all, unless the company.line setting names the line and this person.
+      const company = installCompany({ lead: () => this.closed || this.stopped ? undefined : leadBot(), post: (bot, body) => this.closed ? null : this.turns.post(bot, body) });
+      if (company.on) this.offCompany = company.close;
     }
     return this;
   }
@@ -1374,6 +1381,7 @@ export class Hq extends EventEmitter {
     this.computers.close();
     await this.offFinds?.();
     await this.offWatches?.();
+    await this.offCompany?.();
     this.screens?.close();
     for (const stop of this.engineStops) stop.abort();
     try { this.turns.stopAll(); } catch { /* The toolbox still closes if the turn queue has broken. */ }

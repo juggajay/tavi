@@ -642,7 +642,9 @@ export function createTeamPhone(h: Hooks) {
         html += `<details data-entry="${esc(key)}" data-steps="${row.seq}" ${job ? `data-job="${esc(job)}"` : ""} ${openEntries.has(key) ? "open" : ""}><summary>${esc(stepSummary(steps, jobs().find(j => j.id === job)))}</summary><ol>${steps.map(r => r.body.kind === "step" ? `<li>${esc(r.body.label)} <span class="team-muted">${r.body.state === "running" ? "Working" : r.body.state === "failed" ? "Couldn't finish" : "Done"}</span></li>` : "").join("")}</ol></details>`;
       } else if (b.kind === "message") {
         const text = b.text.trim();
-        if (b.from === "system" || b.from === "other-bot") {
+        // A colleague's message on the company line (src/company) is a message to him: shown open, under their name.
+        const colleague = b.from === "other-bot" && / \(colleague\)$/.test(b.who ?? "");
+        if (b.from === "system" || b.from === "other-bot" && !colleague) {
           const key = `team-${row.seq}`;
           html += `<details class="team-entry" data-entry="${key}" ${openEntries.has(key) ? "open" : ""}><summary><span>${esc(b.who || (b.from === "system" ? "Tavi" : "Team"))} · ${esc(text.split("\n")[0])}</span></summary><p>${esc(text)}</p></details>`;
         } else {

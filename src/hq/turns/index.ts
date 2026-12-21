@@ -28,6 +28,7 @@ import { asksToThinkHarder, forgetDeeper, noteDeeper, turnChoice } from "./effor
 import { dropJobAllows, endJobAllow, ownerMovedOn, waitingForEngine } from "../engines/approvals.js";
 import { signInSentence } from "../engines/signins.js";
 import { withoutMedia } from "./media.js";
+import { colleagueWordsIn } from "../../company/inbox.js";
 
 export type TurnDeps = {
   engineFor(bot: Bot): Engine;
@@ -35,7 +36,9 @@ export type TurnDeps = {
   getBot(id: string): Bot | null;
   level(): SafetyLevel;
   /** question: this turn answers another bot's ask_bot (for the turn record's lane). */
-  beginBotTurn(botId: string, t: { job_id: string | null; origin: Origin | null; test: boolean; background: boolean; unasked?: boolean; question?: boolean; given_items?: string[]; note?: (line: string) => void }): unknown;
+  /** outside: the kinds of outside words the turn is given with its recent conversation (a colleague's message:
+   *  src/company), marked on its context from the start (brain/turn.ts ctx.external). */
+  beginBotTurn(botId: string, t: { job_id: string | null; origin: Origin | null; test: boolean; background: boolean; unasked?: boolean; question?: boolean; given_items?: string[]; outside?: string[]; said?: string; note?: (line: string) => void }): unknown;
   endBotTurn(botId: string): void;
   noteBuiltinTool(botId: string, toolName: string): void;
   /** The owner's newly sent photos, as pictures to pass on with his message (see turns/pictures.ts). photos: those of
@@ -577,7 +580,10 @@ export class TurnQueues extends EventEmitter<Events> {
       const deeper = own && !ask.byApp && asksToThinkHarder(ask.text);
       if (deeper) noteDeeper(job.id);
       began = true;
-      const ctx = this.deps.beginBotTurn(bot.id, { job_id: job.id, origin: ask.origin, test: !!ask.test, background: !!ask.background || ask.via === "routine", ...(ask.unasked ? { unasked: true } : {}), ...(ask.question !== undefined ? { question: true } : {}), given_items: ask.given_items, note: (line) => {
+      // A colleague's message in the recent conversation that the bot has not answered since is another person's words
+      // (src/company): this turn has read outside words, as one that read a web page or an email has.
+      const colleague = ask.test ? null : colleagueWordsIn(bot.id, bot.generation, recent.rows.map((r) => r.seq));
+      const ctx = this.deps.beginBotTurn(bot.id, { job_id: job.id, origin: ask.origin, test: !!ask.test, background: !!ask.background || ask.via === "routine", ...(ask.unasked ? { unasked: true } : {}), ...(ask.question !== undefined ? { question: true } : {}), ...(colleague ? { outside: [colleague] } : {}), ...(own && !ask.byApp ? { said: ask.text } : {}), given_items: ask.given_items, note: (line) => {
         if (!active.abort.signal.aborted && !terminal) this.update(bot.id, { doing: line });
       } });
       if (ctx && typeof ctx === "object") Object.assign(ctx, { given_items: ask.given_items });

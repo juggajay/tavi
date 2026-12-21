@@ -17,6 +17,8 @@ import { ENGINE_SILENCE_MS, type EngineEvent } from "../contract.js";
 import { workLimits } from "../../brain/tasks.js";
 import { LimitStop, type LimitName } from "../turns/record.js";
 import { TRIAL_ID } from "./state.js";
+import { companyOn } from "../../company/config.js";
+import { COMPANY_READ_ONLY, companyTools } from "../../company/tools.js";
 
 const text = z.string().trim().min(1).max(8000);
 // No token count in a brief (the harness audit of 9 December 2026): the lead had to guess one, and the engine counts
@@ -383,7 +385,10 @@ export function createTeam(deps: TeamDeps) {
         return { before: { primary: bot.primary, fallbacks: bot.fallbacks }, after: { primary, fallbacks }, warning: signedOut.length ? "Sign in to " + signedOut.map((s) => s.company).join(" and ") + " before using that subscription." : null };
       }),
     );
-    return [...testSafe(ctx, all, ["list_team", "ask_bot", "draft_job_card", "job_status", ...(all.some((t) => t.name === "list_engines") ? ["list_engines"] : [])]), ...onboardingTools(ctx)];
+    // The company line's tools, for the lead only and only while the company is on (src/company): none otherwise.
+    const company = getBot(ctx.turn.bot ?? ctx.bot ?? "")?.lead && companyOn();
+    if (company) all.push(...companyTools(ctx));
+    return [...testSafe(ctx, all, ["list_team", "ask_bot", "draft_job_card", "job_status", ...(all.some((t) => t.name === "list_engines") ? ["list_engines"] : []), ...(company ? COMPANY_READ_ONLY : [])]), ...onboardingTools(ctx)];
   }
   const owner = () => { const lead = listBots().find((b) => b.lead); if (closed || !lead) throw new Error("The team is not available."); return lead.id; };
   const create = async (input: unknown) => {

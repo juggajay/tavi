@@ -16,7 +16,7 @@ export const newTurnCtx = (background = false): TurnCtx => ({ external: new Set(
  * The turn in progress, for things it shows: which job, who asked (so only their screen pops it up), whether to keep
  * what it shows (not on test turns), and the order of items within the turn. Set at the start of each request.
  */
-export type TurnInfo = { job_id: string | null; origin: Origin | null; persist: boolean; seq: number; items: string[]; background: boolean; bot?: string; given_items?: string[]; based_on_items?: Set<string> };
+export type TurnInfo = { job_id: string | null; origin: Origin | null; persist: boolean; seq: number; items: string[]; background: boolean; bot?: string; /** his own words this turn, only when the turn is his own typed, spoken or Siri request (src/company checks who he named) */ said?: string; given_items?: string[]; based_on_items?: Set<string> };
 export const newTurn = (t: Partial<TurnInfo> = {}): TurnInfo => ({ job_id: null, origin: null, persist: true, seq: 0, items: [], background: false, ...t });
 
 /** On a test turn, the reply a writing tool gives instead of doing anything. Null on a normal turn. */

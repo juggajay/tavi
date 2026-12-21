@@ -166,6 +166,18 @@ const DEFS = {
    *  mind; setting the path itself needs a restart. */
   "pc.hands": { schema: z.enum(["tavi", "cua", "both"]), def: "both", raw: true },
   "pc.cua.path": { schema: z.string().max(500).refine((p) => p === "" || /^[a-z]:\\.*\\cua-driver\.exe$/i.test(p.trim()), "Use the full path of cua-driver.exe, or leave it empty."), def: "", raw: true },
+  /** The company line (src/company, 21 December 2026): where the line answers on this PC, and who this Tavi's owner is
+   *  in the company. Unset, the default: no company, and Tavi works exactly as before. Written on the PC by
+   *  scripts/tavi-company.mjs add, which puts the person's key in the secrets (src/store/secrets.ts), never here. Read
+   *  when Tavi starts (the loop) and at each turn (the lead's tools and standing words). PC only. */
+  "company.line": {
+    schema: z.object({ hub: z.string().regex(/^http:\/\/(?:127\.0\.0\.1|localhost):\d{2,5}$/, "The company line answers on this PC only: http://127.0.0.1 and a port."), person: z.string().regex(/^[a-z][a-z0-9-]{0,23}$/),
+      // Set on the one Tavi that runs the line itself: the line's own folder. That Tavi starts the line when it starts
+      // and stops it when it stops, so nothing else has to be kept running on the PC.
+      runs: z.string().min(3).max(400).optional() }).strict().nullable(),
+    def: null,
+    raw: false,
+  },
 } as const;
 
 type Defs = typeof DEFS;
@@ -235,6 +247,7 @@ export function updateSettings(patch: Record<string, unknown>, by: By, homeAppro
     if (!(k in DEFS)) throw new SettingsError(`Unknown setting: ${k}`);
     if ((k.startsWith("travel.") || k.startsWith("recordings.") || k.startsWith("dictation.") || k.startsWith("x.")) && by !== "local" && by !== "desktop") throw new SettingsError("Change file and travel settings yourself on the PC.");
     if (k.startsWith("updates.") && by !== "local" && by !== "desktop") throw new SettingsError("Looking for a newer version can only be changed on the PC.");
+    if (k.startsWith("company.") && by !== "local") throw new SettingsError("The company line is set up on the PC with scripts/tavi-company.mjs.");
     if (by === "remote" && !isUiKey(k)) throw new SettingsError(`${k} can only be changed on the PC.`);
     const r = DEFS[k as SettingKey].schema.safeParse(v);
     if (!r.success) throw new SettingsError(`Bad value for ${k}: ${r.error.issues[0]?.message ?? "invalid"}`);

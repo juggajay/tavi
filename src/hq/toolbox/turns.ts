@@ -7,7 +7,9 @@ import { laneKey, type TurnLane } from "./lanes.js";
 
 const turns = new Map<string, TurnCtx>();
 
-export function beginBotTurn(botId: string, t: { job_id: string | null; origin: Origin | null; test: boolean; background: boolean; unasked?: boolean; note?: (line: string) => void }, lane: TurnLane = "chat"): TurnCtx {
+/** t.outside: outside words the turn is given with its recent conversation (a colleague's message, src/company): marked
+ *  from the start, as if a tool had read them. */
+export function beginBotTurn(botId: string, t: { job_id: string | null; origin: Origin | null; test: boolean; background: boolean; unasked?: boolean; outside?: string[]; said?: string; note?: (line: string) => void }, lane: TurnLane = "chat"): TurnCtx {
   const key = laneKey(botId, lane);
   if (turns.has(key)) throw new Error("This bot already has a request in progress.");
   const ctx = newTurnCtx(t.background);
@@ -15,8 +17,10 @@ export function beginBotTurn(botId: string, t: { job_id: string | null; origin: 
   ctx.test = t.test;
   ctx.unasked = t.unasked;
   ctx.note = t.note;
+  for (const kind of t.outside ?? []) ctx.external.add(kind);
   ctx.turn = newTurn({ job_id: t.job_id, origin: t.origin, background: t.background, persist: !t.test });
   ctx.turn.bot = botId;
+  if (t.said !== undefined) ctx.turn.said = t.said;
   turns.set(key, ctx);
   return ctx;
 }
