@@ -1875,7 +1875,14 @@ server.listen(PORT, HOST, () => {
   addChannel(async (notice, { push }) => {
     const { source: _from, ...shown } = notice; // (where it came from is the gateway's business, not the apps')
     toAll({ type: "notice", notice: { ...shown, card: noticeCard(notice) } });
-    if (push) await pushToAll(notice.title, notice.spoken, { urgent: notice.priority === "urgent", tag: notice.id });
+    // The phone's buzz. On a call where the notice is said out loud, the buzz is held: it used to land at the very moment
+    // the voice began the notice, and the phone's own alert sound over the call cut the voice off (21 December 2026). So
+    // there the voice says it, and the phone buzzes only if it could not be said (no quiet moment, or the call ended).
+    const buzz = async () => { if (push) await pushToAll(notice.title, notice.spoken, { urgent: notice.priority === "urgent", tag: notice.id }); };
+    const saidOrBuzz = async (said: boolean) => {
+      if (said) { markSeen([notice.id]); if (push) audit("system", "notification.said_on_call", notice.id, { buzz: "held" }); }
+      else await buzz().catch(() => undefined);
+    };
     // A piece of work is done (Stage 21.3): on a call, said out loud when he isn't mid-sentence (the brain's words, once).
     const work = /^task:(.+)$/.exec(notice.source ?? "")?.[1];
     // A command permission card is waiting (hq/engines/approvals.ts): said on the call as soon as he isn't mid-sentence,
@@ -1883,13 +1890,16 @@ server.listen(PORT, HOST, () => {
     // Said once, here only: the voice's own filler for that turn is spent by it.
     if (call.live && !table.on && notice.source?.startsWith("command:")) {
       appVoice.workDone(); // (a hands-free call's quiet clock starts again)
-      void call.alert(notice.spoken, notice.source).then((said) => said && markSeen([notice.id]));
+      void call.alert(notice.spoken, notice.source).then(saidOrBuzz);
     }
     else if (call.live && !table.on && (work || process.env.LH_V3 === "1")) {
       appVoice.workDone(); // (a hands-free call's quiet clock starts again)
-      void call.announce(notice.spoken, work ?? notice.source ?? notice.id).then((said) => said && markSeen([notice.id]));
+      void call.announce(notice.spoken, work ?? notice.source ?? notice.id).then(saidOrBuzz);
     }
-    else if (live.sideband) live.sideband.send({ type: "session.instructions.append", delegation_id: null, content: `New update for the user (mention it when there's a natural pause): ${notice.spoken}` });
+    else {
+      await buzz();
+      if (live.sideband) live.sideband.send({ type: "session.instructions.append", delegation_id: null, content: `New update for the user (mention it when there's a natural pause): ${notice.spoken}` });
+    }
   });
   setBundlePush(async (title, body) => void (await pushToAll(title, body, { tag: "followups" })));
   onScheduler((e) => toAll(e));
