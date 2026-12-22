@@ -2,6 +2,45 @@
 
 These dates describe capabilities in the source. They are not a claim that every feature has been tried on every PC or phone. Installation and release review still matter.
 
+## 22 December 2026
+
+- A newer Claude model can be chosen for a bot. Opus 5.6 came out after the engine's own list of models was made, so Tavi adds the name itself ("switch the research bot to Opus 5.6"). Saying only "Opus" now fits two models, so the bot asks which.
+
+## 21 December 2026
+
+- Shared workspaces between people who each run their own Tavi on their own PC. Say to your main bot "make a shared workspace called Hall job", then "invite Ana": it shows an invite code that works once, for a day, with one button to send it (the share sheet on the phone, copy on the PC). She tells her own Tavi the code and she is in; no private network between you is needed. From then on "tell Ana ..." reaches her Tavi as you said it, and one folder ("Tavi shared" in your user folder) is kept the same on every PC in the workspace. Whoever made a workspace invites and removes people, anyone can leave, and leaving deletes nothing from your PC. A message from someone in a workspace is only told to you, never acted on unless you ask. It needs the free Syncthing program, put on the PC once with `node scripts/tavi-spaces.mjs install`. Tested on one PC with a second made-up member; not yet tried between two real PCs.
+- In a shared workspace your main bot tells you when someone else's PC adds, changes or removes files (one line and one notice for several files, never for your own changes), and says so when two people changed the same file and both versions were kept. Ask "catch me up on the Hall job" for the messages in and out, the files that came, who joined or left, open invites and whose PC cannot be reached.
+- Tapping a phone alert about a colleague's message or a workspace opens the main bot's conversation at that line. Alerts with many words are trimmed so the push service does not refuse them.
+- A small company on one PC: several people can each have their own Tavi, joined by a company line that carries messages between them and names one shared folder. It is set up with `node scripts/tavi-company.mjs`. A Tavi with no company set up works as before. Tested with made-up people; not yet tried between two real people.
+- A lighter start each day. Overnight, while nothing is going on, each bot begins a fresh engine conversation carrying the last part of yours, so replies come quicker and long pauses to shorten the conversation are rare. What you see on the phone and the PC does not change.
+- On the phone, words can be copied out of Tavi: tap a value in a page a bot shows you, or press and hold to select text.
+- Bots list PDFs when asked what is in a folder. A notice that arrives during a call is spoken without the phone buzzing over it. Before building a page, a bot now settles how it should look and judges the result on looks as well as on whether it works.
+
+## 20 December 2026
+
+- The bots' engine is Hermes 1.0.7. It is still set never to fetch, install or update anything from its makers by itself.
+- Safer starts and stops: at every start the safety switch shuts the bots' space down first and only then runs its checks; if it cannot confirm that, the bots stay walled off and it says why.
+- Calls chime when the bot can hear you and when the call ends, and small bars under the bot's face move with your voice. A page a bot built opens full screen on the phone with the bot's face on top to talk to.
+- Fixed: on a long call a bot could keep saying it was checking and never answer, because it restarted shortening its conversation each time you spoke.
+
+## 18 and 19 December 2026
+
+- A bot with its own computer can build you something small: a web page, a tool or a script. It says the job back, asks what it would otherwise have to guess, has a helper build it, checks it by running it, and the result opens inside Tavi, where you can use it and keep talking to the bot. It can fill the whole screen, with the bot's face in a small circle on top.
+- When a bot is waiting for your tap, a small card sits at the top of every screen until you answer it.
+- Held by Tavi itself, not only by the bots' rules: a bot's press of a shop's order or pay button waits for your yes, and a bot's browser does not type passwords or card numbers.
+- When a subscription's sign-in expires, Tavi notices, answers with the bot's other subscription and tells you once. Sign-ins are checked quietly every 6 hours.
+- A bot can mark a photo you send (a ring, box, arrow or numbered pins) and the marked copy is kept in Made. On the phone, photos wait inside the message box before sending, and each message shows Sending, then Delivered.
+- Each bot carries less with every reply, so answers are quicker.
+- A trial: on a call with several people in the room, say "tell our voices apart" and the bot is told who said each thing. It needs a one-off download on the PC first.
+
+## 15 to 17 December 2026
+
+- A plan you tap through: ask to see a floor plan and tap a door or window tag to see its details from the schedule. "Save that plan to send" makes a PDF and a single web page with the same links.
+- A face check with a face diary. The photos stay on your PC and no bot can read them; the check's one photo goes to Claude for the reading only if you say OK when it asks. It gives feedback from the first check and never comments on how you look or your age.
+- While a bot is using your PC, a soft glow in that bot's colour runs round the edge of the screen.
+- Words show in the message box while you speak a message. It needs a small speech model on the PC, fetched once with `node scripts/get-live-dictation.mjs`; without it, speaking a message works as before.
+- Fixed: after the PC restarts by itself the bots come back on their own. Fixed: a bot cut off part-way through an answer no longer fails every message after it.
+
 ## 11 December 2026
 
 - Command permission on the owner's own requests: none by default. `commands.ask_each_time` (off by default): when the engine stops to ask about a command on a bot's own computer in the owner's own request (his typed, voice or Siri turn, not words the app wrote; or a `start_work` job he asked for, `owner_asked`), a named question is answered `once` at once, with no card, notice or spoken alert, and audited (`engine.answer`, `who: automatic`, `why: "his own request"`, the scope, the engine's reason, the command and a plain sentence). Everything else is as before: unasked work, routines, other bots, practice turns and a closed safety switch are refused; an unnamed question gets a card. On ("ask me each time") restores the cards. The team tool `command_settings` reads it, turns it on in any real turn, and off only in the owner's own request. Cards lead with one plain sentence built in code from the engine's flagged reason (`plainCommand`), with the command and reason under a closed Details; the notice and the spoken alert use the same sentence. Standing words say his requests need no permission and not to bundle a clean-up delete into another command.
