@@ -23,7 +23,13 @@ export function matchChoice(input: Omit<EngineSettings, "bot" | "fallbacks">, op
   return { provider: subscription!.provider, model: matches[0], effort: input.effort as EngineChoice["effort"] };
 }
 
-// Read names from the gateway's model options. Never guess a model which it did not offer.
+/** Models newer than the engine's own list. That list is fixed when the engine is released and the engine never
+ *  fetches a newer one (engines/hermes.ts), so a model that came out since is not in it. Each name here was checked to
+ *  answer on a Claude plan before it was added (claude-opus-5-6: 22 December 2026). The engine runs a Claude model it
+ *  has not heard of the way it runs the newest it knows. A name is taken out once the engine lists it itself. */
+export const NEWER_MODELS: Record<EngineOptions["provider"], readonly string[]> = { anthropic: ["claude-opus-5-6"], "openai-codex": [] };
+
+// Read names from the gateway's model options, with the few newer ones above. Never guess a model beyond those.
 export function readEngineOptions(value: unknown): EngineOptions[] {
   const data = value as { providers?: { slug?: string; id?: string; provider?: string; authenticated?: boolean; models?: unknown[] }[]; models?: unknown[] | Record<string, unknown[]> };
   return ([{ company: "Claude", provider: "anthropic" }, { company: "OpenAI", provider: "openai-codex" }] as const).map((s) => {
@@ -34,6 +40,6 @@ export function readEngineOptions(value: unknown): EngineOptions[] {
       const name = typeof m === "string" ? m : m && typeof m === "object" ? ((m as { id?: string; model?: string; name?: string }).id ?? (m as { model?: string }).model ?? (m as { name?: string }).name) : undefined;
       return typeof name === "string" && name.trim() ? [name] : [];
     });
-    return { ...s, signedIn: provider?.authenticated === true, models: [...new Set(models)] };
+    return { ...s, signedIn: provider?.authenticated === true, models: [...new Set([...NEWER_MODELS[s.provider], ...models])] };
   });
 }

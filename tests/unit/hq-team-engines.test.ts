@@ -44,11 +44,11 @@ try {
   assert.match((await call("set_engine", { ...input, effort: "strong" })).error, /minimal, low, medium, high, xhigh/);
   assert.match((await call("set_engine", { ...input, model: "not a model" })).error, /No known/);
   assert.equal(getBot("tim")!.primary.effort, "xhigh");
-  const opus = await call("set_engine", { ...input, company: "Claude", model: "OPUS", effort: "low", fallbacks: [{ company: "OpenAI", model: "astra", effort: "medium" }] });
+  const opus = await call("set_engine", { ...input, company: "Claude", model: "OPUS 5.5", effort: "low", fallbacks: [{ company: "OpenAI", model: "astra", effort: "medium" }] });
   assert.equal(opus.after.primary.model, "claude-opus-5-5");
   assert.equal(opus.after.fallbacks[0].model, "gpt-6-astra");
   r.gateway.options.authenticated = { anthropic: false, "openai-codex": true };
-  const signedOut = await call("set_engine", { ...input, company: "Claude", model: "opus", effort: "minimal" });
+  const signedOut = await call("set_engine", { ...input, company: "Claude", model: "opus 5.5", effort: "minimal" });
   assert.match(signedOut.warning, /Sign in to Claude/);
   assert.equal(getBot("tim")!.primary.effort, "minimal");
   assert.equal(db.prepare("SELECT COUNT(*) n FROM approvals").get()?.n, beforeApprovals);
@@ -85,6 +85,10 @@ try {
   assert.equal(second.body.model, "gpt-6-astra", "a waiting message takes the choice held when its turn starts");
   assert.deepEqual(second.body.model_options, { reasoning_effort: "high" });
   const options = readEngineOptions({ providers: [{ id: "anthropic", authenticated: true }], models: { anthropic: [{ id: "claude-opus-5-5" }] } });
-  assert.equal(matchChoice({ company: "Claude", model: "opus", effort: "high" }, options).model, "claude-opus-5-5");
+  assert.equal(matchChoice({ company: "Claude", model: "opus 5.5", effort: "high" }, options).model, "claude-opus-5-5");
+  // A model newer than the engine's own list can be chosen by name; a loose name that fits both is asked about.
+  assert.equal(matchChoice({ company: "Claude", model: "Opus 5.6", effort: "high" }, options).model, "claude-opus-5-6");
+  assert.throws(() => matchChoice({ company: "Claude", model: "opus", effort: "high" }, options), /more than one/);
+  assert.deepEqual(readEngineOptions({ providers: [] }).find((o) => o.provider === "openai-codex")!.models, []);
   console.log("Engine choices: loose names, unclear names, effort, signed-out warnings, rights and the next gateway request pass.");
 } finally { fetchMock.mock.restore(); await r.close(); }
